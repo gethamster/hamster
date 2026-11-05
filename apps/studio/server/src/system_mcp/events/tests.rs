@@ -140,7 +140,7 @@ fn subscription_ids_are_deterministic_per_grant_url_event_and_arguments() {
 }
 
 #[test]
-fn both_events_are_listed_for_webhook_delivery() {
+fn every_event_is_listed_for_webhook_delivery() {
     let listed = definitions();
     let names: Vec<_> = listed["events"]
         .as_array()
@@ -148,11 +148,33 @@ fn both_events_are_listed_for_webhook_delivery() {
         .iter()
         .map(|e| e["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, vec![DISCOVERY_UPDATED, THREAD_UPDATED]);
+    assert_eq!(
+        names,
+        vec![DISCOVERY_UPDATED, THREAD_UPDATED, DECISION_REQUESTED]
+    );
     for event in listed["events"].as_array().unwrap() {
         assert_eq!(event["delivery"], json!(["webhook"]));
         assert_eq!(event["inputSchema"]["additionalProperties"], false);
     }
+    let decision = &listed["events"][2];
+    assert_eq!(
+        decision["payloadSchema"]["required"],
+        json!(["documentId", "change", "standing"])
+    );
+    assert_eq!(
+        decision["payloadSchema"]["properties"]["change"]["enum"],
+        json!(["requested", "accepted", "rejected", "withdrawn"])
+    );
+    assert!(
+        decision["description"]
+            .as_str()
+            .unwrap()
+            .contains("If you wake without the event's data"),
+        "a woken agent without data still knows what to read"
+    );
+    // The public argument is the path's documentId; the read takes it as id.
+    let offer = offer(DECISION_REQUESTED).unwrap();
+    assert_eq!((offer.argument, offer.args_key), ("documentId", "id"));
 }
 
 #[tokio::test]
@@ -851,7 +873,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["host"], "127.0.0.1");
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
-    assert_eq!(events, 2, "both kinds by default: {saved}");
+    assert_eq!(events, 3, "every kind by default: {saved}");
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
@@ -861,7 +883,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     refuser.statuses.lock().unwrap().push(401);
     let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
     assert!(refused.is_err());
-    assert_eq!(store::held(&pool, owner.id).await?.len(), 2);
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 3);
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
@@ -887,4 +909,307 @@ async fn nth(callback: &Callback, index: usize) -> Option<(HeaderMap, Value)> {
     let seen = received(callback, index + 1).await;
     seen.get(index)
         .map(|(headers, body, _)| (headers.clone(), body["data"].clone()))
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_decisions_reach_only_members_who_decide() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_decisions", decisions).await
+}
+
+/// A project whose owner may decide (Content steward of the org) on ChatGPT, and an invited
+/// Editor who may not, each with an agent connection.
+async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> {
+    let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = state.pool.begin().await?;
+    for (user, name) in [(owner, "Decider"), (editor, "Editor")] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(user)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(editor)
+        .execute(&mut *tx)
+        .await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Decisions','decisions')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(&mut tx, org, project, owner, editor, "Editor")
+        .await?;
+    let mut grants = Vec::new();
+    for (user, client) in [(owner, "openai"), (editor, "other")] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Decisions',$6,now()+interval '1 hour')")
+            .bind(id).bind(user).bind(org).bind(project).bind(client).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        grants.push(Grant {
+            id,
+            actor_id: user,
+            org_id: org,
+            project_id: project,
+            client_id: client.into(),
+        });
+    }
+    tx.commit().await?;
+    let editor = grants.pop().expect("editor");
+    Ok((grants.pop().expect("decider"), editor))
+}
+
+/// One knowledge call as the grant's agent makes it.
+async fn knowledge(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: Value,
+) -> crate::error::AppResult<Value> {
+    external_agents::execute(&scoped(state, grant), grant, operation, &args).await
+}
+
+/// An agent's new proposal (`create knowledge/decisions/<slug>.md`): its document ID.
+async fn propose(state: &AppState, grant: &Grant, slug: &str, title: &str) -> anyhow::Result<Uuid> {
+    let content = format!(
+        "---\ntype: Decision\ntitle: {title:?}\nsupabuild:\n  status: proposed\n---\n{title}.\n"
+    );
+    let created = knowledge(
+        state,
+        grant,
+        "knowledge.create",
+        json!({"operationId": format!("propose-{slug}"), "path": format!("decisions/{slug}.md"), "content": content}),
+    )
+    .await?;
+    Ok(serde_json::from_value(created["documentId"].clone())?)
+}
+
+/// The member accepts or rejects the head revision of one proposal, as its card does.
+async fn decide(
+    state: &AppState,
+    grant: &Grant,
+    document: Uuid,
+    action: &str,
+) -> anyhow::Result<()> {
+    use crate::knowledge_files::acceptance;
+    let read = knowledge(state, grant, "knowledge.get", json!({"id": document})).await?;
+    acceptance::decide_as_member(
+        state,
+        grant,
+        &format!("mcp-app:{}", Uuid::new_v4()),
+        acceptance::Decide {
+            file_id: document,
+            revision: serde_json::from_value(read["revision"].clone())?,
+            action: action.into(),
+            rationale: format!("{action} from the card"),
+        },
+        acceptance::Channel::McpApp,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The events the callback received, as (change, documentId), once `count` have arrived.
+async fn decisions_seen(callback: &Callback, count: usize) -> Vec<(Value, Value)> {
+    received(callback, count)
+        .await
+        .iter()
+        .filter(|(_, body, _)| body["name"] == DECISION_REQUESTED)
+        .map(|(_, body, _)| {
+            (
+                body["data"]["change"].clone(),
+                body["data"]["documentId"].clone(),
+            )
+        })
+        .collect()
+}
+
+async fn decisions(pool: PgPool) -> anyhow::Result<()> {
+    let state = state_for(pool.clone()).await?;
+    let sender = Sender::loopback();
+    let (decider, editor) = decider_and_editor(&state).await?;
+
+    // ChatGPT with no subscription yet hears nothing, and help says so and offers to watch.
+    let help = settings::help(&state, &decider).await?;
+    assert_eq!(help["client"], "openai", "{help}");
+    assert_eq!(
+        help["steps"][1], "Until then this connection hears no events.",
+        "{help}"
+    );
+    assert!(
+        help["suggestion"]["onYes"][0]
+            .as_str()
+            .is_some_and(|step| step.contains("events/subscribe")),
+        "{help}"
+    );
+    assert!(help["events"][DECISION_REQUESTED].is_string());
+
+    // A proposal already waiting before anyone subscribes.
+    let earlier = propose(&state, &editor, "earlier", "Earlier proposal").await?;
+    let (url, callback) = listen(true).await;
+    let subscribed = subscribe(
+        &scoped(&state, &decider),
+        &decider,
+        &params(DECISION_REQUESTED, json!({}), &url, &secret()),
+        &sender,
+    )
+    .await?;
+    let (editor_url, editor_callback) = listen(true).await;
+    subscribe(
+        &scoped(&state, &editor),
+        &editor,
+        &params(DECISION_REQUESTED, json!({}), &editor_url, &secret()),
+        &sender,
+    )
+    .await?;
+    let help = settings::help(&state, &decider).await?;
+    assert_eq!(
+        help["steps"],
+        json!([
+            "Nothing to set up: this client subscribed itself (events/subscribe) to decision.requested."
+        ])
+    );
+    assert!(help.get("suggestion").is_none(), "{help}");
+
+    // It was seeded at subscribe: no backfill burst.
+    sweep_and_settle(&state).await?;
+    assert!(callback.seen.lock().unwrap().is_empty(), "no backfill");
+
+    // A proposal published after subscribing asks the decider, signed for their subscription.
+    let later = propose(&state, &editor, "later", "Later proposal").await?;
+    sweep_and_settle(&state).await?;
+    let seen = received(&callback, 1).await;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (headers, body, raw) = &seen[0];
+    assert_eq!(body["name"], DECISION_REQUESTED);
+    let data = &body["data"];
+    assert_eq!(data["change"], "requested");
+    assert_eq!(data["documentId"], later.to_string());
+    assert_eq!(data["standing"], "proposed");
+    assert_eq!(data["canDecide"], true);
+    assert_eq!(data["title"], "Later proposal");
+    assert_eq!(data["untrusted"], json!(["title"]));
+    assert_eq!(
+        data["summary"],
+        "A proposed decision is waiting for you to accept or reject it."
+    );
+    assert_eq!(
+        data["next"],
+        format!(
+            "show_decision with document_id {later} (if no card appears: read knowledge/{later} and give the person studioUrl)"
+        )
+    );
+    assert!(
+        data["studioUrl"]
+            .as_str()
+            .is_some_and(|link| link.starts_with(&format!(
+                "http://localhost/#knowledge&project={}&doc={later}&revision=",
+                decider.project_id
+            ))),
+        "{data}"
+    );
+    assert!(data.get("content").is_none(), "the body stays in the read");
+    assert_eq!(headers["webhook-id"], body["eventId"].as_str().unwrap());
+    assert_eq!(
+        headers[SUBSCRIPTION_HEADER],
+        subscribed["id"].as_str().unwrap()
+    );
+    let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+    assert_eq!(
+        headers["webhook-signature"].to_str()?,
+        Secret::parse(&secret())?.sign(body["eventId"].as_str().unwrap(), timestamp, raw)
+    );
+    // Nothing changed: a second sweep repeats nothing.
+    sweep_and_settle(&state).await?;
+    assert_eq!(callback.seen.lock().unwrap().len(), 1);
+
+    // A webhook set in Studio for decisions only starts from what is waiting, then hears the same.
+    let (studio_url, studio) = listen(false).await;
+    settings::configure(
+        &state,
+        &decider,
+        settings::Webhook {
+            url: studio_url,
+            authorization: None,
+            events: vec![DECISION_REQUESTED.into()],
+        },
+        &sender,
+    )
+    .await?;
+    assert_eq!(received(&studio, 1).await[0].1["name"], "webhook.test");
+    sweep_and_settle(&state).await?;
+    assert_eq!(studio.seen.lock().unwrap().len(), 1, "seeded, no backfill");
+    let third = propose(&state, &editor, "third", "Third proposal").await?;
+    sweep_and_settle(&state).await?;
+    let (_, from_studio) = nth(&studio, 1).await.expect("studio requested");
+    assert_eq!(from_studio["change"], "requested");
+    assert_eq!(from_studio["documentId"], third.to_string());
+    assert_eq!(from_studio["untrusted"], json!(["title"]));
+
+    // Each decision and the removal reach both, one sweep at a time.
+    decide(&state, &decider, later, "accept").await?;
+    sweep_and_settle(&state).await?;
+    decide(&state, &decider, third, "reject").await?;
+    sweep_and_settle(&state).await?;
+    // The proposer withdraws the earlier proposal: the decider can no longer read it.
+    let head =
+        knowledge(&state, &editor, "knowledge.get", json!({"id": earlier})).await?["revision"]
+            .clone();
+    knowledge(
+        &state,
+        &editor,
+        "knowledge.publish",
+        json!({"operationId": "withdraw-earlier", "expectedRevision": head, "removed": [earlier]}),
+    )
+    .await?;
+    sweep_and_settle(&state).await?;
+    let id = |document: Uuid| json!(document.to_string());
+    let after = [
+        (json!("accepted"), id(later)),
+        (json!("rejected"), id(third)),
+        (json!("withdrawn"), id(earlier)),
+    ];
+    let client = decisions_seen(&callback, 5).await;
+    assert_eq!(
+        client,
+        [
+            vec![
+                (json!("requested"), id(later)),
+                (json!("requested"), id(third))
+            ],
+            after.to_vec()
+        ]
+        .concat()
+    );
+    assert_eq!(decisions_seen(&studio, 5).await[1..], after);
+    let delivered = received(&callback, 5).await;
+    assert_eq!(
+        delivered[4].1["data"],
+        json!({
+            "documentId": earlier.to_string(),
+            "change": "withdrawn",
+            "standing": "gone",
+            "summary": "The proposal is no longer waiting for a decision.",
+            "next": "read knowledge?standing=proposed",
+        }),
+        "no title or link once it cannot be read"
+    );
+    let accepted = &delivered[2].1["data"];
+    assert_eq!(accepted["standing"], "accepted");
+    assert_eq!(accepted["canDecide"], false);
+    assert_eq!(accepted["next"], format!("read knowledge/{later}"));
+
+    // The Editor's agent, who may not decide, heard none of it.
+    sweep_and_settle(&state).await?;
+    assert!(
+        editor_callback.seen.lock().unwrap().is_empty(),
+        "only members who decide"
+    );
+    Ok(())
 }

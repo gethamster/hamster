@@ -1,10 +1,13 @@
 //! The bounded background sweep: every few seconds, for each live subscription, re-read the
-//! invocations or threads whose stored state moved since its last sweep, through the same
-//! operation its read tool runs under the subscribing grant, and deliver each change. The
-//! request path never waits on it; deliveries run on their own tasks.
+//! invocations, threads or proposals whose stored state moved since its last sweep, through
+//! the same operation its read tool runs under the subscribing grant, and deliver each change.
+//! The request path never waits on it; deliveries run on their own tasks.
 use super::{
-    DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
-    observe::{InvocationKey, ThreadKey, guide, invocation_payload, thread_payload},
+    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
+    observe::{
+        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, guide, invocation_payload,
+        thread_payload,
+    },
     scoped,
     store::{self, Subscription},
 };
@@ -13,11 +16,14 @@ use crate::{
     agent_access::Grant,
     error::{AppError, AppResult},
     integrations::external_agents,
+    knowledge_files::{self, acceptance},
+    system_mcp::links,
     webhooks::{Delivery, Secret, Sender},
 };
 use chrono::{DateTime, Utc};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -57,6 +63,18 @@ impl Observed for ThreadKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         thread_payload(change, status)
+    }
+}
+
+impl Observed for DecisionKey {
+    fn of(status: &Value) -> Self {
+        DecisionKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        DecisionKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        decision_payload(change, status)
     }
 }
 
@@ -115,14 +133,25 @@ async fn sweep_grant(
         Err(error) => return Err(error),
     };
     let scoped = scoped(state, &grant);
+    // Whether the member may decide proposals, on their own policy: once per sweep.
+    let decider = if subscriptions.iter().any(|s| s.event == DECISION_REQUESTED) {
+        acceptance::member_approval(state, &grant).await?.is_some()
+    } else {
+        false
+    };
     let mut outgoing = Vec::new();
     for subscription in subscriptions {
         let observed = match subscription.event.as_str() {
             DISCOVERY_UPDATED => {
-                observe::<InvocationKey>(&scoped, &grant, subscription, now, &mut outgoing).await
+                observe::<InvocationKey>(&scoped, &grant, subscription, false, now, &mut outgoing)
+                    .await
             }
             THREAD_UPDATED => {
-                observe::<ThreadKey>(&scoped, &grant, subscription, now, &mut outgoing).await
+                observe::<ThreadKey>(&scoped, &grant, subscription, false, now, &mut outgoing).await
+            }
+            DECISION_REQUESTED => {
+                observe::<DecisionKey>(&scoped, &grant, subscription, decider, now, &mut outgoing)
+                    .await
             }
             _ => Ok(()),
         };
@@ -134,10 +163,12 @@ async fn sweep_grant(
     Ok(outgoing)
 }
 
+/// `decider`: whether the member may decide proposals (`decision.requested` only).
 async fn observe<K: Observed>(
     state: &AppState,
     grant: &Grant,
     subscription: &Subscription,
+    decider: bool,
     now: DateTime<Utc>,
     outgoing: &mut Vec<Outgoing>,
 ) -> AppResult<()> {
@@ -148,17 +179,31 @@ async fn observe<K: Observed>(
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
     let since = subscription.observed_through - OVERLAP;
-    let changed = if offer.name == DISCOVERY_UPDATED {
-        store::changed_invocations(&state.pool, grant, only, since).await?
-    } else {
-        store::changed_threads(&state.pool, grant, only, since).await?
+    let (changed, through) = match offer.name {
+        DISCOVERY_UPDATED => paged(
+            store::changed_invocations(&state.pool, grant, only, since).await?,
+            now,
+        ),
+        THREAD_UPDATED => paged(
+            store::changed_threads(&state.pool, grant, only, since).await?,
+            now,
+        ),
+        _ => (
+            decision_candidates(state, grant, subscription, only, since).await?,
+            now,
+        ),
     };
     let mut complete = true;
-    for (resource, _) in &changed {
-        let args = json!({ offer.argument: resource });
+    for resource in &changed {
+        let args = json!({ offer.args_key: resource });
         // The read tool's own operation: its authorization and status reducer, every time.
-        let status = match external_agents::execute(state, grant, offer.operation, &args).await {
+        let mut status = match external_agents::execute(state, grant, offer.operation, &args).await
+        {
             Ok(status) => status,
+            // A proposal the member can no longer read is no longer waiting for them.
+            Err(AppError::NotFound | AppError::Forbidden) if offer.name == DECISION_REQUESTED => {
+                json!({"document": {"id": resource, "standing": GONE}})
+            }
             Err(AppError::NotFound | AppError::Forbidden) => continue,
             Err(error) => {
                 tracing::warn!(%resource, %error, "MCP Events status read pending");
@@ -166,6 +211,9 @@ async fn observe<K: Observed>(
                 continue;
             }
         };
+        if offer.name == DECISION_REQUESTED {
+            status["decider"] = json!(decider);
+        }
         let observed = K::of(&status);
         if progress_held(state, subscription, *resource, &observed, now).await? {
             continue;
@@ -188,6 +236,13 @@ async fn observe<K: Observed>(
                     "{}/#thread={resource}",
                     state.config.public_origin.trim_end_matches('/')
                 ));
+            } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
+                data["studioUrl"] = json!(links::document(
+                    state.config.origin(),
+                    grant.project_id,
+                    &resource.to_string(),
+                    status["revision"].as_str(),
+                ));
             }
             let body = json!({
                 "eventId": id,
@@ -205,14 +260,108 @@ async fn observe<K: Observed>(
         }
     }
     if complete {
-        // A full page may leave later changes unread: continue from the last one read.
-        let through = match changed.last() {
-            Some((_, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
-            _ => now,
-        };
         store::observed_through(&state.pool, &subscription.id, through).await?;
     }
     Ok(())
+}
+
+/// The changed resources, and where the next sweep continues: `now`, or after the last one
+/// read when a full page may leave later changes unread.
+fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Uuid>, DateTime<Utc>) {
+    let through = match changed.last() {
+        Some((_, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
+        _ => now,
+    };
+    (changed.into_iter().map(|(id, _)| id).collect(), through)
+}
+
+/// The proposals a `decision.requested` subscription re-reads: none while no knowledge in the
+/// project moved; otherwise every proposal the grant can list, and every document the
+/// subscription last recorded as proposed, so a decided or removed one is seen too.
+async fn decision_candidates(
+    state: &AppState,
+    grant: &Grant,
+    subscription: &Subscription,
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+) -> AppResult<Vec<Uuid>> {
+    if !store::changed_decisions(&state.pool, grant, since).await? {
+        return Ok(Vec::new());
+    }
+    let mut candidates: BTreeSet<Uuid> = proposals(state, grant)
+        .await?
+        .iter()
+        .filter_map(document_id)
+        .collect();
+    for (resource, key) in store::observations(&state.pool, &subscription.id).await? {
+        if serde_json::from_str::<DecisionKey>(&key).is_ok_and(|key| key.standing == "proposed") {
+            candidates.insert(resource);
+        }
+    }
+    Ok(candidates
+        .into_iter()
+        .filter(|id| only.is_none_or(|only| only == *id))
+        .collect())
+}
+
+/// Most proposals one listing returns (`knowledge.list`'s own ceiling).
+const PROPOSALS_LIMIT: usize = 500;
+
+/// The proposals the grant can read at the head: one `knowledge.list`, under its own view.
+/// Called straight on the knowledge owner, as `external_agents::execute` routes it: going
+/// through the router would loop back here, since `update webhook` seeds through this list.
+async fn proposals(state: &AppState, grant: &Grant) -> AppResult<Vec<Value>> {
+    let mut listed = knowledge_files::execute(
+        state,
+        grant,
+        "knowledge.list",
+        &json!({"standing": "proposed", "limit": PROPOSALS_LIMIT}),
+    )
+    .await?;
+    match listed["documents"].take() {
+        Value::Array(documents) => Ok(documents),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn document_id(document: &Value) -> Option<Uuid> {
+    document["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+}
+
+/// What a new `decision.requested` subscription starts from: a key for every proposal the
+/// grant can read now, recorded without delivery so proposals already waiting do not arrive
+/// as a burst. A listing carries no content: the first sweep that reads one records it, and
+/// a changed body alone is no change.
+pub(super) async fn seen(
+    state: &AppState,
+    grant: &Grant,
+    only: Option<Uuid>,
+) -> AppResult<Vec<(Uuid, String)>> {
+    // Nothing published yet: nothing to list, and no object storage to ask.
+    if knowledge_files::head(state, grant.project_id)
+        .await?
+        .is_none()
+    {
+        return Ok(Vec::new());
+    }
+    let decider = acceptance::member_approval(state, grant).await?.is_some();
+    let mut seen = Vec::new();
+    for document in proposals(&scoped(state, grant), grant).await? {
+        let Some(resource) = document_id(&document) else {
+            continue;
+        };
+        if only.is_some_and(|only| only != resource) {
+            continue;
+        }
+        let key = DecisionKey::of(&json!({"document": document, "decider": decider}));
+        seen.push((
+            resource,
+            serde_json::to_string(&key).map_err(anyhow::Error::from)?,
+        ));
+    }
+    Ok(seen)
 }
 
 /// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after

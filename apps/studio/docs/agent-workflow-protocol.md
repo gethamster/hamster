@@ -195,7 +195,8 @@ people in Studio; it can't be changed here. See
 Threads are started by asking the Discovery agent. `read threads` lists them.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
 validation runs, deliveries, open questions and respondents; `attention.waitingFor`
-says what the thread needs and whether a person must act.
+says what the thread needs and whether a person must act. For proposals brought to the
+thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
@@ -216,15 +217,30 @@ are served at `/mcp` with the same grant as the tools.
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
 | `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
+| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title` and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,
 and `next`, the System call that acts on it (for a question, the answering call only when
 the grant's member is the respondent; for a teammate's question, `read threads/<threadId>`).
 
 - A subscription belongs to the subscribing grant and only reports what that grant can
-  read through `read discovery/<invocationId>` or `read threads/<threadId>`; the read runs again, under the
-  grant's current authorization, before every event. Revoking the connection ends its
-  subscriptions.
+  read through `read discovery/<invocationId>`, `read threads/<threadId>` or
+  `read knowledge/<documentId>`; the read runs again, under the grant's current
+  authorization, before every event. Revoking the connection ends its subscriptions.
+- **`decision.requested`** tells a member's agent that a proposed knowledge document is
+  waiting for them to accept or reject it. `requested` goes only to members who may decide
+  (approve on the project, checked on their own policy once per sweep); an Editor's agent
+  gets nothing. Later changes go to the members who were asked: `accepted`, `rejected`, or
+  `withdrawn` when the document is removed, no longer a proposal, or no longer readable by
+  the grant (then the payload carries no title or link). A revised proposal is no change.
+  Proposals already waiting when the subscription or Studio webhook is created are recorded
+  without an event, so subscribing never sends a backlog; any proposal published later is
+  sent. Studio re-lists the project's proposals only when its knowledge moved (a
+  publication or a decision), so a change of access alone shows at the next movement.
+  `next` is `show_decision` with the `document_id`, or
+  `read knowledge/<documentId>` and `studioUrl` where no card appears. A Dot can wake
+  without the event's data (openai/codex#50714), so the event's description tells it to
+  `read knowledge?standing=proposed` and tell the person about the newest one.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. IDs are
@@ -237,9 +253,9 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   `413` drops the event. Events are not replayable (`cursor: null`).
 - **Callbacks** must be HTTPS and every resolved address public; the vetted address is
   pinned for the connection and redirects are refused.
-- Agent-written text (`result`, `inputRequests`, `error`, `progress`, `questions`) is
-  untrusted content, named in the payload's `untrusted` list and truncated to 4000
-  characters.
+- Agent-written text (`result`, `inputRequests`, `error`, `progress`, `questions`,
+  `title`) is untrusted content, named in the payload's `untrusted` list and truncated to
+  4000 characters.
 - **Studio-configured webhooks** serve clients that receive webhooks but never call
   `events/subscribe`, such as a Grok routine. In Settings > Agents, a member sets one
   webhook per connection (`PUT /api/v1/agent-connections/{id}/webhook` with `url`, optional
@@ -250,11 +266,14 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   new grant when its token is replaced. The connection's own agent can set, read and remove
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
   value as body, `read webhook`, `delete webhook`; operations `webhook.save`, `webhook.get`,
-  `webhook.remove`), with the same checks and test event. `read help` reports a
-  connection's webhooks and the steps its client needs. While a connection has no webhook
-  and its client cannot subscribe itself, it also returns a `suggestion`: one yes-or-no
-  question the agent asks the person once, and the steps after a yes (create a webhook
-  routine, then `update webhook`).
+  `webhook.remove`), with the same checks and test event; `events` defaults to all three.
+  `read help` reports a connection's webhooks and the steps its client needs. While a
+  connection has no webhook and its client cannot subscribe itself, it also returns a
+  `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
+  a yes (create a webhook routine, then `update webhook`). ChatGPT subscribes itself, but
+  only when the person asks it to watch something (in Work chats and dots): until it holds
+  a subscription, `read help` says the connection hears no events and its `suggestion`
+  offers to watch decisions, threads and Discovery asks, then `events/subscribe`.
 - Every subscription, client or Studio-configured, gets the same events and payloads,
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
