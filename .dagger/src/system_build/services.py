@@ -1,0 +1,137 @@
+"""Retain one service executable for native delivery and OCI publication."""
+import json
+import re
+import dagger
+from dagger import dag
+
+BUILD = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
+RUNTIME = 'gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f'
+
+
+def model_broker(source, platform):
+    if platform != 'linux/amd64':
+        raise ValueError('The release service image requires Linux AMD64')
+    return (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+            .with_mounted_cache('/usr/local/cargo/registry', dag.cache_volume('system-service-registry'))
+            .with_mounted_cache('/target', dag.cache_volume('system-model-broker-target'))
+            .with_env_variable('CARGO_TARGET_DIR', '/target')
+            .with_env_variable('CARGO_BUILD_JOBS', '2').with_env_variable('CARGO_INCREMENTAL', '0')
+            .with_directory('/source', source, exclude=['target', '.git', 'dist-native'])
+            .with_workdir('/source'))
+
+
+def model_broker_output(source, platform):
+    compiled = (model_broker(source, platform)
+                .with_exec(['cargo', 'build', '--locked', '--release', '--manifest-path', 'packages/model-broker/Cargo.toml'])
+                .with_exec(['sh', '-ec', 'mkdir -p /output && cp /target/release/system-model-broker /output/system-model-broker']))
+    binary = compiled.file('/output/system-model-broker')
+    runtime = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)
+               .with_file('/usr/local/bin/system-model-broker', binary)
+               .with_file('/usr/share/licenses/oss-system/LICENSE', source.file('LICENSE'))
+               .with_user('65532:65532').with_exposed_port(8080)
+               .with_entrypoint(['/usr/local/bin/system-model-broker']))
+    return (dag.directory().with_file('system-model-broker', binary)
+            .with_file('LICENSE', source.file('LICENSE')).with_file('model-broker.oci.tar', runtime.as_tarball()))
+
+
+async def publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables):
+    values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
+    destination = values.get('REGISTRY_IMAGE', '')
+    if (platform != 'linux/amd64' or set(values) != {'REGISTRY_IMAGE'}
+            or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/system-model-broker', destination)
+            or set(versions) != {'REGISTRY_TOKEN'}):
+        raise ValueError('Invalid model broker publication binding')
+    commit = identity['source']['commit_sha']
+    build_id = identity.get('build_id', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', build_id):
+        raise ValueError('Publication requires the complete managed build identity')
+    if not re.fullmatch(r'[a-f0-9]{40}', commit) or not any(row['name'] == 'model-broker.oci.tar' for row in identity['artifacts']):
+        raise ValueError('Publication requires accepted source and its retained OCI artifact')
+    image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file('model-broker.oci.tar'))
+             .with_label('org.opencontainers.image.revision', commit)
+             .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
+    reference = await image.publish(destination + ':' + commit + '-' + build_id)
+    if not re.fullmatch(re.escape(destination) + r'(?::[a-f0-9-]+)?@sha256:[a-f0-9]{64}', reference):
+        raise ValueError('Registry did not return an immutable digest')
+    return json.dumps({'source_commit': commit, 'platform': platform, 'image': destination + '@' + reference.rsplit('@', 1)[1]}, sort_keys=True)
+
+
+TENANT_RECIPES = {
+    'studio': ('apps/studio/Dockerfile', '/usr/local/bin/studio', {}),
+    'sandbox-access': ('packages/sandbox-access/Dockerfile', '/usr/local/bin/system-sandbox-access',
+                       {'BUILD_IMAGE': BUILD, 'RUNTIME_IMAGE': RUNTIME}),
+    'sandbox-preview': ('packages/sandbox-preview/Dockerfile', '/usr/local/bin/system-sandbox-preview',
+                        {'BUILD_IMAGE': BUILD, 'RUNTIME_IMAGE': RUNTIME,
+                         'WEB_BUILD_IMAGE': 'node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2'}),
+}
+
+
+def tenant_image(source, platform, variables):
+    values = json.loads(variables)
+    if platform not in {'linux/amd64', 'linux/arm64'} or set(values) != {'COMPONENT'}:
+        raise ValueError('Select one Linux tenant service')
+    component = values['COMPONENT']
+    if component not in TENANT_RECIPES:
+        raise ValueError('Unknown tenant service')
+    dockerfile, binary, arguments = TENANT_RECIPES[component]
+    image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
+                                build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
+    return component, binary, image
+
+
+async def test_tenant_image(source, platform, variables):
+    component, binary, image = tenant_image(source, platform, variables)
+    if await image.file(binary).size() <= 0 or await image.file('/usr/share/licenses/oss-system/LICENSE').size() <= 0:
+        raise ValueError('The built image lacks its executable or license')
+    if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
+        raise ValueError('The access image lacks its credential relay')
+    return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
+
+
+def tenant_image_output(source, platform, variables):
+    component, binary, image = tenant_image(source, platform, variables)
+    native_path = 'studio/bin/studio' if component == 'studio' else 'bin/' + binary.rsplit('/', 1)[1]
+    native = (dag.directory().with_file(native_path, image.file(binary))
+              .with_file('LICENSE', source.file('LICENSE')))
+    if component == 'studio':
+        native = (native.with_directory('studio/web', image.directory('/app/web'))
+                  .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations')))
+    elif component == 'sandbox-preview':
+        native = native.with_directory('web', image.directory('/app/web'))
+    else:
+        native = native.with_file('bin/system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    archive = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+               .with_directory('/payload', native).with_workdir('/payload')
+               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | gzip -n > /native.tar.gz'])
+               .file('/native.tar.gz'))
+    output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
+              .with_file(component + '-native-' + platform.replace('/', '-') + '.tar.gz', archive)
+              .with_file(binary.rsplit('/', 1)[1], image.file(binary))
+              .with_file('LICENSE', source.file('LICENSE')))
+    if component == 'sandbox-access':
+        output = output.with_file('system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    return output
+
+
+async def publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables):
+    values, identity, versions = json.loads(variables), json.loads(execution), json.loads(secret_versions)
+    component, destination = values.get('COMPONENT'), values.get('REGISTRY_IMAGE', '')
+    if (platform not in {'linux/amd64', 'linux/arm64'} or component not in {*TENANT_RECIPES, 'agent', 'thread-minion', 'team-workspace', 'system-snapshot'}
+            or set(values) != {'COMPONENT', 'REGISTRY_IMAGE'} or set(versions) != {'REGISTRY_TOKEN'}
+            or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/' + re.escape(component), destination)):
+        raise ValueError('Invalid tenant service publication binding')
+    commit = identity['source']['commit_sha']
+    build_id = identity.get('build_id', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', build_id):
+        raise ValueError('Publication requires the complete managed build identity')
+    archive = component + '.oci.tar'
+    if not re.fullmatch(r'[a-f0-9]{40}', commit) or not any(row['name'] == archive for row in identity['artifacts']):
+        raise ValueError('Publication requires the retained service image')
+    image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(archive))
+             .with_label('org.opencontainers.image.revision', commit)
+             .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
+    reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1] + '-' + build_id)
+    if not re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference):
+        raise ValueError('Registry did not return an immutable service digest')
+    return json.dumps({'source_commit': commit, 'component': component, 'platform': platform,
+                       'image': destination + '@' + reference.rsplit('@', 1)[1]}, sort_keys=True)

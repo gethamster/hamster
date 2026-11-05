@@ -163,16 +163,19 @@ their private conversations in the background; that needs nothing from you.
 ## help
 
 What this connection's client needs to hear from System while work runs: when a thread or
-Discovery ask needs the person's answer, makes progress, finishes or fails.
+Discovery ask needs the person's answer, makes progress, finishes or fails, and when a
+proposal is waiting for the person to decide.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one yes-or-no question for the person and the steps after a yes. |
+| read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. |
 
 For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
-both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that supports MCP Events subscribes itself (`events/subscribe`) and gets no
-suggestion. Any other client, such as a Grok routine or a Cursor automation, gets events
-through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
+both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that
+supports MCP Events, such as ChatGPT, subscribes itself (`events/subscribe`) to what the
+person asks it to watch. Any other client, such as a Grok routine or a Cursor automation,
+gets events through a webhook: set it with `update webhook`, or the person adds it in Studio
+settings.
 
 ## webhook
 
@@ -182,7 +185,7 @@ only your own connection's webhook.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
-| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is `thread.updated`, `discovery.updated` or both (the default). |
+| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated` and `decision.requested` (all three by default). |
 | delete | `webhook` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example

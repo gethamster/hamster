@@ -27,3 +27,14 @@ Secrets belong in declared inherited environment variables or private files refe
 For an existing native-agent archive, declare `bin/native_package.py` beneath its actual package prefix as `executable`, `python3` as `interpreter`, and pass `launch --package {artifact}/<actual-package-prefix> -- --host 127.0.0.1 --port {port:http}`. Declare the launcher-required owning environment names explicitly.
 
 The source archive remains cached by digest. Every launch rechecks archive integrity and extracted file hashes against its actual bytes, so editing a receipt cannot authorize a changed executable. Repeated preparation preserves state and verifies the same extracted bytes. Checkout-contained or symlinked state is rejected. Component packages must use directories/regular files; links and devices are rejected during extraction. ELF/Mach-O headers must match the declared host; universal binaries require a qualified architecture-specific package. The Rust CLI also checks runtime Git ancestry, including worktree markers, so installed binaries cannot put private state inside another checkout.
+
+For Foundry builds, import retained component outputs with
+`scripts/managed-component.py` before running the existing assembler. Supply
+`--plan`, `--component`, the controller's `--receipt` JSON containing `build` and
+`result`, its trusted `--receipt-sha256`, `--artifacts` directory,
+`--artifact-name`, and a new `--output` component directory. The receipt digest
+belongs in the frozen assembly inputs; do not calculate a replacement digest
+from an untrusted receipt. The importer verifies the accepted source commit,
+platform, required check evidence, and artifact bytes, then writes the normal
+component provenance consumed by `native-host-amd64.py assemble`. It performs
+no build. Packaging retries use the same receipt and retained artifacts.

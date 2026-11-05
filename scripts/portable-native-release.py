@@ -16,6 +16,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 from native_catalog import DROPPED_ARTIFACTS, DROPPED_SERVICES, validate_port_references
 
@@ -173,9 +174,36 @@ def verified_darwin_baseline(path, public_key):
     return baseline
 
 
+def r2_prefix(origin):
+    parsed = urlsplit(origin)
+    require(parsed.scheme == 'https' and parsed.hostname and not parsed.username and not parsed.password
+            and parsed.path in ('', '/') and not parsed.query and not parsed.fragment,
+            'release origin must be an HTTPS origin')
+    return origin.rstrip('/') + '/releases/'
+
+
+def relocated_pin(pin, origin):
+    """Rebind verified historical bytes to their public mirror without changing identity."""
+    parsed = urlsplit(pin['uri'])
+    require(not parsed.query and not parsed.fragment and not parsed.username and not parsed.password,
+            'invalid historical artifact location')
+    if parsed.scheme == 'gs' and parsed.path.startswith('/releases/'):
+        suffix = parsed.path[len('/releases/'):]
+    elif parsed.scheme == 'https' and parsed.hostname == 'github.com' and '/releases/download/' in parsed.path:
+        suffix = parsed.path.split('/releases/download/', 1)[1]
+    elif pin['uri'].startswith(r2_prefix(origin)):
+        return copy.deepcopy(pin)
+    else:
+        raise ValueError('historical artifact has no supported public mirror location')
+    require(suffix and re.fullmatch(r'[A-Za-z0-9_./-]+', suffix)
+            and all(part not in ('', '.', '..') for part in suffix.split('/')),
+            'invalid historical artifact key')
+    return {**copy.deepcopy(pin), 'uri': r2_prefix(origin) + suffix}
+
+
 def build_payload(catalog, *, scope, release_id, generation, system_version,
                   asset_release=None, artifacts=None, artifact_overrides=None,
-                  backward_compatible=False, schema_ranges=None, platform='darwin-arm64', native_baseline=None):
+                  backward_compatible=False, schema_ranges=None, platform='darwin-arm64', native_baseline=None, release_origin=None):
     require(scope in {'local', 'standalone'}, 'invalid native installation scope')
     require(identifier(release_id) and identifier(system_version), 'invalid release identity')
     require(positive(generation, 2**64 - 1), 'invalid release generation')
@@ -191,8 +219,8 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
                 and (native_baseline.get('image') is not None) == (platform == 'linux-x86_64'),
                 'native baseline platform or qualified image differs')
         require(generation > native_baseline['generation'], 'native generation must advance the signed baseline')
-    prefix = PREFIX
-    if native_baseline is not None:
+    prefix = r2_prefix(release_origin) if release_origin is not None else PREFIX
+    if native_baseline is not None and release_origin is None:
         baseline_uri = native_baseline['catalog']['uri']
         if platform == 'linux-x86_64':
             require(baseline_uri.startswith('gs://') and '/releases/' in baseline_uri,
@@ -221,7 +249,7 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
             # bound by the digest and the baseline signature.
             require(all(old.get(field) == value for field, value in override.items()),
                     'unchanged artifact cannot change its signed version or kind')
-            pins[name] = copy.deepcopy(old)
+            pins[name] = relocated_pin(old, release_origin) if release_origin is not None else copy.deepcopy(old)
             continue
         default_kind = 'application' if name in APPLICATIONS else 'dependency' if name in DEPENDENCIES else None
         kind = override.get('kind', default_kind)
@@ -311,6 +339,8 @@ def main():
     parser.add_argument('--generation', type=int, required=True)
     parser.add_argument('--system-version', required=True)
     parser.add_argument('--asset-release')
+    parser.add_argument('--release-origin', default=os.environ.get('SYSTEM_RELEASE_ORIGIN'),
+                        help='Authoritative public HTTPS origin; historical pins must be copied and verified before publishing')
     parser.add_argument('--artifacts', type=Path)
     parser.add_argument('--artifact-overrides', type=Path)
     parser.add_argument('--schema-ranges', type=Path)
@@ -337,7 +367,8 @@ def main():
             asset_release=args.asset_release, artifacts=args.artifacts,
             artifact_overrides=load(args.artifact_overrides) if args.artifact_overrides else None,
             schema_ranges=load(args.schema_ranges) if args.schema_ranges else None,
-            backward_compatible=args.backward_compatible, platform=args.platform, native_baseline=baseline)
+            backward_compatible=args.backward_compatible, platform=args.platform, native_baseline=baseline,
+            release_origin=args.release_origin)
         if validate_native is not None:
             validate_native(payload)
         files = write_release(args.output, catalog, payload, scope=args.scope,

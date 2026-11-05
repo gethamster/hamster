@@ -30,7 +30,8 @@ catalog_spec.loader.exec_module(track_catalog)
 require = assembly.require
 COMPONENTS = ('studio', 'system-helper', 'agent', 'zitadel', 'releases', 'signals')
 ENVIRONMENT = ('PATH', 'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT',
-               'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID')
+               'SYSTEM_ARTIFACT_BUCKET', 'SYSTEM_PROJECT_ID', 'SYSTEM_INSTANCE_ID',
+               'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE')
 RECIPES = {
     'studio': ('apps/studio/web/package-lock.json', 'apps/studio/server/Cargo.lock', 'LICENSE'),
     'system-helper': ('Cargo.lock', 'packages/system/Cargo.toml', 'LICENSE'),

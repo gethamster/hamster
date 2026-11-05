@@ -1,7 +1,8 @@
 //! What a subscriber observes. Each event reduces the same stored status its read
-//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`) to a comparable key, derives the changes
-//! between two keys, and shapes the delivered payload. Agent-written text is untrusted
-//! content: it is marked as such and truncated.
+//! returns (`read discovery/<invocationId>`, `read threads/<threadId>`,
+//! `read knowledge/<documentId>`) to a comparable key, derives the changes between two keys,
+//! and shapes the delivered payload. Agent-written text is untrusted content: it is marked as
+//! such and truncated.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -93,6 +94,8 @@ impl InvocationKey {
 }
 
 /// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
+/// Studio's own recovery advice is prose for a tool caller, so it stays in the read: a failed
+/// ask's `error` keeps its `reason` code and the payload names the call as `askAgainWith`.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -114,8 +117,21 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
             }
         }
     }
+    // A Studio verdict (a `reason` code) is Studio's text; a turn's own failure message is not.
+    let mut studio_error = false;
     if let Some(error) = object.get_mut("error") {
         truncate_field(error, "message");
+        if let Some(error) = error.as_object_mut() {
+            error.remove("recovery");
+            studio_error = error.contains_key("reason");
+        }
+    }
+    if let Some(stalled) = object
+        .get_mut("progress")
+        .and_then(|progress| progress.get_mut("stalled"))
+        .and_then(Value::as_object_mut)
+    {
+        stalled.remove("recovery");
     }
     if let Some(requests) = object
         .get_mut("inputRequests")
@@ -127,7 +143,7 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     }
     let carried: Vec<&str> = DISCOVERY_UNTRUSTED
         .into_iter()
-        .filter(|field| object.contains_key(*field))
+        .filter(|field| object.contains_key(*field) && !(*field == "error" && studio_error))
         .collect();
     if !carried.is_empty() {
         object.insert("untrusted".into(), json!(carried));
@@ -256,48 +272,164 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     data
 }
 
-/// A plain-language line for the person and the System call that acts on the change, for
-/// receivers that hand events to an agent (a Grok routine, a Cursor automation). Built only
-/// from the change and IDs, never from agent-written text.
-pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String, String) {
+/// The standing of a document the member can no longer read, or that no longer exists.
+pub const GONE: &str = "gone";
+
+/// A knowledge document as `read knowledge/<documentId>` reports it to one member.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionKey {
+    /// `proposed`, `accepted`, `historical`, `reference`, or `gone`.
+    pub standing: String,
+    /// Whether the member may accept or reject proposals.
+    pub decider: bool,
+}
+
+impl DecisionKey {
+    /// `status` is the `knowledge.get` result (or a listed summary as its `document`), with
+    /// Studio's `decider`.
+    pub fn of(status: &Value) -> Self {
+        Self {
+            standing: status["document"]["standing"]
+                .as_str()
+                .unwrap_or(GONE)
+                .to_owned(),
+            decider: status["decider"] == true,
+        }
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.standing == "proposed" && self.decider
+    }
+
+    /// `requested` when a proposal starts waiting for a member who may decide it; then, only
+    /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
+    /// `withdrawn` (removed, unreadable, or no longer proposed).
+    pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        let was_waiting = previous.is_some_and(Self::waiting);
+        if now.waiting() {
+            return if was_waiting {
+                Vec::new()
+            } else {
+                vec!["requested"]
+            };
+        }
+        if !was_waiting {
+            return Vec::new();
+        }
+        match now.standing.as_str() {
+            "accepted" => vec!["accepted"],
+            "historical" => vec!["rejected"],
+            GONE | "reference" => vec!["withdrawn"],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The `decision.requested` payload: the change, the document's standing and whether this
+/// member can decide it now, with its title and who proposed it (`proposedBy` from
+/// `knowledge.get`). A document the member can no longer read carries nothing of it.
+pub fn decision_payload(change: &str, status: &Value) -> Value {
+    let document = &status["document"];
+    let standing = document["standing"].as_str().unwrap_or(GONE);
+    let mut data = json!({"documentId": document["id"], "change": change, "standing": standing, "untrusted": []});
+    if standing == GONE {
+        return data;
+    }
+    data["canDecide"] = json!(DecisionKey::of(status).waiting());
+    let mut untrusted = Vec::new();
+    if document["title"].is_string() {
+        data["title"] = document["title"].clone();
+        truncate_field(&mut data, "title");
+        untrusted.push("title");
+    }
+    if status["proposedBy"].is_object() {
+        data["proposedBy"] =
+            json!({"actor": status["proposedBy"]["actor"], "at": status["proposedBy"]["at"]});
+        untrusted.push("proposedBy");
+    }
+    data["untrusted"] = json!(untrusted);
+    data
+}
+
+/// A System MCP call as data: its tool and arguments.
+fn call(tool: &str, path: String) -> Value {
+    json!({"tool": tool, "arguments": {"path": path}})
+}
+
+/// Adds facts about the change for receivers that hand events to an agent: `summary`, one
+/// plain-language line, and as data the System MCP call that reads the current state
+/// (`readWith`) and, when this member can act on the change, the call that does
+/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). Built only from the change
+/// and IDs, never from agent-written text. It says nothing about how to respond: the
+/// person's own instructions for the watch decide that.
+pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) {
+    let (summary, read, act) = facts(event, change, data, actor);
+    data["summary"] = json!(summary);
+    data["readWith"] = call("read", read);
+    if let Some((field, act)) = act {
+        data[field] = act;
+    }
+}
+
+type Facts = (&'static str, String, Option<(&'static str, Value)>);
+
+fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
     let first_key = |field: &str| {
         data[field]
             .as_object()
             .and_then(|map| map.keys().next().cloned())
     };
+    if event == super::DECISION_REQUESTED {
+        let document = data["documentId"].as_str().unwrap_or_default();
+        let read = format!("knowledge/{document}");
+        return match change {
+            "requested" => (
+                "A proposal is waiting for you to accept or reject it.",
+                read,
+                None,
+            ),
+            "accepted" => ("The proposal was accepted.", read, None),
+            "rejected" => ("The proposal was rejected.", read, None),
+            _ => (
+                "The proposal is no longer waiting for a decision.",
+                "knowledge?standing=proposed".into(),
+                None,
+            ),
+        };
+    }
     if event == super::DISCOVERY_UPDATED {
         let ask = data["invocationId"].as_str().unwrap_or_default();
+        let read = format!("discovery/{ask}");
         return match change {
             "input_required" => (
                 if data["teammateAsk"] == true {
                     "A teammate's Discovery agent asked you a question that needs your answer."
                 } else {
                     "The Discovery agent needs your input to continue."
-                }
-                .into(),
-                match first_key("inputRequests") {
-                    Some(request) => format!(
-                        "update discovery/{ask}/requests/{request} with the person's answer as body"
-                    ),
-                    None => format!("read discovery/{ask}/requests"),
                 },
+                format!("discovery/{ask}/requests"),
+                first_key("inputRequests").map(|request| {
+                    (
+                        "answerWith",
+                        call("update", format!("discovery/{ask}/requests/{request}")),
+                    )
+                }),
             ),
-            "completed" => (
-                "The Discovery agent answered your ask.".into(),
-                format!("read discovery/{ask}"),
-            ),
+            "completed" => ("The Discovery agent answered your ask.", read, None),
             "failed" => (
-                "Your Discovery agent ask failed.".into(),
-                format!("read discovery/{ask}"),
+                "Your Discovery agent ask failed.",
+                read,
+                Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
             ),
             _ => (
-                "The Discovery agent is still working on your ask.".into(),
-                format!("read discovery/{ask}"),
+                "The Discovery agent is still working on your ask.",
+                read,
+                None,
             ),
         };
     }
     let thread = data["threadId"].as_str().unwrap_or_default();
-    let read = format!("read threads/{thread}");
+    let read = format!("threads/{thread}");
     let mine = data["questions"]
         .as_array()
         .into_iter()
@@ -307,37 +439,47 @@ pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (Str
         // Only the asked respondent can answer; a teammate's question is news, not a task.
         "question" => match mine.and_then(|q| q["id"].as_str()) {
             Some(question) => (
-                "A delivery thread asked you a question that needs your answer.".into(),
-                format!(
-                    "update threads/{thread}/questions/{question}?key=<key> with the person's answer as body"
-                ),
-            ),
-            None => (
-                "A delivery thread asked a teammate a question.".into(),
+                "A delivery thread asked you a question that needs your answer.",
                 read,
+                Some((
+                    "answerWith",
+                    call(
+                        "update",
+                        format!("threads/{thread}/questions/{question}?key=<key>"),
+                    ),
+                )),
             ),
+            None => ("A delivery thread asked a teammate a question.", read, None),
         },
-        "started" => ("A delivery thread started work.".into(), read),
-        "progress" => ("A delivery thread reported progress.".into(), read),
+        "started" => ("A delivery thread started work.", read, None),
+        "progress" => ("A delivery thread reported progress.", read, None),
         "ready" => (
-            "A delivery thread is ready for the next message.".into(),
-            format!("message threads/{thread}?key=<key> with the next instruction as body"),
+            "A delivery thread is ready for the next message.",
+            read,
+            Some((
+                "messageWith",
+                call("message", format!("threads/{thread}?key=<key>")),
+            )),
         ),
         "blocked" => (
-            "A delivery thread is blocked on a delivery that needs a retry.".into(),
-            match data["deliveries"]
+            "A delivery thread is blocked on a delivery that needs a retry.",
+            read,
+            data["deliveries"]
                 .as_array()
                 .and_then(|d| d.first())
                 .and_then(|d| d["id"].as_str())
-            {
-                Some(delivery) => {
-                    format!("create threads/{thread}/deliveries/{delivery}/retries?key=<key>")
-                }
-                None => read,
-            },
+                .map(|delivery| {
+                    (
+                        "retryWith",
+                        call(
+                            "create",
+                            format!("threads/{thread}/deliveries/{delivery}/retries?key=<key>"),
+                        ),
+                    )
+                }),
         ),
-        "completed" => ("A delivery thread completed.".into(), read),
-        _ => ("A delivery thread failed.".into(), read),
+        "completed" => ("A delivery thread completed.", read, None),
+        _ => ("A delivery thread failed.", read, None),
     }
 }
 
@@ -378,39 +520,114 @@ mod tests {
         );
     }
 
+    /// The calls are data, and only the person asked gets one that acts.
     #[test]
-    fn guidance_names_the_call_only_for_the_person_asked() {
+    fn facts_name_the_acting_call_only_for_the_person_asked() {
         let (me, thread, ask) = (
             uuid::Uuid::new_v4(),
             uuid::Uuid::new_v4(),
             uuid::Uuid::new_v4(),
         );
-        let data = json!({"threadId": thread, "questions": [{"id":"q1","respondentId": uuid::Uuid::new_v4()},{"id":"q2","respondentId": me}]});
-        let (_, next) = guide(super::super::THREAD_UPDATED, "question", &data, me);
+        let questions = json!({"threadId": thread, "questions": [{"id":"q1","respondentId": uuid::Uuid::new_v4()},{"id":"q2","respondentId": me}]});
+        let mut data = questions.clone();
+        describe(super::super::THREAD_UPDATED, "question", &mut data, me);
         assert_eq!(
-            next,
-            format!(
-                "update threads/{thread}/questions/q2?key=<key> with the person's answer as body"
-            )
+            data["answerWith"],
+            json!({"tool":"update","arguments":{"path":format!("threads/{thread}/questions/q2?key=<key>")}})
         );
-        let (summary, next) = guide(
+        assert_eq!(
+            data["readWith"],
+            json!({"tool":"read","arguments":{"path":format!("threads/{thread}")}})
+        );
+        assert!(data.get("next").is_none(), "{data}");
+        let mut data = questions;
+        describe(
             super::super::THREAD_UPDATED,
             "question",
-            &data,
+            &mut data,
             uuid::Uuid::new_v4(),
         );
         assert_eq!(
-            (summary.as_str(), next),
-            (
-                "A delivery thread asked a teammate a question.",
-                format!("read threads/{thread}")
-            )
+            data["summary"],
+            "A delivery thread asked a teammate a question."
         );
-        let data = json!({"invocationId": ask, "inputRequests": {"r1": {}}});
-        let (_, next) = guide(super::super::DISCOVERY_UPDATED, "input_required", &data, me);
+        assert!(data.get("answerWith").is_none(), "{data}");
+        let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1"}]});
+        describe(super::super::THREAD_UPDATED, "blocked", &mut data, me);
         assert_eq!(
-            next,
-            format!("update discovery/{ask}/requests/r1 with the person's answer as body")
+            data["retryWith"],
+            json!({"tool":"create","arguments":{"path":format!("threads/{thread}/deliveries/d1/retries?key=<key>")}})
+        );
+        let mut data = json!({"threadId": thread});
+        describe(super::super::THREAD_UPDATED, "ready", &mut data, me);
+        assert_eq!(
+            data["messageWith"],
+            json!({"tool":"message","arguments":{"path":format!("threads/{thread}?key=<key>")}})
+        );
+        let mut data = json!({"invocationId": ask, "inputRequests": {"r1": {}}});
+        describe(
+            super::super::DISCOVERY_UPDATED,
+            "input_required",
+            &mut data,
+            me,
+        );
+        assert_eq!(
+            data["answerWith"],
+            json!({"tool":"update","arguments":{"path":format!("discovery/{ask}/requests/r1")}})
+        );
+    }
+
+    /// Studio's recovery prose stays in the read; the payload carries the code and the call.
+    #[test]
+    fn discovery_payloads_carry_no_instructions() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let mut failed = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "The Discovery agent's session ended (gone) before it answered.", "recovery": "Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."}}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut failed, me);
+        assert_eq!(failed["error"]["reason"], "session_ended");
+        assert!(failed["error"].get("recovery").is_none(), "{failed}");
+        assert_eq!(
+            failed["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert!(
+            failed.get("untrusted").is_none(),
+            "Studio wrote this error: {failed}"
+        );
+        let mut stalled = invocation_payload(
+            "progress",
+            &json!({"invocationId": ask, "status": "working", "progress": {"summary": "Reading", "stalled": {"reason": "No activity from the Discovery agent for 20 minutes.", "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed."}}}),
+        );
+        describe(
+            super::super::DISCOVERY_UPDATED,
+            "progress",
+            &mut stalled,
+            me,
+        );
+        assert!(stalled["progress"]["stalled"].get("recovery").is_none());
+        for data in [&failed, &stalled] {
+            let text = data.to_string();
+            for instruction in [
+                "Ask again",
+                "follow up instead",
+                "keep polling",
+                "Call the same tool",
+                "recovery",
+            ] {
+                assert!(!text.contains(instruction), "{instruction} in {text}");
+            }
+        }
+        let turn = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}}),
+        );
+        assert_eq!(
+            turn["untrusted"],
+            json!(["error"]),
+            "a turn's own failure text is content"
         );
     }
 
@@ -528,6 +745,137 @@ mod tests {
         assert_eq!(
             data["untrusted"],
             json!(["results", "progress", "questions"])
+        );
+    }
+
+    fn decision(standing: &str, decider: bool) -> DecisionKey {
+        DecisionKey::of(&json!({"document":{"standing":standing},"decider":decider}))
+    }
+
+    #[test]
+    fn a_proposal_is_requested_once_and_then_settles_for_its_decider() {
+        let waiting = decision("proposed", true);
+        assert_eq!(DecisionKey::changes(None, &waiting), vec!["requested"]);
+        assert!(DecisionKey::changes(Some(&waiting), &waiting).is_empty());
+        // A listed summary and a full read of the same proposal are the same key.
+        let read = DecisionKey::of(
+            &json!({"document":{"standing":"proposed","content":"Body"},"decider":true}),
+        );
+        assert_eq!(read, waiting, "a revised body alone is no change");
+        for (standing, change) in [
+            ("accepted", "accepted"),
+            ("historical", "rejected"),
+            ("reference", "withdrawn"),
+            (GONE, "withdrawn"),
+        ] {
+            let now = decision(standing, true);
+            assert_eq!(DecisionKey::changes(Some(&waiting), &now), vec![change]);
+            assert!(
+                DecisionKey::changes(None, &now).is_empty(),
+                "{standing} never waited"
+            );
+        }
+        let gone = DecisionKey::of(&json!({"document":{"id":"d","standing":GONE}}));
+        assert_eq!(gone.standing, GONE);
+        let stored: DecisionKey =
+            serde_json::from_str(&serde_json::to_string(&waiting).unwrap()).unwrap();
+        assert_eq!(stored, waiting);
+    }
+
+    #[test]
+    fn a_member_who_cannot_decide_is_never_asked() {
+        let theirs = decision("proposed", false);
+        assert!(DecisionKey::changes(None, &theirs).is_empty());
+        for standing in ["accepted", "historical", GONE] {
+            let now = decision(standing, false);
+            assert!(DecisionKey::changes(Some(&theirs), &now).is_empty());
+        }
+        // Gaining approve on a waiting proposal asks them; losing it stays quiet.
+        let granted = decision("proposed", true);
+        assert_eq!(
+            DecisionKey::changes(Some(&theirs), &granted),
+            vec!["requested"]
+        );
+        assert!(DecisionKey::changes(Some(&granted), &theirs).is_empty());
+        // A proposal brought back after a decision is asked again.
+        let accepted = decision("accepted", true);
+        assert_eq!(
+            DecisionKey::changes(Some(&accepted), &granted),
+            vec!["requested"]
+        );
+    }
+
+    #[test]
+    fn decision_payloads_are_facts_marked_untrusted_and_say_nothing_once_gone() {
+        let id = "6c1b1f2e-0000-4000-8000-000000000001";
+        let long = "t".repeat(TEXT_LIMIT + 1);
+        let mut data = decision_payload(
+            "requested",
+            &json!({"revision":"r","document":{"id":id,"standing":"proposed","title":long,"content":"Body"},"decider":true,"proposedBy":{"actor":"Person B","at":"2026-11-05T10:00:00Z"},"receipts":[]}),
+        );
+        assert_eq!(data["documentId"], id);
+        assert_eq!(data["change"], "requested");
+        assert_eq!(data["standing"], "proposed");
+        assert_eq!(data["canDecide"], true);
+        assert_eq!(data["title"].as_str().unwrap().chars().count(), TEXT_LIMIT);
+        assert_eq!(data["truncated"], true);
+        assert_eq!(
+            data["proposedBy"],
+            json!({"actor":"Person B","at":"2026-11-05T10:00:00Z"})
+        );
+        assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+        assert!(data.get("content").is_none(), "the body stays in the read");
+        assert!(data.get("receipts").is_none());
+        let listed = decision_payload(
+            "requested",
+            &json!({"document":{"id":id,"standing":"proposed","title":"T"},"decider":true}),
+        );
+        assert!(listed.get("proposedBy").is_none());
+        assert_eq!(listed["untrusted"], json!(["title"]));
+        let decided = decision_payload(
+            "accepted",
+            &json!({"document":{"id":id,"standing":"accepted","title":"T"},"decider":true}),
+        );
+        assert_eq!(decided["canDecide"], false);
+        let mut gone = decision_payload(
+            "withdrawn",
+            &json!({"document":{"id":id,"standing":GONE},"decider":true}),
+        );
+        assert_eq!(
+            gone,
+            json!({"documentId":id,"change":"withdrawn","standing":GONE,"untrusted":[]})
+        );
+        let me = uuid::Uuid::new_v4();
+        describe(super::super::DECISION_REQUESTED, "requested", &mut data, me);
+        assert_eq!(
+            data["summary"],
+            "A proposal is waiting for you to accept or reject it."
+        );
+        assert_eq!(
+            data["readWith"],
+            json!({"tool":"read","arguments":{"path":format!("knowledge/{id}")}})
+        );
+        let text = data.to_string();
+        for instruction in ["Tell", "offer", "Only when", "show_decision", "next"] {
+            assert!(!text.contains(instruction), "{instruction} in {text}");
+        }
+        let mut rejected = decided.clone();
+        rejected["change"] = json!("rejected");
+        describe(
+            super::super::DECISION_REQUESTED,
+            "rejected",
+            &mut rejected,
+            me,
+        );
+        assert_eq!(rejected["summary"], "The proposal was rejected.");
+        assert_eq!(
+            rejected["readWith"]["arguments"]["path"],
+            format!("knowledge/{id}")
+        );
+        describe(super::super::DECISION_REQUESTED, "withdrawn", &mut gone, me);
+        assert_eq!(
+            gone["readWith"]["arguments"]["path"],
+            "knowledge?standing=proposed"
         );
     }
 }

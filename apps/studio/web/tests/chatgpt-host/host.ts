@@ -3,17 +3,21 @@ import {
   PostMessageTransport,
   RESOURCE_MIME_TYPE,
   getToolUiResourceUri,
+  type McpUiHostContext,
   type McpUiResourceCsp,
   type McpUiTheme,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@modelcontextprotocol/client";
 
 /**
- * A minimal MCP Apps host shaped like ChatGPT's: host page -> sandbox proxy on its own
- * origin (CSP from the resource's _meta.ui.csp) -> the view document. It talks to a real
- * Studio MCP through the harness proxy, which holds the OAuth bearer.
+ * A minimal MCP Apps host: host page -> sandbox proxy on its own origin (CSP from the resource's
+ * _meta.ui.csp) -> the view document. It talks to a real Studio MCP through the harness proxy,
+ * which holds the OAuth bearer. `host` picks the shape: chatgpt (no style variables), claude
+ * (claude.ai's style variables, from its MCP Apps design guidelines) or desktop (Claude Desktop:
+ * the same variables, and tool results handed to the view without structuredContent).
  *
- * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty),
+ * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty|claude),
+ * host (chatgpt|claude|desktop; platform is "desktop" for desktop, else "web"),
  * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool),
  * reject (tool names whose view calls the host answers with a bare JSON-RPC error, as ChatGPT
  * answers any `isError` result, without calling Studio), rejectOnce (the same for only the first
@@ -21,7 +25,7 @@ import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@mod
  * Outcomes land in #host-* elements and body[data-status] for the harness to assert on.
  */
 
-declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string };
+declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string; claude: string };
 const ORIGINS = __HARNESS_ORIGINS__;
 
 const $ = (id: string) => {
@@ -36,11 +40,15 @@ const toolArgs = JSON.parse(params.get("args") ?? "{}") as Record<string, unknow
 let theme: McpUiTheme = params.get("theme") === "dark" ? "dark" : "light";
 const initialMode = params.get("mode") === "fullscreen" ? "fullscreen" : "inline";
 const fixture = params.get("result");
-const mcpOrigin = params.get("mcp") === "empty" ? ORIGINS.empty : ORIGINS.seeded;
+const mcp = params.get("mcp");
+const mcpOrigin = mcp === "empty" ? ORIGINS.empty : mcp === "claude" ? ORIGINS.claude : ORIGINS.seeded;
+const shape = params.get("host");
+const hostShape = shape === "desktop" || shape === "claude" ? shape : "chatgpt";
 const rejected = new Set((params.get("reject") ?? "").split(",").filter(Boolean));
 const rejectOnce = new Set((params.get("rejectOnce") ?? "").split(",").filter(Boolean));
 document.body.dataset.displayMode = initialMode;
 document.documentElement.dataset.theme = theme;
+document.documentElement.dataset.host = hostShape;
 $("display-mode").textContent = initialMode;
 const iframe = $("app-frame") as HTMLIFrameElement;
 
@@ -75,6 +83,53 @@ function loadSandbox(csp: McpUiResourceCsp | undefined): Promise<void> {
   return ready;
 }
 
+/** Claude's color style variables, light and dark, from claude.com's MCP Apps design guidelines. */
+const CLAUDE_COLORS: Record<string, [light: string, dark: string]> = {
+  "--color-background-primary": ["#FFFFFF", "#30302E"],
+  "--color-background-secondary": ["#F5F4ED", "#262624"],
+  "--color-background-tertiary": ["#FAF9F5", "#141413"],
+  "--color-background-inverse": ["#141413", "#FAF9F5"],
+  "--color-background-info": ["#D6E4F6", "#253E5F"],
+  "--color-background-danger": ["#F7ECEC", "#602A28"],
+  "--color-background-success": ["#E9F1DC", "#1B4614"],
+  "--color-background-warning": ["#F6EEDF", "#483A0F"],
+  "--color-text-primary": ["#141413", "#FAF9F5"],
+  "--color-text-secondary": ["#3D3D3A", "#C2C0B6"],
+  "--color-text-tertiary": ["#73726C", "#9C9A92"],
+  "--color-text-inverse": ["#FFFFFF", "#141413"],
+  "--color-text-info": ["#3266AD", "#80AADD"],
+  "--color-text-danger": ["#7F2C28", "#EE8884"],
+  "--color-text-success": ["#265B19", "#7AB948"],
+  "--color-text-warning": ["#5A4815", "#D1A041"],
+  "--color-border-primary": ["rgb(31 30 29 / 40%)", "rgb(222 220 209 / 40%)"],
+  "--color-border-secondary": ["rgb(31 30 29 / 30%)", "rgb(222 220 209 / 30%)"],
+  "--color-border-tertiary": ["rgb(31 30 29 / 15%)", "rgb(222 220 209 / 15%)"],
+  "--color-ring-primary": ["rgb(20 20 19 / 70%)", "rgb(250 249 245 / 70%)"],
+};
+/** Claude's font family, radius and border width variables, the same in both themes. */
+const CLAUDE_SHAPES: Record<string, string> = {
+  "--font-sans": "Anthropic Sans, sans-serif",
+  "--border-radius-sm": "6px",
+  "--border-radius-md": "8px",
+  "--border-radius-lg": "10px",
+  "--border-radius-xl": "12px",
+  "--border-width-regular": "0.5px",
+};
+
+/** The host context's `styles` for a theme: Claude's variables for claude and desktop, none for chatgpt. */
+function withStyles(forTheme: McpUiTheme): Pick<McpUiHostContext, "styles"> {
+  if (hostShape === "chatgpt") return {};
+  const colors = Object.fromEntries(Object.entries(CLAUDE_COLORS).map(([name, pair]) => [name, pair[forTheme === "dark" ? 1 : 0]]));
+  return { styles: { variables: { ...colors, ...CLAUDE_SHAPES } as NonNullable<McpUiHostContext["styles"]>["variables"] } };
+}
+
+/** Claude Desktop hands the view a tool result without structuredContent; the view reads the JSON text instead. */
+function asHost(result: CallToolResult): CallToolResult {
+  if (hostShape !== "desktop") return result;
+  const { structuredContent: _, ...rest } = result;
+  return rest;
+}
+
 async function main(): Promise<void> {
   const client = new Client({ name: "supabuild-harness-host", version: "0.0.0" });
   await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", mcpOrigin)));
@@ -98,12 +153,13 @@ async function main(): Promise<void> {
       hostContext: {
         theme,
         locale: "en-US",
-        platform: "web",
+        platform: hostShape === "desktop" ? "desktop" : "web",
         displayMode: initialMode,
         availableDisplayModes: ["inline", "fullscreen"],
         safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
         containerDimensions: { maxHeight: 6000 },
         toolInfo: { tool },
+        ...withStyles(theme),
       },
     },
   );
@@ -131,17 +187,17 @@ async function main(): Promise<void> {
   $("toggle-theme").addEventListener("click", () => {
     theme = theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = theme;
-    bridge.sendHostContextChange({ theme });
+    bridge.sendHostContextChange({ theme, ...withStyles(theme) });
   });
 
   const { promise: initialized, resolve: onInitialized } = Promise.withResolvers<void>();
   bridge.oninitialized = () => onInitialized();
   await bridge.connect(new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!));
-  // connect() points tools/call at the client; the rejection knobs wrap that forwarding.
-  if (rejected.size || rejectOnce.size) {
+  // connect() points tools/call at the client; the rejection knobs and Desktop's result shape wrap that forwarding.
+  if (rejected.size || rejectOnce.size || hostShape === "desktop") {
     bridge.oncalltool = async (call) => {
       if (rejected.has(call.name) || rejectOnce.delete(call.name)) throw new Error(`{"detail":"Error calling MCP tool ${call.name}"}`);
-      return (await client.callTool(call)) as CallToolResult;
+      return asHost((await client.callTool(call)) as CallToolResult);
     };
   }
   await bridge.sendSandboxResourceReady({ html: resource.html, ...(resource.csp ? { csp: resource.csp } : {}) });
@@ -155,7 +211,7 @@ async function main(): Promise<void> {
     .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
     .join("\n");
   $("tool-meta").textContent = JSON.stringify((result._meta as Record<string, unknown> | undefined)?.["supabuild/card"] ?? null);
-  await bridge.sendToolResult(result);
+  await bridge.sendToolResult(asHost(result as CallToolResult));
   setStatus("ready");
 }
 

@@ -13,7 +13,8 @@ struct Signals {
     progress: String,
     starter: Uuid,
     subscribed: bool,
-    proposals: i64,
+    /// Knowledge files brought to this thread and still awaiting a decision, by ID.
+    proposals: Vec<Uuid>,
     environment: Option<String>,
     lost_reason: Option<String>,
     wake_requested: bool,
@@ -32,7 +33,7 @@ struct Delivery {
 
 const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
  (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
- (SELECT count(*) FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id) AS proposals,\
+ ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
@@ -139,13 +140,14 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"question","message":question,"questionId":id,"respondentId":respondent}),
         );
     }
-    if s.proposals > 0 {
+    if !s.proposals.is_empty() {
+        let count = s.proposals.len();
         return action(
             viewer,
             None,
             "Review needed",
             "Review needed",
-            json!({"kind":"knowledge_acceptance","message":format!("{} proposed knowledge change{} awaiting acceptance or rejection.", s.proposals, if s.proposals == 1 { " is" } else { "s are" }),"count":s.proposals}),
+            json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":s.proposals}),
         );
     }
     if s.state == "completed" {
