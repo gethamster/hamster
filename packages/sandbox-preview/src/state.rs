@@ -8,7 +8,10 @@ use crate::{
 use serde::Serialize;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use subtle::ConstantTimeEq;
@@ -16,8 +19,13 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(600);
+/// How long a session lives after its last successful access check.
+pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(3600);
 pub(crate) const TICKET_LIFETIME: Duration = Duration::from_secs(60);
+/// How often an active session asks Studio again; also the revocation bound.
+pub(crate) const LEASE: Duration = Duration::from_secs(20);
+/// Concurrent streams per preview. A browser opens about 6 connections to one host.
+pub(crate) const STREAMS: usize = 8;
 const MAX_SESSIONS: usize = 64;
 
 pub(crate) struct Grant {
@@ -29,11 +37,37 @@ pub(crate) struct Grant {
     pub issued: Instant,
     pub cancel: CancellationToken,
     pub streams: Arc<tokio::sync::Semaphore>,
+    renewed: AtomicU64,
+    used: AtomicBool,
 }
 
 impl Grant {
+    fn since_issued(&self) -> u64 {
+        u64::try_from(self.issued.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+    fn renewed_at(&self) -> Instant {
+        self.issued + Duration::from_millis(self.renewed.load(Ordering::SeqCst))
+    }
+    pub fn expires(&self) -> Instant {
+        self.renewed_at() + SESSION_LIFETIME
+    }
     pub fn expired(&self) -> bool {
-        self.issued.elapsed() >= SESSION_LIFETIME || self.cancel.is_cancelled()
+        Instant::now() >= self.expires() || self.cancel.is_cancelled()
+    }
+    /// Record a successful access check: the session lives on and the lease restarts.
+    pub fn renew(&self) {
+        self.renewed.store(self.since_issued(), Ordering::SeqCst);
+    }
+    /// The last access check is older than one lease, so the next use must check first.
+    pub fn lease_due(&self) -> bool {
+        self.renewed_at().elapsed() >= LEASE
+    }
+    pub fn touch(&self) {
+        self.used.store(true, Ordering::SeqCst);
+    }
+    /// Whether the preview was used since the previous lease, or holds an open stream.
+    pub fn take_activity(&self) -> bool {
+        self.used.swap(false, Ordering::SeqCst) || self.streams.available_permits() < STREAMS
     }
 }
 
@@ -105,17 +139,38 @@ impl Store {
                 ticket,
             });
         }
-        if entries.len() >= MAX_SESSIONS
-            || entries
+        let mut next = entries.clone();
+        let owned = |entries: &HashMap<String, Entry>| {
+            entries
+                .iter()
+                .filter(|(_, e)| {
+                    e.grant.tenant.id == tenant.id && e.grant.target.actor == target.actor
+                })
+                .min_by_key(|(_, e)| e.grant.issued)
+                .map(|(host, _)| host.clone())
+        };
+        let count = |entries: &HashMap<String, Entry>| {
+            entries
+                .values()
+                .filter(|e| e.grant.tenant.id == tenant.id && e.grant.target.actor == target.actor)
+                .count()
+        };
+        // An open page has no revoke control, so opening a thread's preview again
+        // replaces the member's oldest session instead of refusing.
+        if target.thread.is_some()
+            && count(&next) >= 2
+            && let Some(oldest) = owned(&next)
+            && let Some(replaced) = next.remove(&oldest)
+        {
+            replaced.grant.cancel.cancel();
+        }
+        if next.len() >= MAX_SESSIONS
+            || next
                 .values()
                 .filter(|e| e.grant.tenant.id == tenant.id)
                 .count()
                 >= 8
-            || entries
-                .values()
-                .filter(|e| e.grant.tenant.id == tenant.id && e.grant.target.actor == target.actor)
-                .count()
-                >= 2
+            || count(&next) >= 2
         {
             return Err(Error::limited());
         }
@@ -123,9 +178,9 @@ impl Store {
             "{}-{}.{}",
             config.preview_host_prefix,
             hex::encode(rand::random::<[u8; 16]>()),
-            config.domain
+            config.preview_domain
         );
-        if entries.contains_key(&host) {
+        if next.contains_key(&host) {
             return Err(Error::unavailable());
         }
         let ticket = hex::encode(rand::random::<[u8; 32]>());
@@ -137,9 +192,10 @@ impl Store {
             host: host.clone(),
             issued: Instant::now(),
             cancel: CancellationToken::new(),
-            streams: Arc::new(tokio::sync::Semaphore::new(4)),
+            streams: Arc::new(tokio::sync::Semaphore::new(STREAMS)),
+            renewed: AtomicU64::new(0),
+            used: AtomicBool::new(false),
         });
-        let mut next = entries.clone();
         next.insert(
             host.clone(),
             Entry {

@@ -1,16 +1,24 @@
 //! Separate trusted control and isolated guest-origin HTTP surfaces.
-use crate::{App, Error, Result, backend::Target, policy, state::Grant};
+use crate::{
+    App, Error, Result,
+    backend::{Resolved, Target, User},
+    config::Tenant,
+    policy,
+    state::{Grant, LEASE},
+    transport::{Tunnel, bridge},
+};
 use axum::{
     Form, Json, Router,
     body::Body,
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, Request, Response, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
 };
+use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{num::NonZeroU16, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// Tenant-origin control API. Expose only behind the owning tenant's TLS proxy.
@@ -21,8 +29,10 @@ pub fn control(app: App) -> Router {
         .route("/sandbox-previews", get(index))
         .route("/sandbox-previews/", get(index))
         .route("/sandbox-previews/assets/{name}", get(asset))
+        .route("/sandbox-previews/open/{thread}/{port}", get(open))
         .route("/sandbox-previews/session", get(session))
         .route("/sandbox-previews/conversations", get(conversations))
+        .route("/sandbox-previews/resolve", post(resolve))
         .route("/sandbox-previews/launch", post(launch))
         .route("/sandbox-previews/revoke", post(revoke))
         .layer(DefaultBodyLimit::max(16_384))
@@ -44,7 +54,7 @@ fn host(headers: &HeaderMap) -> Result<&str> {
     policy::single(headers, "host").map_err(|_| Error::bad_request())
 }
 
-fn tenant(app: &App, headers: &HeaderMap) -> Result<Arc<crate::config::Tenant>> {
+fn tenant(app: &App, headers: &HeaderMap) -> Result<Arc<Tenant>> {
     app.config.tenant(host(headers)?).ok_or_else(Error::denied)
 }
 
@@ -56,21 +66,26 @@ async fn ready(State(app): State<App>) -> StatusCode {
     }
 }
 
+/// Which per-tenant window a control call spends.
+#[derive(Clone, Copy)]
+enum Window {
+    Control,
+    /// The open page's sign-in check and its 5 second wake polls, so members
+    /// waiting for an app cannot use up the window launches need.
+    Open,
+}
+
 async fn authenticated(
     app: &App,
     headers: &HeaderMap,
-) -> Result<(
-    Arc<crate::config::Tenant>,
-    String,
-    crate::backend::User,
-    tokio::sync::OwnedSemaphorePermit,
-)> {
+    window: Window,
+) -> Result<(Arc<Tenant>, String, User, tokio::sync::OwnedSemaphorePermit)> {
     let tenant = tenant(app, headers)?;
-    let permit = app
-        .limits
-        .admit(&tenant.id)
-        .await
-        .map_err(|_| Error::limited())?;
+    let key = match window {
+        Window::Control => tenant.id.clone(),
+        Window::Open => format!("{}:open", tenant.id),
+    };
+    let permit = app.limits.admit(&key).await.map_err(|_| Error::limited())?;
     let cookie = policy::session_cookie(headers, &tenant.origin).map_err(|_| Error::denied())?;
     let user = tokio::time::timeout(
         Duration::from_secs(5),
@@ -82,9 +97,10 @@ async fn authenticated(
 }
 
 async fn session(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse> {
-    let (_, _, user, _permit) = authenticated(&app, &headers).await?;
+    let (_, _, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     Ok(private_json(
-        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.domain}),
+        &app,
+        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.preview_domain}),
     ))
 }
 
@@ -98,22 +114,117 @@ async fn conversations(
     headers: HeaderMap,
     Query(query): Query<Conversations>,
 ) -> Result<impl IntoResponse> {
-    let (tenant, cookie, user, _permit) = authenticated(&app, &headers).await?;
+    let (tenant, cookie, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     if !user.organizations.iter().any(|org| org.id == query.org_id) {
         return Err(Error::denied());
     }
     Ok(private_json(
+        &app,
         app.backend
             .conversations(&tenant, &cookie, query.org_id)
             .await?,
     ))
 }
 
+/// A thread preview's stable link. Without a Studio session the member signs in
+/// and returns here; otherwise the page wakes the app and opens it in this tab.
+async fn open(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((thread, port)): Path<(String, String)>,
+) -> Result<Response<Body>> {
+    // Studio's sign-in returns only to this canonical form.
+    if !Uuid::try_parse(&thread).is_ok_and(|id| id.to_string() == thread)
+        || !port
+            .parse::<NonZeroU16>()
+            .is_ok_and(|value| value.to_string() == port)
+    {
+        return Err(Error::not_found());
+    }
+    match authenticated(&app, &headers, Window::Open).await {
+        Ok(_) => static_file(&app, "index.html").await,
+        Err(Error(StatusCode::FORBIDDEN, _)) => {
+            let mut response = StatusCode::SEE_OTHER.into_response();
+            response.headers_mut().insert(
+                header::LOCATION,
+                format!("/auth/login?next=/sandbox-previews/open/{thread}/{port}")
+                    .parse()
+                    .map_err(|_| Error::bad_request())?,
+            );
+            secure_headers(&app, response.headers_mut());
+            Ok(response)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn thread_preview(
+    app: &App,
+    tenant: &Tenant,
+    user: &User,
+    thread: Uuid,
+    port: u16,
+) -> Result<Resolved> {
+    if thread.is_nil() || port == 0 {
+        return Err(Error::bad_request());
+    }
+    if !tenant.runs_threads() {
+        return Err(Error::threads_unavailable());
+    }
+    let resolved = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.backend.resolve(tenant, user.id, thread, port),
+    )
+    .await
+    .map_err(|_| Error::unavailable())??;
+    if !user
+        .organizations
+        .iter()
+        .any(|org| org.id == resolved.organization)
+    {
+        return Err(Error::denied());
+    }
+    Ok(resolved)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Create {
+struct Resolve {
+    thread_id: Uuid,
+    port: u16,
+}
+/// One poll of the open page: Studio wakes a suspended sandbox and answers whether it is ready.
+async fn resolve(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Resolve>,
+) -> Result<impl IntoResponse> {
+    let (tenant, _, user, _permit) = authenticated(&app, &headers, Window::Open).await?;
+    policy::csrf(&headers, &tenant.origin, &user.csrf).map_err(|_| Error::denied())?;
+    let resolved = thread_preview(&app, &tenant, &user, input.thread_id, input.port).await?;
+    Ok(private_json(&app, json!({"ready":resolved.ready})))
+}
+
+/// The control page names a conversation's sandbox (the release smoke drives it);
+/// the open page names a thread and its declared port.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Create {
+    Conversation(ConversationLaunch),
+    Thread(ThreadLaunch),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConversationLaunch {
     conversation_id: Uuid,
     sandbox_name: String,
+    port: u16,
+    operation_id: Uuid,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThreadLaunch {
+    thread_id: Uuid,
     port: u16,
     operation_id: Uuid,
 }
@@ -122,39 +233,69 @@ async fn launch(
     headers: HeaderMap,
     Json(input): Json<Create>,
 ) -> Result<impl IntoResponse> {
-    let (tenant, cookie, user, _permit) = authenticated(&app, &headers).await?;
+    let (tenant, cookie, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     policy::csrf(&headers, &tenant.origin, &user.csrf).map_err(|_| Error::denied())?;
-    if input.conversation_id.is_nil()
-        || input.operation_id.is_nil()
-        || !policy::sandbox_name(&input.sandbox_name)
-        || input.port == 0
-    {
-        return Err(Error::bad_request());
-    }
-    let org = app
-        .backend
-        .conversation(&tenant, &cookie, input.conversation_id)
-        .await?;
-    if !user.organizations.iter().any(|v| v.id == org) {
-        return Err(Error::denied());
-    }
-    let mut target = Target {
-        actor: user.id,
-        organization: org,
-        conversation: input.conversation_id,
-        sandbox: input.sandbox_name,
-        port: input.port,
-        owner_binding: None,
+    let (mut target, operation) = match input {
+        Create::Conversation(input) => {
+            if input.conversation_id.is_nil()
+                || input.operation_id.is_nil()
+                || !policy::sandbox_name(&input.sandbox_name)
+                || input.port == 0
+            {
+                return Err(Error::bad_request());
+            }
+            let org = app
+                .backend
+                .conversation(&tenant, &cookie, input.conversation_id)
+                .await?;
+            if !user.organizations.iter().any(|v| v.id == org) {
+                return Err(Error::denied());
+            }
+            let target = Target {
+                actor: user.id,
+                organization: org,
+                conversation: input.conversation_id,
+                sandbox: input.sandbox_name,
+                port: input.port,
+                thread: None,
+                owner_binding: None,
+            };
+            (target, input.operation_id)
+        }
+        Create::Thread(input) => {
+            if input.operation_id.is_nil() {
+                return Err(Error::bad_request());
+            }
+            let resolved =
+                thread_preview(&app, &tenant, &user, input.thread_id, input.port).await?;
+            if !resolved.ready {
+                return Err(Error::unavailable());
+            }
+            let target = Target {
+                actor: user.id,
+                organization: resolved.organization,
+                conversation: resolved.conversation,
+                sandbox: resolved.sandbox,
+                port: input.port,
+                thread: Some(input.thread_id),
+                owner_binding: None,
+            };
+            (target, input.operation_id)
+        }
     };
     target.owner_binding = app.backend.authorize(&tenant, &target).await?;
+    if target.thread.is_some() && target.owner_binding.is_none() {
+        return Err(Error::denied());
+    }
     let id = app.backend.inspect(&tenant, &target).await?;
     Ok(private_json(
+        &app,
         serde_json::to_value(app.store.issue(
             tenant,
             cookie,
             target,
             id,
-            input.operation_id,
+            operation,
             &app.config,
         )?)
         .map_err(|_| Error::unavailable())?,
@@ -171,12 +312,17 @@ async fn revoke(
     headers: HeaderMap,
     Json(input): Json<Revoke>,
 ) -> Result<StatusCode> {
-    let (tenant, cookie, user, _permit) = authenticated(&app, &headers).await?;
+    let (tenant, cookie, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     policy::csrf(&headers, &tenant.origin, &user.csrf).map_err(|_| Error::denied())?;
     app.store
         .revoke(&input.preview_host, &tenant.id, user.id, &cookie)?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+/// Sent with the preview cookie. The navigation to the app starts on the preview
+/// host itself, so the browser sends the `SameSite=Strict` cookie even when the
+/// tenant origin that posted the ticket is another site.
+const OPENING: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Opening the app</title></head><body><a href="/">Open the app</a></body></html>"#;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -189,7 +335,11 @@ async fn consume(
     Form(form): Form<Ticket>,
 ) -> Result<Response<Body>> {
     let host = host(&headers)?;
-    if !policy::preview_host(host, &app.config.domain, &app.config.preview_host_prefix) {
+    if !policy::preview_host(
+        host,
+        &app.config.preview_domain,
+        &app.config.preview_host_prefix,
+    ) {
         return Err(Error::not_found());
     }
     let origin = policy::single(&headers, "origin").map_err(|_| Error::denied())?;
@@ -204,26 +354,24 @@ async fn consume(
         grant.cancel.cancel();
         return Err(error);
     }
-    watch(app, grant.clone());
-    let mut response = StatusCode::SEE_OTHER.into_response();
-    response
-        .headers_mut()
-        .insert(header::LOCATION, "/".parse().expect("fixed header"));
-    let max_age = crate::state::SESSION_LIFETIME
-        .saturating_sub(grant.issued.elapsed())
-        .as_secs();
+    watch(app.clone(), grant);
+    let mut response = Body::from(OPENING).into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "text/html; charset=utf-8".parse().expect("fixed header"),
+    );
     response.headers_mut().insert(
         header::SET_COOKIE,
-        format!(
-            "__Host-preview={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}"
-        )
-        .parse()
-        .map_err(|_| Error::unavailable())?,
+        format!("__Host-preview={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict")
+            .parse()
+            .map_err(|_| Error::unavailable())?,
     );
-    secure_headers(response.headers_mut());
+    secure_headers(&app, response.headers_mut());
     Ok(response)
 }
 
+/// Ask Studio again for the member's session and the target's access. Success
+/// renews the session for another lifetime.
 pub(crate) async fn check(app: &App, grant: &Grant) -> Result<()> {
     if grant.expired() {
         return Err(Error::denied());
@@ -250,35 +398,53 @@ pub(crate) async fn check(app: &App, grant: &Grant) -> Result<()> {
     if grant.expired() {
         return Err(Error::denied());
     }
+    grant.renew();
     Ok(())
 }
 
+/// The lease: while the preview is in use, check access every 20 seconds and close
+/// every stream when it fails. An idle session is not checked, so Studio records
+/// use only while someone looks; its next request checks first.
 fn watch(app: App, grant: Arc<Grant>) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(20));
+        let mut interval = tokio::time::interval(LEASE);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
         loop {
             tokio::select! {
                 _=grant.cancel.cancelled()=>break,
-                _=tokio::time::sleep_until(grant.issued+crate::state::SESSION_LIFETIME)=>{grant.cancel.cancel();break;},
-                _=interval.tick()=>if check(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
+                _=tokio::time::sleep_until(grant.expires())=>if grant.expired() {grant.cancel.cancel();break;},
+                _=interval.tick()=>if grant.take_activity() && check(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
             }
         }
         app.reap();
     });
 }
 
-async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Response<Body>> {
+async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Response<Body>> {
     let host = host(request.headers())?.to_owned();
-    if !policy::preview_host(&host, &app.config.domain, &app.config.preview_host_prefix)
-        || request.uri().path().starts_with(policy::PREFIX)
+    if !policy::preview_host(
+        &host,
+        &app.config.preview_domain,
+        &app.config.preview_host_prefix,
+    ) || request.uri().path().starts_with(policy::PREFIX)
         || request.uri().path().starts_with("/__preview/")
     {
         return Err(Error::not_found());
     }
     if !policy::method_allowed(request.method()) {
         return Err(Error::bad_request());
+    }
+    let websocket = policy::websocket(request.headers(), request.method(), &host).map_err(
+        |error| match error {
+            "authorization_denied" => Error::denied(),
+            _ => Error::bad_request(),
+        },
+    )?;
+    if websocket {
+        request.headers_mut().remove(header::UPGRADE);
+        request.headers_mut().remove(header::CONNECTION);
+        request.extensions_mut().insert(policy::WebSocket);
     }
     policy::guest_headers(request.headers()).map_err(|_| Error::bad_request())?;
     policy::guest_origin(request.headers(), request.method(), &host)
@@ -297,20 +463,20 @@ async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Respons
     }
     let cookie = policy::preview_cookie(request.headers()).map_err(|_| Error::denied())?;
     let grant = app.store.lookup(&host, &cookie)?;
-    let permit = app
-        .limits
-        .admit(&host)
-        .await
-        .map_err(|_| Error::limited())?;
+    let permit = app.limits.stream()?;
     let slot = grant
         .streams
         .clone()
         .try_acquire_owned()
         .map_err(|_| Error::limited())?;
-    if let Err(error) = check(&app, &grant).await {
+    grant.touch();
+    if grant.lease_due()
+        && let Err(error) = check(&app, &grant).await
+    {
         grant.cancel.cancel();
         return Err(error);
     }
+    let browser = websocket.then(|| hyper::upgrade::on(&mut request));
     let cancel = grant.cancel.child_token();
     let result = tokio::select! {
         biased;
@@ -324,6 +490,28 @@ async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Respons
             return Err(error);
         }
     };
+    if let Some(browser) = browser
+        && response.status() == StatusCode::SWITCHING_PROTOCOLS
+    {
+        let headers =
+            policy::websocket_response(response.headers()).map_err(|_| Error::unavailable())?;
+        let tunnel = response
+            .extensions()
+            .get::<Tunnel>()
+            .and_then(Tunnel::take)
+            .ok_or_else(Error::unavailable)?;
+        tokio::spawn(async move {
+            let _held = (permit, slot);
+            let _ended = cancel.clone().drop_guard();
+            if let (Ok(browser), Ok(guest)) = (browser.await, tunnel.await) {
+                bridge(TokioIo::new(browser), guest, cancel).await;
+            }
+        });
+        let mut accepted = Response::new(Body::empty());
+        *accepted.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        *accepted.headers_mut() = headers;
+        return Ok(accepted);
+    }
     // Apply the response fence here as well as inside the production HTTP transport.
     *response.headers_mut() =
         policy::response_headers(response.headers()).map_err(|_| Error::unavailable())?;
@@ -334,35 +522,38 @@ async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Respons
     ))
 }
 
-fn private_json(value: serde_json::Value) -> Response<Body> {
+fn private_json(app: &App, value: serde_json::Value) -> Response<Body> {
     let mut response = Json(value).into_response();
-    secure_headers(response.headers_mut());
+    secure_headers(app, response.headers_mut());
     response
 }
-fn secure_headers(headers: &mut HeaderMap) {
+fn secure_headers(app: &App, headers: &mut HeaderMap) {
     for (key, value) in [
-        ("cache-control", "no-store"),
-        ("referrer-policy", "strict-origin"),
-        ("x-content-type-options", "nosniff"),
+        ("cache-control", "no-store".to_owned()),
+        ("referrer-policy", "strict-origin".to_owned()),
+        ("x-content-type-options", "nosniff".to_owned()),
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action https://*.tryhamster.dev; base-uri 'none'; frame-ancestors 'none'",
+            format!(
+                "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; form-action https://*.{}; base-uri 'none'; frame-ancestors 'none'",
+                app.config.preview_domain
+            ),
         ),
     ] {
-        headers.insert(key, value.parse().expect("fixed header"));
+        headers.insert(key, value.parse().expect("validated header"));
     }
 }
 
 async fn index(State(app): State<App>, headers: HeaderMap) -> Result<Response<Body>> {
-    let (_tenant, _cookie, _user, _permit) = authenticated(&app, &headers).await?;
+    let (_tenant, _cookie, _user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     static_file(&app, "index.html").await
 }
 async fn asset(
     State(app): State<App>,
     headers: HeaderMap,
-    axum::extract::Path(name): axum::extract::Path<String>,
+    Path(name): Path<String>,
 ) -> Result<Response<Body>> {
-    let (_tenant, _cookie, _user, _permit) = authenticated(&app, &headers).await?;
+    let (_tenant, _cookie, _user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     if name.is_empty()
         || name.len() > 128
         || !name
@@ -400,6 +591,6 @@ async fn static_file(app: &App, name: &str) -> Result<Response<Body>> {
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, content.parse().expect("fixed header"));
-    secure_headers(response.headers_mut());
+    secure_headers(app, response.headers_mut());
     Ok(response)
 }

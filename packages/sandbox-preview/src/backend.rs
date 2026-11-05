@@ -53,7 +53,18 @@ pub(crate) struct Target {
     pub conversation: Uuid,
     pub sandbox: String,
     pub port: u16,
+    /// Set for a thread's declared preview; Studio then checks `port` on every authorize.
+    pub thread: Option<Uuid>,
     pub owner_binding: Option<OwnerBinding>,
+}
+
+/// Studio's answer for a thread preview the member may open.
+pub(crate) struct Resolved {
+    pub organization: Uuid,
+    pub conversation: Uuid,
+    pub sandbox: String,
+    /// False while the thread's sandbox is waking.
+    pub ready: bool,
 }
 
 #[async_trait]
@@ -62,6 +73,15 @@ pub(crate) trait Backend: Send + Sync {
     async fn conversations(&self, tenant: &Tenant, cookie: &str, org: Uuid) -> Result<Value>;
     async fn conversation(&self, tenant: &Tenant, cookie: &str, conversation: Uuid)
     -> Result<Uuid>;
+    /// Find a thread's declared preview for `actor`, asking Studio to wake a
+    /// suspended sandbox.
+    async fn resolve(
+        &self,
+        tenant: &Tenant,
+        actor: Uuid,
+        thread: Uuid,
+        port: u16,
+    ) -> Result<Resolved>;
     async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<Option<OwnerBinding>>;
     async fn inspect(&self, tenant: &Tenant, target: &Target) -> Result<Uuid>;
     async fn forward(
@@ -265,12 +285,67 @@ impl Backend for LiveBackend {
         }
         uuid(&value["orgId"])
     }
+    async fn resolve(
+        &self,
+        tenant: &Tenant,
+        actor: Uuid,
+        thread: Uuid,
+        port: u16,
+    ) -> Result<Resolved> {
+        let response = tenant
+            .http
+            .post(format!(
+                "{}/internal/sandbox/preview/resolve",
+                tenant.studio_origin
+            ))
+            .bearer_auth(
+                tenant
+                    .identity
+                    .bearer()
+                    .await
+                    .map_err(|_| Error::unavailable())?,
+            )
+            .json(&json!({"tenant_id":tenant.id,"actor_id":actor,"thread_id":thread,"port":port}))
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
+        let value = json_response(response, 16_384).await?;
+        let sandbox = value["sandbox_name"]
+            .as_str()
+            .filter(|name| crate::policy::sandbox_name(name))
+            .ok_or_else(Error::denied)?
+            .to_owned();
+        Ok(Resolved {
+            organization: uuid(&value["organization_id"])?,
+            conversation: uuid(&value["conversation_id"])?,
+            sandbox,
+            ready: value["ready"].as_bool().ok_or_else(Error::denied)?,
+        })
+    }
     async fn authorize(&self, tenant: &Tenant, target: &Target) -> Result<Option<OwnerBinding>> {
-        let response = tenant.http.post(format!("{}/internal/sandbox/authorize",tenant.studio_origin)).bearer_auth(tenant.identity.bearer().await.map_err(|_| Error::unavailable())?)
-            .json(&json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
-                "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
-                "action":"execute","sandbox_ref":target.sandbox,"external_grant_id":null}))
-            .send().await.map_err(|_| Error::unavailable())?;
+        let mut body = json!({"tenant_id":tenant.id,"actor_id":target.actor,"organization_id":target.organization,
+            "conversation_id":target.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+            "action":"execute","sandbox_ref":target.sandbox,"external_grant_id":null});
+        if target.thread.is_some() {
+            body["port"] = json!(target.port);
+        }
+        let response = tenant
+            .http
+            .post(format!(
+                "{}/internal/sandbox/authorize",
+                tenant.studio_origin
+            ))
+            .bearer_auth(
+                tenant
+                    .identity
+                    .bearer()
+                    .await
+                    .map_err(|_| Error::unavailable())?,
+            )
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| Error::unavailable())?;
         let value = json_response(response, 16_384).await?;
         if value["authorized"] != true || uuid(&value["resource_id"]).is_err() {
             return Err(Error::denied());

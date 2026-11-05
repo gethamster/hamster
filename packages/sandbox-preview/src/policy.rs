@@ -128,6 +128,70 @@ pub(crate) fn preview_host(value: &str, domain: &str, prefix: &str) -> bool {
             .is_some_and(|s| lower_hex(s, 32))
 }
 
+/// Marks a guest request that `websocket` admitted, for the transport.
+#[derive(Clone, Copy)]
+pub(crate) struct WebSocket;
+
+/// Whether a guest request is a browser WebSocket handshake. A handshake must be
+/// a version 13 GET from the preview's own origin, the same check that unsafe
+/// methods get, because browsers do not apply CORS to WebSockets.
+pub(crate) fn websocket(
+    headers: &HeaderMap,
+    method: &Method,
+    host: &str,
+) -> Result<bool, &'static str> {
+    if !headers.contains_key("upgrade") {
+        return Ok(false);
+    }
+    let connection = headers
+        .get_all("connection")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|v| v.trim().eq_ignore_ascii_case("upgrade"));
+    if *method != Method::GET
+        || !connection
+        || !single(headers, "upgrade")?.eq_ignore_ascii_case("websocket")
+        || single(headers, "sec-websocket-version")? != "13"
+        || single(headers, "sec-websocket-key")?.len() != 24
+    {
+        return Err("unsupported_request");
+    }
+    if !headers.contains_key("origin") || single(headers, "origin")? != format!("https://{host}") {
+        return Err("authorization_denied");
+    }
+    Ok(true)
+}
+
+/// The guest's handshake answer, reduced to the WebSocket negotiation headers.
+pub(crate) fn websocket_response(headers: &HeaderMap) -> Result<HeaderMap, &'static str> {
+    bounded_headers(headers)?;
+    if !single(headers, "upgrade")?.eq_ignore_ascii_case("websocket") {
+        return Err("unsupported_response");
+    }
+    let mut result = HeaderMap::new();
+    for key in [
+        "sec-websocket-accept",
+        "sec-websocket-protocol",
+        "sec-websocket-extensions",
+    ] {
+        if headers.contains_key(key) {
+            result.insert(
+                key,
+                single(headers, key)?
+                    .parse()
+                    .map_err(|_| "invalid_headers")?,
+            );
+        }
+    }
+    if !result.contains_key("sec-websocket-accept") {
+        return Err("unsupported_response");
+    }
+    result.insert("upgrade", "websocket".parse().expect("fixed header"));
+    result.insert("connection", "upgrade".parse().expect("fixed header"));
+    Ok(result)
+}
+
 pub(crate) fn guest_headers(headers: &HeaderMap) -> Result<HeaderMap, &'static str> {
     bounded_headers(headers)?;
     if headers.contains_key("upgrade")

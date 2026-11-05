@@ -1,9 +1,18 @@
-use crate::tests::fixture;
-use axum::{Router, body::Body, extract::State, http::Request};
-use std::{path::PathBuf, time::Duration};
+use crate::tests::{Fixture, fixture, thread_owner};
+use axum::{Router, body::Body, extract::State, http::Request, response::IntoResponse};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
+
+const TENANT_HOST: &str = "tenant-a.tryhamster.dev";
+
+/// Studio's sign-in page, reduced to what the open page's redirect needs.
+const SIGN_IN: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title><style>body{font:16px system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#fafafa;color:#18181b}main{width:22rem;padding:2rem;border:1px solid #e4e4e7;border-radius:12px;background:#fff}h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#52525b;margin:0;font-size:.875rem}</style></head><body><main><h1>Sign in to continue</h1><p>Studio returns you to the preview after you sign in.</p></main></body></html>"#;
 
 async fn front(
     State(app): State<crate::App>,
@@ -17,39 +26,67 @@ async fn front(
         request.headers_mut().insert("host", value);
     }
     let host = crate::policy::single(request.headers(), "host").expect("fixture Host");
-    let router =
-        if crate::policy::preview_host(host, "tryhamster.dev", &app.config.preview_host_prefix) {
-            crate::public_router(app)
-        } else {
-            crate::control_router(app)
-        };
+    if host == TENANT_HOST && request.uri().path() == "/auth/login" {
+        return axum::response::Html(SIGN_IN).into_response();
+    }
+    let router = if crate::policy::preview_host(
+        host,
+        &app.config.preview_domain,
+        &app.config.preview_host_prefix,
+    ) {
+        crate::public_router(app)
+    } else {
+        crate::control_router(app)
+    };
     router.oneshot(request).await.expect("fixture router")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chromium_real_form_host_cookie_cookie_tossing_and_revocation() {
-    browser_handoff("pv").await;
+    control_handoff("pv").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chromium_cohort_form_host_cookie_and_revocation() {
-    browser_handoff("pv-r012345abcdef").await;
+    control_handoff("pv-r012345abcdef").await;
 }
 
-async fn browser_handoff(prefix: &str) {
+async fn control_handoff(prefix: &str) {
     let mut f = fixture();
-    std::sync::Arc::get_mut(&mut f.app.config)
+    Arc::get_mut(&mut f.app.config)
         .expect("unshared config")
         .preview_host_prefix = prefix.into();
-    let prefix = prefix.to_owned();
+    browser_gate(f, "web/browser-test.mjs").await;
+}
+
+/// The hosted tenant shape: previews on `tryhamster.io`, a different site from
+/// the tenant origin, so the handoff must survive a `SameSite=Strict` cookie.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chromium_open_page_signs_in_wakes_and_hands_off_cross_site_with_live_reload() {
+    let mut f = fixture();
+    let config = Arc::get_mut(&mut f.app.config).expect("unshared config");
+    config.preview_host_prefix = "pv-tenant-a".into();
+    config.preview_domain = "tryhamster.io".into();
+    thread_owner(&f);
+    f.backend.waking.store(1, Ordering::SeqCst);
+    browser_gate(f, "web/open-browser-test.mjs").await;
+}
+
+async fn browser_gate(mut f: Fixture, script: &str) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     f.app.web = root.join("web/dist");
     assert!(
         f.app.web.join("index.html").is_file(),
         "build preview web assets before the browser gate"
     );
+    let prefix = f.app.config.preview_host_prefix.clone();
+    let domain = f.app.config.preview_domain.clone();
+    let fixture = serde_json::json!({"preview_host_prefix":prefix,"preview_domain":domain,
+        "conversation":f.conversation,"thread":f.thread,
+        "cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev")});
     let server =
-        crate::wire_tests::Server::new(Router::new().fallback(front).with_state(f.app)).await;
+        crate::wire_tests::Server::new(Router::new().fallback(front).with_state(f.app.clone()))
+            .await;
     let target = url::Url::parse(&server.origin)
         .expect("fixture URL")
         .port()
@@ -57,8 +94,8 @@ async fn browser_handoff(prefix: &str) {
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("fixture proxy");
-    let config = serde_json::json!({"proxy":format!("http://{}",proxy.local_addr().expect("address")),
-        "preview_host_prefix":prefix,"conversation":f.conversation,"cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev")});
+    let mut fixture = fixture;
+    fixture["proxy"] = format!("http://{}", proxy.local_addr().expect("address")).into();
     let stop = CancellationToken::new();
     let proxy_stop = stop.clone();
     let proxy_task = tokio::spawn(async move {
@@ -70,6 +107,7 @@ async fn browser_handoff(prefix: &str) {
             };
             let stop = proxy_stop.clone();
             let prefix = prefix.clone();
+            let domain = domain.clone();
             tokio::spawn(async move {
                 let request = async {
                     let mut bytes = Vec::new();
@@ -80,8 +118,7 @@ async fn browser_handoff(prefix: &str) {
                     let text = String::from_utf8_lossy(&bytes);
                     let authority = text.split_whitespace().nth(1).unwrap_or("");
                     let allowed = authority.strip_suffix(":443").is_some_and(|host| {
-                        host == "tenant-a.tryhamster.dev"
-                            || crate::policy::preview_host(host, "tryhamster.dev", &prefix)
+                        host == TENANT_HOST || crate::policy::preview_host(host, &domain, &prefix)
                     });
                     if !text.starts_with("CONNECT ") || !allowed {
                         browser
@@ -97,15 +134,15 @@ async fn browser_handoff(prefix: &str) {
                     tokio::io::copy_bidirectional(&mut browser, &mut upstream).await?;
                     Ok(())
                 };
-                tokio::select! {_=stop.cancelled()=>{},_=tokio::time::timeout(Duration::from_secs(60),request)=>{}}
+                tokio::select! {_=stop.cancelled()=>{},_=tokio::time::timeout(Duration::from_secs(90),request)=>{}}
             });
         }
     });
     let result = tokio::time::timeout(
-        Duration::from_secs(60),
+        Duration::from_secs(90),
         tokio::process::Command::new("node")
-            .arg(root.join("web/browser-test.mjs"))
-            .env("PREVIEW_BROWSER_FIXTURE", config.to_string())
+            .arg(root.join(script))
+            .env("PREVIEW_BROWSER_FIXTURE", fixture.to_string())
             .kill_on_drop(true)
             .output(),
     )
