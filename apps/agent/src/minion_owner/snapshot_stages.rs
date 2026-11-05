@@ -104,10 +104,10 @@ else
   url=$remote
   set -- -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN"
 fi
-git "$@" clone --quiet --depth 1 --branch "$branch" "$url" "$dir" >&2
+git "$@" clone --quiet --no-tags --depth 1 --branch "$branch" "$url" "$dir" >&2
 if [ "$commit" != - ] && [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
-  git "$@" -C "$dir" fetch --quiet --depth 1 origin "$commit" >&2 \
-    || git "$@" -C "$dir" fetch --quiet --unshallow origin "+refs/heads/*:refs/remotes/origin/*" >&2
+  git "$@" -C "$dir" fetch --quiet --no-tags --depth 1 origin "$commit" >&2 \
+    || git "$@" -C "$dir" fetch --quiet --no-tags --unshallow origin "+refs/heads/*:refs/remotes/origin/*" >&2
   git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" >&2
 fi
 git -C "$dir" rev-parse HEAD
@@ -165,8 +165,13 @@ root=$dir/github.com
 while [ $# -ge 2 ]; do
   repo=$1 commit=$2; shift 2
   mkdir -p "$root/$repo" && git init --quiet --bare "$root/$repo" >&2 || exit 1
+  # Only the pinned commit and no tags. When the remote refuses that,
+  # the branches (still no tags), with the commit among them.
   if git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
-      -C "$root/$repo" fetch --quiet "https://github.com/$repo.git" "+$commit:refs/commit/$commit" >&2; then
+      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+$commit:refs/commit/$commit" >&2 \
+    || { git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
+      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+refs/heads/*:refs/heads/*" >&2 \
+      && git -C "$root/$repo" update-ref "refs/commit/$commit" "$commit^{commit}" >&2; }; then
     echo "git dependency github.com/$repo $commit: mirrored" >> "$dir.txt"
   else
     echo "git dependency github.com/$repo $commit: not fetched with the project's GitHub access" >> "$dir.txt"
@@ -419,6 +424,26 @@ pub fn parse_environments(stdout: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_fetches_skip_tags_and_fall_back_without_them() {
+        let fetches: Vec<&str> = MIRROR.lines().filter(|l| l.contains(" fetch ")).collect();
+        assert_eq!(fetches.len(), 2);
+        assert!(fetches.iter().all(|line| line.contains("--no-tags")));
+        // By commit first, then the branches.
+        assert!(fetches[0].contains("+$commit:refs/commit/$commit"));
+        assert!(fetches[1].contains("+refs/heads/*:refs/heads/*"));
+        assert!(MIRROR.contains("update-ref \"refs/commit/$commit\""));
+        // The credential path is unchanged: helper only, no token in a URL.
+        assert!(MIRROR.matches("credential.helper=").count() == 2);
+        assert!(!MIRROR.contains("x-access-token:"));
+        assert!(
+            CLONE
+                .lines()
+                .filter(|l| l.contains("fetch ") || l.contains("clone "))
+                .all(|l| l.contains("--no-tags"))
+        );
+    }
 
     #[test]
     fn fingerprint_and_paths_match_the_cli_builder() {
