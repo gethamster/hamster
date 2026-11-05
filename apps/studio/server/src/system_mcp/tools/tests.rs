@@ -1131,6 +1131,14 @@ fn results_name_the_fields_agents_and_people_wrote() {
         ),
         json!(["document"])
     );
+    assert_eq!(
+        marked(
+            &document,
+            json!({"revision":Q,"document":{"content":"# Checkout"},"links":[],"receipts":[{"actor":"Person A","rationale":"Agreed"}],"proposedBy":null})
+        ),
+        json!(["document", "receipts"]),
+        "who decided and why are written by people; an absent proposer is not marked"
+    );
     let list = call(Verb::Read, "knowledge", None);
     assert_eq!(
         marked(&list, json!({"revision":null,"documents":[]})),

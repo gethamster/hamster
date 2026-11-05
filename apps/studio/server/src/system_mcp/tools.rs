@@ -658,7 +658,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "team.get" | "team.message" | "team.answer" | "team.retry" => &THREAD_UNTRUSTED,
-        "knowledge.get" => &["document"],
+        "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
         "memory.recall" | "memory.search" => &["items"],

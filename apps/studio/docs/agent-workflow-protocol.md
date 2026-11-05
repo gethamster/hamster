@@ -148,8 +148,17 @@ read is at one published `revision`; omit `?revision=` for the current one, and
 every result names its exact revision. `read knowledge` lists documents; an empty list
 with `revision` null means nothing is published yet. `search knowledge?q=` is a lexical
 search. `read knowledge/<documentId>` returns content, standing, rationale, links,
-backlinks and `studioUrl`. A decided record's `decided_revision` is the proposal
-revision the person reviewed; recording the decision published a newer one.
+backlinks and `studioUrl`, and who decided it: `receipts`, the people's decisions on
+this document from the ledger Studio's document page reads, by name and never by actor
+id, each with the `channel` it was made through (`studio`, `mcp-app` from an MCP App,
+or `system`). Receipts are the current ledger whatever `revision` is read, and leave out a
+replacement's acceptance, which decides another document the reader may not see. A
+proposal also names `proposedBy`: who published its current bytes, from the project's
+latest 100 publications, or null when that window can't tell. Reading a proposal
+therefore reads up to 100 publication manifests, and a failure to read them fails the
+read. A list or search `snippet` skips a leading H1 that repeats the title, as Studio's
+document view does. A decided record's `decided_revision` is the proposal revision the
+person reviewed; recording the decision published a newer one.
 `read knowledge/<documentId>/links` is a typed link traversal; `complete` is false when
 the depth bound or result limit cut the walk short.
 
