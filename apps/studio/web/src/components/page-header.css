@@ -60,6 +60,6 @@
   flex-shrink: 0;
 }
 
-.page-heading:has(> .thread-back-flush) {
+.page-heading:has(> .back-button-flush) {
   gap: var(--space-1);
 }

@@ -69,8 +69,3 @@
   align-items: center;
   gap: var(--space-1_5);
 }
-
-/* Offset the 28px button’s 16px icon while preserving its hit area. */
-.thread-back-flush {
-  margin-inline-start: calc(-1 * var(--space-1_5));
-}

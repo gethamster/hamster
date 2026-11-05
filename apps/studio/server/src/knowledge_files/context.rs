@@ -50,12 +50,7 @@ fn excerpt(graph: &Graph, id: Uuid, limit: usize) -> String {
 fn entry(graph: &Graph, id: Uuid, score: Option<f64>, limit: usize) -> Value {
     let mut value = graph.summary(id);
     value["excerpt"] = json!(excerpt(graph, id, limit));
-    value["rationale"] = json!(
-        graph.nodes[&id]
-            .concept
-            .as_ref()
-            .and_then(|c| c.rationale.clone())
-    );
+    value["rationale"] = json!(graph.rationale(id));
     value["contentSha256"] = json!(digest(graph.nodes[&id].content.as_bytes()));
     if let Some(score) = score {
         value["score"] = json!((score * 1000.0).round() / 1000.0);

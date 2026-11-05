@@ -95,6 +95,38 @@ fn derives_typed_links_backlinks_and_reports_dangling_targets() {
 }
 
 #[test]
+fn a_body_link_to_a_named_reference_is_one_relation() {
+    let (freeze, bar, hold) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let accepted = |title: &str| {
+        format!("---\ntype: Decision\ntitle: {title}\nsupabuild:\n  status: accepted\n---\nBody\n")
+    };
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (freeze, "decisions/freeze.md".into(), accepted("Freeze the DDL")),
+            (bar, "decisions/bar.md".into(), accepted("Rollback bar")),
+            (
+                hold,
+                "decisions/hold.md".into(),
+                "---\ntype: Decision\ntitle: Hold at 25%\nsupabuild:\n  status: proposed\n  links:\n    - rel: references\n      target: freeze.md\n    - rel: constrained_by\n      target: bar.md\n---\n[The DDL freeze](./freeze.md) stays on, under [the bar](bar.md).\n".into(),
+            ),
+        ],
+    );
+    let edges = |id| {
+        let mut found: Vec<_> = graph
+            .incoming(id)
+            .map(|e| (e.rel.as_str(), e.from))
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(edges(freeze), [("references", hold)]);
+    // A body link to a document named under another relation still references it.
+    assert_eq!(edges(bar), [("constrained_by", hold), ("references", hold)]);
+    assert_eq!(graph.outgoing(hold).count(), 3);
+}
+
+#[test]
 fn standing_distinguishes_accepted_proposed_and_reference() {
     let (old, new, feature, graph) = corpus();
     assert_eq!(graph.standing(old), "accepted");

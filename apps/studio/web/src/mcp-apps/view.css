@@ -14,19 +14,35 @@ body {
   --sb-composer-clearance: 184px;
   /* A compact icon button's size; touch screens raise it to 44px. */
   --sb-icon: var(--height-control-sm);
-  /* Card buttons and chips take the host's control radius when it sends one (bridge HOST_TOKENS). */
+  /* Card buttons take the host's control radius when it sends one (bridge HOST_TOKENS). */
   --sb-button-radius: var(--radius-pill);
+  /* Chips and tags take Studio's control radius, which follows the host's large radius (`--radius`, bridge
+     HOST_TOKENS). Not the button's pill: a chip's full title may wrap to two lines, and a pill would make a lozenge. */
+  --sb-chip-radius: var(--radius-control);
+  /* The edge of chips, tags and the standing pill. Hosts may paint their secondary background in the page's own
+     colour (Claude dark: both #262624) and send a translucent border (40% alpha), so neither carries a chip; the
+     host's border pulled 35% toward its text colour does: 5.7:1 on Claude dark's #262624, 4.6:1 on its light page. */
+  --sb-edge: color-mix(in oklab, var(--border), var(--foreground) 35%);
+  /* An inline card's title: the host's heading size and semibold when it sends them (bridge HOST_TOKENS; Claude's
+     heading-md), else body size in the card's emphasized weight, so a host that asks for few sizes (ChatGPT) gets
+     body text emphasized. Tailwind's theme also defines `--font-weight-semibold`, so the host's value only arrives
+     through the bridge, never as a fallback here. */
+  --sb-title: var(--text-body);
+  --sb-title--line-height: var(--text-body--line-height);
+  --sb-title-weight: var(--weight-medium);
 }
 
-/* Two weights: regular, and medium for titles (card, list row, section) and the primary action; Studio's semibold
-   reads as medium here. The host's font applies when it sends one (`--font-sans`, set inline by the bridge). */
-:is(.mcp-apps-card, .mcp-apps-full) {
+/* Two weights inline: regular, and medium for titles (card, list row, section) and the primary action; Studio's
+   semibold reads as medium in the card. Fullscreen keeps Studio's semibold section heading for its title. The host's
+   font applies when it sends one (`--font-sans`, set inline by the bridge). */
+.mcp-apps-card {
   --weight-semibold: var(--weight-medium);
 }
 html {
   font-family: var(--font-sans);
 }
-:is(.mcp-apps-card, .mcp-apps-full) :is(button, .status-pill, .mcp-apps-label, .mcp-apps-chip) {
+/* The standing pill keeps Studio's medium (detail-row.css). */
+:is(.mcp-apps-card, .mcp-apps-full) :is(button, .mcp-apps-label, .mcp-apps-chip) {
   font-weight: var(--weight-regular);
 }
 :is(.mcp-apps-card, .mcp-apps-full) [data-slot="button"] {
@@ -44,10 +60,13 @@ html {
 html:has(.mcp-apps-card) {
   overflow: hidden;
 }
+/* One gap between an inline card's stacked blocks (title row, reason, chips, actions): Studio's gap between a card
+   row's stacked blocks (`.settings-row`, `.detail-row-body`: --space-3). */
 .mcp-apps-card {
+  --sb-block-gap: var(--space-3);
   grid-template-columns: minmax(0, 1fr);
   display: grid;
-  gap: var(--space-3);
+  gap: var(--sb-block-gap);
   padding: var(--space-4);
   min-width: 0;
 }
@@ -70,19 +89,55 @@ html:has(.mcp-apps-card) {
 .mcp-apps-topbar > button {
   margin-inline-start: auto;
 }
-.mcp-apps-topbar-title {
+/* Studio's section heading, semibold: scoped under .mcp-apps-full so it outranks the fullscreen heading weight above. */
+.mcp-apps-full .mcp-apps-topbar-title {
   margin: 0;
   font: var(--font-section-heading);
-  font-weight: var(--weight-medium);
   overflow-wrap: anywhere;
 }
 
 .mcp-apps-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: var(--space-1) var(--space-2);
   min-width: 0;
+}
+.mcp-apps-heading > .mcp-apps-title {
+  min-width: 0;
+  max-width: 100%;
+}
+/* The pill's slot is at least one title line tall (1lh in the title's type), so the pill centres on the title's first
+   line and fills it. Text larger than the line (zoomed) grows the pill and its slot rather than spilling out, and a
+   pill wider than the heading (zoomed text in a narrow card) wraps inside it rather than run into the padding. */
+.mcp-apps-pill-slot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 100%;
+  min-height: 1lh;
+  font-size: max(var(--sb-title), var(--text-body));
+  line-height: var(--sb-title--line-height);
+}
+.mcp-apps-full .mcp-apps-pill-slot {
+  font: var(--font-section-heading);
+}
+/* A wrapped pill keeps a little room above and below its lines; one line still fills the slot (min-height). */
+.mcp-apps-pill-slot > .status-pill {
+  box-sizing: border-box;
+  min-height: inherit;
+  padding-block: var(--space-0_5);
+}
+/* Blocks space by their boxes, so a text block's box is its text: the reason or note line drops its half-leading
+   above the first line and below the last (the title row's pill fills its line, so that row already ends at its
+   box). The clamped line trims where the clamp cuts; its lines trim themselves when they all fit, which a clamp
+   alone doesn't. */
+.mcp-apps-card > p,
+.mcp-apps-lines {
+  text-box: trim-both text;
+}
+.mcp-apps-lines {
+  display: block;
 }
 /* In a narrow card the pill always sits on its own line, so a longer standing ("Accepted guidance") after a
    decision doesn't move the card's height. */
@@ -92,7 +147,8 @@ html:has(.mcp-apps-card) {
     align-items: flex-start;
   }
 }
-/* Controls at the heading's end sit centred on the title's first line (1lh), whatever their size. */
+/* Controls at the heading's end sit centred on the title's first line (1lh, the title's line height), whatever their
+   size. */
 .mcp-apps-heading-row {
   display: flex;
   align-items: flex-start;
@@ -102,29 +158,43 @@ html:has(.mcp-apps-card) {
 .mcp-apps-heading-row > .mcp-apps-heading {
   flex: 1;
 }
-/* The icon's glyph sits on the content's right edge, and its target stays at least --space-2 below the frame's top,
-   clear of the host's own chrome above it. */
+/* The icon's glyph sits on the content's right edge, centred on the title's first line (1lh), and its target stays at
+   least --space-2 below the frame's top, clear of the host's own chrome above it. When that floor holds a large
+   target (44px on touch) lower than centring would put it, the target drops by `--sb-icon-drop` and its glyph lifts by
+   as much, so the glyph still centres on the line and the row stays one line tall. The drop is a registered length so
+   it resolves 1lh here, in the title's type. */
+@property --sb-icon-drop {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
 .mcp-apps-heading-end {
+  --sb-icon-drop: max(0px, calc(var(--space-2) - var(--space-4) - (1lh - var(--sb-icon)) / 2));
   display: flex;
   gap: var(--space-1);
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-  margin-block-start: max(calc((1lh - var(--sb-icon)) / 2), calc(var(--space-2) - var(--space-4)));
-  margin-block-end: calc((1lh - var(--sb-icon)) / 2);
+  font-size: max(var(--sb-title), var(--text-body));
+  line-height: var(--sb-title--line-height);
+  margin-block-start: calc((1lh - var(--sb-icon)) / 2 + var(--sb-icon-drop));
+  margin-block-end: calc((1lh - var(--sb-icon)) / 2 - var(--sb-icon-drop));
   margin-inline-end: calc((var(--sb-icon) - 1rem) / -2);
   color: var(--text-muted);
 }
+.mcp-apps-heading-end svg {
+  translate: 0 calc(-1 * var(--sb-icon-drop));
+}
+/* Wherever the title's type is read (the title, its pill slot, the controls at its end), its size is never below body
+   type: a host sends its heading in px (Claude's heading-md), which doesn't grow with the reader's text size while
+   body text does. Its line height is the host's (Claude's is unitless, so it grows with the size). */
 .mcp-apps-title {
   margin: 0;
-  min-height: 24px;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-  font-weight: var(--weight-semibold);
+  font-size: max(var(--sb-title), var(--text-body));
+  line-height: var(--sb-title--line-height);
+  font-weight: var(--sb-title-weight);
   overflow-wrap: anywhere;
 }
+/* Fullscreen's title is Studio's section heading, semibold. */
 .mcp-apps-full .mcp-apps-title {
   font: var(--font-section-heading);
-  font-weight: var(--weight-medium);
 }
 .mcp-apps-status {
   display: flex;
@@ -183,7 +253,37 @@ html:has(.mcp-apps-card) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding-top: var(--space-1);
+}
+/* Buttons first, the byline at the row's end. space-between puts a byline that shares the buttons' line at the end;
+   one that wraps onto a line of its own starts it. The buttons never shrink. */
+.mcp-apps-actions-byline {
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+/* A button is as wide as the widest label it shows (its label, and the busy label while it runs), so a running
+   action never widens the row and moves the byline. */
+.mcp-apps-label-stack {
+  display: grid;
+}
+.mcp-apps-label-stack > * {
+  grid-area: 1 / 1;
+}
+.mcp-apps-label-stack > [aria-hidden] {
+  visibility: hidden;
+}
+/* Outline buttons get the chips' edge: a host's border can be translucent (ChatGPT's), which leaves an outline
+   button no visible edge on its page. */
+:is(.mcp-apps-card, .mcp-apps-full) .mcp-apps-secondary {
+  border-color: var(--sb-edge);
+}
+.mcp-apps-action-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.mcp-apps-action-buttons > button {
+  flex: none;
 }
 .mcp-apps-actions [aria-disabled="true"]:not([aria-busy="true"]) {
   opacity: 0.5;
@@ -213,11 +313,13 @@ html:has(.mcp-apps-card) {
   flex: 1;
   min-height: 0;
 }
+/* The record's last block ends a gap above the footer when scrolled to the end. */
 .mcp-apps-detail-body {
   flex: 1;
   align-content: start;
   min-height: 0;
   overflow-y: auto;
+  padding-bottom: var(--space-6);
 }
 .mcp-apps-chips {
   display: flex;
@@ -225,15 +327,19 @@ html:has(.mcp-apps-card) {
   gap: var(--space-2);
   min-width: 0;
 }
-/* A reference, not an action: its natural height on touch too, and full contrast (no disabled dimming). */
+/* A reference, not an action: its natural height on touch too, and full contrast (no disabled dimming). The one chip
+   a card names shows its full title: when the chip is narrow (a phone, or zoomed text) the title drops under its label
+   and wraps, rather than shrinking letter by letter. */
 .mcp-apps-chip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-1);
+  gap: 0 var(--space-1);
   max-width: 100%;
   padding: var(--space-1) var(--space-2);
-  border-radius: var(--sb-button-radius);
+  border-radius: var(--sb-chip-radius);
   background: var(--hover-solid);
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
   color: var(--text-primary);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
@@ -244,12 +350,190 @@ html:has(.mcp-apps-card) {
 }
 .mcp-apps-chip-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
+/* The standing pill and Applies to tags share the chip's edge, so the pill never disappears into the page. */
+:is(.mcp-apps-card, .mcp-apps-full) .status-pill,
+.mcp-apps-tag {
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
+}
+.mcp-apps-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mcp-apps-tag {
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--sb-chip-radius);
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  overflow-wrap: anywhere;
+}
+/* A relation chip that folds in the other relations is a button (its "+N" at the end) and opens fullscreen. */
+button.mcp-apps-chip {
+  border: 0;
+  font: inherit;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  text-align: start;
+  cursor: pointer;
+}
+.mcp-apps-chip-more {
+  flex: none;
+  color: var(--text-muted);
+}
+:is(a, button).mcp-apps-chip:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+/* Who stands behind the document, as a byline: Studio's initials avatar at the size its people picker uses (28px), then
+   a muted caption. In a card the avatar's fill can be the page's own colour (Claude dark), so it takes the chip's
+   edge. */
+.mcp-apps-byline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  overflow-wrap: anywhere;
+}
+/* The name as Studio sets a person's name (.person-details strong): body ink, medium; the date after it stays muted. */
+.mcp-apps-byline-name {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+/* " · Nov 5" stays with the name's last word when the byline wraps. */
+.mcp-apps-nowrap {
+  white-space: nowrap;
+}
+/* In a card's list, a row's pill stays on its row at phone widths (Studio's list stacks the status under the content
+   below 600px); the title beside it wraps instead. */
+@media (max-width: 600px) {
+  :is(.mcp-apps-card, .mcp-apps-full) .list-row {
+    flex-wrap: nowrap;
+  }
+  :is(.mcp-apps-card, .mcp-apps-full) .list-row-content {
+    flex-basis: auto;
+  }
+  :is(.mcp-apps-card, .mcp-apps-full) .list-row-trailing {
+    flex-shrink: 0;
+    margin-inline-start: 0;
+  }
+}
+/* A list row's subtitle wraps rather than ellipsize, so "Awaiting your decision · Sarah Chen" keeps the name; a long
+   reason still ends after two lines. A subtitle led by an avatar stays a row and clamps its text. */
+:is(.mcp-apps-card, .mcp-apps-full) :is(.list-row-subtitle:not(.list-row-subtitle-lead), .list-row-subtitle-lead > .list-row-subtitle-text) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+}
+/* 28px at Studio's 12px caption (its people picker's avatar), in em so it grows with zoomed text and the initials stay
+   inside it. */
+.person-avatar.mcp-apps-avatar {
+  width: calc(28em / 12);
+  height: calc(28em / 12);
+}
+.mcp-apps-fact-person {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+:is(.mcp-apps-card, .mcp-apps-full) .person-avatar {
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
+}
+.mcp-apps-clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.mcp-apps-relation-group {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.mcp-apps-relation-group + .mcp-apps-relation-group {
+  margin-top: var(--space-2);
+}
+/* Relations, which a folded relation chip opens fullscreen on, scrolls to the record's top edge, focused without a
+   ring. */
+.mcp-apps-detail-body > section[tabindex] {
+  scroll-margin-block-start: var(--space-2);
+  outline: none;
+}
+/* Fullscreen's facts: labels stacked over values in a narrow view, a label column beside a value column from 480px. */
+.mcp-apps-facts {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.mcp-apps-fact {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+@media (min-width: 480px) {
+  .mcp-apps-facts {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--space-2) var(--space-4);
+  }
+  .mcp-apps-fact {
+    display: contents;
+  }
+}
+.mcp-apps-fact-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-apps-fact-value {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+/* Activity is Studio's list (knowledge.css `.document-activity`), the person's avatar in place of its icon. */
+.document-activity .mcp-apps-avatar {
+  margin-top: var(--space-0_5);
+}
+.document-activity p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The way back from a decision the fullscreen list opened: Studio's back button (BackButton) on its own row above the
+   title, never stretched by the fullscreen column (a flex column since the footer pins). Its arrow sits on the title's
+   edge: the flush offset is half the gap between the button and its 16px icon, whatever the button's size (28px, or
+   44px on touch). */
 .mcp-apps-back {
-  justify-self: start;
-  margin-inline-start: calc(var(--space-2) * -1);
+  display: flex;
+  align-self: flex-start;
+}
+.mcp-apps-back > .back-button-flush {
+  /* The button's box stays inside the page (its hover fill is never clipped): where the gutter is narrower than the
+     flush offset (a 44px touch target in a 12px gutter), the box stops at the edge and its arrow moves the rest. */
+  --sb-back-flush: calc((1rem - var(--sb-icon)) / 2);
+  --sb-back-clamped: max(var(--sb-back-flush), calc(-1 * var(--page-gutter)));
+  margin-inline-start: var(--sb-back-clamped);
+}
+.mcp-apps-back > .back-button-flush svg {
+  translate: calc(var(--sb-back-flush) - var(--sb-back-clamped)) 0;
 }
 .mcp-apps-notice {
   display: flex;
@@ -296,26 +580,70 @@ html:has(.mcp-apps-card) {
   background: color-mix(in oklab, currentColor 10%, transparent);
   animation: mcp-apps-pulse 1.5s var(--ease-standard) infinite;
 }
-.mcp-apps-skeleton span:last-child:not(:first-child) {
+.mcp-apps-skeleton:not([data-shape]) span:last-child:not(:first-child) {
   width: 60%;
+}
+/* A loading decision card in its final shape: a title bar, a pill, two reason lines and a chip row. */
+.mcp-apps-skeleton[data-shape="decision"] [data-part="title"] {
+  width: 70%;
+  height: var(--space-4);
+}
+.mcp-apps-skeleton[data-shape="decision"] [data-part="pill"] {
+  width: 30%;
+  height: var(--space-5);
+}
+.mcp-apps-skeleton[data-shape="decision"] [data-part="short"] {
+  width: 60%;
+}
+.mcp-apps-skeleton[data-shape="decision"] [data-part="chips"] {
+  display: flex;
+  gap: var(--space-2);
+  height: auto;
+  background: none;
+  animation: none;
+}
+.mcp-apps-skeleton[data-shape="decision"] [data-part="chips"] > span {
+  width: 30%;
+  height: var(--space-6);
 }
 @keyframes mcp-apps-pulse {
   50% { opacity: 0.5; }
 }
+@media (prefers-reduced-motion: reduce) {
+  .mcp-apps-skeleton span {
+    animation: none;
+  }
+}
 
 .mcp-apps-title-link {
-  display: inline-block;
-  min-height: 24px;
   color: inherit;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+/* A heading's title is a link to Studio by its place and pointer, not by an underline at rest: the underline marks
+   hover and keyboard focus. A link in running text keeps its underline. */
+.mcp-apps-title .mcp-apps-title-link {
+  text-decoration: none;
+}
+/* A title link is a 24px target on a shorter line (ChatGPT's 20px, Claude's 22.4px): padding grows its box and an equal
+   negative margin keeps the line, so a linked title is as tall as an unlinked one and its first line stays put. The
+   padding rounds up to a whole pixel so layout rounding never leaves the box a fraction under 24px. */
+.mcp-apps-title .mcp-apps-title-link {
+  --sb-link-pad: max(0px, round(up, calc((24px - 1lh) / 2), 1px));
+  display: inline-block;
+  padding-block: var(--sb-link-pad);
+  margin-block: calc(var(--sb-link-pad) * -1);
+}
+.mcp-apps-title .mcp-apps-title-link:is(:hover, :focus-visible) {
+  text-decoration: underline;
 }
 
 /* Touch screens get 44px buttons; icon-only buttons are as wide as they are tall. Links sit in running text and
    headings, so their taller tap area is an overlay that leaves the layout, and the heading's height, unchanged. */
 @media (pointer: coarse) {
   :root {
-    --sb-icon: 44px;
+    /* At least 44px, and the compact icon button's own size when zoomed text makes that larger. */
+    --sb-icon: max(44px, var(--height-control-sm));
   }
   :is(.mcp-apps-card, .mcp-apps-full) button {
     min-height: 44px;

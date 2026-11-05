@@ -982,7 +982,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     ok("open_decisions", &decisions);
     assert_eq!(
         decisions["structuredContent"],
-        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"]})
+        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true})
     );
 
     // Published knowledge: one decision among better-matching goals.
@@ -1376,7 +1376,7 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(denied["structuredContent"]["error"]["code"], "forbidden");
     assert_eq!(
         denied["structuredContent"]["error"]["recovery"],
-        "You need approve permission on this project to decide."
+        "You need approve permission to decide."
     );
     let rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
