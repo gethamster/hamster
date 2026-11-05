@@ -9,8 +9,10 @@ export type DecisionsCard = { kind: "decisions"; mode: "open" | "find"; query: s
 export type DecisionLink = { rel: string; label: string; id: string; title: string; studioUrl: string };
 export type DecisionCard = {
   kind: "decision";
-  document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; studioUrl: string };
+  document: { id: string; title: string; typeLabel: string; standing: string; rationale: string; appliesTo: string[]; body: string; status: string; studioUrl: string };
   links: DecisionLink[];
+  revision: string;
+  canDecide: boolean;
 };
 export type CaptureRequest = { requestId: string; prompt: string; options: { id: string; label: string }[] };
 export type CaptureCard = {
@@ -56,7 +58,8 @@ export type GuidanceCard = {
   complete: boolean;
   studioUrl: string;
 };
-export type Card = { kind: "loading" } | ErrorCard | DecisionsCard | DecisionCard | CaptureCard | ThreadCard | ThreadsCard | GuidanceCard;
+export type CancelledCard = { kind: "cancelled"; message: string; studioUrl: string };
+export type Card = { kind: "loading" } | ErrorCard | CancelledCard | DecisionsCard | DecisionCard | CaptureCard | ThreadCard | ThreadsCard | GuidanceCard;
 
 export function cardMeta(result: ToolResultLike | null | undefined): { kind: string; title: string };
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
@@ -72,14 +75,27 @@ export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
-export function isFullLayout(hostContext: unknown, entrypoint: boolean): boolean;
+export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function hostShowsTitle(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
 export function isEntrypoint(tool: string, input: unknown, result: ToolResultLike | null | undefined): boolean;
 export function cardModel(kind: string, result: ToolResultLike | null | undefined, input?: unknown): Card;
 export function pollStep(result: ToolResultLike): "open" | "settled" | "retry" | "refused";
 export function answerPath(card: CaptureCard, requestId: string, optionId: string): string;
-export function answerOutcome(result: ToolResultLike): { sent: boolean; message: string; retry: boolean; refresh: boolean };
+/** `studioUrl` links the Studio page to act on instead; `calm` marks a notice that isn't an error. */
+export type ActionOutcome = { done: boolean; message: string; retry: boolean; refresh: boolean; studioUrl?: string; calm?: boolean; host?: boolean };
+export function answerOutcome(result: ToolResultLike): ActionOutcome;
+export const HOST_REFUSED: "host_refused";
+export function hostRefused(): ToolResultLike;
+export function toolCancelled(studioUrl?: string): ToolResultLike;
+export function decisionLabel(document: DecisionCard["document"]): string;
+export function decideOutcome(result: ToolResultLike, studioUrl?: string): ActionOutcome;
+export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
+export type DecideOperation = { action: "accept" | "reject"; id: string };
+export function operationFor(pending: DecideOperation | null, action: DecideOperation["action"], mint: () => string): DecideOperation;
+export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
+export function refreshedRow(row: DecisionRow, card: Card | undefined): DecisionRow;
 export function followUpResult(previous: ToolResultLike | null | undefined, next: ToolResultLike): ToolResultLike;
+export function withStructuredContent(result: unknown): ToolResultLike | null;
 
 export const POLL_FLOOR_MS: number;
 export const POLL_CEILING_MS: number;

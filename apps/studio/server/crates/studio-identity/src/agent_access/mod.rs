@@ -3,7 +3,9 @@ mod connections;
 mod consent;
 mod oauth;
 mod registration;
-pub use registration::{CHATGPT_REDIRECT_URI, chatgpt_client};
+pub use registration::{
+    CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, CURSOR_WEB_REDIRECT_URI, Host, host,
+};
 
 use crate::{
     AppState,

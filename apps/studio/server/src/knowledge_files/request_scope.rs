@@ -5,11 +5,10 @@
 //! acceptance of it, marked as automatic. Delivery then binds the accepted scope
 //! at an exact revision exactly as for an authored scope. Without `approve` the
 //! scope stays proposed for an authorized person to decide in Studio.
-use super::acceptance::{self, Decide};
+use super::acceptance::{self, Channel, Decide, member_approval};
 use super::okf::{self, Status};
 use super::*;
 use serde_yaml::{Mapping, Value as Yaml};
-use std::sync::Arc;
 
 /// Recorded as the acceptance rationale, so the receipt and the file's
 /// `supabuild.decision_note` distinguish it from a reviewed acceptance.
@@ -129,14 +128,9 @@ pub(crate) async fn accepted(
             identity.file, identity.file
         )));
     };
-    let mut tx = state.pool.begin().await?;
-    acceptance::decide_tx(
+    acceptance::decide_approved(
         &member,
-        &mut tx,
-        grant.actor_id,
-        grant.org_id,
-        grant.project_id,
-        None,
+        grant,
         &format!("request-scope-accept:{}", identity.tag),
         Decide {
             file_id: identity.file,
@@ -144,28 +138,10 @@ pub(crate) async fn accepted(
             action: "accept".into(),
             rationale: AUTOMATIC.into(),
         },
+        Channel::Studio,
     )
     .await?;
-    tx.commit().await?;
     Ok(identity.file)
-}
-
-/// Acceptance is the delegating member's own human authority, never the grant's:
-/// decide on their unscoped policy, and only when they hold approve and are present.
-async fn member_approval(state: &AppState, grant: &Grant) -> AppResult<Option<AppState>> {
-    let member = AppState {
-        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
-        ..state.clone()
-    };
-    match member
-        .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
-        .await
-    {
-        Ok(()) => Ok(Some(member)),
-        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-        Err(error) => Err(error),
-    }
 }
 
 /// A member asking in chat to deliver a scope they wrote decides it there, as when
@@ -190,7 +166,7 @@ pub(crate) async fn accept_authored(
     if status != Some(Status::Proposed) {
         return Ok(());
     }
-    let history = super::studio::history(state, grant.project_id, scope).await?;
+    let history = super::studio::history(state, grant.project_id, scope, &storage).await?;
     let author = history
         .get(0)
         .and_then(|entry| entry["actorId"].as_str())
@@ -202,14 +178,9 @@ pub(crate) async fn accept_authored(
         return Ok(());
     };
     let tag = format!("{:x}", Sha256::digest(key.as_bytes()));
-    let mut tx = state.pool.begin().await?;
-    acceptance::decide_tx(
+    acceptance::decide_approved(
         &member,
-        &mut tx,
-        grant.actor_id,
-        grant.org_id,
-        grant.project_id,
-        None,
+        grant,
         &format!("authored-scope-accept:{}", &tag[..32]),
         Decide {
             file_id: scope,
@@ -217,9 +188,9 @@ pub(crate) async fn accept_authored(
             action: "accept".into(),
             rationale: DELEGATED_BY_AUTHOR.into(),
         },
+        Channel::Studio,
     )
     .await?;
-    tx.commit().await?;
     Ok(())
 }
 

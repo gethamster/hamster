@@ -6,6 +6,7 @@ external signing, and release publication are separate operations.
 """
 import argparse
 import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -144,6 +145,34 @@ def verified_native_baseline(path, public_key, tools):
     return baseline, authority.validate
 
 
+def verified_darwin_baseline(path, public_key):
+    """Authenticate the current signed Mac target before reusing its exact pins."""
+    require(path is not None and public_key is not None, 'Mac baseline requires its signed envelope and public key')
+    path = Path(path)
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_MANIFEST,
+            'native baseline must be a bounded regular envelope')
+    envelope = load(path)
+    require(isinstance(envelope, dict) and set(envelope) == {'schema_version', 'key_id', 'payload', 'signature'}
+            and envelope['schema_version'] == 1 and identifier(envelope['key_id']), 'invalid native baseline envelope')
+    try:
+        raw, signature = base64.b64decode(envelope['payload'], validate=True), base64.b64decode(envelope['signature'], validate=True)
+    except (TypeError, ValueError) as error:
+        raise ValueError('invalid native baseline encoding') from error
+    with tempfile.TemporaryDirectory(prefix='system-baseline-verify-') as temp:
+        payload, signed = Path(temp) / 'payload.json', Path(temp) / 'signature.der'
+        payload.write_bytes(raw)
+        signed.write_bytes(signature)
+        result = subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(Path(public_key).resolve()),
+                                 '-signature', str(signed), str(payload)], capture_output=True, check=False)
+        require(result.returncode == 0, 'native baseline signature does not verify')
+        baseline = load(payload)
+    require(encode(baseline) == raw, 'native baseline payload is not canonical')
+    require(baseline.get('platform') == 'darwin-arm64' and baseline.get('image') is None
+            and positive(baseline.get('generation'), 2**64 - 1) and isinstance(baseline.get('artifacts'), dict),
+            'Mac baseline platform or generation differs')
+    return baseline
+
+
 def build_payload(catalog, *, scope, release_id, generation, system_version,
                   asset_release=None, artifacts=None, artifact_overrides=None,
                   backward_compatible=False, schema_ranges=None, platform='darwin-arm64', native_baseline=None):
@@ -151,22 +180,29 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
     require(identifier(release_id) and identifier(system_version), 'invalid release identity')
     require(positive(generation, 2**64 - 1), 'invalid release generation')
     require(type(backward_compatible) is bool, 'explicit compatibility value required')
-    require(native_baseline is None or asset_release is None, 'Linux archive locations derive from the signed baseline')
+    require(native_baseline is None or asset_release is None, 'Archive locations derive from the signed baseline')
     asset_release = release_id if asset_release is None else asset_release
     require(identifier(asset_release), 'invalid asset release identity')
     catalog_artifacts = validate_catalog(catalog, platform)
-    require((platform == 'linux-x86_64') == (native_baseline is not None),
-            'Linux metadata requires its verified native baseline; Mac metadata cannot use one')
+    require(platform != 'linux-x86_64' or native_baseline is not None,
+            'Linux metadata requires its verified native baseline')
     if native_baseline is not None:
-        require(native_baseline.get('platform') == platform and native_baseline.get('image') is not None,
+        require(native_baseline.get('platform') == platform
+                and (native_baseline.get('image') is not None) == (platform == 'linux-x86_64'),
                 'native baseline platform or qualified image differs')
         require(generation > native_baseline['generation'], 'native generation must advance the signed baseline')
     prefix = PREFIX
     if native_baseline is not None:
         baseline_uri = native_baseline['catalog']['uri']
-        require(baseline_uri.startswith('gs://') and '/releases/' in baseline_uri,
-                'Native baseline must select its artifact bucket')
-        prefix = baseline_uri.split('/releases/', 1)[0] + '/releases/'
+        if platform == 'linux-x86_64':
+            require(baseline_uri.startswith('gs://') and '/releases/' in baseline_uri,
+                    'Native baseline must select its artifact bucket')
+            prefix = baseline_uri.split('/releases/', 1)[0] + '/releases/'
+        else:
+            # New Mac assets join the baseline's own release repository.
+            require(re.fullmatch(r'https://github\.com/gethamster/[a-z0-9-]+/releases/download/[^/]+/[^/]+', baseline_uri),
+                    'Mac baseline must select a System GitHub release')
+            prefix = baseline_uri.split('/releases/download/', 1)[0] + '/releases/download/'
     overrides = {} if artifact_overrides is None else artifact_overrides
     require(isinstance(overrides, dict) and set(overrides).issubset(catalog_artifacts), 'unknown artifact override')
     ranges = {} if schema_ranges is None else schema_ranges
@@ -175,7 +211,18 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
     for name, artifact in catalog_artifacts.items():
         override = overrides.get(name, {})
         require(isinstance(override, dict) and set(override).issubset({'kind', 'version', 'release'}), 'invalid artifact override fields')
-        require(native_baseline is None or 'release' not in override, 'Linux archive locations derive from the signed baseline')
+        require(native_baseline is None or 'release' not in override, 'Archive locations derive from the signed baseline')
+        old = {} if native_baseline is None else native_baseline['artifacts'].get(name, {})
+        if old and all(old.get(field) == value for field, value in
+                       (('sha256', artifact['sha256']), ('bytes', artifact['bytes']), ('source_commit', artifact['sourceCommit']))):
+            # An unchanged artifact keeps its exact signed pin, including its
+            # original release location (whose filename may predate the
+            # catalog's archive name), version and kind. Content identity is
+            # bound by the digest and the baseline signature.
+            require(all(old.get(field) == value for field, value in override.items()),
+                    'unchanged artifact cannot change its signed version or kind')
+            pins[name] = copy.deepcopy(old)
+            continue
         default_kind = 'application' if name in APPLICATIONS else 'dependency' if name in DEPENDENCIES else None
         kind = override.get('kind', default_kind)
         require(kind in {'application', 'dependency'}, 'artifact kind must be explicit for unknown components')
@@ -190,11 +237,6 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
                       'uri': prefix + (release_id if native_baseline is not None else tag) + '/' + artifact['archive'],
                       'sha256': artifact['sha256'], 'bytes': artifact['bytes'],
                       'source_commit': artifact['sourceCommit']}
-        if native_baseline is not None:
-            old = native_baseline.get('artifacts', {}).get(name, {})
-            if (all(old.get(field) == pins[name][field] for field in ('kind', 'version', 'source_commit', 'sha256', 'bytes'))
-                    and isinstance(old.get('uri'), str) and old['uri'].rsplit('/', 1)[-1] == artifact['archive']):
-                pins[name]['uri'] = old['uri']
     owner = catalog.get('applications', {}).get('manifest', {}).get('applications', {}).get('agent', {}).get(scope, {}).get('sourceRevision')
     require(owner is None or isinstance(owner, str) and 0 < len(owner) <= 256 and not any(ord(c) < 32 for c in owner), 'invalid authored owner identity')
     encoded = encode(catalog)
@@ -205,7 +247,7 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
             'artifacts': pins, 'compatibility': {'host_protocol_min': 1, 'host_protocol_max': 1,
                 'backward_compatible': backward_compatible, 'store_schema_ranges': ranges,
                 'authored_owner_revision': owner}}
-    if native_baseline is not None:
+    if native_baseline is not None and platform == 'linux-x86_64':
         result['image'] = dict(native_baseline['image'])
     return result
 
@@ -276,24 +318,27 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--signature', type=Path)
     parser.add_argument('--public-key', type=Path)
-    parser.add_argument('--native-baseline', type=Path, help='Existing signed Linux baseline with qualified VM image')
+    parser.add_argument('--native-baseline', type=Path, help='Existing signed target; required for Linux (qualified VM image), optional for Mac')
     parser.add_argument('--native-tools-dir', type=Path, help='Clean owning SRE scripts directory')
     parser.add_argument('--key-id', default='system-release')
     args = parser.parse_args()
     try:
         catalog = load(args.catalog)
         baseline = None
+        validate_native = None
         if args.platform == 'linux-x86_64':
             baseline, validate_native = verified_native_baseline(args.native_baseline, args.public_key, args.native_tools_dir)
         else:
-            require(args.native_baseline is None and args.native_tools_dir is None, 'native baseline options require Linux')
+            require(args.native_tools_dir is None, 'native tools are used only for Linux metadata')
+            if args.native_baseline is not None:
+                baseline = verified_darwin_baseline(args.native_baseline, args.public_key)
         payload = build_payload(catalog, scope=args.scope, release_id=args.release_id,
             generation=args.generation, system_version=args.system_version,
             asset_release=args.asset_release, artifacts=args.artifacts,
             artifact_overrides=load(args.artifact_overrides) if args.artifact_overrides else None,
             schema_ranges=load(args.schema_ranges) if args.schema_ranges else None,
             backward_compatible=args.backward_compatible, platform=args.platform, native_baseline=baseline)
-        if baseline is not None:
+        if validate_native is not None:
             validate_native(payload)
         files = write_release(args.output, catalog, payload, scope=args.scope,
             signature=args.signature, public_key=args.public_key if args.signature is not None or baseline is None else None,

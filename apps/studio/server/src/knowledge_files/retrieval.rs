@@ -198,3 +198,56 @@ pub(super) async fn execute(
         _ => Err(invalid("Unknown knowledge operation.")),
     }
 }
+
+/// An agent's `knowledge.get`: the document with who decided it and, for a proposal, who
+/// proposed it, by name and time and never by actor id. Receipts are the document's own
+/// decisions in the ledger Studio's page reads (`acceptance::receipts`), which also lists a
+/// replacement's acceptance under the document it superseded; that one is left out, since
+/// it decides another document the reader may not see. The proposer is whoever published
+/// these exact bytes, from the history Studio's page reads, or null when it can't tell.
+/// Studio's own page reads the full ledger and history itself.
+pub(super) async fn with_provenance(
+    state: &AppState,
+    project: Uuid,
+    mut found: Value,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let id = found["document"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let file: Uuid = id.parse().map_err(anyhow::Error::from)?;
+    let mut receipts = super::acceptance::receipts(state, project, file).await?;
+    let own = |receipt: &Value| {
+        !receipt["superseded"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|f| f == id.as_str()))
+    };
+    if let Some(list) = receipts.as_array_mut() {
+        list.retain(own);
+        for receipt in list.iter_mut().filter_map(Value::as_object_mut) {
+            receipt.remove("actorId");
+        }
+    }
+    let mut proposed_by = Value::Null;
+    if found["document"]["standing"] == "proposed" {
+        let sha = digest(
+            found["document"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+        let history = super::studio::history(state, project, file, storage).await?;
+        if let Some(entry) = history
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["contentSha256"] == sha.as_str())
+        {
+            proposed_by = json!({"actor":entry["actor"],"at":entry["at"]});
+        }
+    }
+    found["receipts"] = receipts;
+    found["proposedBy"] = proposed_by;
+    Ok(found)
+}

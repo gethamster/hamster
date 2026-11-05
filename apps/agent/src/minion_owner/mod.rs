@@ -352,17 +352,27 @@ impl Owner {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        if !self.backoff.ready(&subject, Instant::now()) {
+                        let state = format!("{}:{}", env["phase"], env["generation"]);
+                        if self.backoff.parked(&subject, &state)
+                            || !self.backoff.ready(&subject, Instant::now())
+                        {
                             continue;
                         }
                         match self.converge(&env).await {
                             Ok(()) => self.backoff.succeeded(&subject),
                             Err(error) => {
-                                let retry = self.backoff.failed(&subject, Instant::now());
+                                let permanent = backoff::permanent(&error);
+                                let retry = if permanent {
+                                    self.backoff.park(&subject, &state);
+                                    Duration::ZERO
+                                } else {
+                                    self.backoff.failed(&subject, Instant::now())
+                                };
                                 // The desired state is unchanged; the next attempt retries.
                                 self.store.record(json!({"event": "failed",
                                     "want": env["want"], "phase": env["phase"], "subject": subject,
                                     "retryAfterMs": retry.as_millis() as u64,
+                                    "permanent": permanent,
                                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
                             }
                         }
@@ -678,6 +688,25 @@ impl Owner {
         Ok(())
     }
 
+    /// Every provider a thread or workspace environment keeps attached. Creation,
+    /// promotion and a provider refresh use the same set, so a refresh never detaches
+    /// the member's subscription or the thread's source (GitHub, Our Git) providers.
+    fn environment_providers(&self, work: &Value, workspace: bool, actor: &str) -> Vec<String> {
+        let installation = self.installation_model_provider(work);
+        let selected = self.selected_model_providers(work);
+        if workspace {
+            return installation.into_iter().chain(selected).collect();
+        }
+        let member = format!("claude-sub-{}", compact(actor));
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        thread_providers(
+            installation,
+            selected,
+            subscribed.then_some(member.as_str()),
+            work,
+        )
+    }
+
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
         work["modelProviders"]
             .as_array()
@@ -720,12 +749,7 @@ impl Owner {
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = thread_providers(
-            self.installation_model_provider(work),
-            self.selected_model_providers(work),
-            subscribed.then_some(member.as_str()),
-            work,
-        );
+        let providers = self.environment_providers(work, false, &authority.actor);
         let template = thread_template(self.config.project_templates, work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
@@ -780,7 +804,7 @@ impl Owner {
         })?;
         self.boot(thread, &binding, &activation).await?;
         self.start_relay(thread, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, 240).await?;
+        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
         self.publish_route(thread)?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
@@ -1355,7 +1379,7 @@ impl Owner {
         })?;
         self.boot(&key, &binding, &activation).await?;
         self.start_relay(&key, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, 240).await?;
+        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
         self.publish_route(&key)?;
         self.api(
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
@@ -1492,7 +1516,10 @@ impl Owner {
                     return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
-                if boot::healthy(&self.http, record.port, 1).await.is_ok() {
+                if boot::healthy(&self.http, record.port, Duration::ZERO)
+                    .await
+                    .is_ok()
+                {
                     self.starting_since.remove(key);
                     self.unanswered.remove(key);
                     return true;

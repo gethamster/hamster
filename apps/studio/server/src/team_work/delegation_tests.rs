@@ -169,6 +169,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         receipts[0]["rationale"],
         json!(knowledge_files::request_scope::AUTOMATIC)
     );
+    let studio = knowledge_files::acceptance::Channel::Studio.as_str();
+    assert_eq!(receipts[0]["channel"], studio, "{receipts}");
     let bound: Option<Value> =
         sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
             .bind(thread)
@@ -286,6 +288,11 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(
         receipts[0]["rationale"],
         json!(knowledge_files::request_scope::DELEGATED_BY_AUTHOR)
+    );
+    assert_eq!(
+        receipts[0]["channel"],
+        knowledge_files::acceptance::Channel::Studio.as_str(),
+        "{receipts}"
     );
     Ok(())
 }

@@ -267,48 +267,15 @@ async fn test(
     }
 }
 
-/// Which client a connection belongs to, for `read help`'s steps only: a configured client's
-/// provider, a manual token's choice, or for a self-registered (`dcr_`) client a guess from
-/// the name it registered with. That name is unverified, so it chooses help text, nothing else.
+/// Which client a connection belongs to, for `read help`'s steps only: the host its OAuth
+/// client is, or a manual token's choice. A host's kind may come from an unverified registered
+/// name, so it chooses help text, nothing else. A registration that is gone is `other`.
 async fn client_kind(state: &AppState, grant: &Grant) -> AppResult<String> {
-    if let Some(client) = state
-        .config
-        .agent_oauth_clients
-        .iter()
-        .find(|client| client.client_id == grant.client_id)
-    {
-        return Ok(client.provider.clone());
-    }
-    if !grant.client_id.starts_with("dcr_") {
-        return Ok(grant.client_id.clone());
-    }
-    let name: Option<String> =
-        sqlx::query_scalar("SELECT name FROM agent_oauth_registrations WHERE client_id=$1")
-            .bind(&grant.client_id)
-            .fetch_optional(&state.pool)
-            .await?;
-    Ok(registered_kind(name.as_deref().unwrap_or_default()).to_owned())
-}
-
-/// The client a self-chosen registration name points to.
-fn registered_kind(name: &str) -> &'static str {
-    let name = name.to_lowercase();
-    let has = |word: &str| {
-        name.split(|c: char| !c.is_alphanumeric())
-            .any(|part| part == word)
-    };
-    if has("grok") || has("xai") {
-        "grok"
-    } else if has("chatgpt") || has("openai") || has("codex") {
-        "openai"
-    } else if has("claude") || has("anthropic") {
-        "claude"
-    } else if has("cursor") {
-        // Cursor agents, Grok Bot among them, register as Cursor.
-        "cursor"
-    } else {
-        "other"
-    }
+    Ok(match agent_access::host(state, &grant.client_id).await? {
+        Some(host) => host.kind.to_owned(),
+        None if grant.client_id.starts_with("dcr_") => "other".to_owned(),
+        None => grant.client_id.clone(),
+    })
 }
 
 /// What the routine an agent makes for Studio events must do with each one.
@@ -379,22 +346,4 @@ fn suggestion(receiver: &str) -> Value {
         "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
         "onNo": format!("Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn registration_names_choose_the_client_help() {
-        for (name, kind) in [
-            ("Grok", "grok"),
-            ("Grok Bot (xAI)", "grok"),
-            ("ChatGPT", "openai"),
-            ("Claude Desktop", "claude"),
-            ("Grokky Tools", "other"),
-            ("Cursor", "cursor"),
-            ("", "other"),
-        ] {
-            assert_eq!(super::registered_kind(name), kind, "{name}");
-        }
-    }
 }

@@ -57,6 +57,24 @@ fn refuse(status: StatusCode) -> Response<Body> {
     response
 }
 
+/// No live route for this environment yet, e.g. just after the owner restarted.
+/// Nothing was forwarded, so Studio may resend the same delivery.
+fn not_ready() -> Response<Body> {
+    let mut response = Response::new(
+        Full::new(Bytes::from_static(
+            br#"{"code":"environment_not_ready","error":"The environment is not serving yet."}"#,
+        ))
+        .map_err(|never| match never {})
+        .boxed(),
+    );
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("application/json"),
+    );
+    response
+}
+
 /// Splits `/sandboxes/<name>/<rest>` into the environment and forwarded path.
 fn split(path: &str) -> Option<(&str, &str)> {
     let rest = path.strip_prefix("/sandboxes/")?;
@@ -100,7 +118,7 @@ async fn handle(
         return refuse(StatusCode::NOT_FOUND);
     };
     let Some(route) = routes.get(name) else {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE);
+        return not_ready();
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -168,6 +186,25 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unpublished_route_says_nothing_was_forwarded() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listen = probe.local_addr().unwrap();
+        drop(probe);
+        let server = tokio::spawn(serve(listen, Routes::default(), "adam-studio".into()));
+        let url = format!("http://{listen}/sandboxes/tw-0123456789ab-1/eve/v1/session");
+        let response = loop {
+            match reqwest::Client::new().post(&url).send().await {
+                Ok(response) => break response,
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        };
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "environment_not_ready");
+        server.abort();
+    }
 
     #[test]
     fn routes_select_one_environment() {

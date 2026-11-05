@@ -46,8 +46,33 @@ ty1GYO6VQtI3cIWmtyZl60uJg4+CjS9GfbIr/eoXty/u07H6Sz4rHM/NOQ==
 -----END PUBLIC KEY-----
 EOF
 
-curl --fail --location --silent --show-error "$ORIGIN/channels/tracks.json" -o "$WORK/tracks.json"
-curl --fail --location --silent --show-error "$ORIGIN/channels/tracks.json.sig" -o "$WORK/tracks.json.sig"
+curl --fail --silent --show-error --max-time 60 --max-filesize 2097152 "$ORIGIN/channels/tracks.json" -o "$WORK/catalog.json"
+python3 - "$WORK" <<'PYTHON'
+import base64
+import json
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+raw = (root / 'catalog.json').read_bytes()
+value = json.loads(raw)
+if set(value) == {'schema_version', 'key_id', 'payload', 'signature'}:
+    if value['schema_version'] != 1 or value['key_id'] != 'system-releases-v1':
+        raise SystemExit('install: unsupported signed catalog')
+    payload = base64.b64decode(value['payload'], validate=True)
+    signature = base64.b64decode(value['signature'], validate=True)
+    if not 0 < len(payload) <= 2097152 or not 8 <= len(signature) <= 72:
+        raise SystemExit('install: signed catalog exceeds its limits')
+    (root / 'tracks.json').write_bytes(payload)
+    (root / 'tracks.json.sig').write_bytes(signature)
+else:
+    # Historical public catalogs use the same signed payload with a detached signature.
+    if 'tracks' not in value or 'payload' in value or 'signature' in value:
+        raise SystemExit('install: invalid release catalog')
+    (root / 'tracks.json').write_bytes(raw)
+PYTHON
+if [ ! -f "$WORK/tracks.json.sig" ]; then
+  curl --fail --silent --show-error --max-time 60 --max-filesize 72 "$ORIGIN/channels/tracks.json.sig" -o "$WORK/tracks.json.sig"
+fi
 openssl dgst -sha256 -verify "$WORK/release-public-key.pem" -signature "$WORK/tracks.json.sig" "$WORK/tracks.json" >/dev/null ||
   { echo "install: the release catalog signature is invalid" >&2; exit 1; }
 
@@ -71,16 +96,25 @@ name = uri.rsplit("/", 1)[-1] if isinstance(uri, str) else ""
 if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", name)
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", version)
         or not re.fullmatch(r"[0-9a-f]{64}", checksum or "")
-        or type(size) is not int or size <= 0):
+        or type(size) is not int or not 0 < size <= 2 * 1024**3):
     raise SystemExit("install: signed track entry has invalid bootstrap artifact metadata")
-print(f"{origin}/releases/{version}/{name}\n{checksum}\n{size}\n{name}")
+if uri.startswith(origin + '/'):
+    key = uri[len(origin) + 1:]
+    if (not key.startswith(('releases/', 'components/'))
+            or not re.fullmatch(r'[A-Za-z0-9_./-]+', key)
+            or any(part in ('', '.', '..') for part in key.split('/'))):
+        raise SystemExit('install: artifact escaped the public release origin')
+    url = uri
+else:
+    url = f"{origin}/releases/{version}/{name}"
+print(f"{url}\n{checksum}\n{size}\n{name}")
 PYTHON
 
 URL=$(sed -n '1p' "$WORK/selection")
 SHA256=$(sed -n '2p' "$WORK/selection")
 BYTES=$(sed -n '3p' "$WORK/selection")
 ARCHIVE="$WORK/$(sed -n '4p' "$WORK/selection")"
-curl --fail --location --silent --show-error "$URL" -o "$ARCHIVE"
+curl --fail --silent --show-error --max-time 3600 --max-filesize "$BYTES" "$URL" -o "$ARCHIVE"
 python3 - "$ARCHIVE" "$SHA256" "$BYTES" <<'PYTHON'
 import hashlib
 import hmac
