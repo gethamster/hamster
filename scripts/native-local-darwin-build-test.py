@@ -121,7 +121,7 @@ class BuildTests(unittest.TestCase):
                 upstream_archive=self.upstream_archive if component=='zitadel' else None,**kwargs)
 
     def test_studio_receipt_is_consumed_by_real_complete_catalog_assembler(self):
-        with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded'}):
+        with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded','SCCACHE_DIR':'/private/cache','SCCACHE_CACHE_SIZE':'4G'}):
             report = self.build('studio')
         receipt = builder.assembly.load(Path(report['receipt']))
         self.assertEqual(len(receipt['inputs'][0]['buildSteps']),3)
@@ -130,6 +130,7 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(receipt['inputs'][0]['sourceTree'],builder.git(self.source,'rev-parse','HEAD^{tree}'))
         self.assertFalse(report['published']); self.assertFalse(report['runtime_qualified'])
         self.assertTrue(all('SECRET_TOKEN' not in env and 'DATABASE_URL' not in env for _,_,env in self.calls))
+        self.assertTrue(all(env['SCCACHE_DIR'] == '/private/cache' and env['SCCACHE_CACHE_SIZE'] == '4G' for _,_,env in self.calls))
         self.assertFalse((self.source / 'apps/studio/web/dist').exists())
         self.assertEqual(builder.git(self.source,'status','--porcelain'),'')
         baseline = copy.deepcopy(self.catalog)
