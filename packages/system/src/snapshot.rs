@@ -1,6 +1,6 @@
 //! Per-project sandbox snapshots: `system snapshot build`.
 //!
-//! A project commits `.system/sandbox.Dockerfile` (`ARG BASE` / `FROM ${BASE}`; the
+//! A project commits `.system/sandbox.Containerfile` (`ARG BASE` / `FROM ${BASE}`; the
 //! build context is the committed project tree). The recipe installs the toolchain and
 //! fills dependency caches under `/usr/local/share/system-minion/seed` (which the thread
 //! entry copies into `/sandbox` on first boot) from the lockfiles; a project without a
@@ -24,7 +24,7 @@ use uuid::Uuid;
 pub const APP_DIR: &str = "/usr/local/share/system-minion/app";
 /// The entrypoint the base image provides; a snapshot must keep it.
 pub const ENTRYPOINT: &str = "/usr/local/bin/system-minion-entry";
-const RECIPE: &str = ".system/sandbox.Dockerfile";
+const RECIPE: &str = ".system/sandbox.Containerfile";
 const BASE_TAG: &str = "system-snapshot-base";
 /// The local repository that names built snapshots, `system-snapshot:<template>`.
 const SNAPSHOT_REPOSITORY: &str = "system-snapshot";
@@ -760,7 +760,7 @@ mod tests {
             .unwrap();
         assert!(archive.status.success());
         let listing = String::from_utf8_lossy(&archive.stdout);
-        assert!(listing.contains(".system/sandbox.Dockerfile") && listing.contains("Cargo.lock"));
+        assert!(listing.contains(".system/sandbox.Containerfile") && listing.contains("Cargo.lock"));
         assert!(!listing.contains("outside.txt"));
         // The fingerprint string is not something git can archive.
         let source = source_id(&project, Some(&["Cargo.lock".to_owned()]), false).unwrap();

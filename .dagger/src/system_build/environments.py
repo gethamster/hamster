@@ -15,7 +15,7 @@ async def images(source, source_inputs, source_identity, platform, variables):
             or any(not re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value) for value in values.values())):
         raise ValueError('Environment images require an accepted Linux AMD64 source and explicit model settings')
     environment = await source.file('sandboxes/environments/Dockerfile').contents()
-    snapshot = await source.file('.system/sandbox.Dockerfile').contents()
+    snapshot = await source.file('.system/sandbox.Containerfile').contents()
     for marker in ('ARG BASE\n', 'FROM scratch AS gitdeps\n', 'FROM ${BASE}\n'):
         if snapshot.count(marker) != 1:
             raise ValueError('Snapshot recipe structure changed; update its managed composition')

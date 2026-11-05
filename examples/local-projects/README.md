@@ -50,12 +50,12 @@ is reserved for the external bootstrap stage. Neither is a deployment hook.
 
 ## Project snapshot recipe
 
-A project can commit `.system/sandbox.Dockerfile`. It builds that project's
+A project can commit `.system/sandbox.Containerfile`. It builds that project's
 sandbox snapshot: the thread image plus the toolchain and the dependency caches
 the project needs. The snapshot prepares the environment, not the source: a
 project with linked GitHub repositories gets their source when the thread clones
-them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust),
-`hello-node/.system/sandbox.Dockerfile` (Node), `hello-python` (uv) and `hello-go`.
+them into `/sandbox/repos`. See `notes/.system/sandbox.Containerfile` (Rust),
+`hello-node/.system/sandbox.Containerfile` (Node), `hello-python` (uv) and `hello-go`.
 
 The full guide, per ecosystem, is [the recipe guide](../../apps/agent/delivery/recipe-guide.md);
 inside a thread `system-agent recipe guide` prints it. Check a recipe with
@@ -171,7 +171,7 @@ Prove a recipe offline the way the builder does (Python shown; Go runs
 `go test` with `GOPROXY=off`):
 
 ```sh
-docker build --build-arg BASE=<thread-minion image> -t proof -f hello-python/.system/sandbox.Dockerfile hello-python
+docker build --build-arg BASE=<thread-minion image> -t proof -f hello-python/.system/sandbox.Containerfile hello-python
 docker run --rm --network none -u 1000:1000 --tmpfs /sandbox/repos:uid=1000,gid=1000,exec \
   -v "$PWD/hello-python:/src:ro" --entrypoint sh proof -c \
   'cp -R /src /sandbox/repos/hello-python && cd /sandbox/repos/hello-python &&

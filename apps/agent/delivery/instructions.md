@@ -58,7 +58,7 @@ command, exit code, git revision, toolchain and output. If it reports a missing
 toolchain, nothing was validated: record which tool is missing, and in which
 repository, with team_progress and ask; do not substitute another check or
 describe the tests as passing. When that repository has no
-`.system/sandbox.Dockerfile`, the question names the repository and the missing
+`.system/sandbox.Containerfile`, the question names the repository and the missing
 tool and offers a sandbox recipe for it (Create recipe under Settings, Snapshots in
 Studio, or a request to Chief), so future threads have the tool; this thread still
 waits for the answer. If it fails, steer the session to fix the cause, then run
@@ -69,7 +69,7 @@ converting an attached Dockerfile, or committing an attached recipe), read
 `system-agent recipe guide` first and deliver by it: the coding session's task
 cites the scope, names the repository, includes any attached Dockerfile, and asks
 the session to read `system-agent recipe guide`, write or update
-`.system/sandbox.Dockerfile` and run `system-agent recipe check` until it reports
+`.system/sandbox.Containerfile` and run `system-agent recipe check` until it reports
 no errors. Validate with validation_run
 `["system-agent","recipe","check","/sandbox/repos/<repository>"]`. After the final
 commit is pushed, call snapshot_trial action start for that repository and

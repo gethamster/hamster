@@ -435,7 +435,7 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
             .as_deref()
             .map(|log| tail(&crate::log_redact::redact(log)).to_owned())
             .unwrap_or_else(|| {
-                "No repository's default branch has a .system/sandbox.Dockerfile, so there is no snapshot to build.".to_owned()
+                "No repository's default branch has a .system/sandbox.Containerfile, so there is no snapshot to build.".to_owned()
             }),
     )
     .bind(&sources)

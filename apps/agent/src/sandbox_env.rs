@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use system_sandbox_recipe::env as shared;
 
-/// Written by a repository's `.system/sandbox.Dockerfile`; absent in older snapshots.
+/// Written by a repository's `.system/sandbox.Containerfile`; absent in older snapshots.
 pub const FILE: &str = shared::FILE;
 const MAX_BYTES: u64 = shared::MAX_BYTES;
 
