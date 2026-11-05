@@ -466,6 +466,24 @@ function measure({ clearance }) {
   window.scrollTo(0, root.scrollHeight);
   for (const column of document.querySelectorAll('.mcp-apps-detail-body')) column.scrollTop = column.scrollHeight;
   const footer = document.querySelector('.mcp-apps-full .mcp-apps-footer');
+  // A record shorter than its column keeps its natural rhythm: no row grows into the free space.
+  const column = document.querySelector('.mcp-apps-detail-body');
+  const rowGap = column ? parseFloat(getComputedStyle(column).rowGap) : 0;
+  const stretchedRows = column ? [...column.children].filter(visible).flatMap((row, index, rows) => {
+    const next = rows[index + 1];
+    // Stretched rows stretch their own boxes too, so measure where their text and controls end.
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const ends = [row.getBoundingClientRect().top];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      ends.push(range.getBoundingClientRect().bottom);
+    }
+    const contentBottom = Math.max(...ends);
+    const slack = (next ? next.getBoundingClientRect().top - rowGap : row.getBoundingClientRect().bottom) - contentBottom;
+    return slack > 24 ? [label(row)] : [];
+  }) : [];
   const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
     .map(element => element.getBoundingClientRect().bottom));
   return {
@@ -478,6 +496,7 @@ function measure({ clearance }) {
     contentBottom,
     // The fullscreen footer paints what the view behind it paints, so no band shows in any host.
     footerBackground: footer && getComputedStyle(footer).backgroundColor,
+    stretchedRows,
     viewBackground: getComputedStyle(document.querySelector('.mcp-apps-full') ?? document.body).backgroundColor,
     text: document.body.innerText,
   };
@@ -522,6 +541,7 @@ async function runCell(browser, cell) {
       check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
     } else {
       check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
+      check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
     }
     // A live successful result names its card kind and its tool's title for the view.
