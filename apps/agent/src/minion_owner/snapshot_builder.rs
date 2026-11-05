@@ -15,13 +15,21 @@
 //! owner. A build whose stages are unchanged on the same base (the fingerprint)
 //! records the current snapshot again, without an image build.
 //!
+//! The build daemon never pulls: the owner loads the runtime's thread image
+//! into it from sandbox access when it lacks it (see `snapshot_base`). A recipe
+//! that names the `gitdeps` build context gets the GitHub git dependencies its
+//! lockfiles pin, mirrored by the sandbox's git with the project's GitHub
+//! access (see `snapshot_stages::MIRROR`), so no credential enters the build.
+//!
 //! A trial builds one repository at an exact commit (optionally with an
 //! uploaded recipe) with the others at their default-branch heads, runs the
 //! checks and records only passed or failed: it is never uploaded or served.
 use super::placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
+use super::snapshot_base;
 use super::snapshot_stages::{
     self as stages, CLONE, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH,
-    MAX_REPOSITORIES, OBJECTS, RECIPE, STAGES, TARGET_CHECK,
+    GIT_DEPENDENCIES, GITDEPS_CONTEXT, MAX_REPOSITORIES, MIRROR, OBJECTS, RECIPE, STAGES,
+    TARGET_CHECK,
 };
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, bail, ensure};
@@ -215,6 +223,48 @@ impl Builder {
             .error_for_status()?
             .json()
             .await?)
+    }
+
+    /// Downloads the runtime's thread image archive from sandbox access to
+    /// `path` (at most [`snapshot_base::MAX_ARCHIVE`] bytes).
+    async fn thread_image(&self, runtime: Runtime, path: &std::path::Path) -> Result<()> {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+        let response = self
+            .access_http()?
+            .get(format!(
+                "{}/v1/owner/thread-image",
+                self.sandbox_access.trim_end_matches('/')
+            ))
+            .query(&[("runtime", runtime_name(runtime))])
+            .bearer_auth(self.identity.bearer().await?)
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or(Value::Null);
+            bail!("{}", refusal(status, &body));
+        }
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|length| length <= snapshot_base::MAX_ARCHIVE),
+            "the thread image archive is too large"
+        );
+        let mut file = tokio::fs::File::create(path).await?;
+        let mut size = 0u64;
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk?;
+            size += chunk.len() as u64;
+            ensure!(
+                size <= snapshot_base::MAX_ARCHIVE,
+                "the thread image archive is too large"
+            );
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
     }
 
     async fn studio(&self, path: &str, body: Value) -> Result<Value> {
@@ -794,8 +844,14 @@ impl Session<'_> {
                 log: "The recipes and the files they copy are unchanged on this base: no image build.".into(),
             });
         }
+        for (dir, recipe) in stage_dirs.iter().zip(&recipes) {
+            if String::from_utf8_lossy(recipe).contains(GITDEPS_CONTEXT) {
+                self.mirror(job, dir).await?;
+            }
+        }
+        let daemon_base = self.daemon_base(job, base).await?;
         journal(json!({"event": "building", "project": job.project, "stages": stage_dirs}));
-        let mut args = vec![base.as_str()];
+        let mut args = vec![daemon_base.as_str()];
         args.extend(stage_dirs.iter().map(String::as_str));
         let (code, _, stderr) = self.output(STAGES, &args).await?;
         if code != 0 {
@@ -857,6 +913,139 @@ impl Session<'_> {
             .await;
         let _ = tokio::fs::remove_file(&archive).await;
         outcome
+    }
+
+    /// Mirrors the GitHub git dependencies of the stage `dir` for its
+    /// `gitdeps` build context.
+    async fn mirror(&self, job: &Job, dir: &str) -> Result<()> {
+        let (code, stdout, stderr) = self.output(GIT_DEPENDENCIES, &[dir]).await?;
+        ensure!(
+            code == 0,
+            "reading the git dependencies of {dir} failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let dependencies = stages::parse_git_dependencies(&stdout);
+        if dependencies.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec![dir];
+        for dependency in &dependencies {
+            args.extend([dependency.repository.as_str(), dependency.commit.as_str()]);
+        }
+        let (code, stdout, stderr) = self.output(MIRROR, &args).await?;
+        ensure!(
+            code == 0,
+            "mirroring the git dependencies of {dir} failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        journal(
+            json!({"event": "git_dependencies", "project": job.project, "repository": dir,
+            "report": String::from_utf8_lossy(&stdout).lines().collect::<Vec<_>>()}),
+        );
+        Ok(())
+    }
+
+    /// The build daemon's reference to the runtime's thread image: the pinned
+    /// reference when the daemon has it, else the image loaded from sandbox
+    /// access (see `snapshot_base`).
+    async fn daemon_base(&self, job: &Job, thread: &str) -> Result<String> {
+        let (code, _, _) = self
+            .output(r#"docker image inspect "$1" >/dev/null 2>&1"#, &[thread])
+            .await?;
+        if code == 0 {
+            return Ok(thread.to_owned());
+        }
+        let started = Instant::now();
+        let archive = self
+            .builder
+            .scratch
+            .join(format!("{}.base.tar", job.project.simple()));
+        let loaded = self.load_base(job, thread, &archive).await;
+        let _ = tokio::fs::remove_file(&archive).await;
+        let loaded = loaded?;
+        journal(
+            json!({"event": "base_loaded", "project": job.project, "image": loaded,
+            "seconds": started.elapsed().as_secs()}),
+        );
+        Ok(loaded)
+    }
+
+    async fn load_base(
+        &self,
+        job: &Job,
+        thread: &str,
+        archive: &std::path::Path,
+    ) -> Result<String> {
+        tokio::fs::create_dir_all(&self.builder.scratch).await?;
+        self.builder
+            .thread_image(job.runtime, archive)
+            .await
+            .context("sandbox access did not provide the thread image")?;
+        let (path, thread) = (archive.to_path_buf(), thread.to_owned());
+        let base = tokio::task::spawn_blocking(move || snapshot_base::verify(&path, &thread))
+            .await?
+            .context("the thread image archive is refused")?;
+        self.upload_file(archive, "/sandbox/build/base.tar").await?;
+        let manifest = base.manifest.as_deref().unwrap_or("-");
+        let (code, stdout, stderr) = self
+            .output(snapshot_base::LOAD, &[&base.config, manifest])
+            .await?;
+        ensure!(
+            code == 0,
+            "loading the thread image into the build daemon failed (exit {code}): {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+    }
+
+    /// Copies a local file into the sandbox in ordered chunks.
+    async fn upload_file(&self, local: &std::path::Path, remote: &str) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let placement = &self.builder.placement;
+        let command = |offset: u64| -> Vec<String> {
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                snapshot_base::APPEND.into(),
+                "sh".into(),
+                remote.into(),
+                offset.to_string(),
+            ]
+        };
+        placement
+            .exec(
+                self.authority,
+                self.name,
+                self.id,
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r#": > "$1""#.into(),
+                    "sh".into(),
+                    remote.into(),
+                ],
+                Vec::new(),
+            )
+            .await?;
+        let mut file = tokio::fs::File::open(local).await?;
+        let mut offset = 0u64;
+        loop {
+            self.remaining()?;
+            let mut chunk = Vec::with_capacity(snapshot_base::UPLOAD_CHUNK);
+            (&mut file)
+                .take(snapshot_base::UPLOAD_CHUNK as u64)
+                .read_to_end(&mut chunk)
+                .await?;
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            let length = chunk.len() as u64;
+            placement
+                .exec(self.authority, self.name, self.id, command(offset), chunk)
+                .await
+                .with_context(|| format!("uploading {remote} at {offset} bytes"))?;
+            offset += length;
+        }
     }
 
     /// Pushes the archive as the project's candidate, checks the candidate on

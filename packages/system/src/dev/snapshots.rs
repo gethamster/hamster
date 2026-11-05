@@ -70,9 +70,39 @@ fn start(name: &str, args: &[&str]) -> Result<()> {
     docker(&run).map(drop)
 }
 
+/// Set to serve the thread image from the slot's registry by digest, as a
+/// hosted installation does. The build daemon then gets no copy: the owner
+/// loads it from sandbox access before each build, as in a Kata guest.
+const THREAD_IMAGE_REGISTRY: &str = "SUPABUILD_THREAD_IMAGE_REGISTRY";
+
+/// Pushes the thread image to the slot's registry and returns its pinned
+/// reference, `localhost:<port>/thread-minion@sha256:<manifest>`.
+fn push_thread_image(minion_image: &str) -> Result<String> {
+    let repository = format!("localhost:{}/thread-minion", ports().snapshot_registry);
+    let id = minion_image.trim_start_matches("sha256:");
+    let tag = format!("{repository}:{}", &id[..id.len().min(12)]);
+    eprintln!("==> Push the thread image to the slot registry ({THREAD_IMAGE_REGISTRY})");
+    docker(&["tag", minion_image, &tag])?;
+    docker(&["push", "--quiet", &tag])?;
+    let digests = docker(&[
+        "image",
+        "inspect",
+        "--format",
+        "{{range .RepoDigests}}{{println .}}{{end}}",
+        &tag,
+    ])?;
+    digests
+        .lines()
+        .find(|line| line.starts_with(&format!("{repository}@sha256:")))
+        .map(str::to_owned)
+        .context("the pushed thread image has no registry digest")
+}
+
 /// Starts the slot's registry and Docker daemon and gives the daemon the
-/// current thread image (the base every snapshot is built on).
-pub fn ensure(minion_image: &str) -> Result<()> {
+/// current thread image (the base every snapshot is built on). Returns the
+/// thread image reference the stack places: the image ID, or with
+/// `SUPABUILD_THREAD_IMAGE_REGISTRY=1` the slot registry's pinned reference.
+pub fn ensure(minion_image: &str) -> Result<String> {
     let (registry, daemon) = (registry(), daemon());
     let registry_port = format!("127.0.0.1:{}:5000", ports().snapshot_registry);
     let registry_volume = format!("{registry}:/var/lib/registry");
@@ -112,6 +142,9 @@ pub fn ensure(minion_image: &str) -> Result<()> {
             .status()
             .is_ok_and(|status| status.success())
     })?;
+    if std::env::var(THREAD_IMAGE_REGISTRY).is_ok_and(|value| value == "1") {
+        return push_thread_image(minion_image);
+    }
     let present = daemon_cli(&["image", "inspect", minion_image])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -146,7 +179,7 @@ pub fn ensure(minion_image: &str) -> Result<()> {
             .stdout(Stdio::null())
             .status();
     }
-    Ok(())
+    Ok(minion_image.to_owned())
 }
 
 /// Stops the slot's Docker daemon with the stack (the registry keeps serving

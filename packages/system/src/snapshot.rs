@@ -242,6 +242,22 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
+/// Whether a `RUN` line bind-mounts the build context. A bind mount `from=` a
+/// stage or a named build context (the snapshot builder's `gitdeps`) reads no
+/// file of the repository.
+fn binds_context(line: &str) -> bool {
+    line.split_whitespace()
+        .filter_map(|word| word.strip_prefix("--mount="))
+        .any(|mount| {
+            let options: Vec<&str> = mount.split(',').collect();
+            let kind = options
+                .iter()
+                .find_map(|option| option.strip_prefix("type="))
+                .unwrap_or("bind");
+            kind == "bind" && !options.iter().any(|option| option.starts_with("from="))
+        })
+}
+
 /// The build-context paths the recipe reads: the sources of its `COPY` and `ADD`
 /// instructions, relative to the repository root. `None` means the whole repository:
 /// the recipe copies `.`, uses a wildcard or a path outside the root, or bind-mounts
@@ -255,7 +271,7 @@ fn context_paths(recipe: &str) -> Option<Vec<String>> {
         let Some((instruction, args)) = words.split_first() else {
             continue;
         };
-        if line.contains("--mount") && line.contains("type=bind") {
+        if binds_context(line) {
             return None;
         }
         if !matches!(instruction.to_ascii_uppercase().as_str(), "COPY" | "ADD") {
@@ -798,9 +814,15 @@ mod tests {
             "COPY src/*.rs /app/",
             "COPY ../shared /x",
             "RUN --mount=type=bind,target=/s make",
+            "RUN --mount=target=/s make",
         ] {
             assert_eq!(context_paths(whole), None, "{whole}");
         }
+        // A bind mount of another stage or a named context reads no repository file.
+        assert_eq!(
+            context_paths("RUN --mount=type=bind,from=gitdeps,target=/gitdeps make\n").unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

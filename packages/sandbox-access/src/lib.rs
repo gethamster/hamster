@@ -15,6 +15,7 @@ mod snapshot;
 pub mod snapshot_push;
 pub mod store;
 mod templates;
+mod thread_image;
 
 #[cfg(test)]
 extern crate self as system_sandbox_access;
@@ -117,6 +118,7 @@ pub fn router(app: App) -> Router {
             "/v1/owner/project-snapshots",
             post(snapshot_push::upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
+        .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)
 }

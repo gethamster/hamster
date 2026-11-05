@@ -10,9 +10,17 @@
 # Coding sessions and validation commands start with a cleared environment, so `ENV`
 # does not reach them; /etc/system/sandbox.env (written last) is what they receive.
 #
-# Adam is a private git dependency. The builder forwards a GitHub token as the
-# BuildKit secret `github_token`; it is used for one fetch and is not in any layer.
+# Adam is a private git dependency, fetched one of two ways, neither of which puts
+# a credential in a layer:
+# - the snapshot builder (owner) mirrors the GitHub git dependencies the lockfiles
+#   pin, with the project's GitHub access, into the named build context `gitdeps`
+#   (bare repositories at gitdeps/github.com/<owner>/<name>); git reads them
+#   through `url.<mirror>.insteadOf` for this step only;
+# - an operator build (`system snapshot build`) forwards a GitHub token as the
+#   BuildKit secret `github_token`, used for one fetch.
 ARG BASE
+# Empty unless the builder passes `--build-context gitdeps=<mirrors>`.
+FROM scratch AS gitdeps
 FROM ${BASE}
 
 # C toolchain, cmake and OpenSSL headers: aws-lc-sys, ring, openssl-sys and the
@@ -72,10 +80,12 @@ COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/
 # seed entry into /sandbox on first boot (/etc/system/sandbox.env points CARGO_HOME at
 # the copy). New downloads land in /sandbox, on the volume. Empty target and build-script files stand in for
 # the sources (`links` needs a build script); fetching reads only manifests and
-# lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) with the token as an HTTP
-# header for this step only, never in a URL; the step fails if the token is anywhere
-# in the cache.
-RUN --mount=type=secret,id=github_token,required=true \
+# lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) from the `gitdeps`
+# mirrors, or with the operator's token as an HTTP header for this step only, never in
+# a URL; the step then fails if the token is anywhere in the cache. Either way cargo
+# records Adam under its github.com URL, so threads find it in the cache.
+RUN --mount=type=secret,id=github_token \
+    --mount=type=bind,from=gitdeps,target=/gitdeps \
     cd /tmp/deps \
  && for manifest in $(find . -name Cargo.toml); do \
       dir=$(dirname "$manifest"); mkdir -p "$dir/src"; touch "$dir/src/lib.rs" "$dir/build.rs"; \
@@ -83,8 +93,15 @@ RUN --mount=type=secret,id=github_token,required=true \
         mkdir -p "$(dirname "$dir/$target")"; touch "$dir/$target"; \
       done; \
     done \
- && token=$(cat /run/secrets/github_token) \
- && basic=$(printf 'x-access-token:%s' "$token" | base64 -w0) \
+ && if [ -s /run/secrets/github_token ]; then \
+      token=$(cat /run/secrets/github_token); \
+      basic=$(printf 'x-access-token:%s' "$token" | base64 -w0); \
+      key=http.https://github.com/.extraheader value="Authorization: Basic $basic"; \
+    elif [ -d /gitdeps/github.com ]; then \
+      token= basic= key=url.file:///gitdeps/github.com/.insteadOf value=https://github.com/; \
+    else \
+      echo "Adam needs the gitdeps build context (snapshot builder) or the github_token secret" >&2; exit 1; \
+    fi \
  && for workspace in \
       Cargo.toml \
       packages/model-broker/Cargo.toml \
@@ -94,13 +111,12 @@ RUN --mount=type=secret,id=github_token,required=true \
       apps/agent/Cargo.toml \
       apps/agent/extensions/model-federation/Cargo.toml \
       apps/studio/server/Cargo.toml; do \
-      GIT_CONFIG_COUNT=1 \
-      GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
-      GIT_CONFIG_VALUE_0="Authorization: Basic $basic" \
+      GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0="$key" GIT_CONFIG_VALUE_0="$value" \
+      GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1='*' \
       CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_HOME=/sandbox/.cargo \
       cargo fetch --locked --manifest-path "$workspace" || exit 1; \
     done \
- && if grep -rqsF -e "$token" -e "$basic" /sandbox/.cargo; then \
+ && if [ -n "$token" ] && grep -rqsF -e "$token" -e "$basic" /sandbox/.cargo; then \
       echo "the GitHub token was written to /sandbox/.cargo" >&2; exit 1; \
     fi \
  && mkdir -p /usr/local/share/system-minion/seed \

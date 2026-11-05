@@ -475,7 +475,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
     eprintln!("==> Start the snapshot registry and build daemon");
-    super::snapshots::ensure(&artifacts.minion_image)?;
+    let minion_image = super::snapshots::ensure(&artifacts.minion_image)?;
     identity::ensure(layout)?;
     gateway::ensure_pki(layout)?;
     gateway::write_config(layout)?;
@@ -494,7 +494,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     wait_for(&mut supervisor, "gateway", || {
         gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
-    access::write_config(layout, &artifacts.minion_image, &artifacts.workspace_image)?;
+    access::write_config(layout, &minion_image, &artifacts.workspace_image)?;
     let mut access_process = command(&artifacts.sandbox_access);
     access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
     supervisor.spawn("access", &mut access_process)?;

@@ -22,6 +22,7 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod snapshot_base;
 mod snapshot_builder;
 mod snapshot_stages;
 mod state;
