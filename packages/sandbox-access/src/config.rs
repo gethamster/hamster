@@ -69,6 +69,27 @@ impl ProjectPlacement {
     pub fn template_for(project: uuid::Uuid) -> String {
         format!("snap-{}", &project.simple().to_string()[..14])
     }
+    /// The template of a project's snapshot candidate under verification
+    /// (`sv-<first 14 hex>`): the candidate image with the thread placement.
+    pub fn verify_template_for(project: uuid::Uuid) -> String {
+        format!("sv-{}", &project.simple().to_string()[..14])
+    }
+}
+
+/// Whether `name` has the shape of a candidate verification template, `sv-<14 lowercase hex>`.
+pub fn is_verify_template(name: &str) -> bool {
+    name.strip_prefix("sv-").is_some_and(|hex| {
+        hex.len() == 14
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A template whose image Studio's record decides: a project's snapshot or its
+/// candidate under verification. Both use the thread-minion policy.
+pub fn is_snapshot_template(name: &str) -> bool {
+    is_project_template(name) || is_verify_template(name)
 }
 
 /// Whether `name` has the shape of a project template, `snap-<14 lowercase hex>`.
