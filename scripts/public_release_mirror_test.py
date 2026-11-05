@@ -320,6 +320,23 @@ class MirrorPlanTests(unittest.TestCase):
                               content_type=plan["install.sh"]["content_type"])
         self.assertEqual(captured["content_type"], "text/x-shellscript")
 
+    def test_json_objects_are_uploaded_as_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("#!/bin/sh\n")
+            plan = mirror.release_plan({"tracks": {"general-release": {
+                "release_id": "v1", "components": {}, "targets": {"linux-amd64": {"manifest": {
+                    "uri": "https://example.test/target.json", "sha256": "0" * 64, "bytes": 1}}}}}},
+                b"catalog", b"sig", key, install)
+        json_keys = [name for name in plan if name.endswith(".json")]
+        self.assertEqual(sorted(json_keys), ["channels/tracks.json", "releases/v1/target.json"])
+        for name in json_keys:
+            self.assertEqual(plan[name]["content_type"], "application/json", name)
+        self.assertNotIn("content_type", plan["channels/tracks.json.sig"])
+        self.assertNotIn("content_type", plan["keys/release-public-key.pem"])
+
     def test_channel_pointer_is_uploaded_after_every_release_object(self):
         plan = {key: {"body": b"x"} for key in (
             "channels/tracks.json", "channels/tracks.json.sig", "keys/key.pem", "install.sh",
