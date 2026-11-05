@@ -445,7 +445,7 @@ impl Policy {
             .policies
             .iter()
             .any(|(name, _)| name == &template)
-            || !crate::config::is_project_template(&template)
+            || !crate::config::is_snapshot_template(&template)
         {
             template.as_str()
         } else {

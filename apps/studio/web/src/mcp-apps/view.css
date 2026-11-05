@@ -197,12 +197,26 @@ html:has(.mcp-apps-card) {
 .mcp-apps-footer:not(:has(button, [role="alert"], p:not(.sr-only))) {
   display: none;
 }
-/* Fullscreen keeps the decision in reach: the footer sticks above the safe area while the document scrolls. */
-.mcp-apps-full .mcp-apps-footer {
-  position: sticky;
-  bottom: var(--sb-safe-bottom);
-  padding-block: var(--space-3);
-  background: var(--background);
+/* Fullscreen keeps the decision in reach without painting a surface of its own, which could never match the
+   host's page: the record scrolls in its own column and the footer sits below it, over nothing. */
+.mcp-apps-full:has(> .mcp-apps-detail) {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100dvh;
+  overflow: hidden;
+}
+.mcp-apps-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+}
+.mcp-apps-detail-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .mcp-apps-chips {
   display: flex;

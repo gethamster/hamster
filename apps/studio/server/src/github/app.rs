@@ -220,6 +220,26 @@ impl GitHubApp {
         serde_json::from_value(value).map_err(|_| unavailable())
     }
 
+    /// Read-only contents access to some repositories of an installation.
+    pub async fn contents_token(
+        &self,
+        installation: u64,
+        repositories: &[u64],
+    ) -> AppResult<InstallationToken> {
+        let value = self
+            .send(
+                self.http
+                    .post(format!(
+                        "{}/app/installations/{installation}/access_tokens",
+                        self.api
+                    ))
+                    .bearer_auth(self.jwt()?)
+                    .json(&json!({"repository_ids": repositories, "permissions": {"contents": "read"}})),
+            )
+            .await?;
+        serde_json::from_value(value).map_err(|_| unavailable())
+    }
+
     /// The commit a branch points at, read with a token narrowed to that repository.
     pub async fn branch_head(
         &self,
@@ -337,6 +357,36 @@ impl GitHubApp {
             .await;
         match value {
             Ok(value) => Ok(value.get("name").and_then(Value::as_str) == Some(branch)),
+            Err(AppError::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether `path` is a file in the repository at commit `commit`.
+    pub async fn file_exists(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        path: &str,
+        commit: &str,
+    ) -> AppResult<bool> {
+        let token = self
+            .installation_token(installation, Some(&[repository]))
+            .await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!(
+                        "{}/repos/{full_name}/contents/{path}?ref={}",
+                        self.api,
+                        urlencode(commit)
+                    ))
+                    .bearer_auth(&token.token),
+            )
+            .await;
+        match value {
+            Ok(value) => Ok(value.get("type").and_then(Value::as_str) == Some("file")),
             Err(AppError::NotFound) => Ok(false),
             Err(error) => Err(error),
         }

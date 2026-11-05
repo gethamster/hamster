@@ -2,8 +2,11 @@
 
 `hello`, `calculator`, and `notes` are standalone Rust repository seeds. Each
 contains its own manifest, lockfile, toolchain pin, and source. `hello-node` is
-a Node project with one npm dependency and `node --test` tests. It is a fixture
-for the project snapshot recipe; it has no HTTP server. Register them as
+a Node project with one npm dependency and `node --test` tests. `hello-python`
+(uv, one dependency, pytest) and `hello-go` (one test dependency, `go test`) are
+recipes for a project with a linked repository: they copy only manifests and
+lockfiles. These four are fixtures for the project snapshot recipe; they have no
+HTTP server. Register them as
 separate WALGIT repositories and project grants; do not make their branches a
 shared source repository. Shared dependency versions allow the builder to reuse
 Cargo caches without sharing application data.
@@ -51,8 +54,19 @@ A project can commit `.system/sandbox.Dockerfile`. It builds that project's
 sandbox snapshot: the thread image plus the toolchain and the dependency caches
 the project needs. The snapshot prepares the environment, not the source: a
 project with linked GitHub repositories gets their source when the thread clones
-them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust) and
-`hello-node/.system/sandbox.Dockerfile` (Node).
+them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust),
+`hello-node/.system/sandbox.Dockerfile` (Node), `hello-python` (uv) and `hello-go`.
+
+The full guide, per ecosystem, is [the recipe guide](../../apps/agent/delivery/recipe-guide.md);
+inside a thread `system-agent recipe guide` prints it. Check a recipe with
+`system-agent recipe check [repository]` (no Docker, no network): it refuses a
+recipe that does not start `ARG BASE`/`FROM ${BASE}`, copies `.`, a wildcard or a
+secret, changes how the sandbox starts, writes a refused `sandbox.env` key, or
+leaves out a manifest or lockfile of an ecosystem it caches. Studio applies the
+same check to a Dockerfile a member uploads, and Delivery runs it before a trial
+build. Each linked repository has its own recipe; the builder chains them, so a
+recipe must not assume it runs first (install idempotently, append only its own
+`sandbox.env` keys).
 
 Rules:
 
@@ -64,20 +78,38 @@ Rules:
   match the lockfiles threads clone.
 - Install every tool the project needs. The thread image has `node` but not `npm`;
   Hello Node installs the `npm` of that exact Node release.
-- Fill the dependency caches under `/sandbox` from the lockfiles, owned by
-  `1000:1000`, and add configuration that keeps the package manager offline and
-  that applies whatever `HOME` is (the agent runs with `HOME=/sandbox`, coding
-  sessions with another `HOME`). Thread sandboxes are offline, and the image's
-  `/sandbox` content is in each new thread environment.
-  - Rust: `cargo vendor --locked /sandbox/.cargo/vendor` and its source
-    replacement plus `[net] offline = true` in `/sandbox/.cargo/config.toml`.
-    Cargo reads that file in every directory under `/sandbox`.
-  - npm: `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm` and
-    `offline=true` in npm's global config (`npm config get globalconfig`).
-
-  A thread that adds a dependency the cache does not hold gets the package
-  manager's offline error (cargo "no matching package", npm `ENOTCACHED`).
-  Rebuild the snapshot from the new lockfile.
+- Fill the dependency caches from the lockfiles, owned by `1000:1000`, at the path a
+  thread uses (`/sandbox/.cargo`, `/sandbox/.npm`), then move them into the seed
+  directory `/usr/local/share/system-minion/seed/` under the same name. Do not leave
+  them in `/sandbox`: on hosted Kata `/sandbox` is an empty persistent volume mounted
+  over the image, so nothing the image holds there is visible, and the sandbox
+  filesystem policy admits writes only to `/sandbox` and `/tmp`, so a cache anywhere
+  else in the image is unreadable. The thread entry copies each seed entry into
+  `/sandbox` on first boot, unless the thread environment already has it (new
+  downloads grow the copy on the volume, not the image's 1 GiB ephemeral root
+  filesystem). The snapshot is a warm cache: a thread builds from it without
+  downloading, and a thread that adds or bumps a dependency downloads it, because
+  the thread policy admits crates.io for `cargo` and `registry.npmjs.org` for
+  `node`, read-only. Other registries are not reachable from a thread.
+  - Rust: `CARGO_HOME=/sandbox/.cargo cargo fetch --locked` for each workspace,
+    then move `/sandbox/.cargo` to the seed directory, and `CARGO_HOME=/sandbox/.cargo`
+    in `/etc/system/sandbox.env`.
+  - npm: `npm ci --cache /sandbox/.npm` and move the cache, then `cache=/sandbox/.npm` and
+    `prefer-offline=true` in npm's global config (`npm config get globalconfig`),
+    which applies whatever `HOME` is. Keep `audit=false`: audit posts to the
+    registry, which the policy refuses.
+- Coding sessions and validation commands start with a cleared environment and
+  their own `HOME`, so variables the tools need go in `/etc/system/sandbox.env`:
+  `KEY=VALUE` lines, `#` comments and blank lines, values taken literally. Keys
+  match `[A-Z_][A-Z0-9_]*`. The agent applies them before its own variables and
+  accepts only cache and toolchain locations: `CARGO_HOME`, `RUSTUP_HOME`,
+  `CARGO_NET_GIT_FETCH_WITH_CLI` (`true` or `false`), `GOMODCACHE`, `GOPATH`,
+  `GOCACHE`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `NPM_CONFIG_CACHE` (or
+  `npm_config_cache`), `YARN_CACHE_FOLDER`, `PNPM_STORE_DIR`, `GRADLE_USER_HOME`,
+  `BUNDLE_PATH`, `GEM_HOME`, `DENO_DIR`, `COMPOSER_CACHE_DIR` and `NUGET_PACKAGES`.
+  Path values must be absolute. It refuses every other key, such as `PATH`,
+  `NODE_OPTIONS`, `RUSTC_WRAPPER` or `NPM_CONFIG_REGISTRY`, and logs a warning.
+  A file over 64 KiB or 128 entries is ignored.
 - Copy the lockfiles and manifests and fill the caches first. Copy only the files
   that step needs: the builder fingerprints the base image, the recipe and the
   files the recipe copies, so a code-only commit needs no rebuild while a
@@ -93,10 +125,23 @@ Rules:
   tools for `uname -m`.
 - End with `WORKDIR /sandbox`, and do not set `USER`, `ENTRYPOINT`, `CMD` or `ENV`.
   The sandbox policy makes the image's working directory writable, so a different
-  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Sandboxes keep
-  some image `ENV` (`PATH`) and drop the rest, so put tools on the default `PATH`
-  (Notes links its toolchain into `/usr/local/bin`). The builder refuses a snapshot
-  that starts differently from its base.
+  `WORKDIR` makes `/sandbox` read-only and the thread cannot start. Commands get
+  `PATH=/usr/local/bin:/usr/bin:/bin`, so put tools there (Notes links its
+  toolchain into `/usr/local/bin`) and other variables in
+  `/etc/system/sandbox.env`. The builder refuses a snapshot that starts
+  differently from its base.
+- Optionally ship an offline check as an executable `/etc/system/sandbox.verify`.
+  The snapshot builder runs it in the new image with networking off, the
+  variables of `/etc/system/sandbox.env`, and a copy of the commit as the working
+  directory `/sandbox/repos/<repository>`; a failure fails the build. Notes runs
+  `cargo fetch --locked --offline`, Hello Node `npm ci --offline`.
+- A recipe cannot read private sources: the snapshot builder holds no credential
+  for them, so the BuildKit secret `github_token` exists only for operator builds.
+
+Studio builds a project's snapshot itself (see "Project snapshots" in
+[sandbox access](../../packages/sandbox-access/README.md#project-snapshots)): on a
+member's rebuild, when the default branch moves (unchanged recipe inputs make that
+a check, not an image build), daily, and when a release changes the thread image.
 
 Build a snapshot for the running dev stack:
 
@@ -121,6 +166,18 @@ stops: a thread must not run an old base image. Fix the recipe, or run
 `--push <registry/repository>` also pushes the snapshot as
 `<repository>:<template>` and records the image as `<repository>@sha256:<digest>`.
 Hosted installations need this form; see `../../sandboxes/README.md`.
+
+Prove a recipe offline the way the builder does (Python shown; Go runs
+`go test` with `GOPROXY=off`):
+
+```sh
+docker build --build-arg BASE=<thread-minion image> -t proof -f hello-python/.system/sandbox.Dockerfile hello-python
+docker run --rm --network none -u 1000:1000 --tmpfs /sandbox/repos:uid=1000,gid=1000,exec \
+  -v "$PWD/hello-python:/src:ro" --entrypoint sh proof -c \
+  'cp -R /src /sandbox/repos/hello-python && cd /sandbox/repos/hello-python &&
+   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/h $(cat /etc/system/sandbox.env) \
+     sh -c "/etc/system/sandbox.verify && uv run --frozen --offline pytest -q"'
+```
 
 ## Native verification
 

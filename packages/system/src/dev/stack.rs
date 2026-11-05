@@ -319,6 +319,21 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
+    // Snapshot rebuild triggers poll default branches every 30 seconds locally.
+    studio.env(
+        "STUDIO_SNAPSHOT_POLL_SECONDS",
+        env::var("STUDIO_SNAPSHOT_POLL_SECONDS").unwrap_or_else(|_| "30".into()),
+    );
+    // An optional Our Git host (for example a local Git server) for project source.
+    for key in [
+        "STUDIO_OUR_GIT_URL",
+        "STUDIO_OUR_GIT_ALLOWED_IPS",
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            studio.env(key, value);
+        }
+    }
     // Optional shorter idle window for exercising workspace sleep and wake.
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
         studio.env("STUDIO_WORKSPACE_IDLE_SECONDS", idle);
@@ -350,9 +365,13 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
+        .arg("--snapshot-builder-policy")
+        .arg(layout.path("policies/snapshot-builder.yaml"))
+        .args([
+            "--snapshot-builder-docker-host",
+            &super::snapshots::docker_host(),
+        ])
         .args(["--model-provider", "vertex-local"])
-        // The dev stack's access is built from the same checkout.
-        .args(["--project-templates", "true"])
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,
@@ -454,6 +473,8 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
+    eprintln!("==> Start the snapshot registry and build daemon");
+    let minion_image = super::snapshots::ensure(&artifacts.minion_image)?;
     identity::ensure(layout)?;
     gateway::ensure_pki(layout)?;
     gateway::write_config(layout)?;
@@ -472,7 +493,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     wait_for(&mut supervisor, "gateway", || {
         gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
-    access::write_config(layout, &artifacts.minion_image, &artifacts.workspace_image)?;
+    access::write_config(layout, &minion_image, &artifacts.workspace_image)?;
     let mut access_process = command(&artifacts.sandbox_access);
     access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
     supervisor.spawn("access", &mut access_process)?;
@@ -513,6 +534,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     }
     let outcome = supervisor.wait()?;
     supervisor.shutdown();
+    super::snapshots::stop();
     match outcome {
         Some((name, status)) => bail!(
             "{name} exited ({status}); stopped the stack. Its log is in {}",

@@ -1,0 +1,37 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+import React, { Fragment } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MessageBubble } from '/src/components/MessageBubble.tsx';
+import { PageContent } from '/src/components/PageContent.tsx';
+import { StartImageLine } from '/src/StartImageLine.tsx';
+import { startImagePlacements } from '/src/start-image.mjs';
+import '/src/index.css';
+const h = React.createElement;
+const at = minute => `2026-11-05T10:${String(minute).padStart(2, '0')}:00Z`;
+const thread = `registry.example/thread-minion@sha256:${'c'.repeat(64)}`;
+const image = `registry.example/snapshots/tenant/project@sha256:${'1'.repeat(64)}`;
+const base = { projectName: 'Atlas', image: thread, source: 'thread-image' };
+const starts = [
+  { sandboxId: 'served', source: 'snapshot', image, projectName: 'Atlas', sourceCommit: '995be55'.padEnd(40, '0'), repository: 'acme/atlas', at: at(1) },
+  { ...base, sandboxId: 'stale', reason: 'stale-base', at: at(3) },
+  { ...base, sandboxId: 'none', reason: 'no-snapshot', at: at(5) },
+  { ...base, sandboxId: 'refused', reason: 'outside-repository', at: at(7) },
+  { sandboxId: 'operator', source: 'operator', image, at: at(9) },
+  { sandboxId: 'promoted', source: 'snapshot', image, projectName: 'Atlas', sourceCommit: '995be55'.padEnd(40, '0'), repository: 'acme/atlas', promoted: true, at: at(11) },
+];
+const messages = [
+  { author: 'Edwin', text: 'Add a health endpoint to the API.', at: at(0), outgoing: true },
+  { author: 'Chief', text: 'Starting on the health endpoint.', at: at(2) },
+  { author: 'Chief', text: 'The tests need Docker; moving the thread.', at: at(10) },
+  { author: 'Chief', text: 'Done: GET /health returns 200.', at: at(12) },
+];
+const placed = startImagePlacements(messages, starts);
+const lines = index => placed.filter(p => p.index === index).map(p => h(StartImageLine, { key: p.start.sandboxId, line: p.line, start: p.start }));
+createRoot(document.getElementById('root')).render(
+  h('section', { className: 'conversation', 'aria-label': 'Conversation' },
+    h('div', { className: 'messages' },
+      h(PageContent, { width: 'conversation' },
+        ...messages.map((m, index) => h(Fragment, { key: index }, ...lines(index),
+          h(MessageBubble, { author: m.author, outgoing: !!m.outgoing }, m.text))),
+        ...lines(messages.length)))));
+</script></body></html>

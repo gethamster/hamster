@@ -202,6 +202,25 @@ impl SandboxAccess {
     }
 }
 
+/// The response header in which sandbox access reports a project-template
+/// sandbox's start image.
+const START_IMAGE_HEADER: &str = "x-system-start-image";
+/// The longest start image report the owner forwards.
+const MAX_START_IMAGE: usize = 2048;
+
+/// Access's start image report, forwarded to Studio as is: a bounded JSON
+/// object naming its source. Studio validates the variants; anything else is
+/// dropped rather than guessed.
+fn start_image(metadata: &tonic::metadata::MetadataMap) -> Option<serde_json::Value> {
+    let value = metadata.get(START_IMAGE_HEADER)?.to_str().ok()?;
+    if value.len() > MAX_START_IMAGE {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(value)
+        .ok()
+        .filter(|report| report["source"].is_string())
+}
+
 fn provider_installed(state: i32, attached: bool) -> Result<bool> {
     if state == if attached { 3 } else { 5 } {
         return Ok(true);
@@ -211,6 +230,33 @@ fn provider_installed(state: i32, attached: bool) -> Result<bool> {
         "provider installation did not become ready"
     );
     Ok(false)
+}
+
+#[cfg(test)]
+mod start_image_tests {
+    use super::start_image;
+    use tonic::metadata::MetadataMap;
+
+    fn with(value: &str) -> MetadataMap {
+        let mut metadata = MetadataMap::new();
+        metadata.insert(super::START_IMAGE_HEADER, value.parse().unwrap());
+        metadata
+    }
+
+    #[test]
+    fn the_access_report_is_forwarded_as_is_and_anything_else_dropped() {
+        let report = r#"{"source":"thread-image","image":"registry.example/thread-minion@sha256:cc","reason":"stale-base"}"#;
+        assert_eq!(
+            start_image(&with(report)),
+            Some(serde_json::from_str(report).unwrap())
+        );
+        assert_eq!(start_image(&MetadataMap::new()), None);
+        for broken in ["not json", "{}", r#"{"source":1}"#, "[]"] {
+            assert_eq!(start_image(&with(broken)), None, "{broken}");
+        }
+        let long = format!(r#"{{"source":"snapshot","image":"{}"}}"#, "a".repeat(2048));
+        assert_eq!(start_image(&with(&long)), None);
+    }
 }
 
 #[cfg(test)]
@@ -458,6 +504,16 @@ impl Placement for SandboxAccess {
     }
 
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
+        self.create_with_start_image(authority, spec)
+            .await
+            .map(|(sandbox, _)| sandbox)
+    }
+
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
         ensure!(
             super::placement::valid_name(spec.name) && !spec.command.is_empty(),
             "invalid placement {}",
@@ -467,10 +523,11 @@ impl Placement for SandboxAccess {
             .request_id
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        // Keep the gateway status so the owner can tell a refused replay apart.
-        let created: PlacedResponse = self
+        // Keep the gateway status so the owner can tell a refused replay apart,
+        // and the response headers, which carry the start image.
+        let created: tonic::Response<PlacedResponse> = self
             .rpc(authority, None)
-            .unary_status(
+            .unary_response(
                 "/openshell.v1.OpenShell/CreateSandbox",
                 PlacementCreate {
                     spec: Some(PlacementSpec {
@@ -493,17 +550,22 @@ impl Placement for SandboxAccess {
                 );
                 anyhow::Error::new(status).context(message)
             })?;
+        let start_image = start_image(created.metadata());
         let id = created
+            .into_inner()
             .sandbox
             .and_then(|sandbox| sandbox.metadata)
             .map(|meta| meta.id)
             .filter(|id| !id.is_empty())
             .context("OpenShell create omitted the sandbox identity")?;
         self.wait_ready(authority, spec.name, &id).await?;
-        Ok(Sandbox {
-            id,
-            phase: Phase::Ready,
-        })
+        Ok((
+            Sandbox {
+                id,
+                phase: Phase::Ready,
+            },
+            start_image,
+        ))
     }
 
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
@@ -583,6 +645,35 @@ impl Placement for SandboxAccess {
             .map(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        timeout: std::time::Duration,
+        sink: &mut (dyn std::io::Write + Send),
+        limit: u64,
+    ) -> Result<crate::minion_owner::placement::Run> {
+        let mut written = 0u64;
+        self.stream(
+            authority,
+            name,
+            id,
+            command,
+            Vec::new(),
+            i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+            &mut |bytes| {
+                written = written.saturating_add(bytes.len() as u64);
+                ensure!(written <= limit, "sandbox command output exceeds limit");
+                sink.write_all(bytes)?;
+                Ok(())
+            },
+        )
+        .await
+    }
+
     async fn forward(
         &self,
         authority: &Authority,
@@ -607,6 +698,42 @@ impl SandboxAccess {
         stdin: Vec<u8>,
         limit: usize,
     ) -> Result<Vec<u8>> {
+        let mut stdout = Vec::new();
+        let run = self
+            .stream(authority, name, id, command, stdin, 300, &mut |bytes| {
+                ensure!(
+                    stdout.len().saturating_add(bytes.len()) <= limit,
+                    "sandbox helper output exceeds limit"
+                );
+                stdout.extend_from_slice(bytes);
+                Ok(())
+            })
+            .await?;
+        ensure!(
+            run.exit_code == 0,
+            "sandbox command exited {}: {}",
+            run.exit_code,
+            String::from_utf8_lossy(&run.stderr)
+                .chars()
+                .take(300)
+                .collect::<String>()
+        );
+        Ok(stdout)
+    }
+
+    /// Runs one command, handing each stdout chunk to `stdout`, and returns how
+    /// it ended with the first 4 KiB of stderr.
+    #[allow(clippy::too_many_arguments)]
+    async fn stream(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        command: Vec<String>,
+        stdin: Vec<u8>,
+        timeout_seconds: i64,
+        stdout: &mut (dyn FnMut(&[u8]) -> Result<()> + Send),
+    ) -> Result<crate::minion_owner::placement::Run> {
         let operation = uuid::Uuid::new_v4().to_string();
         let rpc = self.rpc(authority, Some(id));
         let (sender, mut events) = rpc
@@ -619,7 +746,7 @@ impl SandboxAccess {
                 request_id: operation,
                 workspace_scope: self.rpc.scope(),
                 execution_timeout: Some(wire::Duration {
-                    seconds: 300,
+                    seconds: timeout_seconds,
                     nanos: 0,
                 }),
                 ..Default::default()
@@ -627,34 +754,21 @@ impl SandboxAccess {
             .await?;
         drop(sender);
         let mut stderr = Vec::new();
-        let mut stdout = Vec::new();
         while let Some(event) = events
             .message()
             .await
             .map_err(|status| anyhow::anyhow!("OpenShell exec stream returned {}", status.code()))?
         {
             match event.payload {
-                Some(wire::event::Payload::Stdout(bytes)) => {
-                    ensure!(
-                        stdout.len().saturating_add(bytes.data.len()) <= limit,
-                        "sandbox helper output exceeds limit"
-                    );
-                    stdout.extend(bytes.data);
-                }
+                Some(wire::event::Payload::Stdout(bytes)) => stdout(&bytes.data)?,
                 Some(wire::event::Payload::Stderr(bytes)) if stderr.len() < 4096 => {
                     stderr.extend(bytes.data);
                 }
                 Some(wire::event::Payload::Exit(exit)) => {
-                    ensure!(
-                        exit.exit_code == 0,
-                        "sandbox command exited {}: {}",
-                        exit.exit_code,
-                        String::from_utf8_lossy(&stderr)
-                            .chars()
-                            .take(300)
-                            .collect::<String>()
-                    );
-                    return Ok(stdout);
+                    return Ok(crate::minion_owner::placement::Run {
+                        exit_code: exit.exit_code,
+                        stderr,
+                    });
                 }
                 _ => {}
             }

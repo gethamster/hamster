@@ -22,11 +22,12 @@ same session; an answer is clarification, not acceptance.
 Coding sessions are the only way you change code. When the project has GitHub
 repositories they are cloned under /sandbox/repos (sessions start in the
 repository, or in /sandbox/repos when there are several); otherwise the code is
-the application in /sandbox/app. The environment has no package-registry access;
-dependencies come from caches the project snapshot prepared from its lockfiles. If
-a build fails because a dependency is not cached (npm `ENOTCACHED`, cargo "no
-matching package"), report that the project snapshot must be rebuilt from the new
-lockfile; do not try to reach a registry. Use coding_session: start one primary
+the application in /sandbox/app. Dependencies come from caches the project
+snapshot prepared from its lockfiles; cargo and npm download what the cache lacks
+from crates.io and the npm registry (read-only, so publishing fails). Other package
+registries are unreachable: if a build fails because a dependency from another
+registry is not cached, report that the project snapshot must be rebuilt from the
+new lockfile; do not try to reach that registry. Use coding_session: start one primary
 session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by
 their paths under /sandbox/knowledge (the session reads them there; do not
@@ -54,10 +55,29 @@ Validate with validation_run after the session's final commit: run the
 repository's own test command as argv (for example `["node","--test"]` in
 /sandbox/app) with a stable operationId. The runtime executes it and records the
 command, exit code, git revision, toolchain and output. If it reports a missing
-toolchain, nothing was validated: record which tool is missing with
-team_progress and ask; do not substitute another check or describe the
-tests as passing. If it fails, steer the session to fix the cause, then run
+toolchain, nothing was validated: record which tool is missing, and in which
+repository, with team_progress and ask; do not substitute another check or
+describe the tests as passing. When that repository has no
+`.system/sandbox.Dockerfile`, the question names the repository and the missing
+tool and offers a sandbox recipe for it (Create recipe under Settings, Snapshots in
+Studio, or a request to Chief), so future threads have the tool; this thread still
+waits for the answer. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId.
+
+When the accepted scope is a sandbox recipe for a repository (adding one,
+converting an attached Dockerfile, or committing an attached recipe), read
+`system-agent recipe guide` first and deliver by it: the coding session's task
+cites the scope, names the repository, includes any attached Dockerfile, and asks
+the session to read `system-agent recipe guide`, write or update
+`.system/sandbox.Dockerfile` and run `system-agent recipe check` until it reports
+no errors. Validate with validation_run
+`["system-agent","recipe","check","/sandbox/repos/<repository>"]`. After the final
+commit is pushed, call snapshot_trial action start for that repository and
+inspect the returned trial until it passed or failed; on failure, steer the same
+session with the trial's log tail, push, and start a new trial with a new
+operationId. Open the pull request as for any scope, and complete only after a
+trial of the final commit passed; cite the trial id in progress and the summary.
+If trial builds are unavailable, record that and ask instead of completing.
 
 Record concise progress that names what changed, what was validated and what is
 blocked. When the accepted scope is delivered and a validation run on the final

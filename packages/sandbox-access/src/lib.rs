@@ -7,12 +7,16 @@ pub mod limits;
 pub mod network_profile;
 pub mod policy;
 mod power;
+pub mod project_snapshot;
 pub mod provision;
 pub mod proxy;
 pub mod runtime;
 mod snapshot;
+pub mod snapshot_push;
+pub mod start_image;
 pub mod store;
 mod templates;
+mod thread_image;
 
 #[cfg(test)]
 extern crate self as system_sandbox_access;
@@ -110,6 +114,12 @@ pub fn router(app: App) -> Router {
             "/v1/tenants/{tenant}/workspace/deletion",
             get(provision::verify_removed),
         )
+        .route("/v1/owner/snapshot-targets", get(project_snapshot::targets))
+        .route(
+            "/v1/owner/project-snapshots",
+            post(snapshot_push::upload).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)
 }

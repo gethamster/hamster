@@ -50,9 +50,37 @@ struct HeaderHold {
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
 }
+/// The authorization request of a Studio release before project snapshots,
+/// with its `deny_unknown_fields`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct LegacyAuthorization {
+    tenant_id: Value,
+    actor_id: Value,
+    organization_id: Value,
+    conversation_id: Value,
+    operation_id: Value,
+    backend_project: Option<Value>,
+    action: Value,
+    sandbox_ref: Value,
+    external_grant_id: Option<Value>,
+    #[serde(default)]
+    providers: Option<Value>,
+    #[serde(default)]
+    template_project: Option<Value>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ServerState {
     allowed: Arc<AtomicBool>,
+    /// A full Studio authorization response replacing `{"authorized": allowed}`.
+    pub(crate) studio_reply: Arc<std::sync::Mutex<Option<Value>>>,
+    /// Every authorization request body Studio received.
+    pub(crate) studio_bodies: Arc<std::sync::Mutex<Vec<Value>>>,
+    /// Studio answers as a release before project snapshots, which refuses the
+    /// snapshot fields as unknown.
+    pub(crate) studio_legacy: Arc<AtomicBool>,
     calls: Arc<AtomicUsize>,
     jwk: jsonwebtoken::jwk::Jwk,
     key: Arc<jsonwebtoken::EncodingKey>,
@@ -94,7 +122,7 @@ pub(crate) struct Fixture {
     pub(crate) _dir: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
     pub(crate) state: ServerState,
-    token: String,
+    pub(crate) token: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -187,6 +215,9 @@ pub(crate) async fn fixture() -> Fixture {
         ),
         issuer: base.clone(),
         allowed: Arc::new(AtomicBool::new(true)),
+        studio_reply: Default::default(),
+        studio_bodies: Default::default(),
+        studio_legacy: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         sandboxes: Default::default(),
@@ -217,9 +248,25 @@ pub(crate) async fn fixture() -> Fixture {
         }))
         .route(
             "/tenant/{tenant}/internal/sandbox/authorize",
-            post(|State(state): State<ServerState>| async move {
-                Json(json!({"authorized":state.allowed.load(Ordering::SeqCst)}))
-            }),
+            post(
+                |State(state): State<ServerState>, bytes: Bytes| async move {
+                    let body: Value = serde_json::from_slice(&bytes).expect("studio fixture");
+                    state
+                        .studio_bodies
+                        .lock()
+                        .expect("studio fixture")
+                        .push(body);
+                    if state.studio_legacy.load(Ordering::SeqCst)
+                        && let Err(rejection) = Json::<LegacyAuthorization>::from_bytes(&bytes)
+                    {
+                        return axum::response::IntoResponse::into_response(rejection);
+                    }
+                    let reply = state.studio_reply.lock().expect("studio fixture").clone();
+                    axum::response::IntoResponse::into_response(Json(reply.unwrap_or_else(
+                        || json!({"authorized":state.allowed.load(Ordering::SeqCst)}),
+                    )))
+                },
+            ),
         )
         .route("/openshell.v1.OpenShell/{method}", post(upstream))
         .with_state(state.clone());
@@ -304,6 +351,8 @@ pub(crate) async fn fixture() -> Fixture {
         owner_placements: system_sandbox_access::config::test_owner_placements().0,
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
         project_placements: Vec::new(),
+        snapshot_registry: None,
+        snapshot_push: None,
         owner_installation_providers: Default::default(),
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,

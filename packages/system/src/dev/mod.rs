@@ -15,6 +15,7 @@ mod orphans;
 mod s3;
 mod secrets;
 mod services;
+mod snapshots;
 mod stack;
 mod supervise;
 mod tools;
@@ -28,9 +29,13 @@ set SUPABUILD_ADAM_DIR to build against a local Adam checkout instead.
 Credentials come from a gitignored .env there; see .env.example.
 SUPABUILD_DEV_SLOT=N (1-9) runs another stack beside the default one (slot 0):
 its ports are shifted by N*1000 and its names end in -N.
+SUPABUILD_SNAPSHOT_REGISTRY=<registry/path> lets sandbox access serve
+Studio-recorded project snapshots (the local thread image has no registry). Push each
+one to exactly <registry/path>/<tenant>/<project-uuid>; the tenant is local-team
+(local-team-N in slot N).
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
-  cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]
+  cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/path>/<tenant>/<project-uuid>]
                                Build the project's sandbox snapshot (.system/sandbox.Dockerfile)
   cargo dev status             Show ports and sandboxes
   cargo dev github-app [--org ORG] [--origin URL]... [--local] [--name NAME]
@@ -78,7 +83,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
-const SNAPSHOT_USAGE: &str = "usage: cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/repository>]";
+const SNAPSHOT_USAGE: &str = "usage: cargo dev snapshot <project-uuid> <repo-path> [--allow-dirty] [--push <registry/path>/<tenant>/<project-uuid>]";
 
 /// Builds a project snapshot on the stack's thread minion image. The running stack
 /// reads the registry at start, so it must be restarted to apply it.

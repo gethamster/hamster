@@ -33,6 +33,9 @@ impl DeploymentProfile {
 
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
+/// The optional short-lived sandbox that builds a project snapshot from its recipe.
+/// It runs only on the Docker runtime and has its own pinned policy.
+pub const BUILDER_TEMPLATE: &str = "snapshot-builder";
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
@@ -66,6 +69,27 @@ impl ProjectPlacement {
     pub fn template_for(project: uuid::Uuid) -> String {
         format!("snap-{}", &project.simple().to_string()[..14])
     }
+    /// The template of a project's snapshot candidate under verification
+    /// (`sv-<first 14 hex>`): the candidate image with the thread placement.
+    pub fn verify_template_for(project: uuid::Uuid) -> String {
+        format!("sv-{}", &project.simple().to_string()[..14])
+    }
+}
+
+/// Whether `name` has the shape of a candidate verification template, `sv-<14 lowercase hex>`.
+pub fn is_verify_template(name: &str) -> bool {
+    name.strip_prefix("sv-").is_some_and(|hex| {
+        hex.len() == 14
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// A template whose image Studio's record decides: a project's snapshot or its
+/// candidate under verification. Both use the thread-minion policy.
+pub fn is_snapshot_template(name: &str) -> bool {
+    is_project_template(name) || is_verify_template(name)
 }
 
 /// Whether `name` has the shape of a project template, `snap-<14 lowercase hex>`.
@@ -156,8 +180,18 @@ pub struct Config {
     /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
     /// Per-project thread images; each inherits the thread-minion resources and policy.
+    /// An operator override that wins over the snapshot Studio records.
     #[serde(default)]
     pub project_placements: Vec<ProjectPlacement>,
+    /// The repository prefix (`<registry host>/<path>`) whose digest-pinned images this
+    /// runtime may serve as Studio-recorded project snapshots. Absent, access never
+    /// serves a Studio record.
+    #[serde(default)]
+    pub snapshot_registry: Option<String>,
+    /// How access authenticates its pushes of owner-built project snapshots to
+    /// the snapshot repository. Absent, access accepts no snapshot uploads.
+    #[serde(default)]
+    pub snapshot_push: Option<crate::snapshot_push::PushAuth>,
     /// Canonical policy bytes per template name, loaded once at startup.
     /// Project templates carry a copy of the thread-minion policy.
     #[serde(skip)]
@@ -198,6 +232,7 @@ impl Config {
             config.owner_placements = standard.owner_placements.clone();
             config.owner_policies = standard.owner_policies.clone();
             config.provider_execution_scope = system_provider_library::ExecutionScope::Process;
+            config.snapshot_registry = standard.snapshot_registry.clone();
             config = config.with_project_placements(standard.project_placements.clone());
         }
         Ok(config)
@@ -363,6 +398,13 @@ impl Config {
         }
         let local = self.deployment_profile == DeploymentProfile::Local;
         validate_image(&self.sandbox_image, local)?;
+        if let Some(registry) = &self.snapshot_registry {
+            crate::project_snapshot::validate_registry(registry)?;
+        } else if self.snapshot_prefix().is_none() {
+            tracing::info!(
+                "project snapshots disabled: the thread-minion image derives no snapshot repository and snapshot_registry is not set"
+            );
+        }
         for (_, policy) in &self.owner_policies {
             crate::policy::validate_owner_policy(
                 policy,
@@ -376,11 +418,17 @@ impl Config {
             .map(|placement| placement.template.as_str())
             .collect();
         templates.sort_unstable();
+        let builders = templates.len();
+        templates.retain(|template| *template != BUILDER_TEMPLATE);
+        ensure!(
+            builders - templates.len() <= 1,
+            "owner_placements define snapshot-builder at most once"
+        );
         let mut required = OWNER_TEMPLATES.to_vec();
         required.sort_unstable();
         ensure!(
             templates == required,
-            "owner_placements must define exactly the thread-minion and team-workspace templates"
+            "owner_placements must define exactly the thread-minion and team-workspace templates, and optionally snapshot-builder"
         );
         ensure!(
             self.owner_placements.len() + self.project_placements.len()
@@ -599,7 +647,7 @@ pub fn provider_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
+pub(crate) fn validate_image(value: &str, local: bool) -> anyhow::Result<()> {
     // A developer machine places locally built images by their immutable image ID.
     if local && let Some(id) = value.strip_prefix("sha256:") {
         ensure!(
@@ -648,7 +696,7 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
         placements.push(OwnerPlacement {
             template: (*template).to_owned(),
             image: format!(
-                "registry.example/{template}@sha256:{}",
+                "registry.example/team/dashboard/{template}@sha256:{}",
                 digest.to_string().repeat(64)
             ),
             resources: SandboxResourceProfile::Owner4Cpu8Gib,
@@ -1083,6 +1131,7 @@ mod project_placement_tests {
             owner_placements: vec![normal_thread.clone()],
             owner_policies: vec![(THREAD_TEMPLATE.into(), normal_policy.clone())],
             project_placements: vec![normal_snapshot.clone()],
+            snapshot_registry: None,
         });
         let docker_snapshot = test_project_placement(configured);
         let config = config.with_project_placements(vec![docker_snapshot.clone()]);

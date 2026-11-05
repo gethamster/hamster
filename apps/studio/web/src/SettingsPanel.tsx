@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio, BadgeCheck, Building2, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Camera, Radio, BadgeCheck, Building2, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -24,9 +24,10 @@ import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
+import { ProjectSnapshots } from "./ProjectSnapshots";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "source" | "releases" | "snapshots" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -47,6 +48,7 @@ const organizationPages: SettingsNavItem[] = [
 const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
   { id: "releases", label: "Releases", icon: Package },
+  { id: "snapshots", label: "Sandbox snapshot", icon: Camera },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
@@ -66,13 +68,13 @@ export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|releases|snapshots|variables)$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|releases|snapshots|variables)$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
@@ -136,7 +138,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const projects = session.projects.filter(p => p.orgId === orgId);
   const hasProject = projects.length > 0;
   const orgPages = orgId && managesOrg ? organizationPages : [];
-  const projPages = orgId && managesOrg && hasProject ? projectPages : [];
+  // Every project member reads the sandbox snapshot; its actions check project approve.
+  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "snapshots");
   const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const activeProjectId = settingsProjectId || projects[0]?.id || "";
@@ -205,6 +208,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "snapshots" && orgId && <ProjectSnapshots orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

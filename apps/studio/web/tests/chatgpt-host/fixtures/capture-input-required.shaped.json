@@ -1,5 +1,5 @@
 {
-  "content": [{ "type": "text", "text": "{\"invocationId\":\"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b\",\"status\":\"input_required\"}" }],
+  "content": [{ "type": "text", "text": "{\"invocationId\":\"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b\",\"createdAt\":\"2026-11-04T07:30:00.000Z\",\"status\":\"input_required\",\"inputRequests\":{\"q-1\":{\"requestId\":\"q-1\",\"kind\":\"question\",\"prompt\":\"Should this replace the accepted decision \\\"Cohort builder and dashboard reads run on the analytics read replica\\\", or sit beside it?\",\"action\":{\"kind\":\"tool-call\",\"callId\":\"q-1\",\"toolName\":\"ask_question\",\"input\":{}},\"allowFreeform\":true,\"options\":[{\"id\":\"replace\",\"label\":\"Replace it\"},{\"id\":\"beside\",\"label\":\"Keep both\"}]}},\"studioUrl\":\"{origin}/#knowledge&project={project}\",\"untrusted\":[\"inputRequests\"]}" }],
   "structuredContent": {
     "invocationId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
     "createdAt": "2026-11-04T07:30:00.000Z",
@@ -8,7 +8,7 @@
       "q-1": {
         "requestId": "q-1",
         "kind": "question",
-        "prompt": "Should this replace the accepted decision \"Ship CSV export before Parquet\", or sit beside it?",
+        "prompt": "Should this replace the accepted decision \"Cohort builder and dashboard reads run on the analytics read replica\", or sit beside it?",
         "action": { "kind": "tool-call", "callId": "q-1", "toolName": "ask_question", "input": {} },
         "allowFreeform": true,
         "options": [

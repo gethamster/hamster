@@ -134,6 +134,13 @@ FROM os AS thread-minion
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git gh \
  && rm -rf /var/lib/apt/lists/*
+# The Docker CLI and its BuildKit client (docker:28.5.2-cli, buildx 0.29.1). The
+# snapshot-builder placement runs this image and builds a project's snapshot recipe
+# with the runtime's Docker daemon; the image itself has no daemon.
+COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d \
+     /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d \
+     /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=shared / /
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]

@@ -9,11 +9,16 @@ pub mod github;
 pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
+mod log_redact;
 pub mod managed_releases;
 pub mod model_access;
+pub mod project_recipe_threads;
+pub mod project_recipes;
+pub mod project_snapshots;
 pub mod provider_models;
 pub mod providers;
 mod release_health;
+pub mod snapshot_trials;
 pub mod source;
 pub mod system_mcp;
 pub mod system_updates;
@@ -93,6 +98,8 @@ pub fn router(state: AppState) -> Router {
         .merge(provider_models::router())
         .merge(github::router())
         .merge(source::router())
+        .merge(project_snapshots::router())
+        .merge(project_recipes::router())
         .merge(variables::router())
         .merge(managed_releases::router())
         .merge(telemetry::router())

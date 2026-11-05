@@ -58,6 +58,14 @@ pub struct Create<'a> {
     pub command: &'a [&'a str],
 }
 
+/// How a [`Placement::run`] command ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub exit_code: i32,
+    /// The last bytes the command wrote to stderr.
+    pub stderr: Vec<u8>,
+}
+
 /// Byte stream from a forwarded sandbox port.
 pub type Inbound = adam::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>;
 
@@ -139,6 +147,16 @@ pub trait Placement: Send + Sync {
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
+    /// [`Placement::create`], with the image the provider reports the new
+    /// environment started from, when its template is a project's. The report
+    /// is the provider's decision, never inferred by the owner.
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+        Ok((self.create(authority, spec).await?, None))
+    }
     /// Starts the exact recorded environment if stopped and waits until it serves.
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()>;
     async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox>;
@@ -163,6 +181,22 @@ pub trait Placement: Send + Sync {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()>;
+    /// Runs a command for up to `timeout`, appending its stdout (at most
+    /// `limit` bytes) to `stdout`. Unlike [`Placement::exec`], a nonzero exit is
+    /// an outcome, not an error.
+    #[allow(clippy::too_many_arguments)]
+    async fn run(
+        &self,
+        _authority: &Authority,
+        _name: &str,
+        _id: &str,
+        _command: Vec<String>,
+        _timeout: std::time::Duration,
+        _stdout: &mut (dyn std::io::Write + Send),
+        _limit: u64,
+    ) -> Result<Run> {
+        anyhow::bail!("placement does not support long commands")
+    }
     /// Opens one TCP connection to a port inside the environment.
     async fn forward(
         &self,

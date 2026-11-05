@@ -1,0 +1,9 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
+import { SettingsPanel } from '/src/SettingsPanel.tsx';
+import '/src/index.css';
+createRoot(document.getElementById('root')).render(React.createElement(React.StrictMode, null, React.createElement(AuthBoundary, null,
+  React.createElement(SettingsPanel, {orgId:'org-1',projectId:'p-none',open:true,onOpenChange:()=>{},initialPage:'snapshots'}))));
+</script></body></html>

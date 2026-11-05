@@ -92,3 +92,41 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
+  # Public package registries, read-only and uncredentialed: a project snapshot is a
+  # warm cache, and a thread that adds or bumps a dependency downloads it. Scope is by
+  # executable, not by purpose. OpenShell matches the resolved executable, so cargo is
+  # the toolchain binary behind the /usr/local/bin link, and processes cargo starts
+  # (build scripts, proc macros, test binaries) inherit crates.io access. The npm rule
+  # names /usr/local/bin/node, so EVERY node process reaches registry.npmjs.org: npm,
+  # the Claude Code harness and any project JavaScript. Crate archives redirect from
+  # crates.io to static.crates.io.
+  crates_io:
+    name: crates_io
+    binaries:
+      - path: /usr/local/rustup/toolchains/*/bin/cargo
+    endpoints:
+      - host: index.crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: static.crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: crates.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  npm_registry:
+    name: npm_registry
+    binaries:
+      - path: /usr/local/bin/node
+    endpoints:
+      - host: registry.npmjs.org
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce

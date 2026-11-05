@@ -198,6 +198,56 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         first["projectVariables"]["values"]["DELIVERY_REGION"],
         "first"
     );
+    // The image access reported for the sandbox is recorded once on the thread,
+    // only when it is this project's snapshot, and never fails the activation.
+    let snapshot_image = format!(
+        "registry.example/snapshots/contract/{project}@sha256:{}",
+        "1".repeat(64)
+    );
+    sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at) VALUES($1,'standard','ready','source',$2,$3,'fixture',$4,now())")
+        .bind(project).bind(&snapshot_image).bind(format!("sha256:{}", "c".repeat(64))).bind("a".repeat(40)).execute(pool).await?;
+    let reported = |report: Value| {
+        let mut replay = activate(1, "sandbox-a", 18810);
+        replay["startImage"] = json!({"report": report, "promoted": false});
+        replay
+    };
+    let foreign = format!(
+        "registry.example/snapshots/contract/{}@sha256:{}",
+        Uuid::new_v4(),
+        "1".repeat(64)
+    );
+    for ignored in [
+        json!({"source": "snapshot", "image": foreign}),
+        json!({"source": "thread-image", "image": "x", "reason": "a-guess"}),
+    ] {
+        lifecycle_action(&state, &reported(ignored)).await?;
+    }
+    let starts = super::super::start_image::list(&state, org, thread).await?;
+    assert!(starts.is_empty(), "{starts:?}");
+    for _ in 0..2 {
+        lifecycle_action(
+            &state,
+            &reported(json!({"source": "snapshot", "image": snapshot_image})),
+        )
+        .await?;
+    }
+    let starts = super::super::start_image::list(&state, org, thread).await?;
+    assert_eq!(starts.len(), 1, "one line per sandbox: {starts:?}");
+    assert_eq!(
+        (
+            &starts[0]["source"],
+            &starts[0]["sandboxId"],
+            &starts[0]["sourceCommit"],
+            &starts[0]["projectName"]
+        ),
+        (
+            &json!("snapshot"),
+            &json!("sandbox-a"),
+            &json!("a".repeat(40)),
+            &json!("Minion")
+        )
+    );
+    assert!(starts[0]["at"].is_string());
     sqlx::query("UPDATE project_variables SET value='second',revision=revision+1 WHERE project_id=$1 AND name='DELIVERY_REGION'")
         .bind(project).execute(pool).await?;
     sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'preview','DELIVERY_REGION','variable','preview-second',ARRAY['delivery'])")
@@ -472,6 +522,82 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), expected, "{capability}");
     }
+    // Delivery starts and inspects a snapshot trial of its own thread's project
+    // (`team.snapshot_trial`); the binding cannot act for another conversation.
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,4242,'fixture','Organization') ON CONFLICT DO NOTHING")
+        .bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,4242,4242,'o/app','main')")
+        .bind(project).bind(org).execute(pool).await?;
+    let retained = json!([{"provider":"github","repositoryId":"4242","fullName":"o/app","defaultBranch":"main"}]);
+    let before: Option<Value> =
+        sqlx::query_scalar("SELECT repositories FROM thread_source_bindings WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(pool)
+            .await?;
+    sqlx::query("UPDATE thread_source_bindings SET repositories=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&retained)
+        .execute(pool)
+        .await?;
+    let trial = |target: Uuid, arguments: Value| {
+        use tower::ServiceExt;
+        let request =
+            axum::http::Request::post(format!("/internal/agent/conversations/{target}/operations"))
+                .header("content-type", "application/json")
+                .header(
+                    "x-adam-tool-assertion",
+                    assertion(&k2, org, target, actor, grant),
+                )
+                .header("authorization", format!("Bearer {delivery_bearer}"))
+                .header(BINDING_HEADER, b2.to_string())
+                .body(axum::body::Body::from(
+                    json!({"capability":"team.snapshot_trial","arguments":arguments}).to_string(),
+                ))
+                .unwrap();
+        app.clone().oneshot(request)
+    };
+    let started = trial(
+        conversation,
+        json!({"operation":"start","repository":"app","commit":"a".repeat(40)}),
+    )
+    .await?;
+    let code = started.status();
+    let started: Value =
+        serde_json::from_slice(&axum::body::to_bytes(started.into_body(), 1 << 20).await?)?;
+    assert_eq!(code, axum::http::StatusCode::OK, "{started}");
+    assert_eq!(started["trial"]["status"], "requested", "{started}");
+    let recorded: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT thread_id,requested_by FROM project_snapshot_trials WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(recorded, (Some(thread), Some(actor)));
+    let inspected = trial(
+        conversation,
+        json!({"operation":"inspect","trialId":started["trial"]["id"]}),
+    )
+    .await?;
+    assert_eq!(inspected.status(), axum::http::StatusCode::OK);
+    let other = trial(
+        unplaced_conversation,
+        json!({"operation":"inspect","trialId":started["trial"]["id"]}),
+    )
+    .await?;
+    assert_eq!(other.status(), axum::http::StatusCode::FORBIDDEN);
+    sqlx::query("DELETE FROM project_snapshot_trials WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM project_repositories WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE thread_source_bindings SET repositories=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&before)
+        .execute(pool)
+        .await?;
     model::exercise(
         &state,
         org,

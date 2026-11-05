@@ -22,6 +22,10 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod snapshot_base;
+mod snapshot_builder;
+mod snapshot_protect;
+mod snapshot_stages;
 mod state;
 #[cfg(test)]
 mod transfer_tests;
@@ -79,12 +83,62 @@ struct Owner {
     unanswered: HashMap<String, u32>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
+    /// Booted generations whose agent has not answered yet, by record key. Their
+    /// readiness wait runs off the convergence loop, so one environment that never
+    /// serves does not delay every other thread and workspace behind it.
+    booting: HashMap<String, Booting>,
 }
 
-/// With project templates on, a thread of a project is placed from that project's
-/// template, `snap-<first 14 hex of the project ID>`. Sandbox access alone decides what
-/// it is: the project's snapshot when one is configured, otherwise the thread-minion
-/// image. Off, every thread is placed from thread-minion.
+/// The readiness probes only read the agent's health route; their outcome is applied
+/// on the owner's loop. Ending the owner ends them, and System still holds each such
+/// generation as starting, which the next owner observes and settles.
+impl Drop for Owner {
+    fn drop(&mut self) {
+        for booting in self.booting.values() {
+            booting.probe.abort();
+        }
+    }
+}
+
+/// A generation that is booted and activated, waiting for its agent to answer.
+struct Booting {
+    probe: JoinHandle<Result<()>>,
+    ready: Ready,
+}
+
+/// What reports a booted generation ready once its agent answers.
+enum Ready {
+    Thread {
+        thread: String,
+        sandbox: String,
+        generation: i64,
+        binding: String,
+        started: Instant,
+    },
+    Workspace {
+        project: String,
+        sandbox: String,
+        generation: i64,
+        binding: String,
+        started: Instant,
+    },
+}
+
+impl Ready {
+    fn subject(&self) -> &str {
+        match self {
+            Self::Thread { thread, .. } => thread,
+            Self::Workspace { project, .. } => project,
+        }
+    }
+
+    fn generation(&self) -> i64 {
+        match self {
+            Self::Thread { generation, .. } | Self::Workspace { generation, .. } => *generation,
+        }
+    }
+}
+
 /// The gateway's answer to a replayed create whose first admission never succeeded.
 fn refused_replay(error: &anyhow::Error) -> bool {
     error
@@ -92,6 +146,11 @@ fn refused_replay(error: &anyhow::Error) -> bool {
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
 }
 
+/// With project templates on (the default), a thread of a project is placed from that
+/// project's template, `snap-<first 14 hex of the project ID>`. Sandbox access alone
+/// decides what it is: the project's snapshot (Studio's record, once access verifies
+/// it, or an operator override), otherwise the thread-minion image. Off, every thread
+/// is placed from thread-minion.
 fn thread_template(project_templates: bool, work: &Value) -> String {
     work["projectId"]
         .as_str()
@@ -276,6 +335,7 @@ impl Owner {
             starting_since: HashMap::new(),
             unanswered: HashMap::new(),
             backoff: backoff::Backoff::default(),
+            booting: HashMap::new(),
             config,
         })
     }
@@ -322,6 +382,23 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
+        if let Some(policy) = self.config.snapshot_builder_policy.clone() {
+            tokio::spawn(
+                snapshot_builder::Builder {
+                    placement: self.placement.clone(),
+                    identity: self.config.identity.clone(),
+                    system_url: self.config.system_url.clone(),
+                    sandbox_access: self.config.sandbox_access.clone(),
+                    sandbox_access_ca: self.config.sandbox_access_ca.clone(),
+                    policy,
+                    docker_host: self.config.snapshot_builder_docker_host.clone(),
+                    thread_policy: self.config.policy.clone(),
+                    standard_thread_policy: self.config.standard_policy.clone(),
+                    scratch: self.config.root.join("snapshots"),
+                }
+                .run(),
+            );
+        }
         // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store
@@ -339,6 +416,7 @@ impl Owner {
                 }
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
+            self.settle_boots().await;
             match self.api(json!({"action": "desired"})).await {
                 Ok(desired) => {
                     for env in desired["environments"]
@@ -358,24 +436,17 @@ impl Owner {
                         {
                             continue;
                         }
-                        match self.converge(&env).await {
-                            Ok(()) => self.backoff.succeeded(&subject),
-                            Err(error) => {
-                                let permanent = backoff::permanent(&error);
-                                let retry = if permanent {
-                                    self.backoff.park(&subject, &state);
-                                    Duration::ZERO
-                                } else {
-                                    self.backoff.failed(&subject, Instant::now())
-                                };
-                                // The desired state is unchanged; the next attempt retries.
-                                self.store.record(json!({"event": "failed",
-                                    "want": env["want"], "phase": env["phase"], "subject": subject,
-                                    "retryAfterMs": retry.as_millis() as u64,
-                                    "permanent": permanent,
-                                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
-                            }
+                        if self.awaiting_boot(&env, &subject) {
+                            continue;
                         }
+                        let result = self.converge(&env).await;
+                        self.settled(
+                            &subject,
+                            &env["want"],
+                            &env["phase"],
+                            &env["generation"],
+                            result,
+                        );
                     }
                 }
                 Err(error) => {
@@ -387,6 +458,142 @@ impl Owner {
             }
             tokio::time::sleep(Duration::from_millis(self.config.interval_ms)).await;
         }
+    }
+
+    /// Records one convergence outcome for the subject's retry pacing. A permanent
+    /// failure parks the subject until its phase or generation changes.
+    fn settled(
+        &mut self,
+        subject: &str,
+        want: &Value,
+        phase: &Value,
+        generation: &Value,
+        result: Result<()>,
+    ) {
+        match result {
+            Ok(()) => self.backoff.succeeded(subject),
+            Err(error) => {
+                let permanent = backoff::permanent(&error);
+                let retry = if permanent {
+                    self.backoff.park(subject, &format!("{phase}:{generation}"));
+                    Duration::ZERO
+                } else {
+                    self.backoff.failed(subject, Instant::now())
+                };
+                // The desired state is unchanged; the next attempt retries.
+                self.store.record(json!({"event": "failed",
+                    "want": want, "phase": phase, "subject": subject,
+                    "retryAfterMs": retry.as_millis() as u64,
+                    "permanent": permanent,
+                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+            }
+        }
+    }
+
+    /// Whether the environment's booted generation is still waiting for its agent.
+    /// A changed desired state ends the wait and is converged at once.
+    fn awaiting_boot(&mut self, env: &Value, subject: &str) -> bool {
+        let key = if env["kind"] == "workspace" {
+            workspace_key(subject)
+        } else {
+            subject.to_owned()
+        };
+        if !self.booting.contains_key(&key) {
+            return false;
+        }
+        if env["want"] == "run" && env["phase"] == "starting" {
+            return true;
+        }
+        if let Some(booting) = self.booting.remove(&key) {
+            booting.probe.abort();
+        }
+        false
+    }
+
+    /// Waits for a booted generation's agent off the convergence loop.
+    fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
+        let http = self.http.clone();
+        let probe =
+            tokio::spawn(async move { boot::healthy(&http, port, boot::READY_WITHIN).await });
+        if let Some(previous) = self
+            .booting
+            .insert(key.to_owned(), Booting { probe, ready })
+        {
+            previous.probe.abort();
+        }
+    }
+
+    /// Reports each booted generation whose readiness wait has ended.
+    async fn settle_boots(&mut self) {
+        let finished: Vec<String> = self
+            .booting
+            .iter()
+            .filter(|(_, booting)| booting.probe.is_finished())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in finished {
+            let Some(Booting { probe, ready }) = self.booting.remove(&key) else {
+                continue;
+            };
+            let subject = ready.subject().to_owned();
+            let generation = json!(ready.generation());
+            let result = match probe.await {
+                Ok(Ok(())) => self.report_ready(ready).await,
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.into()),
+            };
+            self.settled(
+                &subject,
+                &json!("run"),
+                &json!("starting"),
+                &generation,
+                result,
+            );
+        }
+    }
+
+    /// Publishes a generation whose agent answers and tells System it is ready.
+    async fn report_ready(&mut self, ready: Ready) -> Result<()> {
+        match ready {
+            Ready::Thread {
+                thread,
+                sandbox,
+                generation,
+                binding,
+                started,
+            } => {
+                let name = self.store.get(&thread)?.name.clone();
+                self.publish_route(&thread)?;
+                self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
+                    .await?;
+                self.store.record(
+                    json!({"event": "ready", "threadId": thread, "sandboxName": name,
+                    "sandboxId": sandbox, "generation": generation, "bindingId": binding,
+                    "seconds": started.elapsed().as_secs_f64()}),
+                );
+            }
+            Ready::Workspace {
+                project,
+                sandbox,
+                generation,
+                binding,
+                started,
+            } => {
+                let key = workspace_key(&project);
+                let name = self.store.get(&key)?.name.clone();
+                self.publish_route(&key)?;
+                self.api(json!({"action": "workspace_ready", "projectId": project,
+                    "generation": generation}))
+                    .await?;
+                self.store
+                    .record(json!({"event": "workspace_ready", "projectId": project,
+                    "sandboxName": name, "sandboxId": sandbox, "generation": generation,
+                    "bindingId": binding, "seconds": started.elapsed().as_secs_f64()}));
+                // On every serving boot, including an in-place retry after a failed one.
+                self.delete_replaced(&key).await;
+            }
+        }
+        Ok(())
     }
 
     /// Moves one environment toward System's desired state (ADR 0010). A phase
@@ -755,7 +962,7 @@ impl Owner {
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
-            .create(
+            .create_with_start_image(
                 &authority,
                 &Create {
                     request_id: Some(record.creation_request_id()?),
@@ -767,10 +974,20 @@ impl Owner {
                 },
             )
             .await;
+        // The start image access reported, kept only for a created sandbox.
+        let (created, report) = match created {
+            Ok((sandbox, report)) => (Ok(sandbox), report),
+            Err(error) => (Err(error), None),
+        };
         let sandbox = self.renew_refused_creation(thread, created)?;
         self.store.update(thread, |r| Record {
             sandbox_id: Some(sandbox.id.clone()),
             claude_subscription: subscribed.then_some(member.clone()),
+            start_image: report.map(|report| state::StartImage {
+                sandbox_id: sandbox.id.clone(),
+                report,
+                promoted: false,
+            }),
             ..r
         })?;
         self.store
@@ -784,13 +1001,25 @@ impl Owner {
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
         self.forward(thread).await?;
-        let activation = self
-            .api(
-                json!({"action": "activate", "threadId": thread, "generation": generation,
-                "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name)}),
-            )
-            .await?;
+        let mut activate = json!({"action": "activate", "threadId": thread, "generation": generation,
+            "sandboxId": sandbox, "sandboxName": record.name,
+            "routeUrl": route::url(&self.config.ingress_url, &record.name)});
+        // Studio records the image this sandbox started from with the activation
+        // that makes it the thread's sandbox; a later generation sends none.
+        let start_image = record
+            .start_image
+            .as_ref()
+            .filter(|start| start.sandbox_id == sandbox);
+        if let Some(start) = start_image {
+            activate["startImage"] = json!({"report": start.report, "promoted": start.promoted});
+        }
+        let activation = self.api(activate).await?;
+        if record.start_image.is_some() {
+            self.store.update(thread, |r| Record {
+                start_image: None,
+                ..r
+            })?;
+        }
         let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
         let (verify_key, principal) = boot::verifier(&activation)?;
         // Recorded before booting for the same reason as a workspace generation.
@@ -804,14 +1033,16 @@ impl Owner {
         })?;
         self.boot(thread, &binding, &activation).await?;
         self.start_relay(thread, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
-        self.publish_route(thread)?;
-        self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
-            .await?;
-        self.store.record(
-            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
-            "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
-            "seconds": started.elapsed().as_secs_f64()}),
+        self.await_ready(
+            thread,
+            record.port,
+            Ready::Thread {
+                thread: thread.to_owned(),
+                sandbox: sandbox.to_owned(),
+                generation,
+                binding: binding.binding_id,
+                started,
+            },
         );
         Ok(())
     }
@@ -1379,18 +1610,17 @@ impl Owner {
         })?;
         self.boot(&key, &binding, &activation).await?;
         self.start_relay(&key, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
-        self.publish_route(&key)?;
-        self.api(
-            json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
-        )
-        .await?;
-        self.store
-            .record(json!({"event": "workspace_ready", "projectId": project,
-            "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
-            "bindingId": binding.binding_id, "seconds": started.elapsed().as_secs_f64()}));
-        // On every serving boot, including an in-place retry after a failed one.
-        self.delete_replaced(&key).await;
+        self.await_ready(
+            &key,
+            record.port,
+            Ready::Workspace {
+                project: project.to_owned(),
+                sandbox: sandbox.to_owned(),
+                generation,
+                binding: binding.binding_id,
+                started,
+            },
+        );
         Ok(())
     }
 
@@ -1659,6 +1889,9 @@ impl Owner {
     }
 
     async fn unforward(&mut self, key: &str) {
+        if let Some(booting) = self.booting.remove(key) {
+            booting.probe.abort();
+        }
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }

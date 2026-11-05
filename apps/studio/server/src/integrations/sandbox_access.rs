@@ -31,6 +31,12 @@ struct AuthorizationRequest {
     /// it from its own operator configuration, never from the caller.
     #[serde(default)]
     template_project: Option<Uuid>,
+    /// The workload template of a project placement (`snap-<14 hex>`), with the
+    /// runtime it is placed on; Studio returns that project's ready snapshot.
+    #[serde(default)]
+    workload_template: Option<String>,
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
@@ -84,6 +90,71 @@ fn environment_name(rest: &str, id: Uuid) -> bool {
     })
 }
 
+/// `<compact project>-<3 lowercase letters or digits>`: each build gets a new name.
+fn builder_name(rest: &str, project: Uuid) -> bool {
+    rest.strip_prefix(&compact(project))
+        .and_then(|suffix| suffix.strip_prefix('-'))
+        .is_some_and(|suffix| {
+            suffix.len() == 3
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+/// A project's snapshot build sandbox (`sb-<compact project>-<3 alphanumerics>`), placed by System's
+/// own actor. It is created only while the project has a claimed build or trial,
+/// and it attaches no provider: Studio serves the sources to the owner as git
+/// bundles (`/internal/project-snapshots/source`), so no credential enters it.
+///
+/// A verification sandbox (`sv-<compact project>-<3>`, `verify`) is the same,
+/// but only while a build's candidate awaits its check on the target runtime,
+/// and only from the project's `sv-<14 hex>` template: Studio returns the
+/// candidate, which access places with the thread policy and never serves.
+async fn authorize_builder(
+    pool: &sqlx::PgPool,
+    rest: &str,
+    input: AuthorizationRequest,
+    verify: bool,
+) -> AppResult<Value> {
+    let project = input.conversation_id;
+    let building: Option<bool> = sqlx::query_scalar(if verify {
+        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building' AND build_image IS NOT NULL)
+         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building')
+           OR EXISTS(SELECT 1 FROM project_snapshot_trials WHERE project_id=p.id AND status='building')
+         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
+    })
+    .bind(project)
+    .bind(input.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(building) = building else {
+        return Err(AppError::Forbidden);
+    };
+    if input.actor_id != SYSTEM_PLACEMENT_ACTOR
+        || !builder_name(rest, project)
+        || (input.action == "create" && !building)
+        || (input.action != "detach_provider" && !input.providers.is_empty())
+        || input.template_project.is_some()
+        || (!verify && input.workload_template.is_some())
+    {
+        return Err(AppError::Forbidden);
+    }
+    if !verify {
+        return Ok(json!({"authorized":true,"project_id":project}));
+    }
+    let snapshot = crate::project_snapshots::candidate_for_placement(
+        pool,
+        project,
+        input.workload_template.as_deref(),
+        input.runtime.as_deref(),
+    )
+    .await?;
+    Ok(json!({"authorized":true,"project_id":project,"snapshot":snapshot}))
+}
+
 /// The lifecycle owner places, runs and deletes exactly the environments System
 /// recorded: a thread's `tm-` sandbox for its starter's conversation, or a
 /// project's `tw-` team workspace under System's own placement actor.
@@ -127,6 +198,15 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
+        // A project template must be this thread's project's; it names the
+        // project's ready snapshot for access to verify.
+        let snapshot = crate::project_snapshots::for_placement(
+            pool,
+            project,
+            input.workload_template.as_deref(),
+            input.runtime.as_deref(),
+        )
+        .await?;
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -143,7 +223,15 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
-        return Ok(json!({"authorized":true,"thread_id":thread}));
+        return Ok(json!({"authorized":true,"thread_id":thread,"snapshot":snapshot}));
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("sb-") {
+        let rest = rest.to_owned();
+        return authorize_builder(pool, &rest, input, false).await;
+    }
+    if let Some(rest) = input.sandbox_ref.strip_prefix("sv-") {
+        let rest = rest.to_owned();
+        return authorize_builder(pool, &rest, input, true).await;
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
         let project = input.conversation_id;
@@ -168,6 +256,7 @@ async fn authorize_placement(
                     .iter()
                     .any(|provider| !models.contains(provider)))
             || input.template_project.is_some()
+            || input.workload_template.is_some()
         {
             return Err(AppError::Forbidden);
         }
@@ -475,6 +564,29 @@ mod tests {
             matches!(place(Some(other)).await, Err(AppError::Forbidden)),
             "another project's template must not boot this thread"
         );
+        // A project template names the thread's project's ready snapshot for
+        // the requested runtime; another project's template is refused.
+        let snapshot = format!("registry.example/snapshots@sha256:{}", "1".repeat(64));
+        let base = format!("registry.example/thread-minion@sha256:{}", "c".repeat(64));
+        sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at) VALUES($1,'docker','ready','source',$2,$3,'fixture',$4,now())")
+            .bind(project).bind(&snapshot).bind(&base).bind("a".repeat(40)).execute(&pool).await?;
+        let snapshot_place = |template: String, runtime: &str| {
+            let mut input = request(actor, conversation, thread_ref.clone(), None);
+            input.workload_template = Some(template);
+            input.runtime = Some(runtime.into());
+            let pool = pool.clone();
+            async move { authorize_placement(&pool, "tenant-a", input).await }
+        };
+        let own = crate::project_snapshots::template_for(project);
+        let placed = snapshot_place(own.clone(), "docker").await?;
+        assert_eq!(placed["snapshot"]["project"], project.to_string());
+        assert_eq!(placed["snapshot"]["image"], snapshot);
+        assert_eq!(placed["snapshot"]["base_image"], base);
+        assert!(snapshot_place(own, "standard").await?["snapshot"].is_null());
+        assert!(matches!(
+            snapshot_place(crate::project_snapshots::template_for(other), "docker").await,
+            Err(AppError::Forbidden)
+        ));
         let workspace = |template| {
             let input = request(
                 SYSTEM_PLACEMENT_ACTOR,

@@ -52,6 +52,8 @@ struct Scripted {
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
     transfer_fails: Mutex<bool>,
+    /// Access's start image report on each create.
+    start_image: Mutex<Option<Value>>,
 }
 
 impl Scripted {
@@ -169,6 +171,14 @@ impl Placement for Scripted {
             id,
             phase: Phase::Ready,
         })
+    }
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<Value>)> {
+        let sandbox = self.create(authority, spec).await?;
+        Ok((sandbox, self.start_image.lock().unwrap().clone()))
     }
     async fn start(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
         self.log(format!("start {name}"));
@@ -368,6 +378,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         workspace_image_revision: None,
         retain_replaced_workspaces: false,
         project_templates: false,
+        snapshot_builder_policy: None,
+        snapshot_builder_docker_host: None,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -1374,6 +1386,89 @@ async fn promotion_places_the_docker_successor_from_the_projects_template() {
     }
 }
 
+fn stale_base_report() -> Value {
+    json!({"source": "thread-image", "reason": "stale-base",
+        "image": format!("registry.example/thread-minion@sha256:{}", "c".repeat(64))})
+}
+
+#[tokio::test]
+async fn a_new_sandbox_activates_with_the_start_image_access_reported() {
+    let mut h = Harness::thread(None, vec![lifecycle("activate", 409)]).await;
+    *h.placement.start_image.lock().unwrap() = Some(stale_base_report());
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["startImage"],
+        json!({"report": stale_base_report(), "promoted": false})
+    );
+    // Studio refused this activation, so the report waits for the next one.
+    assert_eq!(
+        h.owner.store.get(THREAD).unwrap().start_image,
+        Some(state::StartImage {
+            sandbox_id: "tm-thread1-4-id".into(),
+            report: stale_base_report(),
+            promoted: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_activation_clears_the_report_and_a_reused_sandbox_sends_none() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("activate", 409)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.start_image = Some(state::StartImage {
+                sandbox_id: "an-earlier-sandbox".into(),
+                report: stale_base_report(),
+                promoted: false,
+            });
+            record
+        })
+        .unwrap();
+    let _ = h.owner.converge(&desired("run", "suspended")).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], SANDBOX);
+    assert!(activate[0].get("startImage").is_none(), "{activate:?}");
+    // Without a report, a new sandbox activates without one: never a guess.
+    let mut h = Harness::thread(None, vec![lifecycle("activate", 409)]).await;
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    assert!(h.sent("activate").await[0].get("startImage").is_none());
+}
+
+#[tokio::test]
+async fn a_docker_promotion_activates_with_the_successors_start_image() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.config.project_templates = true;
+    let served = json!({"source": "snapshot",
+        "image": format!("registry.example/snapshots/t/p@sha256:{}", "1".repeat(64))});
+    *h.placement.start_image.lock().unwrap() = Some(served.clone());
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+            });
+            record
+        })
+        .unwrap();
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = h.owner.converge(&work).await;
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["startImage"],
+        json!({"report": served, "promoted": true})
+    );
+}
+
 fn promotion_target(h: &mut Harness) -> (String, String) {
     use crate::openshell::runtime::Runtime;
     let name = "tm-thread1-4".to_owned();
@@ -1605,4 +1700,131 @@ async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
         h.owner.store.get(&key).unwrap().creation_request_id,
         after.creation_request_id
     );
+}
+
+// Readiness waits run off the convergence loop.
+
+fn booted(thread: &str) -> Ready {
+    Ready::Thread {
+        thread: thread.into(),
+        sandbox: SANDBOX.into(),
+        generation: 4,
+        binding: "binding-4".into(),
+        started: Instant::now(),
+    }
+}
+
+fn starting(thread: &str) -> Value {
+    json!({"kind":"thread","threadId":thread,"want":"run","phase":"starting","generation":4})
+}
+
+#[tokio::test]
+async fn an_agent_that_never_answers_does_not_delay_other_environments() {
+    let mut h = Harness::thread(None, vec![lifecycle("lost", 200)]).await;
+    // Nothing listens: the fixed readiness wait for this port lasts minutes.
+    h.owner
+        .await_ready("thread-stuck", free_port(), booted("thread-stuck"));
+    let started = Instant::now();
+    assert!(
+        h.owner
+            .awaiting_boot(&starting("thread-stuck"), "thread-stuck")
+    );
+    h.owner.settle_boots().await;
+    assert!(
+        h.owner.booting.contains_key("thread-stuck"),
+        "still waiting"
+    );
+    // Another environment converges at once instead of after the stuck wait.
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    assert_eq!(h.sent("lost").await.len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    h.owner.booting.clear();
+}
+
+#[tokio::test]
+async fn a_changed_desired_state_ends_the_readiness_wait() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    let mut lost = starting(THREAD);
+    lost["phase"] = json!("lost");
+    assert!(!h.owner.awaiting_boot(&lost, THREAD));
+    assert!(h.owner.booting.is_empty());
+}
+
+#[tokio::test]
+async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&agent)
+        .await;
+    let principal: system_identity::Principal =
+        serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
+            .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |r| Record {
+            verify_key: Some("verify-key".into()),
+            system_principal: Some(principal.clone()),
+            ..r
+        })
+        .unwrap();
+    h.owner
+        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.owner.booting[THREAD].probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.owner.settle_boots().await;
+    assert!(h.owner.booting.is_empty());
+    let ready = h.sent("ready").await;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0]["generation"], 4);
+    assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
+
+#[tokio::test]
+async fn a_waiting_subject_is_never_booted_twice() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    // While System holds the generation as starting, every pass skips the subject.
+    for _ in 0..3 {
+        assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
+    }
+    // A second wait for the same subject replaces, and ends, the first.
+    let first = h.owner.booting[THREAD].probe.abort_handle();
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !first.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replaced wait ends");
+    assert_eq!(h.owner.booting.len(), 1);
+    assert!(
+        h.placement.calls.lock().unwrap().is_empty(),
+        "no placement call"
+    );
+}
+
+#[tokio::test]
+async fn ending_the_owner_ends_its_readiness_waits() {
+    let h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let Harness { mut owner, .. } = h;
+    owner.await_ready(THREAD, free_port(), booted(THREAD));
+    let probe = owner.booting[THREAD].probe.abort_handle();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the probe task ends with its owner");
 }

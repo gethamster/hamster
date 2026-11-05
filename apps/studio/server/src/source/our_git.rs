@@ -68,6 +68,13 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
     Ok(public)
 }
 
+/// The branch tip Studio reads with its merge credential.
+pub(super) async fn merge_tip(remote: &str, branch: &str) -> AppResult<String> {
+    let token = studio_core::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
+        .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
+    branch_tip(remote, branch, &token).await
+}
+
 /// Read the exact advertised branch, without executing source or following a redirect.
 async fn branch_tip(remote: &str, branch: &str, token: &str) -> AppResult<String> {
     let failure = || {

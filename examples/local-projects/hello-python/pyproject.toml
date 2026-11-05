@@ -1,0 +1,16 @@
+[project]
+name = "hello-python"
+version = "0.1.0"
+description = "Local example project: a Python application with one dependency, managed by uv."
+requires-python = ">=3.12"
+dependencies = ["humanize==4.12.3"]
+
+[dependency-groups]
+dev = ["pytest==8.4.2"]
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hello_python"]

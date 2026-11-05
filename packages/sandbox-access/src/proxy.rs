@@ -205,9 +205,23 @@ pub async fn forward(
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
         .await;
-    authorize(&app, &binding, &context, &operation, &token)
-        .await
-        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+    // A project placement asks Studio for the project's snapshot on the runtime it
+    // will use. Resolution is repeated (and pinned) after authorization succeeds.
+    let snapshot_runtime = operation
+        .workload_template
+        .as_deref()
+        .filter(|template| crate::config::is_snapshot_template(template))
+        .and_then(|_| resolve_runtime(&app, &binding, &operation, requested_runtime).ok());
+    let snapshot = authorize(
+        &app,
+        &binding,
+        &context,
+        &operation,
+        &token,
+        snapshot_runtime,
+    )
+    .await
+    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
     release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
@@ -219,7 +233,9 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
     }
-    // A restart with a new operator image converges the template before its next placement.
+    // A restart with a new operator image, or a new project snapshot, converges the
+    // template before its next placement. Existing sandboxes keep their image.
+    let mut start_image = None;
     if let Some(template) = &operation.workload_template {
         let mut runtime_app = app.clone();
         runtime_app.config = std::sync::Arc::new(
@@ -227,6 +243,17 @@ pub async fn forward(
                 .for_runtime(runtime)
                 .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?,
         );
+        let snapshot = snapshot.filter(|_| snapshot_runtime == Some(runtime));
+        // `compute_guard` is held until the upstream answers, so the
+        // template the new sandbox is created from is the one decided here.
+        if method == "CreateSandbox" && snapshot_runtime == Some(runtime) {
+            start_image = crate::start_image::decide(
+                &runtime_app.config,
+                template,
+                &binding.tenant_id,
+                snapshot.as_ref(),
+            );
+        }
         // CreateSandbox already holds the store mutation lock; locking it again would deadlock.
         match &compute_guard {
             Some(guard) => {
@@ -234,12 +261,19 @@ pub async fn forward(
                     &runtime_app,
                     &binding,
                     template,
+                    snapshot.as_ref(),
                     guard,
                 )
                 .await?
             }
             None => {
-                crate::templates::converge_owner_placement(&runtime_app, &binding, template).await?
+                crate::templates::converge_owner_placement(
+                    &runtime_app,
+                    &binding,
+                    template,
+                    snapshot.as_ref(),
+                )
+                .await?
             }
         }
     }
@@ -272,8 +306,8 @@ pub async fn forward(
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
-                    if !matches!(check,Ok(Ok(()))){watch_cancel.cancel();break;}
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token,snapshot_runtime)).await;
+                    if !matches!(check,Ok(Ok(_))){watch_cancel.cancel();break;}
                 }
             }
         }
@@ -310,7 +344,10 @@ pub async fn forward(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
     let response =
         receive_upstream_headers(&method, &cancellation, app.upstream.0.request(upstream)).await?;
-    let (parts, mut body) = response.into_parts();
+    let (mut parts, mut body) = response.into_parts();
+    if let Some(value) = start_image.and_then(|start| start.header_value()) {
+        parts.headers.insert(crate::start_image::HEADER, value);
+    }
     let (sender, receiver) = tokio::sync::mpsc::channel(1);
     tokio::spawn(async move {
         let _lifetime = lifetime;
@@ -388,14 +425,14 @@ async fn release_abandoned_create(
     }
 }
 
-fn select_runtime(
+/// The runtime an operation uses, without pinning a new sandbox's route.
+fn resolve_runtime(
     app: &App,
     binding: &Binding,
     operation: &Operation,
     requested: Option<crate::runtime::Runtime>,
-    operation_id: uuid::Uuid,
 ) -> Result<crate::runtime::Runtime, ApiError> {
-    use crate::runtime::{Route, Runtime};
+    use crate::runtime::Runtime;
     let existing = app
         .store
         .route(&binding.tenant_id, &operation.sandbox_ref)
@@ -414,6 +451,18 @@ fn select_runtime(
     app.config
         .gateway_for(runtime)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+    Ok(runtime)
+}
+
+fn select_runtime(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    requested: Option<crate::runtime::Runtime>,
+    operation_id: uuid::Uuid,
+) -> Result<crate::runtime::Runtime, ApiError> {
+    use crate::runtime::Route;
+    let runtime = resolve_runtime(app, binding, operation, requested)?;
     if operation.method == "CreateSandbox" {
         let creation_operation = operation
             .request_id
@@ -540,13 +589,16 @@ struct PreflightSpec {
 
 /// The Studio authorization request for one operation.
 ///
-/// A placement from a project template names its project, taken from operator
-/// configuration and never from the request, so Studio can bind it to the thread.
+/// A placement from a project template names the template and its runtime, so
+/// Studio binds the template to the thread's project and returns that project's
+/// snapshot for the runtime. An operator-configured template also names its
+/// project, taken from operator configuration and never from the request.
 fn authorize_body(
     config: &crate::config::Config,
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
+    snapshot_runtime: Option<crate::runtime::Runtime>,
 ) -> anyhow::Result<serde_json::Value> {
     let mut body = context.value();
     let object = body.as_object_mut().context("invalid context")?;
@@ -565,24 +617,31 @@ fn authorize_body(
             json!(project.hyphenated().to_string()),
         );
     }
+    if let (Some(template), Some(runtime)) = (&operation.workload_template, snapshot_runtime) {
+        object.insert("workload_template".into(), json!(template));
+        object.insert("runtime".into(), json!(runtime));
+    }
     object.insert("tenant_id".into(), json!(binding.tenant_id));
     Ok(body)
 }
 
 /// Re-read enrollment and ask the owning Studio for current authorization.
+/// Returns the project snapshot Studio recorded for a project placement on
+/// `snapshot_runtime`, still unverified.
 pub async fn authorize(
     app: &App,
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
     token: &str,
-) -> anyhow::Result<()> {
+    snapshot_runtime: Option<crate::runtime::Runtime>,
+) -> anyhow::Result<Option<crate::project_snapshot::StudioSnapshot>> {
     let current = app
         .store
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let body = authorize_body(&app.config, binding, context, operation)?;
+    let mut body = authorize_body(&app.config, binding, context, operation, snapshot_runtime)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -602,23 +661,60 @@ pub async fn authorize(
         ),
     }
     let client = client.build()?;
-    let response = client
-        .post(endpoint)
-        .bearer_auth(token)
-        .json(&body)
-        .timeout(Duration::from_secs(5))
-        .send()
-        .await
-        .context("authorization unavailable")?;
-    ensure!(response.status().is_success(), "authorization denied");
-    let bytes = response.bytes().await?;
-    ensure!(bytes.len() <= 16384, "invalid authorization response");
+    let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    // A Studio older than project snapshots rejects the snapshot fields as unknown
+    // (axum's 422 for `deny_unknown_fields`). Ask again in its own protocol: Studio
+    // still decides the authorization, and the thread falls back to thread-minion.
+    let (status, bytes, snapshot_runtime) = if rejected_snapshot_fields(status, &bytes) {
+        let object = body.as_object_mut().context("invalid context")?;
+        object.remove("workload_template");
+        object.remove("runtime");
+        let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+        (status, bytes, None)
+    } else {
+        (status, bytes, snapshot_runtime)
+    };
+    ensure!(status.is_success(), "authorization denied");
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
         result.get("authorized") == Some(&json!(true)),
         "authorization denied"
     );
-    Ok(())
+    match snapshot_runtime {
+        Some(_) => crate::project_snapshot::from_authorization(&result),
+        None => Ok(None),
+    }
+}
+
+/// Send one authorization request and read its bounded response.
+async fn post_authorization(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    body: &serde_json::Value,
+) -> anyhow::Result<(reqwest::StatusCode, Bytes)> {
+    let response = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .json(body)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .context("authorization unavailable")?;
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    ensure!(bytes.len() <= 16384, "invalid authorization response");
+    Ok((status, bytes))
+}
+
+/// Whether Studio refused the request body only because it does not know the
+/// project snapshot fields.
+fn rejected_snapshot_fields(status: reqwest::StatusCode, body: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(body);
+    status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
+        && ["`workload_template`", "`runtime`"]
+            .iter()
+            .any(|field| text.contains(&format!("unknown field {field}")))
 }
 
 struct Framed {
@@ -811,6 +907,7 @@ mod authorize_body_tests {
             &binding,
             &context,
             &operation("create", Some(&placement.template)),
+            None,
         )
         .expect("authorization body");
         assert_eq!(body["template_project"], project.hyphenated().to_string());
@@ -822,8 +919,14 @@ mod authorize_body_tests {
             ("execute", None),
             ("delete", None),
         ] {
-            let body = authorize_body(&config, &binding, &context, &operation(action, template))
-                .expect("authorization body");
+            let body = authorize_body(
+                &config,
+                &binding,
+                &context,
+                &operation(action, template),
+                None,
+            )
+            .expect("authorization body");
             assert!(
                 body.get("template_project").is_none(),
                 "{action} {template:?}"
@@ -894,6 +997,7 @@ mod runtime_tests {
             owner_placements: config.owner_placements.clone(),
             owner_policies: config.owner_policies.clone(),
             project_placements: Vec::new(),
+            snapshot_registry: None,
         });
         app.config = std::sync::Arc::new(config);
         let binding = app
