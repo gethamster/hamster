@@ -33,6 +33,8 @@ pub const MAX_UPLOAD_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 /// The largest JSON document (index, manifest, config) access parses.
 const MAX_DOCUMENT: u64 = 4 * 1024 * 1024;
+/// The longest a small registry request (not a blob transfer) may take.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const OCI_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 
@@ -450,6 +452,7 @@ impl Registry {
         let url = format!("{}/v2/{}/blobs/{digest}", self.base, self.name);
         if self
             .request(reqwest::Method::HEAD, &url)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?
             .status()
@@ -462,6 +465,7 @@ impl Registry {
                 reqwest::Method::POST,
                 &format!("{}/v2/{}/blobs/uploads/", self.base, self.name),
             )
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         ensure!(
@@ -506,6 +510,7 @@ impl Registry {
             )
             .header(reqwest::header::CONTENT_TYPE, OCI_MANIFEST)
             .body(bytes)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         ensure!(

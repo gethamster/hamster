@@ -20,7 +20,7 @@ fn limits_size_and_content_before_checking() {
             "{bad:?}"
         );
     }
-    let largest = format!("#{}", "x".repeat(MAX_RECIPE_BYTES - 1));
+    let largest = format!("#{}", "x".repeat(MAX_UPLOAD_BYTES - 1));
     assert!(validate_upload(&largest).is_ok());
     assert!(matches!(
         validate_upload(&format!("{largest}x")),
@@ -111,7 +111,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(body(response).await["report"]["ok"], false);
 
     // Size, content and shape are refused before any check.
-    let large = "#".repeat(MAX_RECIPE_BYTES + 1);
+    let large = "#".repeat(MAX_UPLOAD_BYTES + 1);
     for bad in [
         json!({"recipe": large}),
         json!({"recipe": ""}),

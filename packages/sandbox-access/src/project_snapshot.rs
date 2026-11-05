@@ -91,18 +91,21 @@ pub(crate) fn digest(reference: &str) -> Option<&str> {
 /// thread-minion image's parent repository, named `snapshots`. Artifact Registry
 /// permissions are per repository, so recorded snapshots never share one with
 /// release images: `host/p1/dashboard/thread-minion@sha256:…` trusts
-/// `host/p1/snapshots`, and `localhost:5000/thread-minion` trusts
-/// `localhost:5000/snapshots`. A local image ID or a name without a host has none.
+/// `host/p1/snapshots`. The derived prefix must stay in the operator's own
+/// namespace below the host: `host/org/thread-minion` would derive
+/// `host/snapshots`, which on GHCR or Docker Hub is another owner's namespace,
+/// so it, a single-segment name, a name without a host and a local image ID
+/// derive none. Such a runtime serves recorded snapshots only from an explicit
+/// `snapshot_registry`.
 pub fn derived_registry(thread_image: &str) -> Option<String> {
     let (repository, _) = thread_image.rsplit_once("@sha256:")?;
     let (parent, name) = repository.rsplit_once('/')?;
-    if parent.is_empty() || name.is_empty() {
+    let (grandparent, _) = parent.rsplit_once('/')?;
+    let (host, namespace) = grandparent.split_once('/')?;
+    if name.is_empty() || host.is_empty() || namespace.is_empty() || namespace.ends_with('/') {
         return None;
     }
-    Some(match parent.rsplit_once('/') {
-        Some((grandparent, _)) if !grandparent.is_empty() => format!("{grandparent}/snapshots"),
-        _ => format!("{parent}/snapshots"),
-    })
+    Some(format!("{grandparent}/snapshots"))
 }
 
 /// The one repository a tenant's project snapshot may live in:

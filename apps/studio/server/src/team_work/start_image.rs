@@ -88,7 +88,6 @@ fn data(activated: &Activated<'_>, input: &Value) -> Option<Value> {
 /// sandbox. A missing or invalid report records nothing and never fails the
 /// activation: the line is information, not part of placement.
 pub(super) async fn record(
-    state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     activated: &Activated<'_>,
     input: Option<&Value>,
@@ -114,13 +113,8 @@ pub(super) async fn record(
         .bind(data["image"].as_str())
         .fetch_optional(&mut **tx)
         .await?;
-        // A snapshot is built from the project's first repository.
         let repository = match commit {
-            Some(_) => crate::source::project_sources(&state.pool, activated.project)
-                .await
-                .ok()
-                .and_then(|sources| sources.into_iter().next())
-                .map(|source| source.binding.full_name),
+            Some(_) => first_repository(tx, activated.project).await?,
             None => None,
         };
         data["sourceCommit"] = json!(commit);
@@ -139,6 +133,33 @@ pub(super) async fn record(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// The name of the project's first linked repository, the one a snapshot is
+/// built from (see `crate::source::project_sources`). It reads through the
+/// activation transaction: a second pool connection while the transaction holds
+/// the environment row could wait forever when the pool is exhausted.
+async fn first_repository(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+) -> AppResult<Option<String>> {
+    let our_git = sqlx::query_scalar::<_, String>(
+        "SELECT s.full_name FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id
+         WHERE s.project_id=$1 AND s.selected AND p.state='active' AND p.library_id='our-git'
+         ORDER BY s.created_at,s.full_name LIMIT 1",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if our_git.is_some() {
+        return Ok(our_git);
+    }
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT full_name FROM project_repositories WHERE project_id=$1 ORDER BY added_at,full_name LIMIT 1",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?)
 }
 
 /// Every start image recorded on `thread`, oldest first, with `at`.

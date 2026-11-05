@@ -43,39 +43,39 @@ network_policies:
       - path: /**
     endpoints:
       # Docker Hub and GitHub Container Registry images for `FROM` stages
-      - { host: auth.docker.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: registry-1.docker.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: production.cloudflare.docker.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: ghcr.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: pkg-containers.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: auth.docker.io, port: 443, protocol: tcp, tls: skip }
+      - { host: registry-1.docker.io, port: 443, protocol: tcp, tls: skip }
+      - { host: production.cloudflare.docker.com, port: 443, protocol: tcp, tls: skip }
+      - { host: ghcr.io, port: 443, protocol: tcp, tls: skip }
+      - { host: pkg-containers.githubusercontent.com, port: 443, protocol: tcp, tls: skip }
       # Debian and Ubuntu apt (plain HTTP by default) and Alpine apk
-      - { host: deb.debian.org, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: deb.debian.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: archive.ubuntu.com, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: security.ubuntu.com, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: dl-cdn.alpinelinux.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: deb.debian.org, port: 80, protocol: tcp, tls: skip }
+      - { host: deb.debian.org, port: 443, protocol: tcp, tls: skip }
+      - { host: archive.ubuntu.com, port: 80, protocol: tcp, tls: skip }
+      - { host: security.ubuntu.com, port: 80, protocol: tcp, tls: skip }
+      - { host: dl-cdn.alpinelinux.org, port: 443, protocol: tcp, tls: skip }
       # Rust: rustup and cargo
-      - { host: sh.rustup.rs, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: static.rust-lang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: index.crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: static.crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: sh.rustup.rs, port: 443, protocol: tcp, tls: skip }
+      - { host: static.rust-lang.org, port: 443, protocol: tcp, tls: skip }
+      - { host: crates.io, port: 443, protocol: tcp, tls: skip }
+      - { host: index.crates.io, port: 443, protocol: tcp, tls: skip }
+      - { host: static.crates.io, port: 443, protocol: tcp, tls: skip }
       # Node.js: releases, npm and Yarn
-      - { host: nodejs.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: registry.npmjs.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: registry.yarnpkg.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: nodejs.org, port: 443, protocol: tcp, tls: skip }
+      - { host: registry.npmjs.org, port: 443, protocol: tcp, tls: skip }
+      - { host: registry.yarnpkg.com, port: 443, protocol: tcp, tls: skip }
       # Python: PyPI
-      - { host: pypi.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: files.pythonhosted.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: pypi.org, port: 443, protocol: tcp, tls: skip }
+      - { host: files.pythonhosted.org, port: 443, protocol: tcp, tls: skip }
       # Go: module proxy, checksum database and toolchain downloads
-      - { host: proxy.golang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: sum.golang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: dl.google.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: proxy.golang.org, port: 443, protocol: tcp, tls: skip }
+      - { host: sum.golang.org, port: 443, protocol: tcp, tls: skip }
+      - { host: dl.google.com, port: 443, protocol: tcp, tls: skip }
       # Java: Maven Central
-      - { host: repo.maven.apache.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: repo1.maven.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: repo.maven.apache.org, port: 443, protocol: tcp, tls: skip }
+      - { host: repo1.maven.org, port: 443, protocol: tcp, tls: skip }
       # Public GitHub downloads (archives, release assets, raw files); no token
-      - { host: codeload.github.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: objects.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: release-assets.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
-      - { host: raw.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: codeload.github.com, port: 443, protocol: tcp, tls: skip }
+      - { host: objects.githubusercontent.com, port: 443, protocol: tcp, tls: skip }
+      - { host: release-assets.githubusercontent.com, port: 443, protocol: tcp, tls: skip }
+      - { host: raw.githubusercontent.com, port: 443, protocol: tcp, tls: skip }

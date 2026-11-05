@@ -99,8 +99,8 @@ try{
   await panel().waitFor();
   await panel().getByLabel('Dockerfile file').setInputFiles({name:'Dockerfile',mimeType:'application/octet-stream',buffer:Buffer.from([0xff,0xfe,0x41])});
   await panel().getByText('The file is not UTF-8 text.').waitFor();
-  await panel().getByLabel('Dockerfile file').setInputFiles({name:'Dockerfile',mimeType:'text/plain',buffer:Buffer.alloc(64*1024+1,0x23)});
-  await panel().getByText(/larger than 64 KiB/).waitFor();
+  await panel().getByLabel('Dockerfile file').setInputFiles({name:'Dockerfile',mimeType:'text/plain',buffer:Buffer.alloc(10*1024+1,0x23)});
+  await panel().getByText(/larger than 10 KiB/).waitFor();
   await panel().getByRole('button',{name:'Check and try it'}).click();
   await panel().getByText('Paste or upload a Dockerfile.').waitFor();
   assert.equal(checks.length,0);
