@@ -76,7 +76,7 @@ pub(crate) fn allowed_path(path: &str) -> bool {
     )
 }
 
-fn router() -> Router {
+pub(crate) fn router() -> Router {
     let (send, receive) = mpsc::channel(32);
     let queue = Arc::new(Queue {
         send,

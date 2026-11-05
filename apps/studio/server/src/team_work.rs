@@ -1152,21 +1152,23 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
     if history["before"].is_null() && received < delivered {
         "running"
     } else {
-        history["events"]
-            .as_array()
-            .and_then(|events| {
-                events
-                    .iter()
-                    .rev()
-                    .find_map(|event| match event["type"].as_str()? {
-                        "session.failed" => Some("failed"),
-                        "session.completed" => Some("completed"),
-                        "session.waiting" => Some("ready"),
-                        "turn.started" => Some("running"),
-                        _ => None,
-                    })
-            })
-            .unwrap_or("running")
+        let events = history["events"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut waiting = false;
+        for event in events.iter().rev() {
+            match event["type"].as_str() {
+                Some("session.failed") => return "failed",
+                Some("session.completed") => return "completed",
+                Some("session.waiting") => waiting = true,
+                // The harness parks a session after a failed turn (for example when System
+                // callbacks time out) and waits for a message. That turn did not finish its
+                // work: report it as failed so a member can retry it.
+                Some("turn.failed") if waiting => return "failed",
+                Some("turn.completed" | "turn.started") if waiting => return "ready",
+                Some("turn.started") => return "running",
+                _ => {}
+            }
+        }
+        if waiting { "ready" } else { "running" }
     }
 }
 
@@ -1194,6 +1196,18 @@ mod tests {
         assert_eq!(observed_lifecycle(&history, 2), "running");
         let batched = json!({"events":[{"type":"turn.started"},{"type":"message.received"},{"type":"message.received"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&batched, 2), "ready");
+    }
+    #[test]
+    fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
+        let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
+        assert_eq!(observed_lifecycle(&parked, 1), "failed");
+        let finished = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.completed"},{"type":"session.waiting"}]});
+        assert_eq!(observed_lifecycle(&finished, 1), "ready");
+        // A later turn that finished supersedes an earlier failed one.
+        let recovered = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"},{"type":"turn.completed"},{"type":"session.waiting"}]});
+        assert_eq!(observed_lifecycle(&recovered, 1), "ready");
+        let retrying = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"}]});
+        assert_eq!(observed_lifecycle(&retrying, 1), "running");
     }
 }
 
