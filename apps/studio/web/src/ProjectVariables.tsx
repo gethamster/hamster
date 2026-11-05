@@ -8,6 +8,7 @@ import { ProjectSettings, type ProjectSettingsProps } from './components/Project
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
@@ -26,6 +27,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [deliveryEnvironment, setDeliveryEnvironment] = useState<DeliveryVariableEnvironment | null>(null);
   const [environmentName, setEnvironmentName] = useState('');
   const [form, setForm] = useState<VariableInput | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [secret, setSecret] = useState(false);
   const [secretsAvailable, setSecretsAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -101,7 +103,9 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')}>Delete</Button></>}>
+          <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
+        panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
+          onConfirm={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
   </div>;

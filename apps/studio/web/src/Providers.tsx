@@ -7,6 +7,7 @@ import { PanelAddAction } from './components/PanelAddAction';
 import { PageTabs } from './components/PageTabs';
 import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { Field, formClass } from './admin/AdminControls';
@@ -116,9 +117,8 @@ export function Providers() {
         {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
         {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
         <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
-      </>}>
-        {removing===connection.id&&<div className="grid gap-3"><p className="text-sm">Disconnect {connection.name}?</p><div className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy} onClick={()=>void disconnect(connection)}>{busy?'Disconnecting…':'Disconnect'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(undefined)}>Cancel</Button></div></div>}
-      </DetailRow>;
+      </>} panel={removing===connection.id&&<ConfirmInline label={`Disconnect ${connection.name}`} message={`Disconnect ${connection.name}? You cannot undo this.`} confirmLabel={busy?'Disconnecting…':'Disconnect'} busy={busy}
+        onConfirm={()=>void disconnect(connection)} onCancel={()=>setRemoving(undefined)}/>}/>;
     })}</DividedList></SettingsSection>}
   </section>;
 }
