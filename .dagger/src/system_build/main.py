@@ -54,9 +54,9 @@ class SystemBuild:
         return await environments.test(source, source_inputs, source_identity, platform, variables)
 
     @function
-    def build_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+    async def build_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
                            source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
-        return environments.build(source, source_inputs, source_identity, platform, variables)
+        return await environments.build(source, source_inputs, source_identity, platform, variables)
 
     @function
     async def publish_environments(self, platform: str, artifacts: dagger.Directory, execution: str,
