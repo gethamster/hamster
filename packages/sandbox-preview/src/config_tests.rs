@@ -385,6 +385,7 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
             generation: 1,
             sandbox_id: id,
             workload_template: template.to_owned(),
+            project_id: Some(uuid::Uuid::new_v4()),
         });
         let mut unlabelled = sandbox.clone();
         unlabelled
@@ -471,5 +472,407 @@ fn owner_workload_enrollment_rejects_unknown_incomplete_or_unpinned_tuples() {
         let mut value = base.clone();
         value["tenants"][0]["owner_workloads"] = json!(pins);
         assert!(load(directory.path(), &value).is_err());
+    }
+}
+
+#[test]
+fn a_tenant_preview_prefix_serves_exactly_its_one_tenant() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["preview_host_prefix"] = json!("pv-tenant-a");
+    let config = load(directory.path(), &value).expect("tenant prefix");
+    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    let mut other = value.clone();
+    other["preview_host_prefix"] = json!("pv-tenant-b");
+    assert!(
+        load(directory.path(), &other).is_err(),
+        "another tenant's prefix"
+    );
+    let mut second = value["tenants"][0].clone();
+    second["tenant_id"] = json!("tenant-b");
+    second["workspace_id"] = json!("tenant-b");
+    second["origin"] = json!("https://tenant-b.tryhamster.dev");
+    second["studio_origin"] = json!("https://studio-internal.team-tenant-b.svc.cluster.local");
+    second["service_identity_file"] = json!(system_identity::test_util::configuration(
+        directory.path(),
+        "http://127.0.0.1:9",
+        "tenant-b"
+    ));
+    let mut two = value.clone();
+    two["tenants"] = json!([value["tenants"][0], second]);
+    assert!(load(directory.path(), &two).is_err(), "two tenants");
+    two["preview_host_prefix"] = json!("pv");
+    assert!(
+        load(directory.path(), &two).is_ok(),
+        "shared prefix still serves many"
+    );
+    let mut letter = value.clone();
+    letter["preview_host_prefix"] = json!("pv-rabc");
+    letter["tenants"][0]["tenant_id"] = json!("rabc");
+    letter["tenants"][0]["workspace_id"] = json!("rabc");
+    letter["tenants"][0]["origin"] = json!("https://rabc.tryhamster.dev");
+    letter["tenants"][0]["studio_origin"] =
+        json!("https://studio-internal.team-rabc.svc.cluster.local");
+    assert!(
+        load(directory.path(), &letter).is_ok(),
+        "an id starting with r is not a cohort"
+    );
+    let mut cohort = letter;
+    cohort["preview_host_prefix"] = json!("pv-r012345abcdef");
+    cohort["tenants"][0]["tenant_id"] = json!("r012345abcdef");
+    cohort["tenants"][0]["workspace_id"] = json!("r012345abcdef");
+    cohort["tenants"][0]["origin"] = json!("https://r012345abcdef.tryhamster.dev");
+    cohort["tenants"][0]["studio_origin"] =
+        json!("https://studio-internal.team-r012345abcdef.svc.cluster.local");
+    assert!(
+        load(directory.path(), &cohort).is_err(),
+        "a cohort-shaped id is a cohort prefix and cannot use the shared Access origin"
+    );
+}
+
+fn thread_minion(image: &str) -> Value {
+    json!({"sandbox_image":format!("{image}@sha256:{}","b".repeat(64)),
+        "workload_template":"thread-minion","workload_template_version":"2"})
+}
+
+struct TenantSource {
+    _directory: tempfile::TempDir,
+    env: std::collections::HashMap<&'static str, String>,
+}
+impl TenantSource {
+    fn new(issuer: &str) -> Self {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let certificate = rcgen::generate_simple_self_signed(vec!["fixture".into()])
+            .expect("fixture certificate")
+            .cert
+            .pem();
+        let ca = directory.path().join("ca.crt");
+        std::fs::write(&ca, certificate).expect("public CA");
+        std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let identity = system_identity::test_util::configuration(directory.path(), issuer, "rt");
+        let ca = ca.to_str().expect("path").to_owned();
+        let env = std::collections::HashMap::from([
+            ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", "tenant-a".into()),
+            (
+                "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+                "https://sandbox-access.internal.tryhamster.dev".into(),
+            ),
+            ("SYSTEM_AGENT_OPENSHELL_CA_FILE", ca.clone()),
+            ("SANDBOX_PREVIEW_STUDIO_CA_FILE", ca),
+            (
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+                identity.to_str().expect("path").to_owned(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_IMAGE",
+                format!(
+                    "registry.test/oss/dashboard/system-agent@sha256:{}",
+                    "a".repeat(64)
+                ),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE",
+                "system-agent".into(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION",
+                "1".into(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS",
+                json!([thread_minion("registry.test/oss/dashboard/thread-minion")]).to_string(),
+            ),
+        ]);
+        Self {
+            _directory: directory,
+            env,
+        }
+    }
+    fn load(&self) -> anyhow::Result<Config> {
+        Config::from_env(|key| self.env.get(key).cloned())
+    }
+}
+
+#[test]
+fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
+    let source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    let config = source.load().expect("tenant source");
+    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    assert_eq!(
+        config.access_origin,
+        "https://sandbox-access.internal.tryhamster.dev"
+    );
+    let tenant = config
+        .tenant("tenant-a.tryhamster.dev")
+        .expect("issuer host");
+    assert_eq!(tenant.id, "tenant-a");
+    assert_eq!(tenant.workspace, "tenant-a");
+    assert_eq!(
+        tenant.studio_origin,
+        "https://studio-internal.team-tenant-a.svc.cluster.local"
+    );
+    assert_eq!(tenant.snapshot_prefixes, ["registry.test/oss/snapshots"]);
+    let mut override_source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    override_source.env.insert(
+        "SANDBOX_PREVIEW_SNAPSHOT_REGISTRY",
+        "registry.example/team/snapshots".into(),
+    );
+    assert_eq!(
+        override_source
+            .load()
+            .expect("override")
+            .tenant("tenant-a.tryhamster.dev")
+            .expect("tenant")
+            .snapshot_prefixes,
+        ["registry.example/team/snapshots"]
+    );
+}
+
+#[test]
+fn the_tenant_env_source_rejects_cohort_ids_missing_owners_and_foreign_origins() {
+    let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
+    let error = source.load().err().expect("no owner workloads").to_string();
+    assert!(error.contains("thread-minion"), "{error}");
+    source.env.insert(
+        "SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS",
+        json!([owner_pin("team-workspace", "d", "4")]).to_string(),
+    );
+    assert!(source.load().is_err(), "a workspace owner alone");
+    let changes: [(&str, Option<&str>); 8] = [
+        ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", Some("r012345abcdef")),
+        (
+            "SYSTEM_AGENT_OPENSHELL_WORKSPACE",
+            Some("a".repeat(28).leak()),
+        ),
+        (
+            "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+            Some("https://sandbox-access-r012345abcdef.internal.tryhamster.dev"),
+        ),
+        ("SYSTEM_AGENT_OPENSHELL_IMAGE", None),
+        ("SYSTEM_AGENT_OPENSHELL_CA_FILE", Some("relative/ca.crt")),
+        ("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS", Some("[{}]")),
+        (
+            "SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE",
+            Some("registry.test/docker@sha256:x"),
+        ),
+        ("SYSTEM_SERVICE_IDENTITY_FILE", None),
+    ];
+    for (key, value) in changes {
+        let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+        match value {
+            Some(value) => source.env.insert(key, value.into()),
+            None => source.env.remove(key),
+        };
+        assert!(source.load().is_err(), "{key}={value:?}");
+    }
+    for issuer in [
+        "https://jeremiah.tryhamster.dev",
+        "https://pv-tenant-a.tryhamster.dev",
+        "https://tenant-a.example.test",
+    ] {
+        assert!(TenantSource::new(issuer).load().is_err(), "{issuer}");
+    }
+}
+
+#[test]
+fn snapshot_prefixes_follow_access_derivation_or_its_override() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let prefixes = |owners: Vec<Value>, registry: Option<&str>| {
+        let mut value = input(directory.path());
+        value["tenants"][0]["owner_workloads"] = json!(owners);
+        if let Some(registry) = registry {
+            value["snapshot_registry"] = json!(registry);
+        }
+        load(directory.path(), &value).map(|config| {
+            config
+                .tenant("tenant-a.tryhamster.dev")
+                .expect("tenant")
+                .snapshot_prefixes
+                .clone()
+        })
+    };
+    assert_eq!(
+        prefixes(
+            vec![thread_minion(
+                "us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion"
+            )],
+            None
+        )
+        .expect("derived"),
+        ["us-central1-docker.pkg.dev/oss-foundry/snapshots"]
+    );
+    let mut docker = thread_minion("us-central1-docker.pkg.dev/oss-foundry/docker/thread-minion");
+    docker["sandbox_image"] = json!(format!(
+        "us-central1-docker.pkg.dev/oss-foundry/docker/thread-minion@sha256:{}",
+        "c".repeat(64)
+    ));
+    assert_eq!(
+        prefixes(
+            vec![
+                thread_minion("us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion"),
+                docker
+            ],
+            None
+        )
+        .expect("two runtimes"),
+        ["us-central1-docker.pkg.dev/oss-foundry/snapshots"],
+        "runtimes sharing a parent share one prefix"
+    );
+    for shallow in [
+        "registry.test/thread-minion",
+        "registry.test/org/thread-minion",
+    ] {
+        assert!(
+            prefixes(vec![thread_minion(shallow)], None)
+                .expect("enrolled")
+                .is_empty(),
+            "{shallow} stays out of another owner's namespace"
+        );
+    }
+    assert!(
+        prefixes(vec![], None).expect("JSON source").is_empty(),
+        "the file source still loads without a thread-minion workload"
+    );
+    assert_eq!(
+        prefixes(
+            vec![thread_minion("registry.test/thread-minion")],
+            Some("registry.example/team/snapshots")
+        )
+        .expect("override"),
+        ["registry.example/team/snapshots"]
+    );
+    for registry in [
+        "",
+        "https://registry.example/snapshots",
+        "registry.example/snapshots/",
+        "registry.example//snapshots",
+        "Registry.example/snapshots",
+        "registry.example/snapshots@sha256",
+    ] {
+        assert!(prefixes(vec![], Some(registry)).is_err(), "{registry}");
+    }
+}
+
+#[test]
+fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot() {
+    use crate::backend::{OwnerBinding, Target, verify_sandbox};
+    use crate::proto::openshell::{datamodel::v1::ObjectMeta, v1::*};
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    let thread_image = format!(
+        "registry.test/oss/dashboard/thread-minion@sha256:{}",
+        "b".repeat(64)
+    );
+    value["tenants"][0]["owner_workloads"] = json!([
+        thread_minion("registry.test/oss/dashboard/thread-minion"),
+        owner_pin("team-workspace", "d", "4"),
+    ]);
+    let config = load(directory.path(), &value).expect("owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let id = uuid::Uuid::new_v4();
+    let project = uuid::Uuid::new_v4();
+    let snapshot = |project: uuid::Uuid, hash: &str| {
+        format!("registry.test/oss/snapshots/tenant-a/{project}@sha256:{hash}")
+    };
+    let target = |template: &str, project: Option<uuid::Uuid>| Target {
+        actor: uuid::Uuid::new_v4(),
+        organization: uuid::Uuid::new_v4(),
+        conversation: uuid::Uuid::new_v4(),
+        sandbox: "tm-thread".into(),
+        port: 5173,
+        owner_binding: Some(OwnerBinding {
+            binding_id: uuid::Uuid::new_v4(),
+            generation: 3,
+            sandbox_id: id,
+            workload_template: template.into(),
+            project_id: project,
+        }),
+    };
+    let sandbox = |image: &str, provenance: Option<&str>| Sandbox {
+        metadata: Some(ObjectMeta {
+            id: id.to_string(),
+            name: "tm-thread".into(),
+            workspace: "tenant-a".into(),
+            ..Default::default()
+        }),
+        spec: Some(SandboxSpec {
+            template: Some(SandboxTemplate {
+                image: image.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        status: Some(SandboxStatus {
+            phase: SandboxPhase::Ready as i32,
+            ..Default::default()
+        }),
+        created_from_workload_template: provenance.map(|name| SandboxWorkloadTemplateProvenance {
+            name: name.into(),
+            resource_version: "7".into(),
+        }),
+        ..Default::default()
+    };
+    let thread = target("thread-minion", Some(project));
+    let own_snapshot = snapshot(project, &"e".repeat(64));
+    let template = format!("snap-{}", &project.simple().to_string()[..14]);
+    let template = Some(template.as_str());
+    for image in [own_snapshot.as_str(), thread_image.as_str()] {
+        assert_eq!(
+            verify_sandbox(&tenant, &thread, &sandbox(image, template))
+                .expect("project template sandbox"),
+            id,
+            "{image}"
+        );
+    }
+    for (image, why) in [
+        (
+            format!("registry.test/foreign/image@sha256:{}", "e".repeat(64)),
+            "foreign image",
+        ),
+        (
+            snapshot(uuid::Uuid::new_v4(), &"e".repeat(64)),
+            "another project's snapshot",
+        ),
+        (snapshot(project, &"E".repeat(64)), "uppercase digest"),
+        (snapshot(project, &"e".repeat(63)), "short digest"),
+        (
+            format!(
+                "registry.test/oss/snapshots/tenant-b/{project}@sha256:{}",
+                "e".repeat(64)
+            ),
+            "another tenant's snapshot",
+        ),
+        (
+            format!("registry.test/oss/snapshots/tenant-a/{project}:latest"),
+            "tag",
+        ),
+    ] {
+        assert!(
+            verify_sandbox(&tenant, &thread, &sandbox(&image, template)).is_err(),
+            "{why}"
+        );
+    }
+    for (owner, why) in [
+        (
+            target("team-workspace", Some(project)),
+            "workspace owners keep exact provenance",
+        ),
+        (target("thread-minion", None), "no project"),
+    ] {
+        assert!(
+            verify_sandbox(&tenant, &owner, &sandbox(&own_snapshot, template)).is_err(),
+            "{why}"
+        );
+    }
+    for (name, why) in [
+        (None, "provenance is required"),
+        (Some("snap-0123456789abcd"), "another project's template"),
+        (Some("sv-0123456789abcd"), "a snapshot candidate"),
+    ] {
+        assert!(
+            verify_sandbox(&tenant, &thread, &sandbox(&own_snapshot, name)).is_err(),
+            "{why}"
+        );
     }
 }

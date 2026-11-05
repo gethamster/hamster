@@ -1464,12 +1464,12 @@ pub async fn oidc_callback(
     let mut response = redirect_completion(completed).await?;
     if successful {
         let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
-        // Checked again on the way out: only a Studio consent path is ever a destination.
+        // Checked again on the way out: only a consent or preview path is ever a destination.
         let target = match continuation {
             Some(request) => Some(format!("/auth/continue?request={request}")),
             None => return_path
                 .as_deref()
-                .and_then(crate::agent_access::consent_return)
+                .and_then(sign_in_return)
                 .map(str::to_owned),
         };
         if let Some(target) = target {

@@ -37,6 +37,13 @@ creating a session. New passkeys request discoverable credentials. For an older
 passkey that does not appear in autofill, enter the account email before choosing
 **Sign in with a passkey**, or add a new passkey in **Settings → Security**.
 
+Sign-in can return the member to the page that sent them. `/auth/login?next=<path>`
+accepts only an agent's pending consent, `/oauth/authorize?…`, or a thread
+preview's open page, `/sandbox-previews/open/<lowercase thread UUID>/<port>`, and
+checks the path when the sign-in starts and again when it completes. Only the
+dedicated identity service honors `next`; other sign-in modes land on Studio's
+home page.
+
 ## Configuration
 
 Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.

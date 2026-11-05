@@ -363,7 +363,10 @@ pub async fn download(
             "thread_image_not_in_registry",
         ));
     };
-    let permit = app.limits.admit(&binding.tenant_id).await?;
+    let permit = app
+        .limits
+        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     let serving = SERVING
         .try_acquire()
         .map_err(|_| refused(StatusCode::TOO_MANY_REQUESTS, "thread_image_busy"))?;
