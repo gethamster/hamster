@@ -780,7 +780,7 @@ impl Owner {
         })?;
         self.boot(thread, &binding, &activation).await?;
         self.start_relay(thread, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, 240).await?;
+        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
         self.publish_route(thread)?;
         self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
             .await?;
@@ -1355,7 +1355,7 @@ impl Owner {
         })?;
         self.boot(&key, &binding, &activation).await?;
         self.start_relay(&key, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, 240).await?;
+        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
         self.publish_route(&key)?;
         self.api(
             json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
@@ -1492,7 +1492,10 @@ impl Owner {
                     return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
-                if boot::healthy(&self.http, record.port, 1).await.is_ok() {
+                if boot::healthy(&self.http, record.port, Duration::ZERO)
+                    .await
+                    .is_ok()
+                {
                     self.starting_since.remove(key);
                     self.unanswered.remove(key);
                     return true;

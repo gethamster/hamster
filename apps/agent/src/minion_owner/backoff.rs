@@ -47,7 +47,7 @@ impl Backoff {
 }
 
 /// A uniform value in [0, 1) from the process's random source.
-fn jitter() -> f64 {
+pub(super) fn jitter() -> f64 {
     (uuid::Uuid::new_v4().as_u128() as u64 >> 11) as f64 / (1u64 << 53) as f64
 }
 
