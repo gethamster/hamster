@@ -434,7 +434,13 @@ fn download_public_at(
             .is_none_or(|length| length <= limit),
         "public release object exceeds its limit"
     );
-    let count = std::io::copy(&mut response.take(limit.saturating_add(1)), output)?;
+    let mut progress = crate::download_progress::DownloadProgress::new(
+        output,
+        response.url().path(),
+        response.content_length(),
+    );
+    let count = std::io::copy(&mut response.take(limit.saturating_add(1)), &mut progress)?;
     ensure!(count <= limit, "public release object exceeds its limit");
+    progress.finish()?;
     Ok(true)
 }

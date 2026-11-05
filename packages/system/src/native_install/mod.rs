@@ -271,7 +271,9 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
         let root = paths::under(state, "download")?;
         paths::private_directory(&root)?;
         let staging = tempfile::tempdir_in(&root)?.keep();
+        eprintln!("Downloading System (about 1 GB; this can take several minutes)...");
         let (signed, release) = crate::host_update::acquire_track_install(options, &staging)?;
+        eprintln!("Download verified.");
         return Ok(Acquired {
             path: signed.catalog_path,
             signed_envelope: Some(signed.envelope),
@@ -526,6 +528,7 @@ fn install(options: &mut InstallOptions, state: &Path) -> Result<Catalog> {
     }
     let manifest = cache.join("profile.json");
     write_json(&manifest, &catalog.profile)?;
+    eprintln!("Verifying and unpacking System...");
     native_profile::prepare(&manifest, state)?;
     configure::render(&mut catalog, options, state)?;
     write_json(&manifest, &catalog.profile)?;
@@ -592,6 +595,7 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     };
     match action {
         "install" | "start" => {
+            eprintln!("Starting services...");
             let status = runtime::start(&catalog, &state)?;
             let mut options = options.clone();
             options.state = state;
