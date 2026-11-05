@@ -34,7 +34,7 @@ RUN cd /tmp/deps && mkdir src && echo 'fn main() {}' > src/main.rs \
  && mkdir -p /etc/system && echo CARGO_HOME=/sandbox/.cargo > /etc/system/sandbox.env \
  && mkdir -p /usr/local/share/system-minion/seed \
  && mv /sandbox/.cargo /usr/local/share/system-minion/seed/.cargo \
- && chown -R 1000:1000 /usr/local/share/system-minion/seed && rm -rf /tmp/deps
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cargo && rm -rf /tmp/deps
 
 # The example application, for threads of a project without a linked repository.
 # A project with a linked repository stops here: threads clone its source.

@@ -105,7 +105,7 @@ RUN --mount=type=secret,id=github_token,required=true \
     fi \
  && mkdir -p /usr/local/share/system-minion/seed \
  && mv /sandbox/.cargo /usr/local/share/system-minion/seed/.cargo \
- && chown -R 1000:1000 /usr/local/share/system-minion/seed && rm -rf /tmp/deps
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cargo && rm -rf /tmp/deps
 
 # npm cache for Studio web, filled from its lockfile (at /sandbox/.npm, then moved to
 # the seed directory like the Cargo cache), and npm's global config that points every
@@ -119,7 +119,7 @@ RUN cd /tmp/web && npm ci --ignore-scripts --no-audit --no-fund --cache /sandbox
     > "$(npm config get globalconfig)" \
  && rm -rf /sandbox/.npm/_logs \
  && mv /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
- && chown -R 1000:1000 /usr/local/share/system-minion/seed && rm -rf /tmp/web
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.npm && rm -rf /tmp/web
 
 # The environment coding sessions and validation commands receive (see the top).
 # RUSTUP_HOME lets an explicit `rustup` find the installed toolchain.

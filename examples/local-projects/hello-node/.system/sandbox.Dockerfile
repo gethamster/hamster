@@ -32,7 +32,7 @@ RUN cd /tmp/deps && npm ci --no-audit --no-fund --cache /sandbox/.npm \
  && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
  && mkdir -p /usr/local/share/system-minion/seed && cp -R /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
- && chown -R 1000:1000 /usr/local/share/system-minion/seed && rm -rf /tmp/deps
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.npm && rm -rf /tmp/deps
 
 # The example application, for threads of a project without a linked repository.
 # A project with a linked repository stops here: threads clone its source.
