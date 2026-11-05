@@ -5,6 +5,8 @@ use sqlx::PgPool;
 
 #[path = "minion_tests/model.rs"]
 mod model;
+#[path = "minion_tests/preview.rs"]
+mod preview;
 
 const SECRET: &str = "contract-service-secret-only-for-this-isolated-schema-0123456789";
 
@@ -362,6 +364,22 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "host-placed work keeps the service path"
     );
 
+    let previewed = preview::Thread {
+        org,
+        actor,
+        project,
+        thread,
+        conversation,
+        grant,
+        binding: b1,
+    };
+    // Each part runs as its own task: polled inside this long test, the stack runs out.
+    let runner = tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { preview::declared(&state, &pool, &previewed).await }
+    })
+    .await??;
+
     // Suspension: the minion requests; System observes quiescence; the owner acknowledges.
     let (binding, _) = active(&state, b1).await?;
     let checkpoint = "a".repeat(64);
@@ -377,8 +395,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await,
         Err(AppError::Conflict(_))
     ));
-    request_suspension(&mut tx, &binding, &request).await?;
-    request_suspension(&mut tx, &binding, &request).await?;
+    assert!(!request_suspension(&mut tx, &binding, &request).await?);
+    assert!(!request_suspension(&mut tx, &binding, &request).await?);
     assert!(matches!(
         request_suspension(&mut tx, &binding, &json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":"b".repeat(64)})).await,
         Err(AppError::Conflict(_))
@@ -432,6 +450,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         wants("stop", "suspended"),
         "a planned suspension stays stopped"
     );
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { preview::woken(&state, &pool, &previewed, runner).await }
+    })
+    .await??;
     for _ in 0..2 {
         let mut tx = pool.begin().await?;
         assert!(!admission_ready(&mut tx, thread).await?);
@@ -472,6 +495,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(winner["projectVariables"]["environment"], "preview");
     crate::identity_fixture::bind_token(pool, &delivery_bearer, b2).await?;
     assert_ne!(b1, b2);
+    tokio::spawn({
+        let (state, winner) = (state.clone(), winner.clone());
+        async move { preview::restored(&state, &previewed, runner, &winner).await }
+    })
+    .await??;
     assert!(
         verify(
             assertion(&k1, org, conversation, actor, grant),

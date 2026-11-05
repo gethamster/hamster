@@ -19,8 +19,10 @@ pub(super) async fn active(
             .fetch_optional(&mut **tx).await?;
         (row, "team-workspace")
     } else if input.sandbox_ref.starts_with("tm-") {
-        let row = sqlx::query("SELECT b.id,b.generation,b.sandbox_id,b.thread_id AS resource_id,w.project_id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.project_id=$4 AND b.sandbox_name=$5 AND b.sandbox_id=e.sandbox_id AND b.sandbox_name=e.sandbox_name AND b.state='active' AND e.phase='active'")
-            .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id).bind(project).bind(&input.sandbox_ref)
+        // Any member may ask; the caller checks `execute` on the returned thread. A
+        // preview's port must be one this generation's agent declared.
+        let row = sqlx::query("SELECT b.id,b.generation,b.sandbox_id,b.thread_id AS resource_id,w.project_id FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation JOIN team_work w ON w.thread_id=e.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.project_id=$3 AND b.sandbox_name=$4 AND b.sandbox_id=e.sandbox_id AND b.sandbox_name=e.sandbox_name AND b.state='active' AND e.phase='active' AND ($5::bigint IS NULL OR $5=ANY(b.preview_ports))")
+            .bind(input.conversation_id).bind(input.organization_id).bind(project).bind(&input.sandbox_ref).bind(input.port.map(i64::from))
             .fetch_optional(&mut **tx).await?;
         (row, "thread-minion")
     } else {

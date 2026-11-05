@@ -37,6 +37,20 @@ struct AuthorizationRequest {
     workload_template: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+    /// The app port a member's thread preview opens; it must be one the thread's
+    /// current generation declared. Only a `tm-` sandbox takes one.
+    #[serde(default)]
+    port: Option<u16>,
+}
+
+/// The preview runtime's question before it opens a thread's app for a member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {
+    tenant_id: String,
+    actor_id: Uuid,
+    thread_id: Uuid,
+    port: u16,
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
@@ -44,7 +58,38 @@ pub(crate) const SYSTEM_PLACEMENT_ACTOR: Uuid =
     Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new().route("/internal/sandbox/authorize", post(authorize))
+    Router::new()
+        .route("/internal/sandbox/authorize", post(authorize))
+        .route("/internal/sandbox/preview/resolve", post(resolve_preview))
+}
+
+async fn service_tenant(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+        .map_err(|_| AppError::Unauthorized)?;
+    let caller = crate::agent_access::principal_auth(state, headers).await?;
+    if studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+        .ok()
+        .as_deref()
+        != Some(caller.subject())
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(tenant)
+}
+
+/// The same caller as a member's sandbox authorization: the runtime has read the
+/// member's Studio session, and Studio decides what that member may open.
+async fn resolve_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<PreviewRequest>,
+) -> AppResult<Json<Value>> {
+    if service_tenant(&state, &headers).await? != input.tenant_id {
+        return Err(AppError::Forbidden);
+    }
+    crate::team_work::preview::resolve(&state, input.actor_id, input.thread_id, input.port)
+        .await
+        .map(Json)
 }
 
 async fn authorize(
@@ -61,6 +106,10 @@ async fn authorize(
         return authorize_request(&state.pool, &state.authz, &tenant, input)
             .await
             .map(Json);
+    }
+    // Only a member's preview names a port.
+    if input.port.is_some() {
+        return Err(AppError::Forbidden);
     }
     if Some(caller.subject()) == subject("SYSTEM_OWNER_SUBJECT").as_deref() {
         return authorize_placement(&state.pool, &tenant, input)
@@ -388,16 +437,6 @@ async fn authorize_request(
     } else {
         authz
     };
-    // This shared lock serializes against membership/policy revocation.
-    authz
-        .check_in_tx(
-            &mut tx,
-            input.actor_id,
-            input.organization_id,
-            input.conversation_id,
-            action,
-        )
-        .await?;
     let conversation=sqlx::query("SELECT c.project_id,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$2")
         .bind(input.conversation_id).bind(input.organization_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     let project: Option<Uuid> = conversation.get("project_id");
@@ -415,27 +454,54 @@ async fn authorize_request(
     {
         return Err(AppError::Forbidden);
     }
-    if let Some(project) = project {
+    let owner = owner_reads::active(&mut tx, &input, project).await?;
+    // A thread's sandbox answers to the thread: any member who can run it, not
+    // only the starter whose private conversation drives it.
+    let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
+    if input.port.is_some() && !thread {
+        return Err(AppError::Forbidden);
+    }
+    // This shared lock serializes against membership/policy revocation.
+    if !thread {
         authz
             .check_in_tx(
                 &mut tx,
                 input.actor_id,
                 input.organization_id,
-                project,
+                input.conversation_id,
                 action,
             )
             .await?;
+        if let Some(project) = project {
+            authz
+                .check_in_tx(
+                    &mut tx,
+                    input.actor_id,
+                    input.organization_id,
+                    project,
+                    action,
+                )
+                .await?;
+        }
     }
-    if let Some((resource, owner)) = owner_reads::active(&mut tx, &input, project).await? {
+    if let Some((resource, owner)) = owner {
         authz
             .check_in_tx(
                 &mut tx,
                 input.actor_id,
                 input.organization_id,
                 resource,
-                action,
+                if thread { "execute" } else { action },
             )
             .await?;
+        if input.port.is_some() {
+            sqlx::query(
+                "UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1",
+            )
+            .bind(resource)
+            .execute(&mut *tx)
+            .await?;
+        }
         let revision: i64 =
             sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
                 .bind(input.organization_id)
@@ -484,6 +550,17 @@ async fn authorize_request(
         .await?;
     tx.commit().await?;
     Ok(json!({"authorized":true,"resource_id":resource,"auth_revision":revision}))
+}
+
+/// The runtime's member authorization, for contract tests outside this module.
+#[cfg(test)]
+pub(crate) async fn authorize_member(
+    state: &AppState,
+    tenant: &str,
+    input: Value,
+) -> AppResult<Value> {
+    let input = serde_json::from_value(input).map_err(|_| AppError::Forbidden)?;
+    authorize_request(&state.pool, &state.authz, tenant, input).await
 }
 
 #[cfg(test)]

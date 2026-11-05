@@ -2480,6 +2480,7 @@ CREATE TABLE public.team_delivery_bindings (
     revoked_at timestamp with time zone,
     revoke_reason text,
     variables_snapshot jsonb,
+    preview_ports bigint[] DEFAULT '{}'::bigint[] NOT NULL,
     CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -2501,6 +2502,8 @@ CREATE TABLE public.team_delivery_environments (
     lost_reason text,
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
+    last_preview_at timestamp with time zone,
+    preview_hold_started_at timestamp with time zone,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );

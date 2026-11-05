@@ -197,6 +197,9 @@ pub(crate) async fn verify_native(
 /// Thread-scoped delivery authority (ADR 0006): no knowledge publication or
 /// other Chief operations, independent of the broader conversation catalog.
 fn minion_permits(capability: &str) -> bool {
+    if capability == "team.preview" {
+        return crate::team_work::preview::offered();
+    }
     matches!(
         capability,
         "context"
@@ -246,6 +249,28 @@ fn minion_authority_excludes_chief_operations() {
     ] {
         assert!(!minion_permits(denied), "{denied}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn previews_are_offered_only_where_a_preview_runtime_serves_them() {
+    let offered = || {
+        (
+            minion_permits("team.preview"),
+            capability_catalog().iter().any(|c| c == "team.preview"),
+        )
+    };
+    // SAFETY: no other test reads STUDIO_SANDBOX_PREVIEW_URL.
+    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
+    assert_eq!(offered(), (false, false));
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SANDBOX_PREVIEW_URL",
+            "http://sandbox-preview.team.svc.cluster.local:8082",
+        )
+    };
+    assert_eq!(offered(), (true, true));
+    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
 }
 
 fn native_assertion(
@@ -495,7 +520,7 @@ pub async fn browser_context(
 }
 
 fn capability_catalog() -> Vec<String> {
-    [
+    let mut catalog: Vec<String> = [
         "team.progress",
         "team.complete",
         "team.question",
@@ -571,7 +596,12 @@ fn capability_catalog() -> Vec<String> {
     ]
     .into_iter()
     .map(String::from)
-    .collect()
+    .collect();
+    // A tenant without a preview runtime offers no preview, so no card links nowhere.
+    if crate::team_work::preview::offered() {
+        catalog.push("team.preview".into());
+    }
+    catalog
 }
 
 fn model_budget_scope(claims: &Claims) -> Value {

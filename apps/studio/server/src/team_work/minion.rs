@@ -149,11 +149,15 @@ pub(crate) async fn admission_ready(
 }
 
 /// `team.suspend`: the minion has checkpointed and asks its owner to stop it.
+///
+/// Returns `true` when the request is held instead: a member used a preview of
+/// this thread in the last 10 minutes, and the hold has lasted under 60 minutes.
+/// The agent asks again; nothing is recorded until a request is not held.
 pub(crate) async fn request_suspension(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     binding: &Binding,
     args: &Value,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     let checkpoint = text(args, "draftCheckpoint", 64)?;
@@ -175,19 +179,24 @@ pub(crate) async fn request_suspension(
                 "This generation already requested suspension with another checkpoint.".into(),
             ));
         }
-        return Ok(());
+        return Ok(false);
+    }
+    let held = sqlx::query("UPDATE team_delivery_environments SET preview_hold_started_at=COALESCE(preview_hold_started_at,now()) WHERE thread_id=$1 AND generation=$2 AND phase='active' AND last_preview_at>now()-interval '10 minutes' AND (preview_hold_started_at IS NULL OR preview_hold_started_at>now()-interval '60 minutes')")
+        .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;
+    if held.rows_affected() == 1 {
+        return Ok(true);
     }
     sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")
         .bind(binding.thread).bind(binding.generation).bind(binding.id).bind(op).bind(checkpoint)
         .execute(&mut **tx).await?;
-    let changed = sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='active'")
+    let changed = sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='active'")
         .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;
     if changed.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "Thread environment is not active.".into(),
         ));
     }
-    Ok(())
+    Ok(false)
 }
 
 /// `team.coding`: the supervisor's observed attempt state. Identity fields are
@@ -494,7 +503,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let mut tx = state.pool.begin().await?;
     // A lost environment's updated_at is when the loss was accepted (nothing else
     // touches it until the next activation); a suspended one stopped at its suspension.
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.workspace_id,w.progress,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
@@ -561,7 +570,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .execute(&mut *tx)
                     .await?;
                 // Deliveries wait until the owner confirms this generation's process is serving.
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
                     replacement_continuation(&mut tx, thread, &env, current, generation, sandbox)
@@ -614,6 +623,21 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 )
                 .await?
             );
+            activation["previews"] =
+                super::preview::restore(&mut tx, env.get("org_id"), thread, generation).await?;
+            // The runtime declares restored previews and asks to suspend outside any
+            // turn, so it signs for the conversation's current session itself.
+            let session: Option<String> = sqlx::query_scalar(
+                "SELECT harness_session_id FROM agent_conversations WHERE id=$1",
+            )
+            .bind(env.get::<Uuid, _>("conversation_id"))
+            .fetch_one(&mut *tx)
+            .await?;
+            if let Some(session) = session {
+                activation["session"] = json!({"organizationId":env.get::<Uuid,_>("org_id"),
+                    "actorId":env.get::<Uuid,_>("actor_id"),"externalGrantId":env.get::<Uuid,_>("grant_id"),
+                    "sessionId":session});
+            }
             activation
         }
         "ready" => {
