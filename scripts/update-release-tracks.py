@@ -17,8 +17,31 @@ import sys
 import tempfile
 from urllib.parse import urlsplit
 import track_catalog
+import urllib.request
 
 STANDALONE_PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'distribution/native/standalone-release-public-key.pem'
+
+
+PUBLIC_ORIGIN = 'https://dl.tryhamster.dev'
+
+
+def fetch_public(uri, path, expected=None):
+    key = uri.removeprefix(PUBLIC_ORIGIN + '/')
+    if (not uri.startswith(PUBLIC_ORIGIN + '/') or not key.startswith(('releases/', 'components/'))
+            or not re.fullmatch(r'[A-Za-z0-9_./-]+', key)
+            or any(part in ('', '.', '..') for part in key.split('/'))):
+        raise ValueError('metadata must name an immutable public release object')
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(uri, timeout=60) as response:
+        data = response.read(2 * 1024**2 + 1)
+    if not 0 < len(data) <= 2 * 1024**2:
+        raise ValueError('public release metadata exceeds its limit')
+    if expected and (len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']):
+        raise ValueError('public release metadata differs from its pin')
+    path.write_bytes(data)
+    return path
 
 
 def fetch_event(uri, destination):
@@ -26,6 +49,13 @@ def fetch_event(uri, destination):
     project = operator_config.project()
     bucket = operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     url = urlsplit(uri)
+    if uri.startswith(PUBLIC_ORIGIN + '/'):
+        if not re.fullmatch(re.escape(PUBLIC_ORIGIN) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
+            raise ValueError('event must name an immutable component publication object')
+        path = fetch_public(uri, destination / url.path.rsplit('/', 1)[-1])
+        if hashlib.sha256(path.read_bytes()).hexdigest() != path.stem:
+            raise ValueError('component event differs from its immutable object identity')
+        return path
     if url.scheme == 'gs':
         if not re.fullmatch(re.escape('gs://' + bucket) + r'/releases/component-events/[0-9a-f]{64}\.json', uri):
             raise ValueError('event must name an immutable component publication object')
@@ -158,7 +188,9 @@ def verify_targets(manifest, event, contracts, releases, key, directory, *, meta
         target_directory = directory / target
         target_directory.mkdir()
         path = target_directory / 'target.json'
-        if artifact['uri'].startswith('gs://'):
+        if artifact['uri'].startswith(PUBLIC_ORIGIN + '/'):
+            fetch_public(artifact['uri'], path, artifact)
+        elif artifact['uri'].startswith('gs://'):
             if not artifact['uri'].startswith('gs://' + bucket + '/releases/'):
                 raise ValueError('target metadata is outside the configured immutable artifact bucket')
             metadata = json.loads(subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', artifact['uri'], '--project', project, '--format=json(size,generation)']))
