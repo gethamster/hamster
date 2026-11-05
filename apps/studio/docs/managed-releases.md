@@ -26,6 +26,8 @@ The entry remains keyed by the Studio project UUID, with that project's
 `organizationId`, its original `tenantId`, and the existing `releasesToken`.
 Releases uses the explicit scope after checking the original organization and
 project grant. Delivery and Signals keep their existing project bindings.
+Connected pipelines expose their build history and artifact downloads read-only.
+Their owning control service continues to manage build settings and secret bindings.
 
 Set `RELEASES_SOURCE_BROKER_URL` to Studio's private
 `/internal/managed-releases` endpoint. Keep that service boundary private. Studio

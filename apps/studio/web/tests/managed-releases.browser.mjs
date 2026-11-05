@@ -21,6 +21,7 @@ const reply=(route,json,status=200)=>route.fulfill({status,contentType:'applicat
 const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
+let configurationEditable=true;
 const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
 await page.route('**/api/v1/**', route => reply(route, []));
 await page.route('**/auth/session', route=>reply(route,{
@@ -38,7 +39,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', ro
  if(path.includes('/project-2/'))return reply(route,{available:false,configuration:null,builds:[]});
  if(path.includes('/artifacts/'))return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','x-content-sha256':digest},body:artifact});
  if(path.includes('/builds/'))return reply(route,{build:builds[0],result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}],artifacts:[{name:'app.tar',size:artifact.length,sha256:digest}]}},publications:[{id:'publication',state:'failed',failure_code:'artifact_upload_failed'}]});
- if(route.request().method()==='GET')return reply(route,{available:true,configuration,builds,variablesChanged});
+ if(route.request().method()==='GET')return reply(route,{available:true,configuration,configurationEditable,builds,variablesChanged});
  assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
  const input=route.request().postDataJSON();
  if(input.expectedRevision!==configuration.revision)return reply(route,{error:'Release settings changed. Reload before saving.'},409);
@@ -126,6 +127,13 @@ try{
  assert.match(page.url(), /#releases\?project=project-1$/);
  assert.equal(await page.getByRole('dialog').count(),0);
  assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
+ configurationEditable=false;
+ variablesChanged=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
+ assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
+ assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
  assert.deepEqual(errors,[]);
  console.log('Release configuration, stale writes, separate publication status, project isolation, and narrow layout passed.');
 }finally{await browser.close();await server.close();}

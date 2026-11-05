@@ -42,7 +42,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
   const settingsId = useId();
   const alive = useRef(true);
   function accept(value: ReleaseOverview) {
-    const next = editable(value.available ? value.configuration : null, value.available && !!value.source);
+    const next = value.configurationEditable === false ? null : editable(value.available ? value.configuration : null, value.available && !!value.source);
     setData(value); setForm(next); setChecks(next?.requiredChecks.join(', ') ?? '');
   }
   useEffect(() => {
@@ -89,7 +89,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     {data && !data.available && <EmptyList message="Releases aren’t configured for this project." />}
     {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
     {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
-    {data?.variablesChanged && !settingsOpen && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
+    {data?.configurationEditable !== false && data?.variablesChanged && !settingsOpen && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
     {form && settingsOpen && <form id={settingsId} aria-label="Build settings" className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Release mode"><PillPicker ariaLabel="Release mode" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
       {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <Field label="Publication"><PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></Field>}
@@ -105,7 +105,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
       <Field label="Required checks"><Input value={checks} placeholder="test, lint" disabled={busy} onChange={event => setChecks(event.target.value)} /></Field>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button></div>
     </form>}
-    {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Publication settings are managed by this installation.</p>}
+    {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
     {!!data?.builds.length && <>
       <h3 className="text-sm font-medium">Recent builds</h3>
       <DividedList>{data.builds.map(build => <DetailRow key={build.id} icon={<Package size={16} />} title={stateLabel[build.state]} meta={<code title={build.source.commit_sha}>{build.source.commit_sha.slice(0, 12)}</code>}>

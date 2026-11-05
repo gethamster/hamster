@@ -112,7 +112,7 @@ async fn overview(
         }
     }
     Ok(Json(
-        json!({"available":true,"configuration":projection(&configuration),"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"postBuildAvailable":capabilities["post_build"]==true,"variablesChanged":variables_changed}),
+        json!({"available":true,"configuration":projection(&configuration),"configurationEditable":client.configuration_editable,"builds":builds,"source":source,"publicationAvailable":capabilities["publication"]==true,"postBuildAvailable":capabilities["post_build"]==true,"variablesChanged":client.configuration_editable && variables_changed}),
     ))
 }
 

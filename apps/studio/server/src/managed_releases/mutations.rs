@@ -86,6 +86,9 @@ pub(super) async fn save(
         .ok_or_else(|| {
             AppError::Unavailable("Managed Releases is not configured for this project.".into())
         })?;
+    if !client.configuration_editable {
+        return Err(AppError::Forbidden);
+    }
     let mut configuration = client.get("configuration").await?;
     let creating = configuration.is_null();
     if creating {
