@@ -5,8 +5,9 @@
 //! it again against the repository's files.
 //!
 //! The recipe is never stored: the repository's default branch is the only source
-//! of truth. A recipe reaches the repository through a thread (Delivery commits
-//! it and opens the pull request as the member), never from this route.
+//! of truth. A recipe reaches the repository through a project thread (Delivery
+//! commits it and opens the pull request as the member who started it; see
+//! [`crate::project_recipe_threads`]), never from these routes.
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -33,10 +34,37 @@ pub fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/snapshots/repositories",
             get(repositories_route),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/snapshots/recipe-threads",
+            post(crate::project_recipe_threads::start_route),
+        )
 }
 
 /// The project's linked repositories, each of which may carry its own recipe:
 /// GitHub repositories, then the selected Our Git repository.
+pub(crate) async fn linked_repositories(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT 'github', repository_id::text, full_name, default_branch FROM project_repositories WHERE project_id=$1
+         UNION ALL
+         SELECT 'our_git', id::text, full_name, base_branch FROM our_git_repositories WHERE project_id=$1 AND selected
+         ORDER BY 3",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(provider, id, full_name, branch)| {
+            json!({"provider": provider, "repositoryId": id, "fullName": full_name, "defaultBranch": branch})
+        })
+        .collect())
+}
+
+/// Each linked repository with the latest recipe thread started for it that the
+/// reader may see: who started it, when, and its state.
 async fn repositories_route(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -47,19 +75,14 @@ async fn repositories_route(
         .check(user.user_id, org, project, "read")
         .await?;
     require_project(&state.pool, org, project).await?;
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT 'github', repository_id::text, full_name, default_branch FROM project_repositories WHERE project_id=$1
-         UNION ALL
-         SELECT 'our_git', id::text, full_name, base_branch FROM our_git_repositories WHERE project_id=$1 AND selected
-         ORDER BY 3",
-    )
-    .bind(project)
-    .fetch_all(&state.pool)
-    .await?;
-    let repositories: Vec<Value> = rows
+    let threads = crate::project_recipe_threads::latest(&state, user.user_id, org, project).await?;
+    let repositories: Vec<Value> = linked_repositories(&state.pool, project)
+        .await?
         .into_iter()
-        .map(|(provider, id, full_name, branch)| {
-            json!({"provider": provider, "repositoryId": id, "fullName": full_name, "defaultBranch": branch})
+        .map(|mut repository| {
+            let id = repository["repositoryId"].as_str().unwrap_or_default();
+            repository["thread"] = threads.get(id).cloned().unwrap_or(Value::Null);
+            repository
         })
         .collect();
     Ok(Json(json!({ "repositories": repositories })))
