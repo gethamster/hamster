@@ -448,9 +448,79 @@ async fn claims(
         reclaimed["claim"]["snapshot"]["build"]["status"],
         "building"
     );
-    assert!(
-        reclaimed["claim"]["repository"].is_null(),
+    assert_eq!(
+        reclaimed["claim"]["repositories"],
+        json!([]),
         "the project has no repository"
+    );
+    // A running build's candidate waits in <repository>/candidate: only that
+    // path is accepted, only the verification template places it, and it is
+    // never a ready snapshot.
+    let served = format!(
+        "registry.example/snapshots/{TENANT}/{}",
+        project.hyphenated()
+    );
+    let candidate = format!("{served}/candidate@sha256:{}", digest('5'));
+    let candidate_body = |image: &str| json!({"projectId": project, "runtime": "docker", "image": image, "baseImage": base});
+    for image in [
+        format!("{served}@sha256:{}", digest('5')),
+        format!("{served}/other@sha256:{}", digest('5')),
+    ] {
+        assert_eq!(
+            http(
+                app,
+                "/internal/project-snapshots/candidate",
+                candidate_body(&image),
+                Some(owner),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/candidate",
+            candidate_body(&candidate),
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::OK
+    );
+    let placed = candidate_for_placement(
+        pool,
+        project,
+        Some(&verify_template_for(project)),
+        Some("docker"),
+    )
+    .await?;
+    assert_eq!(placed.map(|c| c.image), Some(candidate.clone()));
+    assert!(
+        candidate_for_placement(pool, project, Some(&template_for(project)), Some("docker"))
+            .await
+            .is_err()
+    );
+    let mut as_ready = ready(project, "docker", '5');
+    as_ready["image"] = json!(candidate);
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            as_ready,
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+        "a candidate is never recorded as the served snapshot"
     );
     // No recipe (here: no repository) leaves no record.
     let none = body(
@@ -525,17 +595,84 @@ async fn claims(
         .await?;
     // docker last built commit a; standard never finished a build.
     assert_eq!(
-        source_changed(pool, project, &"a".repeat(40), false).await?,
+        source_changed(pool, project, "r1", &"a".repeat(40), false).await?,
         1
     );
     assert_eq!(
-        source_changed(pool, project, &"b".repeat(40), false).await?,
+        source_changed(pool, project, "r1", &"b".repeat(40), false).await?,
         1
     );
     assert_eq!(
-        source_changed(pool, project, &"b".repeat(40), false).await?,
+        source_changed(pool, project, "r1", &"b".repeat(40), false).await?,
         0,
         "coalesced"
+    );
+    // A snapshot of two repositories records both; only a new head of either
+    // requeues it, and the read API returns them in stage order.
+    let source = |id: &str, commit: char, recipe: bool| {
+        json!({"repositoryId": id, "fullName": format!("o/{id}"), "provider": "github",
+               "commit": commit.to_string().repeat(40), "recipe": recipe,
+               "recipeSha256": recipe.then(|| digest('e'))})
+    };
+    sqlx::query("DELETE FROM project_snapshots WHERE project_id=$1 AND runtime='standard'")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    let mut chained = ready(project, "docker", '9');
+    chained["sources"] = json!([source("r1", 'c', true), source("r2", 'd', false)]);
+    let recorded = body(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            chained.clone(),
+            Some(owner),
+            "",
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        recorded["snapshot"]["current"]["sources"],
+        chained["sources"]
+    );
+    assert_eq!(recorded["snapshot"]["build"]["sources"], chained["sources"]);
+    sqlx::query("UPDATE project_snapshots SET build_status='ready' WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        source_changed(pool, project, "r1", &"c".repeat(40), false).await?,
+        0
+    );
+    assert_eq!(
+        source_changed(pool, project, "r2", &"d".repeat(40), false).await?,
+        0
+    );
+    assert_eq!(
+        source_changed(pool, project, "r2", &"e".repeat(40), false).await?,
+        1,
+        "the second repository moved"
+    );
+    let mut eleven = ready(project, "docker", '9');
+    eleven["sources"] = json!(
+        (0..11)
+            .map(|i| source(&format!("r{i}"), 'c', true))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            eleven,
+            Some(owner),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST,
+        "at most ten repositories"
     );
     Ok(())
 }

@@ -15,6 +15,7 @@ pub mod project_snapshots;
 pub mod provider_models;
 pub mod providers;
 mod release_health;
+pub mod snapshot_trials;
 pub mod source;
 pub mod system_mcp;
 pub mod system_updates;
