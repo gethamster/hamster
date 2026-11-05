@@ -86,6 +86,9 @@ COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/
 # a URL; the step then fails if the token is anywhere in the cache. Either way cargo
 # records Adam under its github.com URL, so threads find it in the cache. Only this
 # step mounts the secret, so the npm cache and sandbox.env steps cannot hold it.
+# The extracted sources (registry/src, git/checkouts) are left out: about 85% of the
+# cache, and cargo re-creates the ones a build uses from the archives and git
+# databases without the network. Every thread copies the seed, so this is per thread.
 RUN --mount=type=secret,id=github_token \
     --mount=type=bind,from=gitdeps,target=/gitdeps \
     cd /tmp/deps \
@@ -121,6 +124,7 @@ RUN --mount=type=secret,id=github_token \
  && if [ -n "$token" ] && grep -rqsF -e "$token" -e "$basic" /sandbox/.cargo; then \
       echo "the GitHub token was written to /sandbox/.cargo" >&2; exit 1; \
     fi \
+ && rm -rf /sandbox/.cargo/registry/src /sandbox/.cargo/git/checkouts \
  && mkdir -p /usr/local/share/system-minion/seed \
  && mv /sandbox/.cargo /usr/local/share/system-minion/seed/.cargo \
  && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cargo && rm -rf /tmp/deps

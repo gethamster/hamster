@@ -73,6 +73,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("GOCACHE", "/sandbox/.cache/go-build"),
     ("UV_CACHE_DIR", "/sandbox/.cache/uv"),
     ("UV_PYTHON_INSTALL_DIR", "/sandbox/.local/share/uv/python"),
+    // The uv cache and a clone's .venv share the /sandbox volume, so packages are
+    // stored once. uv's own default (clone, else copy) stores them twice there; a
+    // hardlink that fails (another filesystem) falls back to a copy with a warning.
+    ("UV_LINK_MODE", "hardlink"),
     ("npm_config_cache", "/sandbox/.npm"),
     ("COREPACK_HOME", "/sandbox/.corepack"),
     ("NVM_DIR", "/sandbox/.nvm"),
