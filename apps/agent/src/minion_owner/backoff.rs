@@ -8,12 +8,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FIRST: Duration = Duration::from_secs(2);
-const CAP: Duration = Duration::from_secs(300);
+const FIRST: Duration = Duration::from_secs(5);
+const CAP: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
+    /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
+    parked: HashMap<String, String>,
+}
+
+/// Whether the gateway's answer to this error will stay the same on a retry: it
+/// refused the request itself (policy or permission), or the request is malformed.
+/// Other errors, including connection loss and rate limits, are transient.
+pub(super) fn permanent(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<tonic::Status>().is_some_and(|status| {
+        matches!(
+            status.code(),
+            tonic::Code::PermissionDenied | tonic::Code::InvalidArgument
+        )
+    })
 }
 
 impl Backoff {
@@ -24,8 +38,22 @@ impl Backoff {
             .is_none_or(|(_, retry_at)| now >= *retry_at)
     }
 
+    /// Whether a permanent failure stopped the subject in this desired state.
+    /// A new state (a different `state` token) gets one more attempt.
+    pub(super) fn parked(&self, subject: &str, state: &str) -> bool {
+        self.parked
+            .get(subject)
+            .is_some_and(|parked| parked == state)
+    }
+
+    /// Stops retrying the subject until its desired state changes.
+    pub(super) fn park(&mut self, subject: &str, state: &str) {
+        self.subjects.remove(subject);
+        self.parked.insert(subject.to_owned(), state.to_owned());
+    }
+
     /// Records a failure and returns the delay before the next attempt:
-    /// 2s doubling to a 5-minute cap, jittered into its upper half.
+    /// 5s doubling to a 30-minute cap, jittered into its upper half.
     pub(super) fn failed(&mut self, subject: &str, now: Instant) -> Duration {
         self.failed_with(subject, now, jitter())
     }
@@ -43,11 +71,12 @@ impl Backoff {
 
     pub(super) fn succeeded(&mut self, subject: &str) {
         self.subjects.remove(subject);
+        self.parked.remove(subject);
     }
 }
 
 /// A uniform value in [0, 1) from the process's random source.
-fn jitter() -> f64 {
+pub(super) fn jitter() -> f64 {
     (uuid::Uuid::new_v4().as_u128() as u64 >> 11) as f64 / (1u64 << 53) as f64
 }
 
@@ -60,15 +89,15 @@ mod tests {
         let mut backoff = Backoff::default();
         let now = Instant::now();
         assert!(backoff.ready("p", now));
-        let delays: Vec<_> = (0..10)
+        let delays: Vec<_> = (0..12)
             .map(|_| backoff.failed_with("p", now, 1.0))
             .collect();
-        assert_eq!(delays[0], Duration::from_secs(2));
-        assert_eq!(delays[1], Duration::from_secs(4));
-        assert_eq!(delays[7], Duration::from_secs(256));
-        assert_eq!(delays[8], CAP);
+        assert_eq!(delays[0], Duration::from_secs(5));
+        assert_eq!(delays[1], Duration::from_secs(10));
+        assert_eq!(delays[8], Duration::from_secs(1280));
         assert_eq!(delays[9], CAP);
-        assert!(!backoff.ready("p", now + Duration::from_secs(299)));
+        assert_eq!(delays[11], CAP);
+        assert!(!backoff.ready("p", now + CAP - Duration::from_secs(1)));
         assert!(backoff.ready("p", now + CAP));
         assert!(
             backoff.ready("other", now),
@@ -76,7 +105,36 @@ mod tests {
         );
         backoff.succeeded("p");
         assert!(backoff.ready("p", now));
-        assert_eq!(backoff.failed_with("p", now, 0.0), Duration::from_secs(1));
+        assert_eq!(
+            backoff.failed_with("p", now, 0.0),
+            Duration::from_millis(2500)
+        );
+    }
+
+    #[test]
+    fn a_permanent_failure_parks_until_the_desired_state_changes() {
+        let refused = anyhow::Error::new(tonic::Status::permission_denied("policy refused"))
+            .context("OpenShell access returned PermissionDenied");
+        assert!(permanent(&refused));
+        assert!(permanent(&anyhow::Error::new(
+            tonic::Status::invalid_argument("bad")
+        )));
+        for transient in [
+            tonic::Status::resource_exhausted("429"),
+            tonic::Status::unavailable("down"),
+            tonic::Status::failed_precondition("replay"),
+        ] {
+            assert!(!permanent(&anyhow::Error::new(transient)));
+        }
+        assert!(!permanent(&anyhow::anyhow!("sandbox did not start")));
+
+        let mut backoff = Backoff::default();
+        backoff.park("t", "requested:3");
+        assert!(backoff.parked("t", "requested:3"));
+        assert!(!backoff.parked("t", "requested:4"), "a new state is tried");
+        assert!(!backoff.parked("other", "requested:3"));
+        backoff.succeeded("t");
+        assert!(!backoff.parked("t", "requested:3"));
     }
 
     #[test]

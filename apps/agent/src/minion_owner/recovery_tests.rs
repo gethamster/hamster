@@ -906,6 +906,8 @@ async fn a_stop_resumes_after_an_owner_restart() {
     assert_eq!(h.sent("stopped").await.len(), 1);
 }
 
+const SOURCE: &str = "system-provider-0123456789abcdef0123456789abcdef";
+
 #[tokio::test]
 async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowledged() {
     for workspace in [false, true] {
@@ -947,6 +949,8 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         env["providerRevision"] = json!(4);
         env["appliedProviderRevision"] = json!(3);
         env["modelProviders"] = json!(["system-provider-new"]);
+        // A thread keeps its source providers (here an Our Git connection) on refresh.
+        env["githubProviders"] = json!([SOURCE]);
 
         h.owner.converge(&env).await.unwrap();
         assert!(
@@ -968,13 +972,12 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
             receipts[0][if workspace { "projectId" } else { "threadId" }],
             json!(if workspace { "project-1" } else { THREAD })
         );
-        assert_eq!(
-            h.placement.calls(),
-            [
-                format!("providers {NAME} system-provider-new"),
-                format!("providers {NAME} system-provider-new")
-            ]
-        );
+        let expected = if workspace {
+            format!("providers {NAME} system-provider-new")
+        } else {
+            format!("providers {NAME} system-provider-new,{SOURCE}")
+        };
+        assert_eq!(h.placement.calls(), [expected.clone(), expected]);
         env["appliedProviderRevision"] = json!(4);
         h.owner.converge(&env).await.unwrap();
         assert_eq!(

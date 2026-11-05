@@ -93,7 +93,7 @@ try{
  if(process.env.RELEASES_NARROW_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_NARROW_SCREENSHOT});
  await page.getByRole('combobox',{name:'Settings page',exact:true}).click();
  await page.getByRole('option',{name:'Second project · Releases',exact:true}).click();
- await page.getByText('Managed Releases is not configured for this project.',{exact:true}).waitFor();
+ await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).count(),0);
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),0);
  await page.getByRole('combobox',{name:'Settings page',exact:true}).click();

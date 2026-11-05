@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { cardModel, decisionContext, type Card, type DecisionRow, type DecisionsCard } from "../../chatgpt-cards.mjs";
+import { cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
 import { Actions, CardFrame, DecisionListRow, Empty, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
@@ -24,20 +24,27 @@ function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(row)}</Rows></Section>)}</>;
 }
 
-/** Fullscreen home: the decisions the server sent (capped, with the total), a selected decision in place, and the delivery threads. */
+/** Fullscreen home: the decisions the server sent (capped, with the total), a selected decision in place, and the delivery threads.
+ * Each decision the home reads again (on opening it, or after deciding it) updates its row, so going back shows its new standing. */
 function DecisionsHome({ card }: { card: DecisionsCard }) {
   const [detail, setDetail] = useState<Card | null>(null);
+  const [reread, setReread] = useState<Record<string, DecisionCard>>({});
   const [threads, setThreads] = useState<Card | null>(null);
   useEffect(() => {
     let live = true;
     void bridge.callTool("show_thread", {}).then(result => { if (live) setThreads(cardModel("threads", result)); });
     return () => { live = false; };
   }, []);
+  const show = (result: ToolResultLike) => {
+    const next = cardModel("decision", result);
+    setDetail(next);
+    if (next.kind === "decision") setReread(current => ({ ...current, [next.document.id]: next }));
+    return next;
+  };
   const open = (decision: DecisionRow) => {
     setDetail({ kind: "loading" });
     void bridge.callTool("show_decision", { document_id: decision.id }).then(result => {
-      const next = cardModel("decision", result);
-      setDetail(next);
+      const next = show(result);
       if (next.kind === "decision") void bridge.updateModelContext(decisionContext(next.document));
     });
   };
@@ -45,13 +52,13 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
     setDetail(null);
     void bridge.updateModelContext("The person is viewing the list of decisions; no decision is open.");
   };
-  if (detail) return <CardFrame full studioUrl={detail.kind === "decision" ? detail.document.studioUrl : card.studioUrl} studioLabel={detail.kind === "decision" ? studioLabel(detail.document.standing) : undefined}>
-    <Button variant="ghost" className="chatgpt-back" onClick={back}><ArrowLeft />All decisions</Button>
-    {detail.kind === "decision" ? <DecisionDetail card={detail} /> : detail.kind === "error" ? <ErrorState card={detail} /> : <Skeleton lines={4} />}
+  if (detail) return <CardFrame full studioUrl={detail.kind === "decision" ? detail.document.studioUrl : card.studioUrl} studioLabel={detail.kind === "decision" ? studioLabel(detail.document.standing, detail.canDecide) : undefined}>
+    <Button variant="ghost" className="mcp-apps-back" onClick={back}><ArrowLeft />All decisions</Button>
+    {detail.kind === "decision" ? <DecisionDetail card={detail} onDecided={show} /> : detail.kind === "error" ? <ErrorState card={detail} /> : <Skeleton lines={4} />}
   </CardFrame>;
   return <CardFrame full studioUrl={card.studioUrl}>
-    <List card={card} rows={card.decisions} onOpen={open} />
-    {card.total > card.decisions.length && <p className="chatgpt-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
+    <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
+    {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
     <Section label="Delivery threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
@@ -66,7 +73,7 @@ export function Decisions({ card, full }: { card: DecisionsCard; full: boolean }
   const { limit, action } = useRowLimit(card.decisions.length, !find);
   if (full && !find) return <DecisionsHome card={card} />;
   return <CardFrame full={full} studioUrl={card.studioUrl}>
-    {find && <h2 className="chatgpt-title" dir="auto">Decisions about "{card.query}"</h2>}
+    {find && <h2 className="mcp-apps-title" dir="auto">Decisions about "{card.query}"</h2>}
     <List card={card} rows={full ? card.decisions : card.decisions.slice(0, limit)} />
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;

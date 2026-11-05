@@ -127,6 +127,12 @@ impl Ready {
             Self::Workspace { project, .. } => project,
         }
     }
+
+    fn generation(&self) -> i64 {
+        match self {
+            Self::Thread { generation, .. } | Self::Workspace { generation, .. } => *generation,
+        }
+    }
 }
 
 /// With project templates on, a thread of a project is placed from that project's
@@ -402,14 +408,23 @@ impl Owner {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        if !self.backoff.ready(&subject, Instant::now()) {
+                        let state = format!("{}:{}", env["phase"], env["generation"]);
+                        if self.backoff.parked(&subject, &state)
+                            || !self.backoff.ready(&subject, Instant::now())
+                        {
                             continue;
                         }
                         if self.awaiting_boot(&env, &subject) {
                             continue;
                         }
                         let result = self.converge(&env).await;
-                        self.settled(&subject, &env["want"], &env["phase"], result);
+                        self.settled(
+                            &subject,
+                            &env["want"],
+                            &env["phase"],
+                            &env["generation"],
+                            result,
+                        );
                     }
                 }
                 Err(error) => {
@@ -423,16 +438,31 @@ impl Owner {
         }
     }
 
-    /// Records one convergence outcome for the subject's retry pacing.
-    fn settled(&mut self, subject: &str, want: &Value, phase: &Value, result: Result<()>) {
+    /// Records one convergence outcome for the subject's retry pacing. A permanent
+    /// failure parks the subject until its phase or generation changes.
+    fn settled(
+        &mut self,
+        subject: &str,
+        want: &Value,
+        phase: &Value,
+        generation: &Value,
+        result: Result<()>,
+    ) {
         match result {
             Ok(()) => self.backoff.succeeded(subject),
             Err(error) => {
-                let retry = self.backoff.failed(subject, Instant::now());
+                let permanent = backoff::permanent(&error);
+                let retry = if permanent {
+                    self.backoff.park(subject, &format!("{phase}:{generation}"));
+                    Duration::ZERO
+                } else {
+                    self.backoff.failed(subject, Instant::now())
+                };
                 // The desired state is unchanged; the next attempt retries.
                 self.store.record(json!({"event": "failed",
                     "want": want, "phase": phase, "subject": subject,
                     "retryAfterMs": retry.as_millis() as u64,
+                    "permanent": permanent,
                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
             }
         }
@@ -461,7 +491,8 @@ impl Owner {
     /// Waits for a booted generation's agent off the convergence loop.
     fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
         let http = self.http.clone();
-        let probe = tokio::spawn(async move { boot::healthy(&http, port, 240).await });
+        let probe =
+            tokio::spawn(async move { boot::healthy(&http, port, boot::READY_WITHIN).await });
         if let Some(previous) = self
             .booting
             .insert(key.to_owned(), Booting { probe, ready })
@@ -483,12 +514,19 @@ impl Owner {
                 continue;
             };
             let subject = ready.subject().to_owned();
+            let generation = json!(ready.generation());
             let result = match probe.await {
                 Ok(Ok(())) => self.report_ready(ready).await,
                 Ok(Err(error)) => Err(error),
                 Err(error) => Err(error.into()),
             };
-            self.settled(&subject, &json!("run"), &json!("starting"), result);
+            self.settled(
+                &subject,
+                &json!("run"),
+                &json!("starting"),
+                &generation,
+                result,
+            );
         }
     }
 
@@ -835,6 +873,25 @@ impl Owner {
         Ok(())
     }
 
+    /// Every provider a thread or workspace environment keeps attached. Creation,
+    /// promotion and a provider refresh use the same set, so a refresh never detaches
+    /// the member's subscription or the thread's source (GitHub, Our Git) providers.
+    fn environment_providers(&self, work: &Value, workspace: bool, actor: &str) -> Vec<String> {
+        let installation = self.installation_model_provider(work);
+        let selected = self.selected_model_providers(work);
+        if workspace {
+            return installation.into_iter().chain(selected).collect();
+        }
+        let member = format!("claude-sub-{}", compact(actor));
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        thread_providers(
+            installation,
+            selected,
+            subscribed.then_some(member.as_str()),
+            work,
+        )
+    }
+
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
         work["modelProviders"]
             .as_array()
@@ -877,12 +934,7 @@ impl Owner {
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = thread_providers(
-            self.installation_model_provider(work),
-            self.selected_model_providers(work),
-            subscribed.then_some(member.as_str()),
-            work,
-        );
+        let providers = self.environment_providers(work, false, &authority.actor);
         let template = thread_template(self.config.project_templates, work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1650,7 +1702,10 @@ impl Owner {
                     return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
-                if boot::healthy(&self.http, record.port, 1).await.is_ok() {
+                if boot::healthy(&self.http, record.port, Duration::ZERO)
+                    .await
+                    .is_ok()
+                {
                     self.starting_since.remove(key);
                     self.unanswered.remove(key);
                     return true;
