@@ -166,6 +166,18 @@ pub(crate) async fn start_route(
         input.recipe.as_deref(),
         input.trial_id,
     )?;
+    if let (Kind::Add, Some(trial), Some(recipe)) =
+        (input.kind, input.trial_id, input.recipe.as_deref())
+    {
+        crate::snapshot_trials::require_passed_upload(
+            &state,
+            project,
+            trial,
+            &input.repository_id,
+            recipe,
+        )
+        .await?;
+    }
     let operation = format!(
         "{OPERATION_PREFIX}{}:{}",
         input.repository_id, input.operation_id

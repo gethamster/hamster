@@ -63,8 +63,35 @@ pub(crate) async fn linked_repositories(
         .collect())
 }
 
-/// Each linked repository with the latest recipe thread started for it that the
-/// reader may see: who started it, when, and its state.
+/// What the latest recorded snapshot build took from each repository (the
+/// records' `sources`): whether its default branch had a recipe, at which
+/// commit. The latest build's sources win over the snapshot in use, and Standard
+/// over Docker; a repository no build has recorded yet is absent.
+async fn recorded_sources(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+) -> AppResult<std::collections::HashMap<String, Value>> {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT source FROM project_snapshots s,
+           LATERAL jsonb_array_elements(COALESCE(s.build_sources, s.current_sources)) WITH ORDINALITY AS e(source, n)
+         WHERE s.project_id=$1 ORDER BY s.runtime='standard' DESC, s.runtime, e.n",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let mut sources = std::collections::HashMap::new();
+    for source in rows {
+        if let Some(id) = source["repositoryId"].as_str() {
+            sources.entry(id.to_owned()).or_insert(source);
+        }
+    }
+    Ok(sources)
+}
+
+/// Each linked repository with its recipe status from the snapshot records
+/// (`recipe`, `commit`, `recipeSha256`; null until a build recorded it) and the
+/// latest recipe thread started for it that the reader may see: who started it,
+/// when, and its state.
 async fn repositories_route(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -76,12 +103,20 @@ async fn repositories_route(
         .await?;
     require_project(&state.pool, org, project).await?;
     let threads = crate::project_recipe_threads::latest(&state, user.user_id, org, project).await?;
+    let sources = recorded_sources(&state.pool, project).await?;
     let repositories: Vec<Value> = linked_repositories(&state.pool, project)
         .await?
         .into_iter()
         .map(|mut repository| {
-            let id = repository["repositoryId"].as_str().unwrap_or_default();
-            repository["thread"] = threads.get(id).cloned().unwrap_or(Value::Null);
+            let id = repository["repositoryId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let source = sources.get(&id);
+            for field in ["recipe", "commit", "recipeSha256"] {
+                repository[field] = source.map_or(Value::Null, |source| source[field].clone());
+            }
+            repository["thread"] = threads.get(&id).cloned().unwrap_or(Value::Null);
             repository
         })
         .collect();

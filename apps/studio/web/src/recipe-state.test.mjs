@@ -16,6 +16,9 @@ test("marks which repositories have a recipe and what they contributed", () => {
   assert.equal(defaultRepository(shown), "2");
   assert.equal(defaultRepository(repositoryRecipes(repositories, [])), "1");
   assert.equal(defaultRepository([]), "");
+  // Studio's listing answers from the records' sources and wins over the page's copy.
+  const listed = repositoryRecipes([{ ...repositories[0], recipe: false, commit: "b".repeat(40) }, { ...repositories[1], recipe: null, commit: null }], records);
+  assert.deepEqual(listed.map(r => [r.recipe, r.commit]), [[false, "b".repeat(40)], [false, null]]);
 });
 
 test("accepts UTF-8 text uploads within 64 KiB", () => {

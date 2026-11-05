@@ -16,8 +16,10 @@ const bytes = (text) => new TextEncoder().encode(text).length;
 
 /**
  * Each linked repository with whether its default branch has a recipe and the
- * commit it contributed to the current snapshot (from the records' `sources`);
- * the repository's latest recipe thread (`thread`) comes from Studio as is.
+ * commit the latest snapshot build took from it. Studio's repositories listing
+ * answers this from the snapshot records' `sources`; the records loaded on the
+ * page fill in for an older Studio that does not. The repository's latest recipe
+ * thread (`thread`) comes from Studio as is.
  */
 export function repositoryRecipes(repositories, records) {
   const sources = new Map();
@@ -28,7 +30,12 @@ export function repositoryRecipes(repositories, records) {
   }
   return (repositories ?? []).map((repository) => {
     const source = sources.get(String(repository.repositoryId));
-    return { ...repository, recipe: source?.recipe === true, commit: source?.commit ?? null };
+    const recorded = typeof repository.recipe === "boolean";
+    return {
+      ...repository,
+      recipe: recorded ? repository.recipe : source?.recipe === true,
+      commit: (recorded ? repository.commit : source?.commit) ?? null,
+    };
   });
 }
 

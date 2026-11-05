@@ -113,6 +113,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"operationId":"x","kind":"create","repositoryId":"99"}),
         json!({"operationId":"x","kind":"convert","repositoryId":"42"}),
         json!({"operationId":"x","kind":"add","repositoryId":"42","recipe":"ARG BASE\n"}),
+        // "Add to repository" names a trial that passed with this recipe; an unknown one is refused.
+        json!({"operationId":"x","kind":"add","repositoryId":"42","recipe":"ARG BASE\n","trialId":Uuid::new_v4()}),
         json!({"operationId":"x y","kind":"create","repositoryId":"42"}),
         json!({"operationId":"x","kind":"convert","repositoryId":"42","recipe":"#".repeat(MAX_ATTACHED_BYTES + 1)}),
     ] {
