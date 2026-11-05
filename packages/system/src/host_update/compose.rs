@@ -118,8 +118,7 @@ pub fn immutable_manifest(release: &str, configured: &str) -> Result<String> {
         super::model::identifier(release),
         "invalid pinned release identity"
     );
-    let (bucket, _) = super::model::object_uri(configured)?;
-    Ok(format!("gs://{bucket}/releases/{release}/manifest.json"))
+    super::model::release_object(configured, &format!("{release}/manifest.json"))
 }
 #[cfg(test)]
 mod tests {

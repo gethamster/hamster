@@ -29,22 +29,6 @@
           "source_commit": "e71aedb5c15b73653eca377e5f93ff8590bfb942",
           "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
         },
-        "bridge": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.37/system-native-local-darwin-arm64-bridge-e803a5f116021917.tar.gz",
-              "sha256": "e803a5f116021917e6bfd50ba30f272988f1df571ee8b7facc8eb7869586b8bf",
-              "bytes": 2697763
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.37-linux/system-native-local-linux-x86_64-bridge-eb091bd6a7070c28.tar.gz",
-              "sha256": "eb091bd6a7070c2805cb1bea35a6bb2bc45fd81fb32c9ccbd54c4e8c2ff7b164",
-              "bytes": 2906466
-            }
-          },
-          "source_commit": "858de8145573f7fd4a3781f08b65884e38b5876e",
-          "version": "858de8145573f7fd4a3781f08b65884e38b5876e"
-        },
         "clickhouse": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -77,38 +61,6 @@
           "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
           "version": "2.40.0"
         },
-        "codex": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-codex-3af542fba6630937.tar.gz",
-              "sha256": "3af542fba66309372a6f9cb4cd877f4bdb101cc1af9176b247835f6579a013f9",
-              "bytes": 111553741
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          },
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
-          "version": "0.153.4"
-        },
-        "discovery": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-discovery-895c97ecac8b62dc.tar.gz",
-              "sha256": "895c97ecac8b62dc8866b847562d81c6ddcc4e41e1c00f1e4e2b03242688c395",
-              "bytes": 27808436
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
-              "sha256": "25fca0e79451ac8a2f2223b43fbc2565124a0430d0c71a2746302d0d8e209007",
-              "bytes": 30212936
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
-        },
         "go": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -124,22 +76,6 @@
           },
           "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5",
           "version": "1.26.10"
-        },
-        "horde": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-horde-956b369caa2bd20c.tar.gz",
-              "sha256": "956b369caa2bd20c219113020c115635ba76d038bb27b52053fd012e4c82e8b1",
-              "bytes": 11616017
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          },
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "version": "0.6.50"
         },
         "minio-client": {
           "artifacts": {
@@ -270,22 +206,6 @@
           },
           "source_commit": "5b177edb13dc81f9d8640aea48cd359f8c5a5ead",
           "version": "0.1.8"
-        },
-        "runs": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-runs-ba30fff0abcc36d8.tar.gz",
-              "sha256": "ba30fff0abcc36d879558ccd75eaca100e9ec97b45fba963109a3cd9876f2f62",
-              "bytes": 4810795
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
-              "sha256": "6ff82e932a8618268f215daf2360b84fd0b05ef5665b8b85069f1b2dea0780d0",
-              "bytes": 4800190
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
         },
         "rust": {
           "artifacts": {
@@ -445,8 +365,8 @@
       "feature_flags": {
         "studio.release-details": false
       },
-      "generation": 43,
-      "release_id": "system-be9ccb3fb2e4afb177595ba8",
+      "generation": 46,
+      "release_id": "system-2b294496b4215ec464b25f0a",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -465,17 +385,12 @@
         "local-darwin-arm64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "mongodb",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -485,28 +400,23 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-update-local-darwin-arm64.json",
-            "sha256": "c6548fd7d56bbf3a5a9981f8212d5e9c735eb5f6885a0dee8b5a6bde018953a6",
-            "bytes": 9947
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-retirement.1/system-update-local-darwin-arm64.json",
+            "bytes": 7611,
+            "sha256": "4fa25f0ca9ad3e3efebdcafb067b48628561e40b604bd217ccc08c68fc057fed"
           }
         },
         "local-linux-x86_64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "minio-client",
             "mongodb",
             "native-tools",
             "node",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -516,9 +426,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-source.2-linux/system-update-local-linux-x86_64.json",
-            "sha256": "a06672185648587f3d8dc415db22e891090d1c3483a3880325d739ab1b6fccbc",
-            "bytes": 11407
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-retirement.1-linux/system-update-local-linux-x86_64.json",
+            "bytes": 9147,
+            "sha256": "f5b079dec4c19eef1c2f9eb358941c16dad621f8e9a5c1d52bdba2dc39143a3f"
           }
         },
         "standalone-linux-x86_64": {
@@ -568,22 +478,6 @@
           "source_commit": "e71aedb5c15b73653eca377e5f93ff8590bfb942",
           "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
         },
-        "bridge": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.37/system-native-local-darwin-arm64-bridge-e803a5f116021917.tar.gz",
-              "sha256": "e803a5f116021917e6bfd50ba30f272988f1df571ee8b7facc8eb7869586b8bf",
-              "bytes": 2697763
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.37-linux/system-native-local-linux-x86_64-bridge-eb091bd6a7070c28.tar.gz",
-              "sha256": "eb091bd6a7070c2805cb1bea35a6bb2bc45fd81fb32c9ccbd54c4e8c2ff7b164",
-              "bytes": 2906466
-            }
-          },
-          "source_commit": "858de8145573f7fd4a3781f08b65884e38b5876e",
-          "version": "858de8145573f7fd4a3781f08b65884e38b5876e"
-        },
         "clickhouse": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -616,38 +510,6 @@
           "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
           "version": "2.40.0"
         },
-        "codex": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-codex-3af542fba6630937.tar.gz",
-              "sha256": "3af542fba66309372a6f9cb4cd877f4bdb101cc1af9176b247835f6579a013f9",
-              "bytes": 111553741
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          },
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
-          "version": "0.153.4"
-        },
-        "discovery": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-discovery-895c97ecac8b62dc.tar.gz",
-              "sha256": "895c97ecac8b62dc8866b847562d81c6ddcc4e41e1c00f1e4e2b03242688c395",
-              "bytes": 27808436
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
-              "sha256": "25fca0e79451ac8a2f2223b43fbc2565124a0430d0c71a2746302d0d8e209007",
-              "bytes": 30212936
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
-        },
         "go": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -663,22 +525,6 @@
           },
           "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5",
           "version": "1.26.10"
-        },
-        "horde": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-horde-956b369caa2bd20c.tar.gz",
-              "sha256": "956b369caa2bd20c219113020c115635ba76d038bb27b52053fd012e4c82e8b1",
-              "bytes": 11616017
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          },
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "version": "0.6.50"
         },
         "minio-client": {
           "artifacts": {
@@ -809,22 +655,6 @@
           },
           "source_commit": "5b177edb13dc81f9d8640aea48cd359f8c5a5ead",
           "version": "0.1.8"
-        },
-        "runs": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-runs-ba30fff0abcc36d8.tar.gz",
-              "sha256": "ba30fff0abcc36d879558ccd75eaca100e9ec97b45fba963109a3cd9876f2f62",
-              "bytes": 4810795
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
-              "sha256": "6ff82e932a8618268f215daf2360b84fd0b05ef5665b8b85069f1b2dea0780d0",
-              "bytes": 4800190
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
         },
         "rust": {
           "artifacts": {
@@ -984,8 +814,8 @@
       "feature_flags": {
         "studio.release-details": false
       },
-      "generation": 42,
-      "release_id": "system-be9ccb3fb2e4afb177595ba8",
+      "generation": 45,
+      "release_id": "system-2b294496b4215ec464b25f0a",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -1004,17 +834,12 @@
         "local-darwin-arm64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "mongodb",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -1024,28 +849,23 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-update-local-darwin-arm64.json",
-            "sha256": "c6548fd7d56bbf3a5a9981f8212d5e9c735eb5f6885a0dee8b5a6bde018953a6",
-            "bytes": 9947
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-retirement.1/system-update-local-darwin-arm64.json",
+            "bytes": 7611,
+            "sha256": "4fa25f0ca9ad3e3efebdcafb067b48628561e40b604bd217ccc08c68fc057fed"
           }
         },
         "local-linux-x86_64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "minio-client",
             "mongodb",
             "native-tools",
             "node",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -1055,9 +875,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-source.2-linux/system-update-local-linux-x86_64.json",
-            "sha256": "a06672185648587f3d8dc415db22e891090d1c3483a3880325d739ab1b6fccbc",
-            "bytes": 11407
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-retirement.1-linux/system-update-local-linux-x86_64.json",
+            "bytes": 9147,
+            "sha256": "f5b079dec4c19eef1c2f9eb358941c16dad621f8e9a5c1d52bdba2dc39143a3f"
           }
         },
         "standalone-linux-x86_64": {
@@ -1107,22 +927,6 @@
           "source_commit": "e71aedb5c15b73653eca377e5f93ff8590bfb942",
           "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
         },
-        "bridge": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.37/system-native-local-darwin-arm64-bridge-e803a5f116021917.tar.gz",
-              "sha256": "e803a5f116021917e6bfd50ba30f272988f1df571ee8b7facc8eb7869586b8bf",
-              "bytes": 2697763
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.37-linux/system-native-local-linux-x86_64-bridge-eb091bd6a7070c28.tar.gz",
-              "sha256": "eb091bd6a7070c2805cb1bea35a6bb2bc45fd81fb32c9ccbd54c4e8c2ff7b164",
-              "bytes": 2906466
-            }
-          },
-          "source_commit": "858de8145573f7fd4a3781f08b65884e38b5876e",
-          "version": "858de8145573f7fd4a3781f08b65884e38b5876e"
-        },
         "clickhouse": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -1155,38 +959,6 @@
           "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
           "version": "2.40.0"
         },
-        "codex": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-codex-3af542fba6630937.tar.gz",
-              "sha256": "3af542fba66309372a6f9cb4cd877f4bdb101cc1af9176b247835f6579a013f9",
-              "bytes": 111553741
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-codex-b3a7453e3fce9516.tar.gz",
-              "sha256": "b3a7453e3fce951605ef58f5e4105e69b7ff97ccf4c17a0a477a7648abac3b4b",
-              "bytes": 126275758
-            }
-          },
-          "source_commit": "3d2ee51ca2d5db578f328aa75e20aa22c0197c9a",
-          "version": "0.153.4"
-        },
-        "discovery": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-discovery-895c97ecac8b62dc.tar.gz",
-              "sha256": "895c97ecac8b62dc8866b847562d81c6ddcc4e41e1c00f1e4e2b03242688c395",
-              "bytes": 27808436
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-discovery-25fca0e79451ac8a.tar.gz",
-              "sha256": "25fca0e79451ac8a2f2223b43fbc2565124a0430d0c71a2746302d0d8e209007",
-              "bytes": 30212936
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
-        },
         "go": {
           "artifacts": {
             "local-darwin-arm64": {
@@ -1202,22 +974,6 @@
           },
           "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5",
           "version": "1.26.10"
-        },
-        "horde": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-horde-956b369caa2bd20c.tar.gz",
-              "sha256": "956b369caa2bd20c219113020c115635ba76d038bb27b52053fd012e4c82e8b1",
-              "bytes": 11616017
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-horde-2c40a64f23c4512a.tar.gz",
-              "sha256": "2c40a64f23c4512adf511cbbda99e42bf0df9ad0234782f91028c7f64791c9f6",
-              "bytes": 13161219
-            }
-          },
-          "source_commit": "0726608f97d7dd002c4e9973d1c16c0e15c0e054",
-          "version": "0.6.50"
         },
         "minio-client": {
           "artifacts": {
@@ -1348,22 +1104,6 @@
           },
           "source_commit": "5b177edb13dc81f9d8640aea48cd359f8c5a5ead",
           "version": "0.1.8"
-        },
-        "runs": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-runs-ba30fff0abcc36d8.tar.gz",
-              "sha256": "ba30fff0abcc36d879558ccd75eaca100e9ec97b45fba963109a3cd9876f2f62",
-              "bytes": 4810795
-            },
-            "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-runs-6ff82e932a861826.tar.gz",
-              "sha256": "6ff82e932a8618268f215daf2360b84fd0b05ef5665b8b85069f1b2dea0780d0",
-              "bytes": 4800190
-            }
-          },
-          "source_commit": "8f1527e09477d4bc0e516dd4e9ce1e551705e330",
-          "version": "0.1.27"
         },
         "rust": {
           "artifacts": {
@@ -1523,8 +1263,8 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 41,
-      "release_id": "system-be9ccb3fb2e4afb177595ba8",
+      "generation": 44,
+      "release_id": "system-2b294496b4215ec464b25f0a",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -1543,17 +1283,12 @@
         "local-darwin-arm64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "mongodb",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -1563,28 +1298,23 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-update-local-darwin-arm64.json",
-            "sha256": "c6548fd7d56bbf3a5a9981f8212d5e9c735eb5f6885a0dee8b5a6bde018953a6",
-            "bytes": 9947
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-retirement.1/system-update-local-darwin-arm64.json",
+            "bytes": 7611,
+            "sha256": "4fa25f0ca9ad3e3efebdcafb067b48628561e40b604bd217ccc08c68fc057fed"
           }
         },
         "local-linux-x86_64": {
           "components": [
             "agent",
-            "bridge",
             "clickhouse",
             "clickstack",
-            "codex",
-            "discovery",
             "go",
-            "horde",
             "minio-client",
             "mongodb",
             "native-tools",
             "node",
             "postgres",
             "releases",
-            "runs",
             "rust",
             "rustfs",
             "signals",
@@ -1594,9 +1324,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-source.2-linux/system-update-local-linux-x86_64.json",
-            "sha256": "a06672185648587f3d8dc415db22e891090d1c3483a3880325d739ab1b6fccbc",
-            "bytes": 11407
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-retirement.1-linux/system-update-local-linux-x86_64.json",
+            "bytes": 9147,
+            "sha256": "f5b079dec4c19eef1c2f9eb358941c16dad621f8e9a5c1d52bdba2dc39143a3f"
           }
         },
         "standalone-linux-x86_64": {

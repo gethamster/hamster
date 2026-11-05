@@ -1,7 +1,8 @@
 //! One new document from a person's own agent, without a Discovery turn: the current
 //! snapshot plus the new file, published through the same checks as every publication
 //! (`publish`: edit authority, OKF validation, and proposals only, ADR 0007). The caller's
-//! exact bytes are stored; nothing retypes them.
+//! exact bytes are stored, less any key only a decision writes (`strip_decision`); nothing
+//! retypes them.
 use super::*;
 
 /// Head changes between reading the snapshot and publishing it are retried this often.
@@ -47,11 +48,14 @@ pub(super) async fn create(
     authorize(state, grant, "edit").await?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     let id = document_id(&input.content, grant.project_id, &input.operation_id);
-    let new = File {
-        id,
-        path: input.path.clone(),
-        content: input.content.clone(),
-    };
+    let new = strip_decision(
+        &[],
+        File {
+            id,
+            path: input.path.clone(),
+            content: input.content.clone(),
+        },
+    )?;
     validate(std::slice::from_ref(&new))?;
     for _ in 0..ATTEMPTS {
         let head = head(state, grant.project_id).await?;
@@ -65,7 +69,7 @@ pub(super) async fn create(
         };
         if let Some((existing, path, content, _)) = base.iter().find(|f| f.1 == input.path) {
             // A retry of this same create finds its own document already published.
-            if *content == input.content
+            if *content == new.content
                 && let Some(head) = head
             {
                 return Ok(receipt(*existing, path, head));

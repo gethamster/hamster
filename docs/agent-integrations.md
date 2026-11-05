@@ -60,6 +60,8 @@ client/provider selection must preserve the existing grant and workspace scope.
 An external client may request a human decision for a frozen proposal. Studio
 owns the authenticated respondent, current permissions, exact source versions,
 preview, and artifact identity. The agent cannot approve on a person's behalf.
+A person may accept a proposal on its MCP Apps card where the host offers Accept;
+that is their own decision, recorded with channel `mcp-app`.
 Use the authenticated browser decision when the client lacks a qualified embedded
 control; return the canonical decision receipt to the original requesting client.
 
