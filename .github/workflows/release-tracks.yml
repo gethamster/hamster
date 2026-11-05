@@ -55,6 +55,9 @@ jobs:
       SYSTEM_ARTIFACT_BUCKET: ${{ vars.SYSTEM_ARTIFACT_BUCKET }}
       SYSTEM_STATE_BUCKET: ${{ vars.SYSTEM_STATE_BUCKET }}
       SYSTEM_KMS_KEY: ${{ vars.SYSTEM_KMS_KEY }}
+      SYSTEM_RELEASE_ORIGIN: ${{ vars.SYSTEM_RELEASE_ORIGIN }}
+      SYSTEM_R2_SECRET_PROJECT: ${{ vars.SYSTEM_R2_SECRET_PROJECT }}
+      SYSTEM_R2_SECRET_NAME: ${{ vars.SYSTEM_R2_SECRET_NAME }}
       SYSTEM_VERTEX_SERVICE_ACCOUNT: ${{ vars.SYSTEM_VERTEX_SERVICE_ACCOUNT }}
       SYSTEM_PROVISIONER_SERVICE_ACCOUNT: ${{ vars.SYSTEM_PROVISIONER_SERVICE_ACCOUNT }}
       SYSTEM_PUBLIC_ORIGIN: ${{ vars.SYSTEM_PUBLIC_ORIGIN }}
@@ -93,7 +96,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: 8b229e3f8769ad6b589a056ff713131864c7a964
+          ref: 5aa0018771a454f2c3b69fd55c80ca631f716edf
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
@@ -136,6 +139,14 @@ jobs:
           workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
+      - name: Prepare authoritative R2 publication
+        if: env.SYSTEM_RELEASE_ORIGIN == 'https://dl.tryhamster.dev'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/release-storage"
+          "$RUNNER_TEMP/release-storage/bin/pip" install -r release-tools/scripts/release-requirements.txt
+          echo "$RUNNER_TEMP/release-storage/bin" >> "$GITHUB_PATH"
+          mkdir -m 700 "$RUNNER_TEMP/release-upload-state"
+          echo "SYSTEM_R2_UPLOAD_STATE=$RUNNER_TEMP/release-upload-state" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         if: steps.operation.outputs.kind == 'reconcile' || steps.operation.outputs.kind == 'baseline'
         with:
