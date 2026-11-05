@@ -341,10 +341,12 @@ pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (Str
         let document = data["documentId"].as_str().unwrap_or_default();
         let read = format!("read knowledge/{document}");
         return match change {
+            // Text only: some hosts (OpenAI dots) end the run silently on a card result, so
+            // the card waits for the person to ask for it.
             "requested" => (
                 "A proposal is waiting for you to accept or reject it.".into(),
                 format!(
-                    "{} with document_id {document} (if no card appears: {read} and give the person studioUrl)",
+                    "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in {read}) and studioUrl, and offer to open it. Only when they ask, call {} with document_id {document}.",
                     crate::system_mcp::mcp_apps::Card::ShowDecision.name()
                 ),
             ),
@@ -717,7 +719,7 @@ mod tests {
         assert_eq!(
             next,
             format!(
-                "show_decision with document_id {id} (if no card appears: read knowledge/{id} and give the person studioUrl)"
+                "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in read knowledge/{id}) and studioUrl, and offer to open it. Only when they ask, call show_decision with document_id {id}."
             )
         );
         let (summary, next) = guide(super::super::DECISION_REQUESTED, "rejected", &data, me);

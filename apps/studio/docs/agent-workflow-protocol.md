@@ -248,11 +248,15 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   in the same transaction that creates it, without an event, so subscribing never sends a
   backlog; any proposal published later is sent. Studio re-lists the project's proposals
   only when its knowledge moved (a publication or a decision), so a change of access alone
-  shows at the next movement; one listing covers at most 500 proposals. `next` is
-  `show_decision` with the `document_id`, or `read knowledge/<documentId>` and `studioUrl`
-  where no card appears. A Dot can wake without the event's data (openai/codex#50714), so
-  the event's description tells it to `read knowledge?standing=proposed` and tell the
-  person which proposals are waiting for them.
+  shows at the next movement; one listing covers at most 500 proposals. `next` is text
+  only: tell the person the title, who proposed it (`proposedBy` in
+  `read knowledge/<documentId>`) and `studioUrl`, and offer to open it; `show_decision`
+  runs only when the person asks. The server cannot tell a host that renders cards from
+  one that does not (a ChatGPT Work chat and a Dot share one connection), and a Dot ends
+  its run silently on a card result, so the person hears about the decision either way.
+  A Dot can wake without the event's data (openai/codex#50714), so the event's description
+  tells it to `read knowledge?standing=proposed` and tell the person the same about each
+  proposal waiting for them.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. IDs are

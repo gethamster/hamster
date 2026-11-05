@@ -134,7 +134,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": DECISION_REQUESTED,
-            "description": r#"A proposed knowledge document in your project is waiting for you to accept or reject it (sent only when you may decide). Later changes say it was accepted, rejected or withdrawn. Open it with show_decision (document_id), or read knowledge/<documentId>. If you wake without the event's data, call read knowledge?standing=proposed and tell the person which proposals are waiting for them."#,
+            "description": r#"A proposed knowledge document in your project is waiting for you to accept or reject it (sent only when you may decide). Later changes say it was accepted, rejected or withdrawn. When one is waiting, tell the person: its title, who proposed it (proposedBy in read knowledge/<documentId>) and its Studio link (studioUrl), and offer to open it. Only when they ask, open it with show_decision (document_id). If you wake without the event's data, call read knowledge?standing=proposed and tell the person the same about each proposal waiting for them."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

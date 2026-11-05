@@ -1168,7 +1168,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         data["next"],
         format!(
-            "show_decision with document_id {later} (if no card appears: read knowledge/{later} and give the person studioUrl)"
+            "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in read knowledge/{later}) and studioUrl, and offer to open it. Only when they ask, call show_decision with document_id {later}."
         )
     );
     assert!(
