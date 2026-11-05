@@ -15,9 +15,12 @@ class SystemBuild:
     def container(self, platform: str, source: dagger.Directory, variables: str) -> dagger.Container:
         if platform not in PLATFORMS:
             raise ValueError("Use the enrolled native worker for macOS")
+        packages = "build-essential ca-certificates git python3 pkg-config libssl-dev"
+        if platform == "linux/arm64":
+            packages += " clang"
         toolchain = dag.container(platform=dagger.Platform(platform)).from_(RUST)
         result = (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
-                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates git python3 pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*"])
+                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends " + packages + " && rm -rf /var/lib/apt/lists/*"])
                   .with_directory("/usr/local/rustup", toolchain.directory("/usr/local/rustup"))
                   .with_directory("/usr/local/cargo", toolchain.directory("/usr/local/cargo"))
                   .with_env_variable("PATH", "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
@@ -31,8 +34,10 @@ class SystemBuild:
                   .with_env_variable("CARGO_INCREMENTAL", "0")
                   .with_directory("/source", source, exclude=["target", ".git", "dist-native"])
                   .with_workdir("/source"))
+        if platform == "linux/arm64":
+            result = result.with_env_variable("CC", "clang")
         for name, value in json.loads(variables).items():
-            if name in {"PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL"}:
+            if name in {"PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "CC"}:
                 raise ValueError("Variable conflicts with the pinned toolchain")
             result = result.with_env_variable(name, value)
         return result
