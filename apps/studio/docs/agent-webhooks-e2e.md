@@ -2,9 +2,10 @@
 
 This runbook checks that Grok Bot and ChatGPT Dots hear about System work through MCP
 Events, against a local `cargo dev` stack: questions that need the person, progress while
-work runs, and completion. Grok receives events through a webhook set in Studio settings
-(a Grok routine). Dots subscribes itself (`events/subscribe`). Both get the same events
-and payloads. See [MCP Events](agent-workflow-protocol.md#mcp-events) for the contract.
+work runs, completion, and proposals waiting for the person to decide. Grok receives
+events through a webhook set in Studio settings (a Grok routine). Dots subscribes itself
+(`events/subscribe`) when you ask it to watch something. Both get the same events and
+payloads. See [MCP Events](agent-workflow-protocol.md#mcp-events) for the contract.
 
 ## What you need
 
@@ -60,8 +61,8 @@ routines are Cursor automations whose webhook URLs look like
    Studio sends a signed `webhook.test` event, which the routine must accept; Grok Bot then
    tells you the host (`api2.cursor.sh`).
 5. Check the Studio side: **Settings → Agents → Cursor → Webhook** shows the same webhook,
-   and `read webhook` returns it. `read help` now lists two `studio` webhooks and no
-   `suggestion`.
+   and `read webhook` returns it. `read help` now lists three `studio` webhooks
+   (`thread.updated`, `discovery.updated`, `decision.requested`) and no `suggestion`.
 
 To set it by hand instead: create the automation yourself, then give Grok Bot its URL and
 key, or paste them in **Settings → Agents → Cursor → Webhook** and select **Test and save**.
@@ -70,10 +71,15 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
 
 1. In ChatGPT, add a connector with the MCP server URL `https://<name>.trycloudflare.com/mcp`
    and approve Studio's consent page (**Connect ChatGPT** or the name ChatGPT registers).
-2. Use the connector from Dots. Dots subscribes to `thread.updated` and
+2. Use the connector from Dots and ask it to `read help`. Before it subscribes to anything,
+   expect `client: openai`, no webhooks, the step "Until then this connection hears no
+   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks.
+3. Ask Dots: "Tell me when a decision is waiting for me, and when my threads and Discovery
+   asks need me." Dots subscribes to `decision.requested`, `thread.updated` and
    `discovery.updated` itself; Studio checks its callback with a signed challenge first.
-3. Ask Dots to call `read help`. Expect `client: openai`, two `client` subscriptions and
-   "Nothing to set up". If there are none, see Troubleshooting.
+4. Ask Dots to `read help` again. Expect three `client` subscriptions, "Nothing to set up:
+   this client subscribed itself" naming them, and no `suggestion`. If there are none, see
+   Troubleshooting.
 
 ## 4. Run real work
 
@@ -97,7 +103,24 @@ Answer once from Grok and once from Dots (on a second thread) to check both clie
 A question asked of a teammate shows as "asked a teammate a question" and has no
 answering call.
 
-## 5. Inspect the Studio side
+## 5. A decision waiting for you
+
+The founder may decide (Content steward). Proposals that were already waiting when a client
+subscribed are not sent; only ones published afterwards are.
+
+1. From Grok or Dots, ask for a new proposal, for example:
+   > Use `create knowledge/decisions/webhook-check.md` to propose: "Release notes name the
+   > webhook check."
+2. Within a few seconds each client reports `decision.requested requested`: "A proposal
+   is waiting for you to accept or reject it." Dots follows `next`:
+   `show_decision` with the `document_id`. Where no card appears, it reads
+   `knowledge/<documentId>` and gives you `studioUrl`.
+3. Accept it on the card (or in Studio). Each client reports `accepted`. Propose another
+   and reject it: `rejected`. A proposal that leaves the knowledge graph, or that the
+   connection can no longer read, is reported as `withdrawn` with no title.
+4. A member who may not decide (an invited Editor) hears none of these.
+
+## 6. Inspect the Studio side
 
 Subscriptions, in the stack's database:
 
@@ -117,9 +140,10 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
-- [ ] Dots: OAuth consent completes, `read help` reports `openai` with two `client` subscriptions.
+- [ ] Dots: OAuth consent completes, `read help` says it hears no events until asked, and after you ask it reports `openai` with three `client` subscriptions.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `next`, resumes the thread.
+- [ ] Both clients receive `decision.requested` requested, then accepted (and, for a second proposal, rejected); an Editor's connection receives none.
 - [ ] Revoking a connection in Settings → Agents stops its events.
 
 ## Troubleshooting

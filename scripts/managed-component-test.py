@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import subprocess
 import unittest
 
 spec = importlib.util.spec_from_file_location('managed_component', Path(__file__).with_name('managed-component.py'))
@@ -13,6 +14,99 @@ spec.loader.exec_module(managed)
 
 
 class ManagedComponentTests(unittest.TestCase):
+    def test_identity_reuses_binary_and_binds_runtime_helpers_to_system_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            source = directory / 'system'
+            helpers = source / 'apps/studio/deploy/identity'
+            helpers.mkdir(parents=True)
+            for name in ('run.py', 'authorization.py'):
+                (helpers / name).write_text('# reviewed ' + name)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+            git('init', '-q')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'add', '.')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'runtime')
+            root = directory / 'payload'
+            (root / 'bin').mkdir(parents=True)
+            binary = b'compiled identity'
+            (root / 'bin/zitadel').write_bytes(binary)
+            (root / 'LICENSE').write_text('license')
+            archive = directory / 'zitadel.tar.gz'
+            archive.write_bytes(b'retained archive')
+            plan = {'systemCommit': git('rev-parse', 'HEAD'),
+                    'platform': {'os': 'darwin', 'architecture': 'arm64'},
+                    'components': {'zitadel': {'sourceCommit': 'a' * 40}}}
+            metadata = {'schema_version': 1, 'component': 'zitadel', 'loopbackOnly': True,
+                        'platform': 'darwin/arm64', 'archive': archive.name,
+                        'sha256': managed.producer.sha(archive), 'bytes': archive.stat().st_size}
+            inputs = []
+            managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', inputs)
+            self.assertEqual((root / 'bin/zitadel').read_bytes(), binary)
+            identity = json.loads((root / 'identity-build.json').read_text())
+            self.assertEqual(identity['binarySha256'], managed.producer.sha(root / 'bin/zitadel'))
+            self.assertEqual(identity['upstreamCommit'], 'a' * 40)
+            self.assertEqual({row['sourceCommit'] for row in inputs}, {plan['systemCommit']})
+            self.assertEqual((root / 'bin/run.py').read_bytes(), (helpers / 'run.py').read_bytes())
+            metadata['loopbackOnly'] = False
+            with self.assertRaisesRegex(ValueError, 'owning build metadata'):
+                managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])
+            metadata['loopbackOnly'] = True
+            (helpers / 'run.py').write_text('changed after review')
+            with self.assertRaisesRegex(ValueError, 'accepted clean System source'):
+                managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])
+
+    def test_arm_receipts_check_actual_executable_architecture(self):
+        headers = {
+            'linux': b'\x7fELF\x02\x01' + b'\0' * 12 + b'\xb7\0',
+            'darwin': b'\xcf\xfa\xed\xfe\x0c\0\0\x01' + b'\0' * 12,
+        }
+        for os_name, header in headers.items():
+            with self.subTest(os=os_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                artifacts = root / 'artifacts'
+                artifacts.mkdir()
+                (artifacts / 'releases').write_bytes(header)
+                (artifacts / 'LICENSE').write_text('license')
+                plan = {'platform': {'os': os_name, 'architecture': 'arm64'},
+                        'components': {'releases': {'sourceCommit': 'a' * 40}}}
+                receipt = {'build': {'schema_version': 1, 'id': 'b' * 64, 'state': 'succeeded',
+                           'source': {'commit_sha': 'a' * 40, 'tree_sha': 'c' * 40},
+                           'configuration': {'platform': os_name + '/arm64', 'required_checks': ['test']}},
+                           'result': {'outcome': {'status': 'succeeded', 'artifacts': [
+                               {'name': p.name, 'sha256': managed.producer.sha(p), 'size': p.stat().st_size}
+                               for p in artifacts.iterdir()],
+                               'checks': [{'name': 'test', 'passed': True, 'evidence_sha256': 'd' * 64}]}}}
+                path = root / 'receipt.json'
+                path.write_text(json.dumps(receipt))
+                managed.import_component(plan, 'releases', path, managed.producer.sha(path),
+                                         artifacts, 'releases', root / 'output')
+                actual = json.loads((root / 'output.provenance.json').read_text())
+                self.assertEqual(actual['platform'], plan['platform'])
+                self.assertEqual(actual['executables'], ['bin/releases'])
+                # A valid receipt for the other architecture cannot disguise its bytes.
+                plan['platform']['os'] = 'darwin' if os_name == 'linux' else 'linux'
+                receipt['build']['configuration']['platform'] = plan['platform']['os'] + '/arm64'
+                path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, 'foreign'):
+                    managed.import_component(plan, 'releases', path, managed.producer.sha(path),
+                                             artifacts, 'releases', root / 'foreign')
+
+    def test_owning_adam_layout_preserves_dependency_licenses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = root / 'adam-v0.1.30-aarch64-apple-darwin'
+            package.mkdir()
+            (package / 'adam').write_bytes(b'compiled once')
+            (package / 'LICENSE').write_text('owner license')
+            (package / 'licenses').mkdir()
+            (package / 'licenses/dependency').write_text('dependency license')
+            managed.normalize_adam(root, 'darwin/arm64')
+            self.assertEqual((root / 'bin/adam').read_bytes(), b'compiled once')
+            self.assertEqual((root / 'licenses/dependency').read_text(), 'dependency license')
+            with self.assertRaises(ValueError):
+                managed.normalize_adam(root, 'linux/arm64')
+
     def test_import_reuses_measured_binary_and_rejects_changed_bytes_or_receipts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -3,7 +3,8 @@
 
 The operator pins a controller receipt's SHA256 in the assembly inputs. This
 command verifies that receipt, its accepted source and required checks, then
-copies or extracts the measured output. It never invokes a compiler.
+copies or extracts the measured output for Linux AMD64, Linux ARM64, or macOS
+ARM64. It verifies native executable headers and never invokes a compiler.
 """
 import argparse
 import importlib.util
@@ -11,6 +12,8 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import struct
+import subprocess
 import tarfile
 import tempfile
 
@@ -19,6 +22,42 @@ producer = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(producer)
 MAX_ARTIFACT = 2 * 1024**3
 MAX_EXPANDED = 4 * 1024**3
+PLATFORMS = {
+    ('linux', 'x86_64'): 'linux/amd64',
+    ('linux', 'arm64'): 'linux/arm64',
+    ('darwin', 'arm64'): 'darwin/arm64',
+}
+
+
+def record_payload(plan, name, root, receipt_path, inputs):
+    if plan['platform'] == producer.PLATFORM:
+        return producer.record_payload(plan, name, root, receipt_path, inputs)
+    platform = plan['platform']
+    binaries = []
+    for path in producer.files(root):
+        with path.open('rb') as stream:
+            header = stream.read(20)
+        if header[:4] == b'\x7fELF':
+            producer.require(platform == {'os': 'linux', 'architecture': 'arm64'}
+                             and len(header) == 20 and header[4:6] == b'\x02\x01'
+                             and struct.unpack('<H', header[18:20])[0] == 183,
+                             'Component contains a foreign ELF executable')
+            binaries.append(path.relative_to(root).as_posix())
+        elif header[:4] == b'\xcf\xfa\xed\xfe':
+            producer.require(platform == {'os': 'darwin', 'architecture': 'arm64'}
+                             and len(header) >= 8 and struct.unpack('<I', header[4:8])[0] == 0x100000C,
+                             'Component contains a foreign Mach-O executable')
+            binaries.append(path.relative_to(root).as_posix())
+        else:
+            producer.require(header[:4] not in (b'\xfe\xed\xfa\xcf', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca')
+                             and header[:2] != b'MZ', 'Component contains a foreign executable')
+    producer.require(binaries, 'Component contains no measured native executable')
+    receipt = {'schemaVersion': 1, 'artifact': name, 'platform': platform,
+               'sourceCommit': plan['components'][name]['sourceCommit'],
+               'inputs': [{key: value for key, value in row.items() if key != 'path'} for row in inputs],
+               'files': producer.inventory(root), 'executables': binaries}
+    producer.put(receipt_path, receipt)
+    return receipt
 
 
 def regular(path, limit):
@@ -50,16 +89,70 @@ def unpack(archive, root):
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
-def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output):
+def normalize_adam(root, platform):
+    # Preserve the owning release archive, including its dependency licenses.
+    # Adam packages one versioned root rather than the assembler's bin layout.
+    triples = {'linux/amd64': 'x86_64-unknown-linux-gnu',
+               'linux/arm64': 'aarch64-unknown-linux-gnu',
+               'darwin/arm64': 'aarch64-apple-darwin'}
+    entries = list(root.iterdir())
+    producer.require(len(entries) == 1 and entries[0].is_dir()
+                     and re.fullmatch(r'adam-v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?-'
+                                      + re.escape(triples[platform]), entries[0].name),
+                     'Expected the owning Adam release directory')
+    package = entries[0]
+    producer.require((package / 'adam').is_file() and (package / 'LICENSE').is_file(),
+                     'Adam release lacks its executable or license')
+    for path in package.iterdir():
+        path.rename(root / path.name)
+    package.rmdir()
+    (root / 'bin').mkdir()
+    (root / 'adam').rename(root / 'bin/adam')
+
+
+def identity_runtime(plan, root, metadata, archive, source, version, inputs):
+    producer.require(metadata.get('schema_version') == 1 and metadata.get('component') == 'zitadel'
+                     and metadata.get('loopbackOnly') is True
+                     and metadata.get('platform') == PLATFORMS[(plan['platform']['os'], plan['platform']['architecture'])]
+                     and metadata.get('archive') == archive.name
+                     and metadata.get('sha256') == producer.sha(archive)
+                     and metadata.get('bytes') == archive.stat().st_size,
+                     'Identity archive does not match its owning build metadata')
+    producer.require(source is not None and source.resolve() == source and source.is_dir()
+                     and isinstance(version, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', version),
+                     'Identity assembly requires the accepted System source and explicit version')
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
+    producer.require(git('rev-parse', 'HEAD') == plan['systemCommit']
+                     and not git('status', '--porcelain', '--untracked-files=all'),
+                     'Identity runtime helpers must come from the accepted clean System source')
+    tree = git('rev-parse', 'HEAD^{tree}')
+    producer.require(set(producer.inventory(root)) == {'bin/zitadel', 'LICENSE'},
+                     'Identity archive must contain only its binary and license')
+    for name in ('run.py', 'authorization.py'):
+        helper = source / 'apps/studio/deploy/identity' / name
+        regular(helper, 1024**2)
+        shutil.copyfile(helper, root / 'bin' / name)
+        inputs.append({'path': str(helper), 'sha256': producer.sha(helper), 'bytes': helper.stat().st_size,
+                       'sourceCommit': plan['systemCommit'], 'sourceTree': tree})
+    producer.put(root / 'identity-build.json', {
+        'version': version, 'upstreamCommit': plan['components']['zitadel']['sourceCommit'],
+        'loopbackOnly': True, 'platform': plan['platform'],
+        'binarySha256': producer.sha(root / 'bin/zitadel')})
+
+
+def import_component(plan, name, receipt_path, receipt_sha256, artifact_directory, artifact_name, output,
+                     *, system_source=None, identity_version=None):
     regular(receipt_path, 8 * 1024**2)
     producer.require(re.fullmatch('[a-f0-9]{64}', receipt_sha256) is not None
                      and producer.sha(receipt_path) == receipt_sha256, 'Controller receipt SHA256 differs')
     receipt = json.loads(receipt_path.read_bytes())
     build, result = receipt['build'], receipt['result']
     source, configuration = build['source'], build['configuration']
-    producer.require(plan['platform'] == producer.PLATFORM and name in plan['components']
+    platform = PLATFORMS.get((plan['platform'].get('os'), plan['platform'].get('architecture')))
+    producer.require(platform is not None and name in plan['components']
                      and build['schema_version'] == 1 and build['state'] == 'succeeded'
-                     and configuration['platform'] == 'linux/amd64'
+                     and configuration['platform'] == platform
                      and source['commit_sha'] == plan['components'][name]['sourceCommit']
                      and producer.COMMIT.fullmatch(source['tree_sha'])
                      and result['outcome']['status'] == 'succeeded', 'Managed build does not match assembly inputs')
@@ -85,7 +178,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         inputs.append({'path': str(path.resolve()), 'sha256': row['sha256'], 'bytes': row['size']})
         return path
 
-    producer.require(not output.exists() and not output.with_suffix('.provenance.json').exists(),
+    producer.require(not output.exists() and not output.with_suffix('.provenance.json').exists()
+                     and not output.with_suffix('.cli-evidence.json').exists(),
                      'Assembly input already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.managed-component-', dir=output.parent) as temporary:
@@ -94,6 +188,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         artifact = measured(artifact_name)
         if artifact_name.endswith('.tar.gz'):
             unpack(artifact, root)
+            if name == "adam":
+                normalize_adam(root, platform)
         else:
             producer.require(name == 'releases' and artifact_name == 'releases', 'Expected a native component archive')
             (root / 'bin').mkdir()
@@ -101,10 +197,27 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             (root / 'bin/releases').chmod(0o755)
             shutil.copyfile(measured('LICENSE'), root / 'LICENSE')
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
+        if name == 'zitadel':
+            metadata = json.loads(measured('component.json').read_bytes())
+            identity_runtime(plan, root, metadata, artifact, system_source, identity_version, inputs)
         provenance = Path(temporary) / 'provenance.json'
-        producer.record_payload(plan, name, root, provenance, inputs)
+        record_payload(plan, name, root, provenance, inputs)
+        if name == 'system-helper':
+            inventory = producer.inventory(root)
+            producer.require(set(inventory) == {'bin/system', 'LICENSE'},
+                             'CLI assembly requires exactly the helper and its license')
+            row = artifacts[artifact_name]
+            cli = {'sourceCommit': source['commit_sha'], 'sourceTree': source['tree_sha'],
+                   'managedReceiptSha256': receipt_sha256,
+                   'artifacts': {'system-helper': {
+                       'sourceCommit': source['commit_sha'], 'platform': platform,
+                       'archive': str(artifact.resolve()), 'sha256': row['sha256'], 'bytes': row['size'],
+                       'members': {key: {field: value[field] for field in ('sha256', 'bytes')}
+                                   for key, value in inventory.items()}}}}
         root.rename(output)
         provenance.rename(output.with_suffix('.provenance.json'))
+        if name == 'system-helper':
+            producer.put(output.with_suffix('.cli-evidence.json'), cli)
     return output
 
 
@@ -112,9 +225,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('plan', 'component', 'receipt', 'receipt-sha256', 'artifacts', 'artifact-name', 'output'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--system-source', type=Path, help='Accepted clean System checkout for identity runtime helpers')
+    parser.add_argument('--identity-version', help='Selected identity component version; does not rebuild the binary')
     args = parser.parse_args()
     import_component(producer.load(args.plan), args.component, Path(args.receipt), args.receipt_sha256,
-                     Path(args.artifacts), args.artifact_name, Path(args.output))
+                     Path(args.artifacts), args.artifact_name, Path(args.output),
+                     system_source=args.system_source, identity_version=args.identity_version)
 
 
 if __name__ == '__main__':
