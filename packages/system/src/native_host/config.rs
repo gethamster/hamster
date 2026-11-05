@@ -178,11 +178,15 @@ impl Config {
                 && self.status_prefix == format!("runtime-status/{}/", self.tenant_id),
             "host storage scopes differ from its tenant"
         );
-        ensure!(
-            crate::host_update::model::object_uri(&self.update_manifest_uri)?.0
-                == self.artifact_bucket,
-            "invalid release manifest URI"
-        );
+        if self.update_manifest_uri.starts_with("https://") {
+            crate::host_update::model::public_object(&self.update_manifest_uri)?;
+        } else {
+            ensure!(
+                crate::host_update::model::object_uri(&self.update_manifest_uri)?.0
+                    == self.artifact_bucket,
+                "invalid release manifest URI"
+            );
+        }
         Ok(())
     }
     pub(super) fn service_config(&self) -> PathBuf {
