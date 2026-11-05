@@ -60,3 +60,16 @@ class SystemBuild:
     async def publish_model_broker(self, platform: str, artifacts: dagger.Directory, execution: str,
                                    registry_token: dagger.Secret, secret_versions: str, variables: str = "{}") -> str:
         return await services.publish_model_broker(platform, artifacts, execution, registry_token, secret_versions, variables)
+
+    @function
+    async def test_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        return await services.test_tenant_image(source, platform, variables)
+
+    @function
+    def build_tenant_service(self, platform: str, source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return services.tenant_image_output(source, platform, variables)
+
+    @function
+    async def publish_tenant_service(self, platform: str, artifacts: dagger.Directory, execution: str,
+                                     registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
