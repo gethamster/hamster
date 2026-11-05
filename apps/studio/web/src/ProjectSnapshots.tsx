@@ -9,8 +9,8 @@ import { PillPicker } from "./components/PillPicker";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import {
-  RUNTIMES, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested,
-  type SnapshotRecord, type SnapshotRuntime, type SnapshotState,
+  PROVIDER_LABEL, RUNTIMES, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested,
+  type SnapshotRecord, type SnapshotRuntime, type SnapshotState, type SourceContribution,
 } from "./snapshot-state.mjs";
 import "./project-snapshots.css";
 
@@ -122,6 +122,7 @@ function RuntimeSnapshot({ runtime, record, canAsk, busy, onRebuild }: { runtime
           <RefreshCw size={14} aria-hidden="true" />Rebuild</Button> : undefined}>
         {state.kind === "none" ? <Recipe /> : <>
           {state.current && <Details state={state} showBuild={state.kind === "ready"} />}
+          <Sources state={state} />
           {state.kind === "failed" && state.build?.logTail && <Log text={state.build.logTail} />}
         </>}
       </SettingsRow>
@@ -147,14 +148,38 @@ function Summary({ state }: { state: SnapshotState }) {
 
 function Details({ state, showBuild }: { state: SnapshotState; showBuild: boolean }) {
   const current = state.current!;
+  // With per-repository sources, the repository list below says what each one contributed.
+  const listed = (current.sources?.length ?? 0) > 0;
   const rows: [string, string][] = [
-    [state.kind === "ready" ? "Built from" : "In use now", shortCommit(current.sourceCommit) ? `main @ ${shortCommit(current.sourceCommit)}` : ""],
+    [state.kind === "ready" ? "Built from" : "In use now", !listed && shortCommit(current.sourceCommit) ? `main @ ${shortCommit(current.sourceCommit)}` : ""],
     ["Thread image", shortDigest(current.baseImage)],
     ["Snapshot image", shortDigest(current.image)],
     ["Built", relativeTime(current.readyAt)],
     ...(showBuild && state.build?.trigger ? [["Last build", TRIGGER_LABEL[state.build.trigger] ?? ""] as [string, string]] : []),
   ];
   return <dl className="snapshot-details">{rows.filter(([, value]) => value).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+const contributed = (source: SourceContribution) => `${shortCommit(source.commit)} · ${source.recipe ? "recipe" : "no recipe, skipped"}`;
+
+/** What each linked repository contributes to the snapshot: its commit and whether it has a recipe. */
+function Sources({ state }: { state: SnapshotState }) {
+  const rows = describeSources(state);
+  if (rows.length === 0) return null;
+  const latestLabel = state.build?.status === "failed" ? "Failed build" : "Next build";
+  return <div className="snapshot-sources">
+    <p className="snapshot-sources-label" id={`snapshot-sources-${state.kind}`}>Repositories</p>
+    <ul aria-labelledby={`snapshot-sources-${state.kind}`}>
+      {rows.map(row => <li key={row.repositoryId} aria-label={row.fullName}>
+        <span className="snapshot-source-name">{row.fullName}<span className="snapshot-source-provider">{PROVIDER_LABEL[row.provider] ?? row.provider}</span></span>
+        <dl className="snapshot-details">
+          {row.current && <div><dt>{state.kind === "ready" ? "Built from" : "In use now"}</dt><dd>{contributed(row.current)}</dd></div>}
+          {row.latest && (row.changed || !row.current) && <div><dt>{latestLabel}</dt><dd>{contributed(row.latest)}</dd></div>}
+          {row.dropped && <div><dt>{latestLabel}</dt><dd>not used</dd></div>}
+        </dl>
+      </li>)}
+    </ul>
+  </div>;
 }
 
 function Log({ text }: { text: string }) {

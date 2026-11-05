@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canRebuild, describeSnapshot, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested, POLL_MS } from "./snapshot-state.mjs";
+import { canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested, POLL_MS } from "./snapshot-state.mjs";
 
 const digest = "ab".repeat(32);
 const current = { image: `registry/snapshots@sha256:${digest}`, baseImage: `registry/thread@sha256:${"cd".repeat(32)}`, fingerprint: "f", sourceCommit: "995be55".padEnd(40, "0"), readyAt: "2026-11-05T00:00:00Z" };
@@ -65,4 +65,18 @@ test("short forms", () => {
   assert.equal(relativeTime("2026-11-05T09:00:00Z", now), "3 hours ago");
   assert.equal(relativeTime("2026-11-03T12:00:00Z", now), "2 days ago");
   assert.equal(relativeTime("garbage", now), "");
+});
+test("sources list each repository's contribution, current and latest build", () => {
+  const src = (id, c, recipe = true) => ({ repositoryId: id, fullName: `acme/${id}`, provider: "github", commit: c.repeat(40), recipe, recipeSha256: recipe ? c.repeat(64) : null });
+  const withSources = (status, now, next) => ({ projectId: "p", runtime: "standard", current: { ...current, sources: now }, build: { status, trigger: "source", sources: next } });
+  assert.deepEqual(describeSources(describeSnapshot(undefined)), []);
+  const ready = describeSources(describeSnapshot(withSources("ready", [src("api", "a"), src("web", "b", false)], [src("api", "a"), src("web", "b", false)])));
+  assert.deepEqual(ready.map(r => [r.fullName, r.current.recipe, r.latest, r.changed, r.dropped]), [["acme/api", true, null, false, false], ["acme/web", false, null, false, false]]);
+  const failed = describeSources(describeSnapshot(withSources("failed", [src("api", "a"), src("old", "c")], [src("new", "d"), src("api", "e")])));
+  assert.deepEqual(failed.map(r => [r.repositoryId, Boolean(r.current), Boolean(r.latest), r.changed, r.dropped]),
+    [["new", false, true, true, false], ["api", true, true, true, false], ["old", true, false, false, true]]);
+  const queued = describeSources(describeSnapshot(withSources("requested", [src("api", "a")], null)));
+  assert.deepEqual(queued.map(r => [r.repositoryId, r.latest, r.dropped]), [["api", null, false]]);
+  const optimistic = withRequested([withSources("failed", [src("api", "a")], [src("api", "e")])], "standard", "p", "me");
+  assert.equal(optimistic[0].build.sources, null);
 });

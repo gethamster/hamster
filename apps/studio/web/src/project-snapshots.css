@@ -16,3 +16,9 @@
 .snapshot-recipe p { margin: 0; }
 .snapshot-recipe ul { margin: 0; padding-left: 1.25rem; list-style: disc; display: grid; gap: 0.25rem; }
 .snapshot-recipe code, .settings-row-description code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; color: var(--foreground); }
+.snapshot-sources { display: grid; gap: 0.25rem; margin-top: 0.75rem; }
+.snapshot-sources-label { margin: 0; font-size: 0.75rem; color: var(--muted-foreground); }
+.snapshot-sources ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.5rem; }
+.snapshot-sources li { display: grid; gap: 0.125rem; }
+.snapshot-source-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; font-size: 0.875rem; font-weight: 500; overflow-wrap: anywhere; }
+.snapshot-source-provider { font-size: 0.75rem; font-weight: 400; color: var(--muted-foreground); }
