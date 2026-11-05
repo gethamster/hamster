@@ -80,6 +80,31 @@ with the shared Access origin. Only the configured prefix is accepted by the
 public listener; tenant origins remain unchanged. Standalone installations
 retain the `pv` prefix.
 
+### Tenant namespace source
+
+With `SANDBOX_PREVIEW_CONFIG` unset and `SANDBOX_PREVIEW_SOURCE=tenant-env`, the
+service builds one hosted `tryhamster.dev` tenant from env, with prefix
+`pv-<tenant id>` and preview hosts on `domain`. No new Secret is needed, but the
+preview pod must be given these inputs: the tuple and owner keys come from the
+tenant's `native-env` Secret (this source requires the tenant manager to write
+`SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` there from Access's owner workloads;
+that writer lives outside this repo), the runtime identity and `platform-ca` are
+the mounts the native agent uses, and the rest are literals in the pod spec:
+
+| Variable | Use |
+| --- | --- |
+| `SYSTEM_AGENT_OPENSHELL_WORKSPACE` | Tenant id and workspace; prefix becomes `pv-<id>`; an `r<12 hex>` id is rejected |
+| `SYSTEM_AGENT_OPENSHELL_ENDPOINT` | Access origin; must be `https://sandbox-access.internal.tryhamster.dev` |
+| `SYSTEM_AGENT_OPENSHELL_CA_FILE` | Access CA PEM (a public ConfigMap file) |
+| `SYSTEM_AGENT_OPENSHELL_IMAGE`, `_WORKLOAD_TEMPLATE`, `_WORKLOAD_TEMPLATE_VERSION` | Native workload tuple |
+| `SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE`, `_DOCKER_WORKLOAD_TEMPLATE`, `_DOCKER_WORKLOAD_TEMPLATE_VERSION` | Optional Docker tuple, all or none |
+| `SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` | JSON owner tuples; must include `thread-minion` |
+| `SYSTEM_SERVICE_IDENTITY_FILE` | Runtime identity; its issuer must be the tenant origin `https://<tenant id>.tryhamster.dev` |
+| `SANDBOX_PREVIEW_STUDIO_CA_FILE` | Studio CA PEM |
+
+Studio is `https://studio-internal.team-<id>.svc.cluster.local`. Every rule above
+applies; `check-config` validates either source.
+
 Unknown fields, unsupported origins, invalid template identities and credential
 reuse across tenants fail startup. The service accepts at most 128 tenants and
 1 MiB of configuration. Each tenant identity uses the shared `ServiceClient` configuration for its

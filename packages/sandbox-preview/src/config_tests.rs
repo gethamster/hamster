@@ -528,3 +528,133 @@ fn a_tenant_preview_prefix_serves_exactly_its_one_tenant() {
         "a cohort-shaped id is a cohort prefix and cannot use the shared Access origin"
     );
 }
+
+fn thread_minion(image: &str) -> Value {
+    json!({"sandbox_image":format!("{image}@sha256:{}","b".repeat(64)),
+        "workload_template":"thread-minion","workload_template_version":"2"})
+}
+
+struct TenantSource {
+    _directory: tempfile::TempDir,
+    env: std::collections::HashMap<&'static str, String>,
+}
+impl TenantSource {
+    fn new(issuer: &str) -> Self {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let certificate = rcgen::generate_simple_self_signed(vec!["fixture".into()])
+            .expect("fixture certificate")
+            .cert
+            .pem();
+        let ca = directory.path().join("ca.crt");
+        std::fs::write(&ca, certificate).expect("public CA");
+        std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let identity = system_identity::test_util::configuration(directory.path(), issuer, "rt");
+        let ca = ca.to_str().expect("path").to_owned();
+        let env = std::collections::HashMap::from([
+            ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", "tenant-a".into()),
+            (
+                "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+                "https://sandbox-access.internal.tryhamster.dev".into(),
+            ),
+            ("SYSTEM_AGENT_OPENSHELL_CA_FILE", ca.clone()),
+            ("SANDBOX_PREVIEW_STUDIO_CA_FILE", ca),
+            (
+                "SYSTEM_SERVICE_IDENTITY_FILE",
+                identity.to_str().expect("path").to_owned(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_IMAGE",
+                format!(
+                    "registry.test/oss/dashboard/system-agent@sha256:{}",
+                    "a".repeat(64)
+                ),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE",
+                "system-agent".into(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION",
+                "1".into(),
+            ),
+            (
+                "SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS",
+                json!([thread_minion("registry.test/oss/dashboard/thread-minion")]).to_string(),
+            ),
+        ]);
+        Self {
+            _directory: directory,
+            env,
+        }
+    }
+    fn load(&self) -> anyhow::Result<Config> {
+        Config::from_env(|key| self.env.get(key).cloned())
+    }
+}
+
+#[test]
+fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
+    let source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    let config = source.load().expect("tenant source");
+    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    assert_eq!(
+        config.access_origin,
+        "https://sandbox-access.internal.tryhamster.dev"
+    );
+    let tenant = config
+        .tenant("tenant-a.tryhamster.dev")
+        .expect("issuer host");
+    assert_eq!(tenant.id, "tenant-a");
+    assert_eq!(tenant.workspace, "tenant-a");
+    assert_eq!(
+        tenant.studio_origin,
+        "https://studio-internal.team-tenant-a.svc.cluster.local"
+    );
+}
+
+#[test]
+fn the_tenant_env_source_rejects_cohort_ids_missing_owners_and_foreign_origins() {
+    let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
+    let error = source.load().err().expect("no owner workloads").to_string();
+    assert!(error.contains("thread-minion"), "{error}");
+    source.env.insert(
+        "SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS",
+        json!([owner_pin("team-workspace", "d", "4")]).to_string(),
+    );
+    assert!(source.load().is_err(), "a workspace owner alone");
+    let changes: [(&str, Option<&str>); 8] = [
+        ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", Some("r012345abcdef")),
+        (
+            "SYSTEM_AGENT_OPENSHELL_WORKSPACE",
+            Some("a".repeat(28).leak()),
+        ),
+        (
+            "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
+            Some("https://sandbox-access-r012345abcdef.internal.tryhamster.dev"),
+        ),
+        ("SYSTEM_AGENT_OPENSHELL_IMAGE", None),
+        ("SYSTEM_AGENT_OPENSHELL_CA_FILE", Some("relative/ca.crt")),
+        ("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS", Some("[{}]")),
+        (
+            "SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE",
+            Some("registry.test/docker@sha256:x"),
+        ),
+        ("SYSTEM_SERVICE_IDENTITY_FILE", None),
+    ];
+    for (key, value) in changes {
+        let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+        match value {
+            Some(value) => source.env.insert(key, value.into()),
+            None => source.env.remove(key),
+        };
+        assert!(source.load().is_err(), "{key}={value:?}");
+    }
+    for issuer in [
+        "https://jeremiah.tryhamster.dev",
+        "https://pv-tenant-a.tryhamster.dev",
+        "https://tenant-a.example.test",
+    ] {
+        assert!(TenantSource::new(issuer).load().is_err(), "{issuer}");
+    }
+}

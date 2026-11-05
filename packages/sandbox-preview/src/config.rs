@@ -178,6 +178,29 @@ pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
     Ok(payload)
 }
 
+/// Public PEM bundles mounted from ConfigMaps (symlinked, world-readable), read
+/// with a bound; `client` validates the content.
+fn public_file(path: &str) -> anyhow::Result<String> {
+    use std::io::Read;
+    ensure!(
+        Path::new(path).is_absolute(),
+        "absolute trust file required"
+    );
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(65_537).read_to_end(&mut bytes))
+        .context("trust file unavailable")?;
+    String::from_utf8(bytes).context("invalid trust file")
+}
+
+fn namespace(tenant_id: &str) -> String {
+    if tenant_id.len() <= 55 {
+        format!("team-{tenant_id}")
+    } else {
+        format!("team-{}", &crate::policy::digest(tenant_id)[..24])
+    }
+}
+
 fn origin(value: &str) -> anyhow::Result<Url> {
     let parsed = Url::parse(value).context("invalid enrolled origin")?;
     ensure!(
@@ -237,6 +260,82 @@ impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let input: Input = serde_json::from_slice(&private_file(path, 1_048_576)?)
             .map_err(|_| anyhow::anyhow!("invalid preview configuration"))?;
+        Self::build(input)
+    }
+
+    /// Build the one-tenant configuration from the tenant namespace's own
+    /// runtime env and mounted identity, with preview prefix `pv-<tenant id>`.
+    ///
+    /// # Errors
+    /// Rejects missing inputs, a release-cohort-shaped tenant id, a tenant
+    /// without a `thread-minion` owner workload, and everything `load` rejects.
+    pub fn from_env(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+        let optional = |key: &str| env(key).filter(|value| !value.is_empty());
+        let required = |key: &str| optional(key).with_context(|| format!("{key} is required"));
+        let tenant_id = required("SYSTEM_AGENT_OPENSHELL_WORKSPACE")?;
+        let preview_host_prefix = format!("pv-{tenant_id}");
+        ensure!(
+            tenant_id.len() <= 27,
+            "tenant id exceeds 27 bytes; its preview host label would exceed 63"
+        );
+        ensure!(
+            crate::policy::cohort_suffix(&preview_host_prefix).is_none(),
+            "tenant id is reserved for release cohorts"
+        );
+        let service_identity_file = required("SYSTEM_SERVICE_IDENTITY_FILE")?;
+        let origin = system_identity::ServiceClient::load(Path::new(&service_identity_file))
+            .context("invalid tenant identity")?
+            .principal()
+            .issuer()
+            .to_owned();
+        let owner_workloads: Vec<OwnerWorkloadInput> =
+            optional("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS")
+                .map(|raw| serde_json::from_str(&raw))
+                .transpose()
+                .map_err(|_| anyhow::anyhow!("invalid owner workloads"))?
+                .unwrap_or_default();
+        ensure!(
+            owner_workloads
+                .iter()
+                .any(|owner| owner.workload_template == "thread-minion"),
+            "tenant source requires a thread-minion owner workload"
+        );
+        Self::build(Input {
+            schema_version: 1,
+            deployment_profile: DeploymentProfile::Hosted,
+            instance_id: None,
+            domain: "tryhamster.dev".into(),
+            preview_host_prefix,
+            access_origin: required("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
+            access_ca_pem: public_file(&required("SYSTEM_AGENT_OPENSHELL_CA_FILE")?)?,
+            tenants: vec![TenantInput {
+                studio_origin: format!(
+                    "https://studio-internal.{}.svc.cluster.local",
+                    namespace(&tenant_id)
+                ),
+                studio_ca_pem: public_file(&required("SANDBOX_PREVIEW_STUDIO_CA_FILE")?)?,
+                service_identity_file,
+                workspace_id: tenant_id.clone(),
+                tenant_id,
+                origin,
+                sandbox_image: required("SYSTEM_AGENT_OPENSHELL_IMAGE")?,
+                workload_template: required("SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE")?,
+                workload_template_version: required(
+                    "SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION",
+                )?,
+                docker_sandbox_image: optional("SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE"),
+                docker_workload_template: optional(
+                    "SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE",
+                ),
+                docker_workload_template_version: optional(
+                    "SYSTEM_AGENT_OPENSHELL_DOCKER_WORKLOAD_TEMPLATE_VERSION",
+                ),
+                owner_workloads,
+            }],
+        })
+    }
+
+    fn build(input: Input) -> anyhow::Result<Self> {
         let standalone = input.deployment_profile == DeploymentProfile::Standalone;
         let domain = origin(&format!("https://{}", input.domain))?;
         ensure!(
@@ -303,11 +402,7 @@ impl Config {
             ensure!(value.origin == public_origin, "invalid tenant origin");
             origin(&value.origin)?;
             let studio = origin(&value.studio_origin)?;
-            let namespace = if value.tenant_id.len() <= 55 {
-                format!("team-{}", value.tenant_id)
-            } else {
-                format!("team-{}", &crate::policy::digest(&value.tenant_id)[..24])
-            };
+            let namespace = namespace(&value.tenant_id);
             let valid_studio = if standalone {
                 value.studio_origin == "https://127.0.0.1:17311"
             } else {
