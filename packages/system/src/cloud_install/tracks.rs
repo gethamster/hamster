@@ -6,6 +6,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The hosted per-tenant sandbox preview. A Kubernetes track may enroll it for
+/// hosted tenants; a cloud install has no placement for it and does not run it.
+const TENANT_PREVIEW: &str = "sandbox-preview";
+
+fn deployed(selection: &Selection) -> impl Iterator<Item = &String> {
+    selection.release.targets[&selection.target]
+        .components
+        .iter()
+        .filter(|id| id.as_str() != TENANT_PREVIEW)
+}
+
 pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()> {
     ensure!(
         selection.manifest["schema_version"] == 1
@@ -66,10 +77,10 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
         }
     }
     ensure!(
-        configured == required.iter().cloned().collect(),
+        configured == deployed(selection).cloned().collect(),
         "track must select every configured Kubernetes image; partial component overrides are unsupported"
     );
-    for id in required {
+    for id in deployed(selection) {
         let component = &selection.release.components[id];
         let artifact = &component.artifacts[&selection.target];
         let pin = pins
@@ -138,7 +149,7 @@ pub(super) fn verify_images(stack: &Value, selection: &Selection) -> Result<()> 
         .filter(|container| container["ready"] == true && container["state"]["running"].is_object())
         .filter_map(|container| container["imageID"].as_str())
         .collect();
-    for id in &selection.release.targets[&selection.target].components {
+    for id in deployed(selection) {
         let image = selection.manifest["components"][id]["image"]
             .as_str()
             .context("component image missing")?;
@@ -402,6 +413,55 @@ mod tests {
             crate::cluster::COMMAND_HOOK.with(|hook| *hook.borrow_mut() = None);
             assert_eq!(result.is_ok(), accepted);
         }
+    }
+
+    #[test]
+    fn cloud_install_leaves_the_hosted_tenant_preview_out() {
+        let mut selected = selection();
+        let preview = format!(
+            "ghcr.io/gethamster/sandbox-preview@sha256:{}",
+            "e".repeat(64)
+        );
+        let mut component = selected.release.components["studio"].clone();
+        component
+            .artifacts
+            .get_mut("kubernetes-linux-x86_64")
+            .unwrap()
+            .uri = format!("oci://{preview}");
+        selected
+            .release
+            .components
+            .insert(TENANT_PREVIEW.into(), component);
+        selected
+            .release
+            .targets
+            .get_mut("kubernetes-linux-x86_64")
+            .unwrap()
+            .components
+            .push(TENANT_PREVIEW.into());
+        selected.manifest["components"][TENANT_PREVIEW] = json!({"version":"1.2.0",
+            "source_commit":"b".repeat(40),"image":preview});
+        let mut projected = json!({"images":{"applications":{"studio":{"image":"old"}}}});
+        configure(&mut projected, &selected).unwrap();
+        assert_eq!(
+            projected["images"]["applications"]["studio"]["image"],
+            selected.manifest["components"]["studio"]["image"]
+        );
+        assert!(projected["images"].get("components").is_none());
+        // A configured slot for the preview is still a partial override.
+        let mut configured = json!({"images":{"applications":{"studio":{"image":"old"}},
+            "components":{TENANT_PREVIEW:{"image":"old"}}}});
+        assert!(configure(&mut configured, &selected).is_err());
+        let stack = json!({"cluster":{"gcp_project":"example","zone":"us-central1-a",
+            "name":"cluster","namespace":"system","kube_context":"gke_example_us-central1-a_cluster"}});
+        crate::cluster::COMMAND_HOOK.with(|hook| *hook.borrow_mut()=Some(Box::new(|_,_,_| {
+            Ok(json!({"items":[{"status":{"phase":"Running","containerStatuses":[{
+                "ready":true,"state":{"running":{}},"imageID":format!("ghcr.io/gethamster/studio@sha256:{}","a".repeat(64))
+            }]}}]}).to_string())
+        })));
+        let result = verify_images(&stack, &selected);
+        crate::cluster::COMMAND_HOOK.with(|hook| *hook.borrow_mut() = None);
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[test]
