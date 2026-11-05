@@ -1241,3 +1241,164 @@ mod tests {
         assert!(stored.get("tenant-c").is_none());
     }
 }
+
+#[cfg(test)]
+mod local_provisioner_tests {
+    use super::*;
+    use crate::identity::Identity;
+    use axum::{body::Body, http::Request};
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use tower::ServiceExt;
+
+    const LOCAL_TOKEN: &str = "local-provisioner-token-0123456789abcdef";
+
+    /// A Google-shaped token that the Google path accepts for this fixture.
+    async fn google_token(fixture: &crate::test_fixture::Fixture) -> String {
+        let key_path = fixture._dir.path().join("server.key");
+        let output = std::process::Command::new("openssl")
+            .args([
+                "rsa",
+                "-in",
+                key_path.to_str().expect("test path"),
+                "-modulus",
+                "-noout",
+            ])
+            .output()
+            .expect("public RSA modulus");
+        let text = String::from_utf8(output.stdout).expect("public modulus");
+        let modulus = hex::decode(
+            text.trim()
+                .strip_prefix("Modulus=")
+                .expect("modulus output"),
+        )
+        .expect("public modulus");
+        let key = json!({"kty":"RSA","n":URL_SAFE_NO_PAD.encode(modulus),"e":"AQAB","kid":"google-test","alg":"RS256","use":"sig"});
+        fixture
+            .app
+            .identity
+            .seed_google_keys(serde_json::from_value(json!({"keys":[key]})).expect("public key"))
+            .await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let claims = json!({"iss":"https://accounts.google.com","aud":fixture.app.config.google_audience,"sub":"test-service-account","email":"manager@example.iam.gserviceaccount.com","email_verified":true,"exp":now+300});
+        let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
+        header.kid = Some("google-test".into());
+        jsonwebtoken::encode(
+            &header,
+            &claims,
+            &jsonwebtoken::EncodingKey::from_rsa_pem(&std::fs::read(key_path).expect("key"))
+                .expect("signing key"),
+        )
+        .expect("Google-shaped token")
+    }
+
+    fn token_file(dir: &std::path::Path, name: &str, contents: &str, mode: u32) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).expect("token file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        path
+    }
+
+    async fn enroll_status(
+        app: &crate::App,
+        router: &axum::Router,
+        credential: &str,
+    ) -> StatusCode {
+        let cert =
+            std::fs::read_to_string(&app.config.private_ca_file).expect("public certificate");
+        let body = json!({"studio_ca_pem":cert,"identity":{"principal":{"issuer":app.config.issuer,"subject":"tenant:tenant-c"},"audience":app.config.audience,"owner_subject":"tenant:tenant-c:owner","studio_subject":"tenant:tenant-c:studio","issuer_ca_pem":cert}});
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/v1/tenants/tenant-c/workspace")
+                    .header("authorization", format!("Bearer {credential}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+            .status()
+    }
+
+    #[tokio::test]
+    async fn local_token_is_the_only_provisioner_credential() {
+        let mut fixture = crate::test_fixture::fixture().await;
+        let google = google_token(&fixture).await;
+        let router = crate::router(fixture.app.clone());
+        assert_eq!(
+            enroll_status(&fixture.app, &router, &google).await,
+            StatusCode::OK,
+            "the Google path accepts the fixture token while local mode is off"
+        );
+
+        let path = token_file(
+            fixture._dir.path(),
+            "local-provisioner-token",
+            &format!("{LOCAL_TOKEN}\n"),
+            0o600,
+        );
+        let mut config = fixture.app.config.as_ref().clone();
+        config.local_provisioner_token_file = Some(path);
+        fixture.app.identity = Identity::load(&config).expect("local token loads");
+        fixture.app.config = std::sync::Arc::new(config);
+        let router = crate::router(fixture.app.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                enroll_status(&fixture.app, &router, LOCAL_TOKEN).await,
+                StatusCode::OK,
+                "the trimmed file contents enroll the tenant, idempotently"
+            );
+        }
+        for wrong in [
+            "local-provisioner-token-0123456789abcdeX".to_owned(),
+            format!("{LOCAL_TOKEN}x"),
+            "short".to_owned(),
+            google,
+        ] {
+            assert_eq!(
+                enroll_status(&fixture.app, &router, &wrong).await,
+                StatusCode::UNAUTHORIZED,
+                "only the local token is accepted when local mode is on"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_token_file_is_validated_at_startup() {
+        let fixture = crate::test_fixture::fixture().await;
+        let dir = fixture._dir.path();
+        let load = |path: PathBuf| {
+            let mut config = fixture.app.config.as_ref().clone();
+            config.local_provisioner_token_file = Some(path);
+            Identity::load(&config).map(|_| ())
+        };
+        load(token_file(dir, "good", LOCAL_TOKEN, 0o600)).expect("owner-only file");
+        load(token_file(dir, "read-only", LOCAL_TOKEN, 0o400)).expect("owner read-only file");
+        for (name, mode) in [("group", 0o640), ("other", 0o604), ("world", 0o644)] {
+            assert!(
+                load(token_file(dir, name, LOCAL_TOKEN, mode)).is_err(),
+                "{name}-accessible token file is refused"
+            );
+        }
+        assert!(load(token_file(dir, "short", &"a".repeat(31), 0o600)).is_err());
+        assert!(load(token_file(dir, "blank", "  \n", 0o600)).is_err());
+        assert!(
+            load(token_file(
+                dir,
+                "spaced",
+                &format!("{LOCAL_TOKEN} x"),
+                0o600
+            ))
+            .is_err()
+        );
+        assert!(load(dir.join("missing")).is_err());
+        assert!(load(dir.to_owned()).is_err());
+    }
+}

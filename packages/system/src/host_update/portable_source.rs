@@ -29,11 +29,29 @@ fn download_timeout(bytes: u64) -> Duration {
         .min(MAX_DOWNLOAD_TIMEOUT)
 }
 
+/// How release assets named by GitHub URIs are fetched when no mirror is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetTransport {
+    /// The authenticated GitHub CLI against the private release repository.
+    GithubCli,
+    /// The public origin, which serves each asset at `releases/{tag}/{name}`.
+    PublicOrigin,
+}
+
 pub(super) struct GithubStorage {
     scope: String,
     mirror: Option<PathBuf>,
+    transport: AssetTransport,
 }
 impl GithubStorage {
+    /// Fresh installs read the public origin and need no GitHub credentials.
+    pub(super) fn public(scope: &str) -> Result<Self> {
+        Ok(Self {
+            transport: AssetTransport::PublicOrigin,
+            ..Self::new(scope, None)?
+        })
+    }
+
     pub(super) fn new(scope: &str, mirror: Option<PathBuf>) -> Result<Self> {
         ensure!(
             matches!(scope, "local" | "standalone"),
@@ -50,6 +68,7 @@ impl GithubStorage {
         Ok(Self {
             scope: scope.into(),
             mirror,
+            transport: AssetTransport::GithubCli,
         })
     }
 
@@ -108,6 +127,15 @@ impl GithubStorage {
         select_stable_release(&self.scope, &bytes)
     }
 }
+/// Relocate an immutable GitHub release asset to its public-origin copy.
+fn public_asset(uri: &str) -> Result<String> {
+    let (tag, asset) = github_asset(uri)?;
+    Ok(format!(
+        "{}/releases/{tag}/{asset}",
+        super::model::PUBLIC_RELEASE_ORIGIN
+    ))
+}
+
 fn legacy_tag(bytes: &[u8]) -> Result<String> {
     ensure!(
         bytes.len() as u64 <= METADATA_LIMIT,
@@ -175,8 +203,12 @@ fn select_stable_release(scope: &str, bytes: &[u8]) -> Result<Option<String>> {
 impl Storage for GithubStorage {
     fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         if super::model::public_object(configured).is_ok() {
-            return super::source::public_download(
-                &super::model::channel_object(configured, "tracks")?,
+            return super::source::public_tracks(self, configured, limit, output);
+        }
+        if self.transport == AssetTransport::PublicOrigin {
+            return super::source::public_tracks(
+                self,
+                super::model::PUBLIC_TRACKS_URI,
                 limit,
                 output,
             );
@@ -193,6 +225,11 @@ impl Storage for GithubStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
         if super::model::public_object(uri).is_ok() {
             return super::source::public_download(uri, limit, output);
+        }
+        if self.transport == AssetTransport::PublicOrigin {
+            // Signed digests and sizes are checked by the caller, so the
+            // relocated copy is held to the same identity as the GitHub asset.
+            return super::source::public_download(&public_asset(uri)?, limit, output);
         }
         self.fetch_uri_with(uri, limit, output, &mut stream_command)
     }

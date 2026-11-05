@@ -11,6 +11,8 @@ pub(crate) struct DownloadProgress<W, S = io::Stderr> {
     total: Option<u64>,
     downloaded: u64,
     last_report: Instant,
+    /// Last reported 10% step, used instead of time when stderr is not a terminal.
+    last_step: u64,
     terminal: bool,
 }
 
@@ -41,6 +43,7 @@ impl<W: Write, S: Write> DownloadProgress<W, S> {
             total: total.filter(|total| *total > 0),
             downloaded: 0,
             last_report: Instant::now(),
+            last_step: 0,
             terminal,
         };
         progress.report(false);
@@ -72,6 +75,20 @@ impl<W: Write, S: Write> DownloadProgress<W, S> {
         }
         let _ = self.status.flush();
         self.last_report = Instant::now();
+        self.last_step = self.step();
+    }
+
+    fn step(&self) -> u64 {
+        self.total
+            .map_or(0, |total| self.downloaded.saturating_mul(10) / total)
+    }
+
+    /// A terminal repaints about once a second; logs advance in 10% steps.
+    fn due(&self) -> bool {
+        if !self.terminal && self.total.is_some() {
+            return self.step() > self.last_step;
+        }
+        self.last_report.elapsed() >= Duration::from_secs(1)
     }
 
     pub(crate) fn finish(mut self) -> io::Result<()> {
@@ -85,7 +102,7 @@ impl<W: Write, S: Write> Write for DownloadProgress<W, S> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let written = self.output.write(bytes)?;
         self.downloaded += written as u64;
-        if self.last_report.elapsed() >= Duration::from_secs(1) {
+        if self.due() {
             self.report(false);
         }
         Ok(written)
@@ -143,5 +160,18 @@ mod tests {
         let status = String::from_utf8(status).unwrap();
         assert!(status.contains("Downloading asset: 2 / 7 bytes (29%)"));
         assert!(status.contains("Downloaded asset: 2 / 7 bytes (29%)"));
+    }
+    #[test]
+    fn logs_advance_in_ten_percent_steps() {
+        let mut status = Vec::new();
+        let mut progress =
+            DownloadProgress::with_status(io::sink(), &mut status, "asset", Some(100), false);
+        for _ in 0..25 {
+            progress.write_all(&[0]).unwrap();
+        }
+        drop(progress);
+        let status = String::from_utf8(status).unwrap();
+        // The opening line plus one each at 10% and 20%.
+        assert_eq!(status.lines().count(), 3);
     }
 }

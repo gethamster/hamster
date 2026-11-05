@@ -14,6 +14,7 @@ pub mod install;
 pub mod native_host;
 pub mod native_install;
 pub mod native_profile;
+pub mod native_sandbox;
 pub mod promotion;
 pub mod release_tracks;
 

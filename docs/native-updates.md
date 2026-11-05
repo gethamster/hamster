@@ -190,6 +190,18 @@ assembler. These commands do not sign, publish, install, or qualify a runtime.
 The existing authorized publisher emits the component event once every
 required target is available.
 
+Mac catalogs carry local sandbox access, because Studio places sandboxes only
+through it. `scripts/native-local-darwin-sandbox.py --catalog CURRENT --output
+CANDIDATE` adds the `openshell` (qualified OpenShell release),
+`local-sandbox-access` and `sandbox-images` components, the `openshell-gateway`
+and `sandbox-access` services, and the `system sandbox prepare` and
+`system sandbox enroll` initialisers. Prepare checks the user's Docker, loads
+the owner images, creates the gateway PKI and writes the gateway and access
+configuration from the installation's own identities; enroll registers the
+local tenant with a generated provisioner credential, so no Google identity is
+needed. The candidate is the `--catalog` input to `native-local-darwin.py
+assemble`.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,
