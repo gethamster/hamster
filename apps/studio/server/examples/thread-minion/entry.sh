@@ -123,14 +123,57 @@ fi
 # do not reliably tolerate a half-copied cache, so the agent starts after it. GNU cp
 # (the Ubuntu base) shares blocks where the volume supports it (--reflink=auto) and
 # copies bytes otherwise.
+#
+# The Cargo seed holds the crate archives of every workspace the snapshot knows.
+# A thread copies only the archives that the Cargo.lock files of its clones (above)
+# name; cargo downloads any other crate from crates.io as usual. Extracted sources
+# (registry/src, git/checkouts) are never copied: cargo re-creates them offline.
+seed_copy() {
+  cp -R --reflink=auto --preserve=mode,timestamps "$@"
+}
+# name-version.crate of every crates.io package in the clones' Cargo.lock files.
+cloned_crates() {
+  find /sandbox/repos -name Cargo.lock -not -path '*/target/*' -not -path '*/node_modules/*' \
+    -exec awk '/^\[\[package\]\]/ { n = ""; v = "" }
+      /^name = / { n = $3 } /^version = / { v = $3 }
+      /^source = "(registry|sparse)\+/ { gsub(/"/, "", n); gsub(/"/, "", v); print n "-" v ".crate" }' {} + \
+    2>/dev/null | sort -u
+}
+# Copy the Cargo seed $1 into the new directory $2, keeping only the cloned crates.
+seed_cargo() {
+  mkdir -p "$2/registry" || return 1
+  for entry in "$1"/.[!.]* "$1"/* "$1"/registry/*; do
+    [ -e "$entry" ] || continue
+    case ${entry#"$1"/} in
+      registry | registry/cache | registry/src | git) continue ;;
+      registry/*) seed_copy "$entry" "$2/registry/" || return 1 ;;
+      *) seed_copy "$entry" "$2/" || return 1 ;;
+    esac
+  done
+  if [ -d "$1/git/db" ]; then
+    mkdir -p "$2/git" && seed_copy "$1/git/db" "$2/git/" || return 1
+  fi
+  crates=$(cloned_crates)
+  for dir in "$1"/registry/cache/*/; do
+    [ -d "$dir" ] || continue
+    out=$2/registry/cache/$(basename "$dir")
+    mkdir -p "$out" || return 1
+    for crate in $crates; do
+      [ ! -f "$dir$crate" ] || seed_copy "$dir$crate" "$out/" || return 1
+    done
+  done
+}
 if [ -d /usr/local/share/system-minion/seed ]; then
   for seed in /usr/local/share/system-minion/seed/.[!.]* /usr/local/share/system-minion/seed/*; do
     [ -e "$seed" ] || continue
     target=/sandbox/${seed##*/}
     [ -e "$target" ] && continue
     rm -rf "$target.seeding"
-    cp -R --reflink=auto --preserve=mode,timestamps "$seed" "$target.seeding" && mv "$target.seeding" "$target" \
-      || echo "seeding $target failed" >&2
+    if [ "${seed##*/}" = .cargo ]; then
+      seed_cargo "$seed" "$target.seeding"
+    else
+      seed_copy "$seed" "$target.seeding"
+    fi && mv "$target.seeding" "$target" || echo "seeding $target failed" >&2
   done
 fi
 # The image's Rust toolchain is read-only, but RUSTUP_HOME is /sandbox/.rustup (see
