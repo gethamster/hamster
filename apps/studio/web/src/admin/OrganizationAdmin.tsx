@@ -3,6 +3,7 @@ import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
+import { PeopleSettings } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
@@ -58,7 +59,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     </div>}
     {!data && !error && <p role="status" className="py-5 text-sm text-muted-foreground">Loading {pageTitles[page].toLowerCase()}…</p>}
     {props && <>
-      {(page === 'people' || page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
+      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={refresh} />}
+      {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}
       {page === 'access' && <AccessPage {...props} projectId={projectId} />}
