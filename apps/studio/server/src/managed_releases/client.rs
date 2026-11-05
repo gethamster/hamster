@@ -160,7 +160,7 @@ impl Client {
         }
         let size = response
             .content_length()
-            .filter(|size| *size <= 256 * 1024 * 1024)
+            .filter(|size| *size <= 2 * 1024 * 1024 * 1024)
             .ok_or_else(unavailable)?;
         Ok((response, size))
     }
@@ -204,6 +204,43 @@ fn backend_credentials() -> AppResult<HashMap<String, Credentials>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_artifact_returns_headers_and_chunks_without_buffering() {
+        use axum::{Router, body::Body, response::Response, routing::get};
+        use futures::StreamExt;
+
+        let digest = "a".repeat(64);
+        let size = 257 * 1024 * 1024;
+        let expected_digest = digest.clone();
+        let app = Router::new().route(
+            "/v1/managed/tenant/project/builds/build/artifacts/{digest}",
+            get(move || async move {
+                let chunks =
+                    futures::stream::once(async { Ok::<_, std::io::Error>(vec![1_u8; 65_536]) })
+                        .chain(futures::stream::pending());
+                Response::builder()
+                    .header("content-length", size)
+                    .header("x-content-sha256", expected_digest)
+                    .body(Body::from_stream(chunks))
+                    .unwrap()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(&endpoint, "tenant", "project", "fixture").unwrap();
+        let (mut response, reported_size) =
+            tokio::time::timeout(Duration::from_secs(5), client.artifact("build", &digest))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(reported_size, size);
+        let first = response.chunk().await.unwrap().unwrap();
+        assert!(!first.is_empty() && first.len() <= 65_536);
+        server.abort();
+    }
+
     #[test]
     fn managed_endpoint_keeps_scope_in_encoded_path_segments() {
         let client = Client::new(
