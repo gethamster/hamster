@@ -249,7 +249,20 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         let parsed = url::Url::parse(&studio_origin)?;
         let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let issuer = if loopback {
-            format!("http://localhost:{identity_port}")
+            // OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback
+            // address, so catalogs with local sandbox access name 127.0.0.1. An
+            // existing identity keeps the issuer its tokens already carry.
+            let numeric = catalog.profile.services["identity"]
+                .arguments
+                .windows(2)
+                .any(|pair| pair[0] == "--issuer" && pair[1].starts_with("http://127.0.0.1:"));
+            let recorded: Option<String> =
+                fs::read(state.join("config/studio-identity/installation.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|proof| proof["issuer"].as_str().map(str::to_owned));
+            let host = if numeric { "127.0.0.1" } else { "localhost" };
+            recorded.unwrap_or_else(|| format!("http://{host}:{identity_port}"))
         } else {
             studio_origin.clone()
         };

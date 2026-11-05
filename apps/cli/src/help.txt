@@ -1,6 +1,9 @@
 system — installation and component API CLI
 
-Local development (complete Supabuild stack, one command):
+Getting started:
+  system install           Download, install and start System, then open Studio
+
+Local development (complete System stack, one command):
   cargo dev                (alias for `system dev`; see `cargo dev help`)
 
 Complete System installation:

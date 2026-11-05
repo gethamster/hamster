@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const PUBLIC_RELEASE_ORIGIN: &str = "https://dl.tryhamster.dev";
+/// The signed track channel that the public installer and portable installs read.
+pub const PUBLIC_TRACKS_URI: &str = "https://dl.tryhamster.dev/channels/tracks.json";
+/// Key identity for envelopes assembled from a payload and its detached signature.
+pub const RELEASE_KEY_ID: &str = "system-releases-v1";
 
 pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
