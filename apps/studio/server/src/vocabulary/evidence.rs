@@ -81,11 +81,11 @@ async fn try_capture_message(
     text: &str,
 ) -> AppResult<()> {
     // A person's own Chief session (the own_session rule of ADR 0011) is private; a
-    // human message in a project thread is shared, whoever in the project wrote it. Automations, Studio's isolated
-    // conversations and private threads are never captured.
+    // human message in a project thread is shared, whoever in the project wrote it. Studio's
+    // isolated conversations and private threads are never captured.
     let row = sqlx::query(
         "SELECT c.project_id,c.thread_id IS NULL AS personal FROM agent_conversations c JOIN resources r ON r.id=c.id \
-         WHERE c.id=$1 AND c.org_id=$2 AND c.project_id IS NOT NULL AND c.automation_grant_id IS NULL \
+         WHERE c.id=$1 AND c.org_id=$2 AND c.project_id IS NOT NULL \
          AND NOT c.isolated AND c.application_id='system-agent' \
          AND ((c.thread_id IS NULL AND r.private AND c.creator_id=$3) \
               OR (c.thread_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM resources t WHERE t.id=c.thread_id AND t.private)))",

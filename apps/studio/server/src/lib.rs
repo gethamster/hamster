@@ -21,7 +21,6 @@ pub mod telemetry;
 mod telemetry_grpc;
 mod telemetry_http;
 pub mod telemetry_investigation;
-pub mod telemetry_scheduler;
 pub mod variables;
 pub mod vocabulary;
 pub mod webhooks;

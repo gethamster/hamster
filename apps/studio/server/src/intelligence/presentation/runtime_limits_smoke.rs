@@ -220,23 +220,6 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
                 .await?
         );
     }
-    let mut bounded = context.clone();
-    bounded.automation_grant_id = Some(Uuid::new_v4());
-    assert!(
-        !runtime_limits::valid(state, &mut tx, &bounded, &conversation, &request, &snapshot)
-            .await?
-    );
-    assert!(
-        !runtime_limits::rebind_initial_review(
-            state,
-            &mut tx,
-            &bounded,
-            &conversation,
-            &request,
-            &proof
-        )
-        .await?
-    );
     let mut external = context.clone();
     external.external_grant_id = Some(Uuid::new_v4());
     assert!(

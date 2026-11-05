@@ -9,9 +9,6 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use uuid::Uuid;
 
-#[cfg(test)]
-#[path = "vertex/automation_smoke.rs"]
-mod automation_smoke;
 #[path = "vertex/budgets.rs"]
 mod budgets;
 #[cfg(test)]

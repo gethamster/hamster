@@ -112,7 +112,7 @@ fi
 SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
-# Native calls retain Studio invocation budgets for local providers too.
+# Native calls keep Studio model budgets for local providers too.
 SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 # The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
 . /usr/local/share/system-minion/model.env

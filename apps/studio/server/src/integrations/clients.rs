@@ -27,12 +27,6 @@ struct Assertion {
     conversation_id: String,
     actor_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    automation_grant_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    invocation_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    initiating_actor_id: Option<Uuid>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     external_grant_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_external_session: Option<String>,
@@ -99,55 +93,6 @@ impl Clients {
         actor: Uuid,
         external_grant_id: Option<Uuid>,
     ) -> AppResult<reqwest::RequestBuilder> {
-        self.conversation_request_with_attributes(
-            method,
-            segments,
-            conversation,
-            actor,
-            external_grant_id,
-            None,
-        )
-    }
-    /// Only canonical server-issued continuation metadata is carried into the signed assertion.
-    pub fn conversation_request_with_attributes(
-        &self,
-        method: reqwest::Method,
-        segments: &[&str],
-        conversation: &super::conversations::Conversation,
-        actor: Uuid,
-        external_grant_id: Option<Uuid>,
-        attributes: Option<&Value>,
-    ) -> AppResult<reqwest::RequestBuilder> {
-        let attribute = |key: &str| -> AppResult<Option<Uuid>> {
-            attributes
-                .and_then(|v| v.get(key))
-                .map(|v| {
-                    v.as_str()
-                        .and_then(|s| s.parse().ok())
-                        .ok_or(AppError::Forbidden)
-                })
-                .transpose()
-        };
-        if attributes.is_some_and(|v| {
-            v.as_object().is_none_or(|o| {
-                o.keys().any(|k| {
-                    !matches!(
-                        k.as_str(),
-                        "automationGrantId" | "invocationId" | "initiatingActorId"
-                    )
-                })
-            })
-        }) {
-            return Err(AppError::Forbidden);
-        }
-        let automation_grant_id = attribute("automationGrantId")?;
-        let invocation_id = attribute("invocationId")?;
-        let initiating_actor_id = attribute("initiatingActorId")?;
-        if automation_grant_id.is_some() != invocation_id.is_some()
-            || automation_grant_id.is_some() != initiating_actor_id.is_some()
-        {
-            return Err(AppError::Forbidden);
-        }
         if let (Some(bound), Some(caller)) = (conversation.native_external_grant, external_grant_id)
             && bound != caller
         {
@@ -165,9 +110,6 @@ impl Clients {
             organization_id: conversation.org.to_string(),
             conversation_id: conversation.id.to_string(),
             actor_id: actor.to_string(),
-            automation_grant_id,
-            invocation_id,
-            initiating_actor_id,
             external_grant_id: conversation.native_external_grant.or(external_grant_id),
             native_external_session: conversation
                 .native_external_grant
