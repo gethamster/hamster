@@ -380,6 +380,7 @@ fn download_public_at(
     let timeout = Duration::from_secs(300u64.saturating_add(limit.div_ceil(1024 * 1024)).min(3600));
     let response = client
         .get(uri)
+        .header(reqwest::header::USER_AGENT, "hamster-releases/1")
         .timeout(timeout)
         .send()
         .context("public release download unavailable")?;
