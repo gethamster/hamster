@@ -467,9 +467,10 @@ impl Placement for SandboxAccess {
             .request_id
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // Keep the gateway status so the owner can tell a refused replay apart.
         let created: PlacedResponse = self
             .rpc(authority, None)
-            .unary(
+            .unary_status(
                 "/openshell.v1.OpenShell/CreateSandbox",
                 PlacementCreate {
                     spec: Some(PlacementSpec {
@@ -484,7 +485,14 @@ impl Placement for SandboxAccess {
                 },
                 &operation,
             )
-            .await?;
+            .await?
+            .map_err(|status| {
+                let message = format!(
+                    "OpenShell access returned {}",
+                    crate::openshell::rpc::describe(&status)
+                );
+                anyhow::Error::new(status).context(message)
+            })?;
         let id = created
             .sandbox
             .and_then(|sandbox| sandbox.metadata)

@@ -157,6 +157,16 @@ impl Store {
         }
     }
 
+    /// Forget the create intent of a sandbox its gateway confirmed absent, so a new
+    /// create may pin its own. The caller holds the sandbox write fence.
+    pub(crate) fn release_route(&self, tenant: &str, sandbox: &str) -> anyhow::Result<()> {
+        match fs::remove_file(self.route_path(tenant, sandbox)?) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The caller holds the sandbox write fence through the upstream request.
     pub(crate) fn pin_route(
         &self,
