@@ -3,6 +3,10 @@ use super::*;
 use crate::model_access::smoke::{body, get, http, seed};
 use axum::http::StatusCode;
 
+/// A recipe the shared recipe check accepts.
+const RECIPE: &str = "ARG BASE\nFROM ${BASE}\nCOPY go.mod go.sum /tmp/deps/\n\
+    RUN go mod download && chown -R 1000:1000 /sandbox/go\nWORKDIR /sandbox\n";
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
 async fn postgres_project_snapshot_trials() -> anyhow::Result<()> {
@@ -18,7 +22,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let app = Router::new()
         .merge(crate::auth::router())
         .merge(crate::project_snapshots::router())
-        .with_state(state);
+        .with_state(state.clone());
     let actor: Uuid = session["user"]["id"].as_str().expect("user").parse()?;
     let org: Uuid = session["organizations"][0]["id"]
         .as_str()
@@ -46,12 +50,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let request = json!({"runtime":"docker","repositoryId":"10","commit":commit});
 
     // Invalid requests: unknown or missing repository (two are linked), a short
-    // commit, an oversized recipe.
+    // commit, an oversized recipe, a recipe with a NUL byte.
     for invalid in [
         json!({"runtime":"docker","repositoryId":"99","commit":commit}),
         json!({"runtime":"docker","commit":commit}),
         json!({"runtime":"docker","repositoryId":"10","commit":"main"}),
-        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(MAX_RECIPE + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":"x".repeat(crate::project_recipes::MAX_UPLOAD_BYTES + 1)}),
+        json!({"runtime":"docker","repositoryId":"10","commit":commit,"recipe":format!("{RECIPE}\0")}),
     ] {
         let response = http(&app, &trials, invalid.clone(), None, &cookie, &csrf).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
@@ -117,8 +122,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     assert_eq!(snapshots, 0, "a trial never records a snapshot");
 
+    // An uploaded recipe the shared recipe check refuses is not queued: the
+    // member gets the check's report.
+    let mut refused = request.clone();
+    refused["recipe"] = json!("FROM node:22\nCOPY . /app\nCMD [\"node\",\"/app\"]\n");
+    let response = http(&app, &trials, refused, None, &cookie, &csrf).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let refusal = body(response).await;
+    assert_eq!(refusal["report"]["ok"], false);
+    assert_eq!(refusal["report"]["productionLike"], true);
+
     // An uploaded recipe is kept with its digest and handed to the owner.
-    let recipe = "ARG BASE\nFROM ${BASE}\n";
+    let recipe = RECIPE;
     let mut upload = request.clone();
     upload["recipe"] = json!(recipe);
     let uploaded = body(http(&app, &trials, upload, None, &cookie, &csrf).await).await;
@@ -147,6 +162,44 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await;
     assert_eq!(failed["trial"]["status"], "failed");
     assert_eq!(failed["trial"]["logTail"], "The image build failed");
+    // "Add to repository" needs a passed trial of exactly this recipe and repository.
+    let failed_id: Uuid = id.parse()?;
+    assert!(
+        require_passed_upload(&state, project, failed_id, "10", recipe)
+            .await
+            .is_err()
+    );
+    let mut upload = request.clone();
+    upload["recipe"] = json!(recipe);
+    let uploaded = body(http(&app, &trials, upload, None, &cookie, &csrf).await).await;
+    let passed_id: Uuid = uploaded["trial"]["id"].as_str().unwrap().parse()?;
+    body(http(&app, claim, runtimes.clone(), Some(&owner), "", "").await).await;
+    let passed = body(
+        http(
+            &app,
+            &format!("/internal/project-snapshot-trials/{passed_id}/record"),
+            json!({"status":"passed","logTail":"checked"}),
+            Some(&owner),
+            "",
+            "",
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(passed["trial"]["status"], "passed");
+    require_passed_upload(&state, project, passed_id, "10", recipe).await?;
+    for (repository, attached, other_project) in [
+        ("20", recipe, project),
+        ("10", "ARG BASE\nFROM ${BASE}\nWORKDIR /sandbox\n", project),
+        ("10", recipe, Uuid::new_v4()),
+    ] {
+        assert!(
+            require_passed_upload(&state, other_project, passed_id, repository, attached)
+                .await
+                .is_err(),
+            "{repository} {other_project}"
+        );
+    }
 
     // A trial nobody claimed for over an hour is failed, so it no longer blocks
     // the project; only the claim that holds the lease may record.

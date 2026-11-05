@@ -2,8 +2,11 @@
 
 `hello`, `calculator`, and `notes` are standalone Rust repository seeds. Each
 contains its own manifest, lockfile, toolchain pin, and source. `hello-node` is
-a Node project with one npm dependency and `node --test` tests. It is a fixture
-for the project snapshot recipe; it has no HTTP server. Register them as
+a Node project with one npm dependency and `node --test` tests. `hello-python`
+(uv, one dependency, pytest) and `hello-go` (one test dependency, `go test`) are
+recipes for a project with a linked repository: they copy only manifests and
+lockfiles. These four are fixtures for the project snapshot recipe; they have no
+HTTP server. Register them as
 separate WALGIT repositories and project grants; do not make their branches a
 shared source repository. Shared dependency versions allow the builder to reuse
 Cargo caches without sharing application data.
@@ -51,8 +54,19 @@ A project can commit `.system/sandbox.Dockerfile`. It builds that project's
 sandbox snapshot: the thread image plus the toolchain and the dependency caches
 the project needs. The snapshot prepares the environment, not the source: a
 project with linked GitHub repositories gets their source when the thread clones
-them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust) and
-`hello-node/.system/sandbox.Dockerfile` (Node).
+them into `/sandbox/repos`. See `notes/.system/sandbox.Dockerfile` (Rust),
+`hello-node/.system/sandbox.Dockerfile` (Node), `hello-python` (uv) and `hello-go`.
+
+The full guide, per ecosystem, is [the recipe guide](../../apps/agent/delivery/recipe-guide.md);
+inside a thread `system-agent recipe guide` prints it. Check a recipe with
+`system-agent recipe check [repository]` (no Docker, no network): it refuses a
+recipe that does not start `ARG BASE`/`FROM ${BASE}`, copies `.`, a wildcard or a
+secret, changes how the sandbox starts, writes a refused `sandbox.env` key, or
+leaves out a manifest or lockfile of an ecosystem it caches. Studio applies the
+same check to a Dockerfile a member uploads, and Delivery runs it before a trial
+build. Each linked repository has its own recipe; the builder chains them, so a
+recipe must not assume it runs first (install idempotently, append only its own
+`sandbox.env` keys).
 
 Rules:
 
@@ -152,6 +166,18 @@ stops: a thread must not run an old base image. Fix the recipe, or run
 `--push <registry/repository>` also pushes the snapshot as
 `<repository>:<template>` and records the image as `<repository>@sha256:<digest>`.
 Hosted installations need this form; see `../../sandboxes/README.md`.
+
+Prove a recipe offline the way the builder does (Python shown; Go runs
+`go test` with `GOPROXY=off`):
+
+```sh
+docker build --build-arg BASE=<thread-minion image> -t proof -f hello-python/.system/sandbox.Dockerfile hello-python
+docker run --rm --network none -u 1000:1000 --tmpfs /sandbox/repos:uid=1000,gid=1000,exec \
+  -v "$PWD/hello-python:/src:ro" --entrypoint sh proof -c \
+  'cp -R /src /sandbox/repos/hello-python && cd /sandbox/repos/hello-python &&
+   env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp/h $(cat /etc/system/sandbox.env) \
+     sh -c "/etc/system/sandbox.verify && uv run --frozen --offline pytest -q"'
+```
 
 ## Native verification
 

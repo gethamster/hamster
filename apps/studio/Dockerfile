@@ -11,6 +11,7 @@ WORKDIR /src/apps/studio/server
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
 COPY packages/product-inventory /src/packages/product-inventory
+COPY apps/agent/extensions/sandbox-recipe /src/apps/agent/extensions/sandbox-recipe
 COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates

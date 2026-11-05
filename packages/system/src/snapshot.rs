@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+use system_sandbox_recipe::context_paths;
 use uuid::Uuid;
 
 /// Where a project without a linked repository places its source inside the image
@@ -240,62 +241,6 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         );
     }
     Ok(String::from_utf8(output.stdout)?)
-}
-
-/// The build-context paths the recipe reads: the sources of its `COPY` and `ADD`
-/// instructions, relative to the repository root. `None` means the whole repository:
-/// the recipe copies `.`, uses a wildcard or a path outside the root, or bind-mounts
-/// the context. A recipe that copies only its lockfiles is then rebuilt only when
-/// they change, not for every source commit.
-fn context_paths(recipe: &str) -> Option<Vec<String>> {
-    let joined = recipe.replace("\\\n", " ");
-    let mut paths = Vec::new();
-    for line in joined.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some((instruction, args)) = words.split_first() else {
-            continue;
-        };
-        if line.contains("--mount") && line.contains("type=bind") {
-            return None;
-        }
-        if !matches!(instruction.to_ascii_uppercase().as_str(), "COPY" | "ADD") {
-            continue;
-        }
-        if args.iter().any(|arg| arg.starts_with("--from")) {
-            continue; // Another stage or image, not the build context.
-        }
-        let args: Vec<&str> = args
-            .iter()
-            .copied()
-            .filter(|a| !a.starts_with("--"))
-            .collect();
-        let args: Vec<String> = match args.first() {
-            // The JSON form: COPY ["a", "b", "dest"].
-            Some(first) if first.starts_with('[') => serde_json::from_str(&args.join(" ")).ok()?,
-            _ => args.iter().map(|a| a.to_string()).collect(),
-        };
-        let Some((_, sources)) = args.split_last() else {
-            continue;
-        };
-        for source in sources {
-            if source.starts_with("<<") || source.contains("://") {
-                continue; // A heredoc is in the recipe; a URL is outside the repository.
-            }
-            let path = source.trim_start_matches("./").trim_end_matches('/');
-            if path.is_empty()
-                || path == "."
-                || path.starts_with('/')
-                || path.split('/').any(|part| part == "..")
-                || path.contains(['*', '?', '['])
-            {
-                return None;
-            }
-            paths.push(path.to_owned());
-        }
-    }
-    paths.sort_unstable();
-    paths.dedup();
-    Some(paths)
 }
 
 /// The source identity of `repo` for a recipe that reads `paths` (`None`: all of it):
@@ -717,90 +662,6 @@ mod tests {
         assert_ne!(base, fingerprint("sha256:a", b"recipe", "tree2"));
         // Inputs cannot be shifted across the boundary.
         assert_ne!(fingerprint("ab", b"c", "d"), fingerprint("a", b"bc", "d"));
-    }
-
-    #[test]
-    fn context_paths_are_what_the_recipe_copies() {
-        let notes =
-            include_str!("../../../examples/local-projects/notes/.system/sandbox.Dockerfile");
-        assert_eq!(
-            context_paths(notes).unwrap(),
-            [
-                ".gitignore",
-                "Cargo.lock",
-                "Cargo.toml",
-                "rust-toolchain.toml",
-                "src"
-            ]
-        );
-        let node =
-            include_str!("../../../examples/local-projects/hello-node/.system/sandbox.Dockerfile");
-        assert_eq!(
-            context_paths(node).unwrap(),
-            [
-                ".gitignore",
-                "index.js",
-                "package-lock.json",
-                "package.json",
-                "test"
-            ]
-        );
-        // System's own recipe reads only manifests and lockfiles, so code-only commits
-        // keep its snapshot.
-        let system = include_str!("../../../.system/sandbox.Dockerfile");
-        let paths = context_paths(system).expect("explicit paths, not the whole repository");
-        assert!(paths.iter().all(|path| path.ends_with("Cargo.toml")
-            || path.ends_with("Cargo.lock")
-            || path.ends_with("package.json")
-            || path.ends_with("package-lock.json")));
-        // Every Cargo and npm manifest of System is in the snapshot, or a thread
-        // downloads that workspace's dependencies: add a COPY line for a new one.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut pending = vec![root.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if path.is_dir() {
-                    if ![
-                        "target",
-                        "node_modules",
-                        ".git",
-                        ".agents",
-                        "examples",
-                        "vendor",
-                    ]
-                    .contains(&name.as_str())
-                    {
-                        pending.push(path);
-                    }
-                } else if ["Cargo.toml", "Cargo.lock", "package-lock.json"].contains(&name.as_str())
-                {
-                    let relative = path
-                        .strip_prefix(&root)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned();
-                    assert!(
-                        paths.contains(&relative),
-                        "{relative} is not copied by .system/sandbox.Dockerfile"
-                    );
-                }
-            }
-        }
-        // Flags, the JSON form and continued lines; other stages and heredocs are skipped.
-        let recipe = "COPY --chown=1:1 ./Cargo.lock \\\n  web/ /a/\n\
-                      ADD [\"x y\", \"/b\"]\nCOPY --from=build /out /c\nCOPY <<EOF /d\n";
-        assert_eq!(context_paths(recipe).unwrap(), ["Cargo.lock", "web", "x y"]);
-        // Anything that may read the whole context hashes the whole repository.
-        for whole in [
-            "COPY . /app",
-            "COPY src/*.rs /app/",
-            "COPY ../shared /x",
-            "RUN --mount=type=bind,target=/s make",
-        ] {
-            assert_eq!(context_paths(whole), None, "{whole}");
-        }
     }
 
     #[test]

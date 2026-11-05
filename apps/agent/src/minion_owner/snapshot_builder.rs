@@ -116,6 +116,13 @@ enum Work {
     },
 }
 
+/// The recipe check's findings when it refuses `recipe`. The build sandbox holds
+/// the checkout, so only the recipe itself is checked here.
+fn refused_recipe(recipe: &[u8]) -> Option<String> {
+    let report = system_sandbox_recipe::check(recipe, None);
+    (!report.ok).then(|| system_sandbox_recipe::human(&report))
+}
+
 /// One claimed build or trial.
 #[derive(Debug)]
 struct Job {
@@ -767,6 +774,15 @@ impl Session<'_> {
                 "recipeSha256": recipe_sha,
             }));
             sources.commit.get_or_insert(cloned.commit);
+            // Every recipe, of a build or a trial, meets the check `system-agent
+            // recipe check` and Studio apply before anything is built from it: a
+            // recipe merged without a trial is refused here, as a failed build.
+            if let Some(refused) = cloned.recipe.as_deref().and_then(refused_recipe) {
+                return Ok(Outcome::Failed(format!(
+                    "The recipe check refused the recipe of {}:\n{refused}",
+                    repository.full_name
+                )));
+            }
             dirs.push(dir.clone());
             if let Some(recipe) = cloned.recipe {
                 stage_dirs.push(dir);
@@ -1146,6 +1162,20 @@ mod tests {
             ),
             "409 Conflict no_snapshot_registry"
         );
+    }
+
+    #[test]
+    fn a_build_refuses_a_recipe_the_check_refuses() {
+        let refused =
+            refused_recipe(b"ARG BASE\nFROM ubuntu\nENV LD_PRELOAD=/x.so\nWORKDIR /sandbox\n")
+                .expect("refused");
+        assert!(refused.contains("not-from-base") && refused.contains("changes-runtime"));
+        let own = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../.system/sandbox.Dockerfile"
+        ))
+        .unwrap();
+        assert_eq!(refused_recipe(&own), None);
     }
 
     #[test]

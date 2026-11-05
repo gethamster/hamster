@@ -16,6 +16,19 @@
 .snapshot-recipe p { margin: 0; }
 .snapshot-recipe ul { margin: 0; padding-left: 1.25rem; list-style: disc; display: grid; gap: 0.25rem; }
 .snapshot-recipe code, .settings-row-description code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; color: var(--foreground); }
+.recipe-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.recipe-status { display: inline-flex; align-items: center; gap: 0.375rem; }
+.recipe-status svg { flex: none; }
+.recipe-upload { display: grid; gap: 0.75rem; border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; }
+.recipe-upload-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.recipe-upload h3 { margin: 0; }
+.recipe-file { justify-self: start; }
+.recipe-findings, .recipe-trial, .recipe-finding-list { display: grid; gap: 0.5rem; font-size: 0.875rem; }
+.recipe-findings p, .recipe-trial p, .recipe-finding-list p { margin: 0; }
+.recipe-findings ul, .recipe-finding-list ul { margin: 0; padding-left: 1.25rem; list-style: disc; display: grid; gap: 0.25rem; }
+.recipe-verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.recipe-status-lines { display: grid; gap: 0.25rem; }
+.recipe-status a { text-decoration: underline; text-underline-offset: 4px; }
 .snapshot-sources { display: grid; gap: 0.25rem; margin-top: 0.75rem; }
 .snapshot-sources-label { margin: 0; font-size: 0.75rem; color: var(--muted-foreground); }
 .snapshot-sources ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.5rem; }

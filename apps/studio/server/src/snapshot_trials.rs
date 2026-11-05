@@ -8,6 +8,10 @@
 //! project's snapshot record. One trial per project is requested or building at
 //! a time, and a project starts at most [`TRIALS_PER_HOUR`] an hour.
 //!
+//! An uploaded recipe must pass the shared recipe check (`system-sandbox-recipe`,
+//! the check `system-agent recipe check` runs) before a trial is queued; the
+//! member route refuses it with the check's report.
+//!
 //! Members request and read trials with project `approve` and `read`
 //! (`POST/GET …/projects/{project}/snapshots/trials[/{id}]`). Delivery reaches
 //! [`start`] and [`get`] through the thread operation `team.snapshot_trial`,
@@ -33,8 +37,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-/// The largest uploaded recipe, in bytes.
-pub const MAX_RECIPE: usize = 64 * 1024;
 /// How many trials one project may request an hour.
 pub const TRIALS_PER_HOUR: i64 = 10;
 /// How many times a trial may be claimed (the first time and after expired leases).
@@ -113,12 +115,16 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
         .ok_or_else(|| AppError::Invalid("runtime must be standard or docker.".into()))?;
     crate::project_snapshots::require_reported(runtime)?;
     let recipe = match &input.recipe {
-        Some(recipe) if recipe.trim().is_empty() || recipe.len() > MAX_RECIPE => {
-            return Err(AppError::Invalid(
-                "An uploaded recipe is UTF-8 text of at most 64 KiB.".into(),
-            ));
+        Some(recipe) => {
+            crate::project_recipes::validate_upload(recipe)?;
+            if let Some(report) = refused_upload(recipe) {
+                return Err(AppError::Invalid(format!(
+                    "The recipe check refused this recipe; fix it before a trial build.\n{}",
+                    system_sandbox_recipe::human(&report)
+                )));
+            }
+            Some(recipe.as_bytes().to_vec())
         }
-        Some(recipe) => Some(recipe.as_bytes().to_vec()),
         None => None,
     };
     if let Some(commit) = &input.commit
@@ -179,6 +185,42 @@ pub(crate) async fn start(state: &AppState, input: TrialRequest) -> AppResult<Va
         ),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The shared recipe check of an uploaded recipe. Studio has no checkout, so only
+/// the recipe itself is checked (the trial build applies the same recipe-only
+/// check). `Some(report)` when the check found errors.
+pub(crate) fn refused_upload(recipe: &str) -> Option<system_sandbox_recipe::Report> {
+    let report = system_sandbox_recipe::check(recipe.as_bytes(), None);
+    (!report.ok).then_some(report)
+}
+
+/// A member's "Add to repository": trial `id` of `project` passed for
+/// `repository_id` with exactly this uploaded recipe.
+pub(crate) async fn require_passed_upload(
+    state: &AppState,
+    project: Uuid,
+    id: Uuid,
+    repository_id: &str,
+    recipe: &str,
+) -> AppResult<()> {
+    let refused = || {
+        AppError::Invalid(
+            "Add a recipe only after its trial build passed, unchanged, for this repository."
+                .into(),
+        )
+    };
+    let trial = match get(state, project, id).await {
+        Ok(found) => found["trial"].clone(),
+        Err(AppError::NotFound) => return Err(refused()),
+        Err(error) => return Err(error),
+    };
+    let sha = hex::encode(Sha256::digest(recipe.as_bytes()));
+    let passed = trial["status"] == "passed"
+        && trial["recipeSource"] == "upload"
+        && trial["repositoryId"] == repository_id
+        && trial["recipeSha256"] == sha.as_str();
+    if passed { Ok(()) } else { Err(refused()) }
 }
 
 /// Fail this project's trials that no builder will finish, so they stop
@@ -336,6 +378,20 @@ async fn member_request(
         .check(user.user_id, org, project, "approve")
         .await?;
     require_project(&state.pool, org, project).await?;
+    if let Some(recipe) = body.recipe.as_deref()
+        && let Some(report) = {
+            crate::project_recipes::validate_upload(recipe)?;
+            refused_upload(recipe)
+        }
+    {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "The recipe check refused this recipe; fix it before a trial build.",
+                "report": report,
+            })),
+        ));
+    }
     let request = TrialRequest {
         project,
         runtime: body.runtime.as_str().into(),
@@ -438,6 +494,26 @@ pub(crate) fn thread_request(
     })
 }
 
+/// The thread's active trial of exactly `request` (repository, commit and
+/// runtime), as `start` returns it: Delivery retries a start whose result it did
+/// not see, and gets the trial that start queued instead of a conflict.
+async fn replayed(state: &AppState, request: &TrialRequest) -> AppResult<Option<Value>> {
+    let row: Option<Value> = sqlx::query_scalar(&format!(
+        "WITH t AS (SELECT {COLUMNS} FROM project_snapshot_trials
+         WHERE project_id=$1 AND thread_id=$2 AND repository_id=$3 AND source_commit=$4
+           AND runtime=$5 AND recipe_source='repo' AND status IN ('requested','building'))
+         SELECT to_jsonb(t) FROM t"
+    ))
+    .bind(request.project)
+    .bind(request.thread)
+    .bind(&request.repository_id)
+    .bind(&request.commit)
+    .bind(&request.runtime)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map(|row| json!({ "trial": view(&row) })))
+}
+
 /// `team.snapshot_trial` for the delivery minion of `thread`.
 pub(crate) async fn thread_operation(
     state: &AppState,
@@ -459,7 +535,12 @@ pub(crate) async fn thread_operation(
                 crate::source::thread_repositories(&mut tx, thread, actor).await?;
             tx.commit().await?;
             let request = thread_request(project, thread, actor, &repositories, args)?;
-            start(state, request).await
+            match start(state, request.clone()).await {
+                Err(AppError::Conflict(message)) => replayed(state, &request)
+                    .await?
+                    .ok_or(AppError::Conflict(message)),
+                result => result,
+            }
         }
         Some("inspect") => {
             let id = args["trialId"]
