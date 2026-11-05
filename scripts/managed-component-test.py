@@ -13,6 +13,42 @@ spec.loader.exec_module(managed)
 
 
 class ManagedComponentTests(unittest.TestCase):
+    def test_arm_receipts_check_actual_executable_architecture(self):
+        headers = {
+            'linux': b'\x7fELF\x02\x01' + b'\0' * 12 + b'\xb7\0',
+            'darwin': b'\xcf\xfa\xed\xfe\x0c\0\0\x01' + b'\0' * 12,
+        }
+        for os_name, header in headers.items():
+            with self.subTest(os=os_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                artifacts = root / 'artifacts'
+                artifacts.mkdir()
+                (artifacts / 'releases').write_bytes(header)
+                (artifacts / 'LICENSE').write_text('license')
+                plan = {'platform': {'os': os_name, 'architecture': 'arm64'},
+                        'components': {'releases': {'sourceCommit': 'a' * 40}}}
+                receipt = {'build': {'schema_version': 1, 'id': 'b' * 64, 'state': 'succeeded',
+                           'source': {'commit_sha': 'a' * 40, 'tree_sha': 'c' * 40},
+                           'configuration': {'platform': os_name + '/arm64', 'required_checks': ['test']}},
+                           'result': {'outcome': {'status': 'succeeded', 'artifacts': [
+                               {'name': p.name, 'sha256': managed.producer.sha(p), 'size': p.stat().st_size}
+                               for p in artifacts.iterdir()],
+                               'checks': [{'name': 'test', 'passed': True, 'evidence_sha256': 'd' * 64}]}}}
+                path = root / 'receipt.json'
+                path.write_text(json.dumps(receipt))
+                managed.import_component(plan, 'releases', path, managed.producer.sha(path),
+                                         artifacts, 'releases', root / 'output')
+                actual = json.loads((root / 'output.provenance.json').read_text())
+                self.assertEqual(actual['platform'], plan['platform'])
+                self.assertEqual(actual['executables'], ['bin/releases'])
+                # A valid receipt for the other architecture cannot disguise its bytes.
+                plan['platform']['os'] = 'darwin' if os_name == 'linux' else 'linux'
+                receipt['build']['configuration']['platform'] = plan['platform']['os'] + '/arm64'
+                path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(ValueError, 'foreign'):
+                    managed.import_component(plan, 'releases', path, managed.producer.sha(path),
+                                             artifacts, 'releases', root / 'foreign')
+
     def test_import_reuses_measured_binary_and_rejects_changed_bytes_or_receipts(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
