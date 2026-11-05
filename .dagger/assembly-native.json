@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "build_function": "assemble-components",
+  "build": [["python3", "scripts/managed-assembly.py", "--output", "dist-native-components"]],
+  "checks": {"test-components": [["python3", "-B", "scripts/managed-component-test.py"]]},
+  "artifacts": "dist-native-components"
+}

@@ -1655,11 +1655,26 @@ CREATE TABLE public.mcp_event_subscriptions (
     auth_header text,
     last_delivery_at timestamp with time zone,
     last_delivery_error text,
+    previous_secret text,
+    rotated_at timestamp with time zone,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text]))),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
     CONSTRAINT mcp_event_subscriptions_url_check CHECK ((char_length(url) <= 2048))
+);
+
+--
+-- Name: mcp_event_verifications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_event_verifications (
+    grant_id uuid NOT NULL,
+    url text NOT NULL,
+    secret_sha256 text NOT NULL,
+    verified_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT mcp_event_verifications_secret_sha256_check CHECK ((secret_sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT mcp_event_verifications_url_check CHECK ((char_length(url) <= 2048))
 );
 
 --
@@ -3750,6 +3765,20 @@ ALTER TABLE public.mcp_event_subscriptions
 
 ALTER TABLE ONLY public.mcp_event_subscriptions
     ADD CONSTRAINT mcp_event_subscriptions_pkey PRIMARY KEY (id);
+
+--
+-- Name: mcp_event_subscriptions mcp_event_subscriptions_previous_secret_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_event_subscriptions
+    ADD CONSTRAINT mcp_event_subscriptions_previous_secret_check CHECK (((previous_secret ~ '^whsec_'::text) AND (char_length(previous_secret) <= 128))) NOT VALID;
+
+--
+-- Name: mcp_event_verifications mcp_event_verifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_verifications
+    ADD CONSTRAINT mcp_event_verifications_pkey PRIMARY KEY (grant_id, url);
 
 --
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6100,6 +6129,13 @@ ALTER TABLE ONLY public.mcp_event_observations
 
 ALTER TABLE ONLY public.mcp_event_subscriptions
     ADD CONSTRAINT mcp_event_subscriptions_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: mcp_event_verifications mcp_event_verifications_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_event_verifications
+    ADD CONSTRAINT mcp_event_verifications_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
 
 --
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
