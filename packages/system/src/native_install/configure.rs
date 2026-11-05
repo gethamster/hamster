@@ -404,8 +404,8 @@ pub(super) fn issuer_hold(
     ))
 }
 
-/// Explain why an installed catalog from before local sandbox access cannot start
-/// Studio, which requires sandbox access, nor move to a release that provides it.
+/// Explain why an installed catalog from before local sandbox access cannot move to
+/// a release that provides it, which current Studio requires.
 /// Unlike [`issuer_hold`], this needs only the installed catalog, so it also applies
 /// where no target release is at hand.
 pub(super) fn legacy_issuer_hold(
@@ -419,8 +419,8 @@ pub(super) fn legacy_issuer_hold(
     }
     let port = localhost_issuer_port(recorded?)?;
     Some(format!(
-        "This installation's release predates local sandbox access, which Studio now \
-         requires, so Studio cannot start, and the current release cannot be applied over \
+        "Studio in the current release requires local sandbox access, which this \
+         installation's release predates, and the current release cannot be applied over \
          it. {}",
         issuer_remedy(state, port)
     ))

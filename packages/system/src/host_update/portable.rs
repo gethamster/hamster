@@ -623,8 +623,8 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let state = paths::state(&options.state, false)?;
     // Verify that this is a native installation before acquiring or creating update state.
     updates::installed(&state, &options.scope)?;
-    // Adoption needs a healthy installation, which a catalog from before local sandbox
-    // access cannot provide; say why instead of asking for an adoption that fails.
+    // An unadopted installation from before local sandbox access can never reach the
+    // current release; say why instead of asking for an adoption.
     if !paths::under(&state, CONFIG_FILE)?.exists()
         && let Some(reason) = updates::legacy_hold(&state, &options.scope)?
     {

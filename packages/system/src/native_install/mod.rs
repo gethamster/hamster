@@ -584,11 +584,6 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     let catalog = if action == "install" && !retained_install {
         install(&mut options, &state)?
     } else {
-        // An installation adopted for updates is refused by `admit_lifecycle`; a retained
-        // one never started, and restarting a catalog that cannot run Studio only fails.
-        if retained_install && let Some(reason) = updates::legacy_hold(&state, &options.scope)? {
-            bail!(reason);
-        }
         let receipt = read_receipt(&state, &options.scope)?;
         let offset = recorded_offset(&receipt)?;
         ensure!(
@@ -601,7 +596,18 @@ pub fn run(action: &str, options: &InstallOptions) -> Result<Value> {
     match action {
         "install" | "start" => {
             eprintln!("Starting services...");
-            let status = runtime::start(&catalog, &state)?;
+            let status = match runtime::start(&catalog, &state) {
+                Ok(status) => status,
+                // Reinstalling retains a catalog from before local sandbox access, whose
+                // Studio may exit; say why the current release cannot replace it.
+                Err(error) if retained_install => {
+                    match updates::legacy_hold(&state, &options.scope)? {
+                        Some(reason) => bail!("{error:#}. {reason}"),
+                        None => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            };
             let mut options = options.clone();
             options.state = state;
             provision::reconcile(&catalog, &options)?;

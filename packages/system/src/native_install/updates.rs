@@ -57,8 +57,8 @@ pub(crate) fn hold(state: &Path, catalog: &Value) -> Result<Option<String>> {
     ))
 }
 
-/// Explain why a Mac installation from before local sandbox access cannot be
-/// restarted into a working Studio or adopted for updates. `None` admits it.
+/// Explain why a Mac installation from before local sandbox access cannot move to
+/// the current release, which its identity issuer prevents. `None` admits it.
 pub(crate) fn legacy_hold(state: &Path, scope: &str) -> Result<Option<String>> {
     if !cfg!(target_os = "macos") {
         return Ok(None);

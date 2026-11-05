@@ -695,7 +695,8 @@ fn pre_sandbox_localhost_identity_is_held_without_a_target_release() -> Result<(
     let legacy: Catalog = serde_json::from_value(catalog.clone())?;
     let reason = configure::legacy_issuer_hold(state, Some("http://localhost:21481"), &legacy)
         .context("a pre-sandbox localhost identity must hold")?;
-    assert!(reason.contains("predates local sandbox access"));
+    assert!(reason.contains("predates"));
+    assert!(reason.contains("cannot be applied over it"));
     assert!(reason.contains("http://127.0.0.1:21481"));
     // An identity at 127.0.0.1, a catalog that already has sandbox access, and an
     // installation without a dedicated identity are not held.
