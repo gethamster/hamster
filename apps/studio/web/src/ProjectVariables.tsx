@@ -16,7 +16,7 @@ const consumers: { value: VariableConsumer; label: string }[] = [
 ];
 
 export function ProjectVariables(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Variables and Secrets" empty="No project available">
+  return <ProjectSettings {...props} title="Variables and secrets" empty="No project available">
     {projectId => <Variables orgId={props.orgId} projectId={projectId} />}
   </ProjectSettings>;
 }

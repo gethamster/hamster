@@ -8,7 +8,7 @@
 .pill-picker-positioner { z-index: 110; }
 /* Popup rows use the shared leading check slot from overlay.css. */
 .pill-picker-option { border-radius: var(--radius-control); }
-.pill-picker-field { width: 100%; justify-content: space-between; min-width: 0; font-size: var(--text-body); font-weight: var(--weight-normal); }
+.pill-picker-field { width: 100%; justify-content: space-between; min-width: 0; font-size: var(--text-body); font-weight: var(--weight-regular); }
 /* A field picker fills its column up to 18rem (the w-72 the Models and Agents pickers already use; v1 caps
    its full-width SelectTrigger with max-w-sm). The wrapping label is capped too, so empty space beside the
    trigger doesn't open it. Phone columns are narrow enough to fill. */
