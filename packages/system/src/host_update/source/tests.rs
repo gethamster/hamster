@@ -239,3 +239,47 @@ fn invalid_metadata_is_rejected_and_instance_identity_is_read() {
     );
     handle.join().expect("join");
 }
+
+#[test]
+fn public_objects_stream_without_cloud_credentials() -> Result<()> {
+    let (source, handle) = server(vec![(200, "artifact".into()), (404, "".into())]);
+    let mut bytes = Vec::new();
+    assert!(source.fetch_uri(
+        "https://dl.tryhamster.dev/components/fixture",
+        16,
+        &mut bytes
+    )?);
+    assert_eq!(bytes, b"artifact");
+    assert!(!source.fetch_tracks(
+        "https://dl.tryhamster.dev/channels/stable.json",
+        16,
+        &mut Vec::new()
+    )?);
+    for request in handle.join().expect("requests") {
+        assert!(!request.to_ascii_lowercase().contains("authorization:"));
+        assert!(!request.contains("computeMetadata"));
+    }
+    Ok(())
+}
+
+#[test]
+fn public_release_locations_cannot_redirect_or_escape() {
+    use super::super::model::{public_object, release_object};
+    for invalid in [
+        "https://dl.tryhamster.dev.evil.test/releases/x",
+        "https://dl.tryhamster.dev/releases/../x",
+        "https://dl.tryhamster.dev/releases/%2e%2e/x",
+        "https://dl.tryhamster.dev/releases/x?q=1",
+        "http://dl.tryhamster.dev/releases/x",
+    ] {
+        assert!(public_object(invalid).is_err());
+    }
+    assert_eq!(
+        release_object(
+            "https://dl.tryhamster.dev/channels/stable.json",
+            "r1/manifest.json"
+        )
+        .unwrap(),
+        "https://dl.tryhamster.dev/releases/r1/manifest.json"
+    );
+}

@@ -58,25 +58,39 @@ if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
 fi
 # Our Git uses the repository-scoped bearer placeholder supplied by OpenShell.
 # Neither a merge credential nor a real token is part of this boot document.
+# The placeholder never enters git config: `git config --list` output reaches the
+# model, and a placeholder in a model request body is refused by the proxy. A git
+# credential helper reads it at run time instead. Our Git accepts the token as a
+# Basic password, and the gateway substitutes the placeholder in that header.
+# our-git:begin
 if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
   : "${OUR_GIT_TOKEN:?Our Git credential is unavailable}"
   GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
   export GIT_CONFIG_GLOBAL
   mkdir -p /sandbox/.coding /sandbox/repos
+  # Coding sessions do not inherit OUR_GIT_TOKEN; the helper falls back to this file.
+  printf '%s' "$OUR_GIT_TOKEN" > /sandbox/.coding/our-git-token
+  chmod 600 /sandbox/.coding/our-git-token
   printf '%s\n' "$SYSTEM_OUR_GIT_REPOSITORIES" | while IFS='|' read -r name branch remote; do
     dir=/sandbox/repos/${name#*/}
+    # An empty value resets helpers inherited from other sections (the GitHub one).
+    git config --global --replace-all "credential.$remote.helper" ''
+    git config --global --add "credential.$remote.helper" \
+      '!f() { test "$1" = get || exit 0; echo username=x; echo "password=${OUR_GIT_TOKEN:-$(cat /sandbox/.coding/our-git-token)}"; }; f'
+    git config --global "credential.$remote.useHttpPath" true
     if [ -d "$dir/.git" ]; then
       [ "$(git -C "$dir" remote get-url origin)" = "$remote" ] || {
         echo "Our Git repository does not match the retained checkout" >&2
         exit 1
       }
-      git -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN" \
-        -C "$dir" fetch --quiet origin
+      # Earlier boots stored the placeholder in the repository config; remove it.
+      if git -C "$dir" config --local --get-all "http.$remote.extraHeader" | grep -q 'openshell:resolve:'; then
+        git -C "$dir" config --local --unset-all "http.$remote.extraHeader"
+      fi
+      git -C "$dir" -c http.followRedirects=false fetch --quiet origin
     else
-      git -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN" \
-        clone --quiet --branch "$branch" "$remote" "$dir"
+      git -c http.followRedirects=false clone --quiet --branch "$branch" "$remote" "$dir"
     fi
-    git -C "$dir" config "http.$remote.extraHeader" "Authorization: Bearer $OUR_GIT_TOKEN"
     git -C "$dir" config http.followRedirects false
     git -C "$dir" config user.name "${SYSTEM_GIT_AUTHOR_NAME:-System delivery}"
     git -C "$dir" config user.email "${SYSTEM_GIT_AUTHOR_EMAIL:-delivery@localhost}"
@@ -91,6 +105,7 @@ if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
     fi
   done
 fi
+# our-git:end
 # A replacement sandbox continues from the thread's last code checkpoint, which
 # the owner placed in this boot. Restore only writes into pristine clones and an
 # absent application, and reports to /sandbox/.coding/restore.json; a failed

@@ -1,4 +1,5 @@
 import { useId, type ComponentPropsWithoutRef, type ReactNode } from "react";
+import { DividedList } from "./DividedList";
 import "./compact-controls.css";
 import "./settings-section.css";
 
@@ -40,4 +41,13 @@ export function SettingsRow({ label, description, htmlFor, control, children }: 
     </div>
     {children && <div className="settings-row-body">{children}</div>}
   </div>;
+}
+
+/** Empty or unavailable Settings content, with a real next action when one exists. */
+export function SettingsStatus({ label, description, action }: {
+  label: ReactNode;
+  description?: ReactNode;
+  action?: ReactNode;
+}) {
+  return <DividedList as="div" card role="status"><SettingsRow label={label} description={description} control={action} /></DividedList>;
 }

@@ -7,6 +7,7 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
+import { SettingsRow } from '@/components/SettingsSection';
 import { Choice, Empty, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
 
@@ -84,7 +85,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   }) : [];
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
-    {!selected && <Empty>Open a project to manage its access.</Empty>}
+    {!selected && <Empty>{data.projects.length ? 'Open a project to manage its access.' : 'No projects available'}</Empty>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
@@ -93,19 +94,13 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           <h3 className="text-sm font-medium">{chosen?.name || current.resource.name || 'Selected resource'}</h3>
         </div>
         <p className="text-sm text-muted-foreground">Your permissions: {permissions(current.effectiveActions) || 'None'}</p>
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span>{current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'}</span>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>
-        </div>
+        <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>} /></DividedList>
         {inheritance && <div className="grid gap-3 border-l-2 border-border pl-4">
           <p className="text-sm">{current.resource.private ? 'Allow permissions from parent resources? Parent denials continue to apply.' : 'Stop inheriting allowed permissions? Direct access and participants remain. Parent denials continue to apply.'}</p>
           <div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={() => void changeInheritance()}>{current.resource.private ? 'Enable inheritance' : 'Restrict inherited access'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setInheritance(false)}>Cancel</Button></div>
         </div>}
-        {chosen && chosen.kind !== 'organization' && <div className="flex flex-wrap items-center gap-3 text-sm">
-          <span>Parent: {resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'}</span>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>
-        </div>}
-        {moving && <form className="grid gap-3 border-l-2 border-border pl-4" onSubmit={async event => {
+        {chosen && chosen.kind !== 'organization' && <DividedList as="div" card><SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} /></DividedList>}
+        {moving && <form className={formClass} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
           if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') }) && alive.current) { setMoving(false); await reload(); }
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
@@ -119,7 +114,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
           <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
-          <label className="flex items-center gap-2 text-sm"><input name="delegable" type="checkbox" />Allow further sharing of these permissions</label>
+          <SettingsRow label="Allow further sharing of these permissions" control={<input name="delegable" type="checkbox" aria-label="Allow further sharing of these permissions" />} />
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
           <FormActions busy={busy} label="Save access" />
         </fieldset>

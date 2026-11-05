@@ -259,7 +259,8 @@ Studio connection. An independent per-call watchdog checks enrollment and
 Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
 cancels both request and response directions on failure. A bounded response
-producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with 128 total
+producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
+120/minute per tenant for ForwardTcp streams, and 128 total
 concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
 
 Gateway response headers have a 720-second deadline for Create/Start/Stop/Delete

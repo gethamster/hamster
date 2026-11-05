@@ -834,7 +834,8 @@ async fn send_upstream_once(
                     state.authz.external_grant_id(),
                 )?
                 .json(&json!({"operationId":prewarm}));
-            let receipt = json_response(warm.send().await).await?;
+            // Keyed by its creation operation, so a not-ready route is resent safely.
+            let receipt = deliver(warm).await?;
             let session = receipt["sessionId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 256)
@@ -969,8 +970,9 @@ async fn send_upstream_once(
 ///
 /// A new Eve session is accepted asynchronously, so the first message can arrive
 /// before it is ready. Eve guarantees a `session_not_ready` rejection delivered
-/// nothing, so the same request (same delivery identity) is resent with the backoff
-/// and readiness deadline Eve's own client uses.
+/// nothing, and so does the owner's `environment_not_ready` (a restarted owner has
+/// not yet republished the route). The same request (same delivery identity) is
+/// resent with the backoff and readiness deadline Eve's own client uses.
 async fn deliver(request: reqwest::RequestBuilder) -> AppResult<Value> {
     deliver_within(request, Duration::from_secs(20)).await
 }
@@ -1218,6 +1220,64 @@ mod delivery_tests {
         let receipt = deliver(request).await.unwrap();
         assert_eq!(receipt["sessionId"], "wrun_ready");
         assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.abort();
+    }
+
+    /// A restarted owner that has not republished the route, then a serving agent.
+    async fn restarted_owner(
+        unpublished: usize,
+    ) -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/",
+            post(move || {
+                let seen = seen.clone();
+                async move {
+                    if seen.fetch_add(1, Ordering::SeqCst) < unpublished {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"code":"environment_not_ready"})),
+                        )
+                    } else {
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(json!({"ok":true,"sessionId":"wrun_ready"})),
+                        )
+                    }
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{address}/"), attempts, server)
+    }
+
+    #[tokio::test]
+    async fn the_first_message_after_an_owner_restart_waits_for_its_route() {
+        let (url, attempts, server) = restarted_owner(2).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        let receipt = deliver(request).await.unwrap();
+        assert_eq!(receipt["sessionId"], "wrun_ready");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_route_that_stays_unpublished_is_not_an_uncertain_delivery() {
+        let (url, _, server) = restarted_owner(usize::MAX).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello"}));
+        // Not `Unavailable`: the operation is recorded as rejected, not unknown, so it
+        // never blocks the conversation's next message.
+        assert!(matches!(
+            deliver_within(request, Duration::from_secs(1)).await,
+            Err(AppError::AgentSessionStarting)
+        ));
         server.abort();
     }
 
