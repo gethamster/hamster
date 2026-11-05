@@ -42,13 +42,16 @@ async def publish_model_broker(platform, artifacts, execution, registry_token, s
             or set(versions) != {'REGISTRY_TOKEN'}):
         raise ValueError('Invalid model broker publication binding')
     commit = identity['source']['commit_sha']
+    build_id = identity.get('build_id', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', build_id):
+        raise ValueError('Publication requires the complete managed build identity')
     if not re.fullmatch(r'[a-f0-9]{40}', commit) or not any(row['name'] == 'model-broker.oci.tar' for row in identity['artifacts']):
         raise ValueError('Publication requires accepted source and its retained OCI artifact')
     image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file('model-broker.oci.tar'))
              .with_label('org.opencontainers.image.revision', commit)
              .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
-    reference = await image.publish(destination + ':' + commit)
-    if not re.fullmatch(re.escape(destination) + r'(?::[a-f0-9]{40})?@sha256:[a-f0-9]{64}', reference):
+    reference = await image.publish(destination + ':' + commit + '-' + build_id)
+    if not re.fullmatch(re.escape(destination) + r'(?::[a-f0-9-]+)?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable digest')
     return json.dumps({'source_commit': commit, 'platform': platform, 'image': destination + '@' + reference.rsplit('@', 1)[1]}, sort_keys=True)
 
@@ -118,13 +121,16 @@ async def publish_tenant_image(platform, artifacts, execution, registry_token, s
             or not re.fullmatch(r'[a-z0-9-]+-docker\.pkg\.dev/[a-z][a-z0-9-]+/[a-z0-9._-]+/' + re.escape(component), destination)):
         raise ValueError('Invalid tenant service publication binding')
     commit = identity['source']['commit_sha']
+    build_id = identity.get('build_id', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', build_id):
+        raise ValueError('Publication requires the complete managed build identity')
     archive = component + '.oci.tar'
     if not re.fullmatch(r'[a-f0-9]{40}', commit) or not any(row['name'] == archive for row in identity['artifacts']):
         raise ValueError('Publication requires the retained service image')
     image = (dag.container(platform=dagger.Platform(platform)).import_(artifacts.file(archive))
              .with_label('org.opencontainers.image.revision', commit)
              .with_registry_auth(destination.split('/', 1)[0], 'oauth2accesstoken', registry_token))
-    reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1])
+    reference = await image.publish(destination + ':' + commit + '-' + platform.split('/')[1] + '-' + build_id)
     if not re.fullmatch(re.escape(destination) + r'(?::[a-z0-9-]+)?@sha256:[a-f0-9]{64}', reference):
         raise ValueError('Registry did not return an immutable service digest')
     return json.dumps({'source_commit': commit, 'component': component, 'platform': platform,
