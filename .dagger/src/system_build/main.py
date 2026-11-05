@@ -72,6 +72,20 @@ class SystemBuild:
         return json.dumps(result, sort_keys=True)
 
     @function
+    async def test_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
+    def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                     source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
     async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
         entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
