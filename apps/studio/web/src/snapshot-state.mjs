@@ -1,7 +1,8 @@
 // What the Sandbox snapshot settings page says about one runtime's snapshot.
 // The API returns the current ready snapshot and the latest build separately; this
 // reads them into one state a member can act on. Nothing here guesses: "behind"
-// is shown only when the latest build was started because the thread image changed.
+// is shown only when there is a snapshot and the latest build was started because
+// the thread image changed.
 
 export const RUNTIMES = ["standard", "docker"];
 export const RUNTIME_LABEL = { standard: "Standard", docker: "Docker" };
@@ -37,8 +38,9 @@ export const TRIGGER_LABEL = {
 /**
  * @param {object | undefined} record one entry of the snapshots response, or nothing
  * @returns {{kind: "none"|"ready"|"building"|"requested"|"behind"|"failed", pending: boolean, current: object | null, build: object | null}}
- *   `behind` is a build in progress, or one that failed, for a new thread image: such a
- *   record's snapshot is no longer served, so threads use the plain thread image.
+ *   `behind` is a build in progress, or one that failed, for a new thread image of a
+ *   record with a snapshot: that snapshot is no longer served, so threads use the plain
+ *   thread image. Without a snapshot, such a build is a first build like any other.
  */
 export function describeSnapshot(record) {
   const build = record?.build ?? null;
@@ -46,7 +48,7 @@ export function describeSnapshot(record) {
   const status = build?.status;
   if (!record || (!current && !status)) return { kind: "none", pending: false, current: null, build: null };
   const pending = status === "requested" || status === "building";
-  const forNewThreadImage = build?.trigger === "base" && (pending || status === "failed");
+  const forNewThreadImage = Boolean(current) && build?.trigger === "base" && (pending || status === "failed");
   if (forNewThreadImage) return { kind: "behind", pending, current, build };
   if (pending) return { kind: status, pending, current, build };
   if (status === "failed") return { kind: "failed", pending, current, build };
@@ -81,6 +83,22 @@ export function describeSources(state) {
 
 export const PROVIDER_LABEL = { github: "GitHub", our_git: "Our Git" };
 
+/**
+ * The runtimes to show: those the installation reports, in a fixed order. Before it
+ * reports them, the runtimes that have a record, or docker, which every installation has.
+ */
+export function shownRuntimes(records, reported) {
+  if (Array.isArray(reported) && reported.length > 0) return RUNTIMES.filter((runtime) => reported.includes(runtime));
+  const recorded = RUNTIMES.filter((runtime) => (records ?? []).some((record) => record.runtime === runtime));
+  return recorded.length > 0 ? recorded : ["docker"];
+}
+
+/** Where a runtime's threads run, given the runtimes shown. */
+export function runtimeDescription(runtime, shown) {
+  if (runtime === "standard") return "Where threads start.";
+  return shown.includes("standard") ? "Used once a thread is promoted to Docker." : "Where threads run on this installation.";
+}
+
 /** Rebuild is offered to members who may approve, and not while a build is queued or running. */
 export const canRebuild = (permitted, state) => permitted === true && !state.pending;
 
@@ -100,7 +118,10 @@ export function withRequested(records, runtime, projectId, memberId, now = new D
 
 /** A plain message for a failed rebuild request. */
 export function rebuildMessage(error) {
-  if (error?.status === 409) return "A snapshot build is already running for this project. Its result will appear here.";
+  // A 409 is a running build, or a runtime this installation does not have (Studio says which).
+  if (error?.status === 409) return error.message && !/already running/.test(error.message)
+    ? error.message
+    : "A snapshot build is already running for this project. Its result will appear here.";
   if (error?.status === 403) return "You don't have permission to rebuild this project's snapshot.";
   if (error?.status === 404) return "This project is no longer available.";
   return error?.message || "Could not request a rebuild. Try again.";
