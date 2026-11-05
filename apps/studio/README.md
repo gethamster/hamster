@@ -14,6 +14,5 @@ Runtime configuration, service credentials, model tokens, databases, image locks
 The server is a standalone Cargo project in `server/`, with its original lockfile and `studio` executable identity. Run `cargo build --manifest-path server/Cargo.toml --locked` from this directory. The Docker build context is `apps/studio`. Existing `STUDIO_*` configuration, cookies, storage keys, deployment names, and installation scopes remain compatible. System is now the development source for this application.
 
 
-The supported migration qualification excludes the exact manually staged Slack outreach fixture `postgres_teammate_question_preserves_author_executor_and_revocation`: Slack/email integrations are explicitly deferred. Its original source remains available for later provider qualification. All other PostgreSQL regression fixtures remain included.
 
 Managed build setup and private service wiring: [Managed Releases](docs/managed-releases.md).
