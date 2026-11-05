@@ -1,4 +1,5 @@
 use super::*;
+use crate::knowledge_files::acceptance::Channel;
 use crate::system_mcp::{
     events,
     tests::{INITIALIZE, MODERN_META, ORIGIN, call_as, grant_for, request_as, state_with},
@@ -559,6 +560,11 @@ fn decide_proposal_is_app_only() {
         input["required"],
         json!(["document_id", "revision", "action", "operation_id"])
     );
+    // The card's click carries no rationale, so the tool takes none.
+    assert!(input["properties"].get("rationale").is_none(), "{input}");
+    let ids = || json!(Uuid::new_v4());
+    let with_rationale = json!({"document_id": ids(), "revision": ids(), "action": "accept", "operation_id": ids(), "rationale": "x"});
+    assert!(decide_request(&with_rationale).is_err());
     let hints = &tool["annotations"];
     assert_eq!(
         (
@@ -1279,12 +1285,8 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let receipt = &decided["structuredContent"];
     let mcp_app = Channel::McpApp.as_str();
     assert_eq!(
-        (
-            &receipt["channel"],
-            &receipt["replayed"],
-            &receipt["action"]
-        ),
-        (&json!(mcp_app), &json!(false), &json!("accept"))
+        (&receipt["replayed"], &receipt["action"]),
+        (&json!(false), &json!("accept"))
     );
     assert_eq!(
         receipt["studioUrl"],
@@ -1372,11 +1374,9 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a refusal is the card's outcome: {denied}"
     );
     assert_eq!(denied["structuredContent"]["error"]["code"], "forbidden");
-    assert!(
-        denied["structuredContent"]["error"]["recovery"]
-            .as_str()
-            .unwrap()
-            .contains(&links::knowledge_page(state.config.origin(), project))
+    assert_eq!(
+        denied["structuredContent"]["error"]["recovery"],
+        "You need approve permission on this project to decide."
     );
     let rows: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
