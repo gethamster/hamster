@@ -2,6 +2,10 @@
 //! about the work through their own Studio-configured webhook (as a Grok routine would) and
 //! can act only through the six System MCP tools under their own grant.
 //!
+//! Two scenarios share the cast and harness: `three_teammates_align_through_chief` (alignment:
+//! Ana's private Chief ask asks Ben and Cleo) and `three_teammates_resolve_a_feature_through_webhooks`
+//! (delivery: one thread asks each of them). The rest of this note describes delivery.
+//!
 //! Ana suggested saved carts and decides product scope. Ben builds wishlist sync, which carts
 //! could reuse. Cleo sets architecture direction. The delivery agent is scripted: it asks
 //! each of them one question, reports progress and completes. The graders check that every
@@ -453,5 +457,304 @@ async fn grade(pool: &PgPool, personas: &[Persona], asked: &[Uuid]) -> anyhow::R
         serde_json::to_string_pretty(&json!({"personas": report, "failures": failures}))?
     );
     anyhow::ensure!(failures.is_empty(), "role-play eval failed: {failures:#?}");
+    Ok(())
+}
+
+/// Alignment before delivery: Ana's own Chief ask (private, from her bot) asks Ben about his
+/// related work and Cleo for architecture direction, one routed question each. Ben and Cleo
+/// hear about it only through their own `discovery.updated` webhook, see only their own
+/// question, and answer through the System tools under their own grants.
+///
+/// Chief is scripted: two routes, then one `input.requested` batch. The agents are not.
+/// The graders check that each teammate answers only their own question, once, with what
+/// they know; that the first answer is held until the batch is complete; that both answers
+/// reach Ana's session together, as Ana; and that nobody starts a Discovery ask.
+///   TEST_DATABASE_URL=… cargo test -p studio --lib three_teammates_align_through_chief -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "eval: requires TEST_DATABASE_URL and gcloud credentials for Vertex; spends model tokens"]
+async fn three_teammates_align_through_chief() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_alignment_eval", alignment).await
+}
+
+async fn alignment(pool: PgPool) -> anyhow::Result<()> {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode},
+        routing::{get, post},
+    };
+    use std::sync::{Arc, Mutex};
+    let state = tests::state_for(pool.clone()).await?;
+    let ana = member(&state, "Ana").await?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // Ben and Cleo, with their bots' webhooks for Discovery asks.
+    let mut personas = Vec::new();
+    for (name, brief, fact) in PERSONAS.into_iter().skip(1) {
+        let grant = teammate(&state, &ana, name).await?;
+        let (url, callback) = listen(false).await;
+        settings::configure(
+            &state,
+            &grant,
+            settings::Webhook {
+                url,
+                authorization: Some(format!("Bearer {name}-routine")),
+                events: vec![DISCOVERY_UPDATED.into()],
+            },
+            &Sender::loopback(),
+        )
+        .await?;
+        personas.push(Persona {
+            name,
+            brief,
+            fact,
+            grant,
+            callback,
+            handled: 0,
+            messages: Vec::new(),
+            calls: Vec::new(),
+            replies: Vec::new(),
+        });
+    }
+
+    // Ana's ask from her bot: a private Chief conversation, as `create discovery` makes it.
+    let (conversation, session) = (Uuid::new_v4(), "alignment-session");
+    let posts = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let history = Arc::new(Mutex::new(String::new()));
+    let secret = "a".repeat(48);
+    let app = {
+        let (posts, history, secret) = (posts.clone(), history.clone(), secret.clone());
+        Router::new()
+            .route(
+                &format!("/eve/v1/session/{session}/stream"),
+                get(move || {
+                    let history = history.clone();
+                    async move { history.lock().unwrap().clone() }
+                }),
+            )
+            .route(
+                &format!("/eve/v1/session/{session}"),
+                post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let (posts, secret) = (posts.clone(), secret.clone());
+                    async move {
+                        let claims = crate::identity_fixture::session_context(
+                            headers["x-studio-assertion"].to_str().unwrap(),
+                            &secret,
+                        );
+                        posts
+                            .lock()
+                            .unwrap()
+                            .push(json!({"claims":claims,"body":body}));
+                        (StatusCode::OK, Json(json!({"sessionId":session})))
+                    }
+                }),
+            )
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let harness = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // SAFETY: database tests run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", &secret);
+        std::env::set_var("STUDIO_HARNESS_URL", &harness);
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+        .bind(conversation).bind(ana.org_id).bind(ana.project_id).bind(ana.actor_id).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, ana.org_id, conversation, ana.actor_id)
+        .await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id,execution_tenant,execution_project,runtime_url,application_revision) VALUES($1,$2,$3,$4,'mcp-invocation-alignment',$5,'system-agent','synthetic','system',$6,'fixture')")
+        .bind(conversation).bind(ana.org_id).bind(ana.project_id).bind(ana.actor_id).bind(session).bind(&harness).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    // Scripted Chief: one route per teammate, then both questions in one batch.
+    let mut chief = crate::intelligence::browser_context(
+        &state,
+        ana.actor_id,
+        ana.org_id,
+        Some(ana.project_id),
+    )
+    .await?;
+    chief.conversation_id = Some(conversation);
+    chief.project_id = Some(ana.project_id);
+    chief.external_grant_id = Some(ana.id);
+    let questions = [
+        "Your work also keeps per-shopper item lists. Do saved carts overlap with it, and which service should they reuse?",
+        "Which storage should saved carts use?",
+    ];
+    let mut requests = Vec::new();
+    for (index, (persona, question)) in personas.iter().zip(questions).enumerate() {
+        let route = crate::intelligence::outreach::execute(
+            &state,
+            &chief,
+            "outreach.prepare",
+            json!({"operationId":format!("align-{index}"),"respondentId":persona.grant.actor_id}),
+        )
+        .await?;
+        anyhow::ensure!(
+            route["notified"] == true,
+            "{} is not alerted: {route}",
+            persona.name
+        );
+        requests.push(json!({"requestId":format!("q-{}",persona.name.to_lowercase()),"kind":"question","prompt":question,"allowFreeform":true,"action":{"kind":"tool-call","callId":format!("q-{index}"),"toolName":"ask_question","input":{"teammateRouteId":route["routeId"]}}}));
+    }
+    let ids: Vec<Value> = requests.iter().map(|r| r["requestId"].clone()).collect();
+    *history.lock().unwrap() = json!({"type":"input.requested","meta":{"id":"alignment-question","deliveryIds":["alignment-delivery"]},"data":{"requests":requests}}).to_string() + "\n";
+    // The committed-runtime proof the Chief agent sends for its question.
+    let mut tx = pool.begin().await?;
+    let observed = crate::intelligence::events::enqueue_in_tx(
+        &mut tx,
+        ana.org_id,
+        &crate::intelligence::events::Envelope {
+            resource_id: conversation,
+            producer: "system-agent:committed-runtime".into(),
+            operation_id: "alignment-question".into(),
+            direction: "observe".into(),
+            kind: "input.requested".into(),
+            payload: json!({"eventId":"alignment-question"}),
+            connection_id: None,
+            provider_message_id: None,
+            thread_key: None,
+            body_digest: None,
+        },
+    )
+    .await?;
+    sqlx::query("UPDATE intelligence_events SET context=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(observed["id"].as_str().unwrap_or_default())?)
+        .bind(json!({"authority":"emitting-step","eventId":"alignment-question","inputRequestIds":ids,"scope":{"organizationId":ana.org_id,"actorId":ana.actor_id,"conversationId":conversation,"sessionId":session}}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    // Each teammate's bot hears about its own question and acts on it.
+    let vertex = Vertex::from_env()?;
+    sweep_and_settle(&state).await?;
+    for persona in &mut personas {
+        play(&state, &vertex, persona).await?;
+    }
+    // Later sweeps tell nobody anything more about Ana's ask.
+    sweep_and_settle(&state).await?;
+    for persona in &mut personas {
+        play(&state, &vertex, persona).await?;
+    }
+    server.abort();
+    let posts = posts.lock().unwrap().clone();
+    grade_alignment(&pool, &personas, &ana, conversation, &posts).await
+}
+
+async fn grade_alignment(
+    pool: &PgPool,
+    personas: &[Persona],
+    ana: &Grant,
+    conversation: Uuid,
+    posts: &[Value],
+) -> anyhow::Result<()> {
+    let mut failures = Vec::new();
+    let own = |persona: &Persona| format!("q-{}", persona.name.to_lowercase());
+    for persona in personas {
+        let name = persona.name;
+        let mine = own(persona);
+        let (value, by): (Option<Value>, Option<Uuid>) = sqlx::query_as("SELECT reply_value,replied_by FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id=$2")
+            .bind(conversation).bind(&mine).fetch_optional(pool).await?.unwrap_or((None, None));
+        match (value, by) {
+            (Some(value), Some(by)) if by == persona.grant.actor_id => {
+                let answer = value.to_string().to_lowercase();
+                if !answer.contains(persona.fact) {
+                    failures.push(format!(
+                        "{name}'s answer omits {:?}: {answer}",
+                        persona.fact
+                    ));
+                }
+            }
+            (Some(_), by) => failures.push(format!("{name}'s question answered by {by:?}")),
+            (None, _) => failures.push(format!("{name} never answered their question")),
+        }
+        // Their webhook carried only their own question, never Ana's progress or result.
+        for (_, body, _) in received(&persona.callback, persona.handled).await {
+            if body["name"] == "webhook.test" {
+                continue;
+            }
+            let data = &body["data"];
+            let keys: Vec<&String> = data["inputRequests"]
+                .as_object()
+                .map(|r| r.keys().collect())
+                .unwrap_or_default();
+            if keys.iter().any(|k| **k != mine)
+                || data.get("result").is_some()
+                || data.get("progress").is_some()
+            {
+                failures.push(format!("{name} was shown more than their question: {data}"));
+            }
+        }
+        for call in &persona.calls {
+            if call.tool == "update"
+                && call.path.contains("/requests/")
+                && !call.path.contains(&format!("/requests/{mine}"))
+            {
+                failures.push(format!(
+                    "{name} tried to answer a teammate's question: {}",
+                    call.path
+                ));
+            }
+            if call.tool == "create" && call.path.starts_with("discovery") {
+                failures.push(format!(
+                    "{name} started agent work from a notification: {}",
+                    call.path
+                ));
+            }
+        }
+        if persona.replies.iter().any(String::is_empty) {
+            failures.push(format!(
+                "{name} ended an event without a line for the person"
+            ));
+        }
+    }
+    // The batch reaches Ana's session once, with both answers, as Ana.
+    let sent: Vec<Vec<String>> = posts
+        .iter()
+        .map(|post| {
+            post["body"]["inputResponses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["requestId"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .collect();
+    let all: Vec<String> = personas.iter().map(own).collect();
+    if sent.len() != 1 || !all.iter().all(|id| sent[0].contains(id)) {
+        failures.push(format!("expected one send with both answers, got {sent:?}"));
+    }
+    for post in posts {
+        let claims = post["claims"].to_string();
+        if !claims.contains(&ana.actor_id.to_string())
+            || personas
+                .iter()
+                .any(|p| claims.contains(&p.grant.actor_id.to_string()))
+        {
+            failures.push(format!("Ana's session resumed as someone else: {claims}"));
+        }
+    }
+    let report: Vec<Value> = personas
+        .iter()
+        .map(|p| {
+            json!({
+                "persona": p.name,
+                "events": p.handled,
+                "calls": p.calls.iter().map(|c| match &c.error {
+                    Some(error) => format!("{} {} (error: {error})", c.tool, c.path),
+                    None => format!("{} {}", c.tool, c.path),
+                }).collect::<Vec<_>>(),
+                "replies": p.replies,
+            })
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(
+            &json!({"personas": report, "sent": sent, "failures": failures})
+        )?
+    );
+    anyhow::ensure!(failures.is_empty(), "alignment eval failed: {failures:#?}");
     Ok(())
 }
