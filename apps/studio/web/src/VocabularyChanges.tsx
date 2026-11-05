@@ -10,7 +10,9 @@ type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; ne
 
 /** The Vocabulary changed feed: every applied change, with Undo, Not a term and Correct. */
 export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectId: string; onClose: () => void; onOpenTerm: (id: string) => void }) {
-  const [changes, setChanges] = useState<Change[]>([]);
+  // Tagged with its project so a switch shows "Loading…" instead of the previous project's feed.
+  const [feed, setFeed] = useState<{ projectId: string; changes: Change[] } | null>(null);
+  const changes = feed?.projectId === projectId ? feed.changes : null;
   const [canEdit, setCanEdit] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
@@ -22,7 +24,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
     void Promise.all([
       request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
       request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
-    ]).then(([feed, current]) => { setChanges(feed.changes); setCanEdit(feed.canEdit); setStatus(current); setError(""); })
+    ]).then(([loaded, current]) => { setFeed({ projectId, changes: loaded.changes }); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
       .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable."); });
     return () => controller.abort();
   }, [projectId, reload]);
@@ -39,8 +41,9 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
       {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
     </p>}
     {error && <p role="alert">{error}</p>}
-    {changes.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
-    <ol className="vocabulary-feed">{changes.map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
+    {!changes && !error && <p className="muted-note" role="status">Loading…</p>}
+    {changes?.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
+    <ol className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
       <div>
         <button type="button" className="link-button" onClick={() => onOpenTerm(change.termId)}>{describeChange(change)}</button>
         {changeDetail(change) && <p className="muted-note">{changeDetail(change)}</p>}

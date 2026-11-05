@@ -23,7 +23,7 @@ export function HostedDashboard() {
     return () => { current = false; };
   }, []);
   return <PageShell screenKey="hosted-dashboard">
-    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().catch(failure => setError(String(failure)))}>Sign out</Button>}>
+    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().catch(failure => setError(failure instanceof Error ? failure.message : 'Could not sign out. Try again.'))}>Sign out</Button>}>
       {loading && <p role="status">Loading…</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && tenants.length === 0 && <p>You have not been added to a team.</p>}

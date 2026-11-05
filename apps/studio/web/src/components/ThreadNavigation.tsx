@@ -93,7 +93,7 @@ export function ThreadNavigation({
                 {hierarchy.children.map(child => <div key={child.id}>
                   <div className="thread-membership-row">
                     <ListRow icon={<Network size={16} />} title={child.title} onClick={() => { setOpen(false); onOpen(child.id); }} />
-                    <Button size="icon-sm" variant="ghost" aria-label={`Manage ${child.title}`} onClick={() => setManaging(managing === child.id ? null : child.id)}><Ellipsis size={14} /></Button>
+                    <Button size="icon-sm" variant="ghost" aria-label={`Manage ${child.title}`} aria-expanded={managing === child.id} onClick={() => setManaging(managing === child.id ? null : child.id)}><Ellipsis size={14} /></Button>
                   </div>
                   {managing === child.id && <div className="thread-membership-actions">
                     {hierarchy.moveTargets.length > 0 && <PillPicker ariaLabel={`Move ${child.title}`} value="" options={[{value: "", label: "Move to…"}, ...hierarchy.moveTargets.map(target => ({value: target.id, label: target.title}))]} onChange={id => { if (id) { hierarchy.onMove(child.id, id); setManaging(null); } }} />}
