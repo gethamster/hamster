@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "build-agent",
+  "checks": {
+    "package": "test-agent"
+  },
+  "source_argument": "source-identity",
+  "inputs_argument": "source-inputs",
+  "variables_argument": "variables",
+  "publication": {
+    "function": "publish-agent",
+    "variables_argument": "variables",
+    "secret_arguments": {
+      "REGISTRY_TOKEN": "registry-token"
+    },
+    "secret_versions_argument": "secret-versions"
+  }
+}

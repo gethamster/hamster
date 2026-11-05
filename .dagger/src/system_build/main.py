@@ -3,7 +3,7 @@ import json
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
-from . import services
+from . import services, agent
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
@@ -47,6 +47,24 @@ class SystemBuild:
                 .with_exec(["cargo", "build", "--locked", "--release", "--bin", "system"])
                 .with_exec(["python3", "scripts/package-helper.py", "--binary", "/target/release/system", "--platform", PLATFORMS[platform], "--output", "/output"])
                 .directory("/output"))
+
+    @function
+    async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
+        if not any(name.endswith('.tar.gz') for name in entries):
+            raise ValueError('Agent package is missing')
+        return json.dumps({'native_package_verified': True})
+
+    @function
+    def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return agent.release(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
+                            registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
 
     @function
     async def test_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:
