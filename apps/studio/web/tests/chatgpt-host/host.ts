@@ -6,7 +6,7 @@ import {
   type McpUiResourceCsp,
   type McpUiTheme,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client, StreamableHTTPClientTransport, type CallToolResult } from "@modelcontextprotocol/client";
 
 /**
  * A minimal MCP Apps host shaped like ChatGPT's: host page -> sandbox proxy on its own
@@ -14,7 +14,10 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
  * Studio MCP through the harness proxy, which holds the OAuth bearer.
  *
  * Query: tool, args (JSON), theme (light|dark), mode (inline|fullscreen), mcp (seeded|empty),
- * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool).
+ * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool),
+ * reject (tool names whose view calls the host answers with a bare JSON-RPC error, as ChatGPT
+ * answers any `isError` result, without calling Studio), rejectOnce (the same for only the first
+ * call of each named tool, like a brief outage).
  * Outcomes land in #host-* elements and body[data-status] for the harness to assert on.
  */
 
@@ -34,6 +37,8 @@ let theme: McpUiTheme = params.get("theme") === "dark" ? "dark" : "light";
 const initialMode = params.get("mode") === "fullscreen" ? "fullscreen" : "inline";
 const fixture = params.get("result");
 const mcpOrigin = params.get("mcp") === "empty" ? ORIGINS.empty : ORIGINS.seeded;
+const rejected = new Set((params.get("reject") ?? "").split(",").filter(Boolean));
+const rejectOnce = new Set((params.get("rejectOnce") ?? "").split(",").filter(Boolean));
 document.body.dataset.displayMode = initialMode;
 document.documentElement.dataset.theme = theme;
 $("display-mode").textContent = initialMode;
@@ -132,6 +137,13 @@ async function main(): Promise<void> {
   const { promise: initialized, resolve: onInitialized } = Promise.withResolvers<void>();
   bridge.oninitialized = () => onInitialized();
   await bridge.connect(new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!));
+  // connect() points tools/call at the client; the rejection knobs wrap that forwarding.
+  if (rejected.size || rejectOnce.size) {
+    bridge.oncalltool = async (call) => {
+      if (rejected.has(call.name) || rejectOnce.delete(call.name)) throw new Error(`{"detail":"Error calling MCP tool ${call.name}"}`);
+      return (await client.callTool(call)) as CallToolResult;
+    };
+  }
   await bridge.sendSandboxResourceReady({ html: resource.html, ...(resource.csp ? { csp: resource.csp } : {}) });
   await initialized;
 

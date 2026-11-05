@@ -46,7 +46,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
-  await page.getByText('No variables configured for this project.').waitFor();
+  await page.getByText('No variables configured').waitFor();
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
   await page.getByLabel('Delivery environment',{exact:true}).fill('preview');
   await page.getByRole('button',{name:'Save environment',exact:true}).click();

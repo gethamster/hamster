@@ -239,9 +239,10 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
         assert_eq!(status, Some(knowledge_files::okf::Status::Accepted));
         assert_eq!(spec.origin, knowledge_files::okf::Origin::Learned);
         assert!(w.term("Lighthouse").await?.is_none(), "held, not published");
-        let receipt: Uuid = sqlx::query_scalar("SELECT actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2")
+        let (receipt, channel): (Uuid, Option<String>) = sqlx::query_as("SELECT actor_id,channel FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2")
             .bind(w.project).bind(pitch).fetch_one(&w.state.pool).await?;
         assert_eq!(receipt, knowledge_files::acceptance::SYSTEM_VOCABULARY);
+        assert_eq!(channel.as_deref(), Some(knowledge_files::acceptance::Channel::System.as_str()));
         let held: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND state='held'").bind(w.project).fetch_one(&w.state.pool).await?;
         assert_eq!(held, 1);
         // A duplicate callback replays; a different proposal for the settled run conflicts.

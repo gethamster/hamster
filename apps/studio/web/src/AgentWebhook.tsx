@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { Field } from './admin/AdminControls';
+import { Field, formClass } from './admin/AdminControls';
+import { SettingsRow } from './components/SettingsSection';
 import { deliveryStatus, testAccepted } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 
@@ -27,7 +28,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
 
-  return <form role="group" aria-label="Event webhook" className="grid gap-3 text-sm" onSubmit={event => {
+  return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
     event.preventDefault();
     void act(async () => { const next = (await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook; setCurrent(next); if (next) setSaved(testAccepted(next)); setUrl(''); setAuthorization(''); });
   }}>
@@ -35,13 +36,13 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     {current && <p role="status">Sending {current.events.join(' and ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
     {saved && <p role="status">{saved}</p>}
     {!saved && current && (() => { const status = deliveryStatus(current); return status && <p role={status.ok ? 'status' : 'alert'} className={status.ok ? 'text-muted-foreground' : 'text-destructive'}>{status.text}</p>; })()}
-    <div className="w-96 max-w-full"><Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field></div>
-    <div className="w-96 max-w-full"><Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field></div>
-    <fieldset className="grid gap-1.5"><legend className="mb-1.5">Events</legend>
+    <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>
+    <Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field>
+    <SettingsRow label="Events" control={<fieldset aria-label="Events" className="grid gap-1.5">
       {kinds.map(kind => <label key={kind.value} className="flex items-center gap-2"><input type="checkbox" checked={events.includes(kind.value)} disabled={busy} onChange={() => toggle(kind.value)} />{kind.label}</label>)}
-    </fieldset>
+    </fieldset>} />
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    <div className="flex flex-wrap gap-2">
+    <div className="settings-form-actions">
       <Button size="sm" type="submit" disabled={busy || !url.trim() || !events.length}>{busy ? 'Testing…' : 'Test and save'}</Button>
       {current && <Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); })}>Remove webhook</Button>}
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
