@@ -25,7 +25,7 @@ pub(crate) struct SignedInstall {
 }
 
 pub(super) fn acquire(version: &str, scope: &str, staging: &Path) -> Result<Option<SignedInstall>> {
-    let source = GithubStorage::new(scope, None)?;
+    let source = GithubStorage::public(scope)?;
     acquire_from(
         version,
         scope,
@@ -83,7 +83,7 @@ fn directory_with_key(root: &Path, scope: &str, public_key: &str) -> Result<Opti
         return Ok(None);
     };
     let release = verified(&envelope, scope, None, public_key)?;
-    let (_, filename) = github_asset(&release.catalog.uri)?;
+    let (_, filename) = release_asset(&release.catalog.uri)?;
     let catalog_path = paths::under(root, filename)?;
     let bytes = read_regular(&catalog_path, MAX_MANIFEST_BYTES as u64)?
         .context("signed native catalog is absent")?;
@@ -122,12 +122,28 @@ pub(super) fn verified(
         version.is_none_or(|version| release.release_id == version),
         "signed installation release identity differs from the requested release"
     );
-    let (tag, filename) = github_asset(&release.catalog.uri)?;
+    let (tag, filename) = release_asset(&release.catalog.uri)?;
     ensure!(
         tag == release.release_id && filename == format!("system-native-{scope}-darwin-arm64.json"),
         "signed catalog scope or release identity differs from the installation"
     );
     Ok(release)
+}
+
+fn release_asset(uri: &str) -> Result<(&str, &str)> {
+    if let Ok(key) = super::model::public_object(uri) {
+        let (release, filename) = key
+            .strip_prefix("releases/")
+            .and_then(|path| path.split_once('/'))
+            .context("native installation requires an immutable release asset")?;
+        ensure!(
+            identifier(release) && identifier(filename),
+            "invalid native release asset identity"
+        );
+        Ok((release, filename))
+    } else {
+        github_asset(uri)
+    }
 }
 
 fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
@@ -195,7 +211,7 @@ impl DirectoryStorage {
 }
 impl Storage for DirectoryStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
-        let (_, asset) = github_asset(uri)?;
+        let (_, asset) = release_asset(uri)?;
         self.copy(asset, limit, out)
     }
     fn fetch_tracks(&self, _: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {

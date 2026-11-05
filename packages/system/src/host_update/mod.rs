@@ -72,7 +72,7 @@ pub fn dispatch_native(args: &[String]) -> anyhow::Result<()> {
 }
 
 pub(crate) fn latest_portable_release(scope: &str) -> anyhow::Result<Option<String>> {
-    portable_source::GithubStorage::new(scope, None)?.latest_portable_release()
+    portable_source::GithubStorage::public(scope)?.latest_portable_release()
 }
 
 pub(crate) use portable_install::SignedInstall;
