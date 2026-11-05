@@ -29,9 +29,6 @@ body {
      through the bridge, never as a fallback here. */
   --sb-title: var(--text-body);
   --sb-title--line-height: var(--text-body--line-height);
-  /* Where the title's type is read, its size is never below body type: a host sends its heading in px (Claude's
-     heading-md), which doesn't grow with the reader's text size while body text does. Its line height is the host's
-     (Claude's is unitless, so it grows with the size). */
   --sb-title-weight: var(--weight-medium);
 }
 
@@ -95,7 +92,6 @@ html:has(.mcp-apps-card) {
 .mcp-apps-topbar-title {
   margin: 0;
   font: var(--font-section-heading);
-  font-weight: var(--weight-medium);
   overflow-wrap: anywhere;
 }
 
@@ -110,18 +106,14 @@ html:has(.mcp-apps-card) {
   min-width: 0;
   max-width: 100%;
 }
-/* Beside controls at the heading's end, a pill wider than the heading (zoomed text in a narrow card) sits on a line
-   below them, so it may use their width too: up to the content's end edge. */
-.mcp-apps-heading-row .mcp-apps-pill-slot {
-  max-width: calc(100% + var(--space-2) + (var(--sb-icon) + 1rem) / 2);
-}
 /* The pill's slot is at least one title line tall (1lh in the title's type), so the pill centres on the title's first
-   line and fills it, on one line. Text larger than the line (zoomed) grows the pill and its slot rather than spilling
-   out. */
+   line and fills it. Text larger than the line (zoomed) grows the pill and its slot rather than spilling out, and a
+   pill wider than the heading (zoomed text in a narrow card) wraps inside it rather than run into the padding. */
 .mcp-apps-pill-slot {
   display: flex;
   flex: none;
   align-items: center;
+  max-width: 100%;
   min-height: 1lh;
   font-size: max(var(--sb-title), var(--text-body));
   line-height: var(--sb-title--line-height);
@@ -129,11 +121,11 @@ html:has(.mcp-apps-card) {
 .mcp-apps-full .mcp-apps-pill-slot {
   font: var(--font-section-heading);
 }
+/* A wrapped pill keeps a little room above and below its lines; one line still fills the slot (min-height). */
 .mcp-apps-pill-slot > .status-pill {
   box-sizing: border-box;
   min-height: inherit;
-  padding-block: 0;
-  white-space: nowrap;
+  padding-block: var(--space-0_5);
 }
 /* Blocks space by their boxes, so a text block's box is its text: the reason or note line drops its half-leading
    above the first line and below the last (the title row's pill fills its line, so that row already ends at its
@@ -189,6 +181,9 @@ html:has(.mcp-apps-card) {
 .mcp-apps-heading-end svg {
   translate: 0 calc(-1 * var(--sb-icon-drop));
 }
+/* Wherever the title's type is read (the title, its pill slot, the controls at its end), its size is never below body
+   type: a host sends its heading in px (Claude's heading-md), which doesn't grow with the reader's text size while
+   body text does. Its line height is the host's (Claude's is unitless, so it grows with the size). */
 .mcp-apps-title {
   margin: 0;
   font-size: max(var(--sb-title), var(--text-body));
@@ -409,8 +404,6 @@ button.mcp-apps-chip {
   line-height: var(--text-meta--line-height);
   overflow-wrap: anywhere;
 }
-/* 28px at Studio's 12px caption (its people picker's avatar), in em so it grows with zoomed text and the initials stay
-   inside it. */
 /* The name as Studio sets a person's name (.person-details strong): body ink, medium; the date after it stays muted. */
 .mcp-apps-byline-name {
   color: var(--text-primary);
@@ -434,10 +427,17 @@ button.mcp-apps-chip {
     margin-inline-start: 0;
   }
 }
-/* A list row's subtitle wraps rather than ellipsize, so "Awaiting your decision · Sarah Chen" keeps the name. */
-:is(.mcp-apps-card, .mcp-apps-full) .list-row-subtitle {
+/* A list row's subtitle wraps rather than ellipsize, so "Awaiting your decision · Sarah Chen" keeps the name; a long
+   reason still ends after two lines. A subtitle led by an avatar stays a row and clamps its text. */
+:is(.mcp-apps-card, .mcp-apps-full) :is(.list-row-subtitle:not(.list-row-subtitle-lead), .list-row-subtitle-lead > .list-row-subtitle-text) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   white-space: normal;
 }
+/* 28px at Studio's 12px caption (its people picker's avatar), in em so it grows with zoomed text and the initials stay
+   inside it. */
 .person-avatar.mcp-apps-avatar {
   width: calc(28em / 12);
   height: calc(28em / 12);

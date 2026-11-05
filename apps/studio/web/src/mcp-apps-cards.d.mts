@@ -104,7 +104,6 @@ type ByAction<T> = Record<"accept" | "reject", T>;
 export const CARD_WORDS: {
   standsBehind: Record<"proposed" | "accept" | "reject" | "retire", string>;
   personName: (verb: string, actor: string, date: string) => string;
-  personBy: (verb: string) => string;
   note: string;
   more: (count: number) => string;
   moreName: (count: number) => string;
@@ -130,7 +129,6 @@ export function replacedBy(card: DecisionCard): DecisionLink | null;
 export function meaningLink(card: DecisionCard): DecisionLink | null;
 export function decisionNote(card: DecisionCard): string;
 export function inlineChips(card: DecisionCard, locale?: string, now?: Date): { person: PersonChip | null; link: DecisionLink | null; more: number };
-export function inlineDataPoints(card: DecisionCard): number;
 export function relationGroups(links: DecisionLink[]): { key: string; label: string; links: DecisionLink[] }[];
 export type DecisionFact =
   | { kind: "person"; label: string; person: PersonChip }

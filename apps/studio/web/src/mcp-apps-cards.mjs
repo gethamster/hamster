@@ -78,18 +78,18 @@ function decisionRow(item) {
 
 /** A list row's line under its title (`text`), what a screen reader says for it (`name`), and the person it names
  * (`person`, for their avatar). A proposal the person can decide here (`canDecide`, the list's) needs their decision;
- * one they can't names its proposer and date; any other row says its type and why it holds. */
+ * one they can't names its proposer and date; any other row, and a proposal whose proposer is unknown (a search hit,
+ * or one published before the history Studio reads), says its type and why it holds. */
 export function rowMeta(row, canDecide, locale = undefined, now = new Date()) {
   const by = row.proposedBy;
   if (row.standing === "proposed" && canDecide) {
     return by
-      ? { text: `${CARD_WORDS.awaitingYourDecision} · ${by.actor}`, name: CARD_WORDS.awaitingYourDecisionBy(by.actor), person: null }
+      ? { text: `${CARD_WORDS.awaitingYourDecision} ·\u00a0${by.actor}`, name: CARD_WORDS.awaitingYourDecisionBy(by.actor), person: null }
       : { text: CARD_WORDS.awaitingYourDecision, name: CARD_WORDS.awaitingYourDecision, person: null };
   }
-  if (row.standing === "proposed") {
-    if (!by) return { text: "", name: "", person: null };
+  if (row.standing === "proposed" && by) {
     const date = shortDate(by.at, locale, now);
-    return { text: [by.actor, date].filter(Boolean).join(" · "), name: CARD_WORDS.personName(CARD_WORDS.standsBehind.proposed, by.actor, date), person: by };
+    return { text: [by.actor, date].filter(Boolean).join(" ·\u00a0"), name: CARD_WORDS.personName(CARD_WORDS.standsBehind.proposed, by.actor, date), person: by };
   }
   const why = [row.typeLabel, row.snippet].filter(Boolean).join(" · ");
   return { text: why, name: why, person: null };
@@ -182,9 +182,8 @@ export function shortDate(at, locale = undefined, now = new Date()) {
 export const CARD_WORDS = {
   /** Who stands behind the document: the fact block's label, and the verb a screen reader says before the person. */
   standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Retired" },
-  /** The person as a screen reader says it: "Proposed by Jordan Kim, Nov 5"; `personBy` is its start alone. */
+  /** The person as a screen reader says it, in a list row and in the card's byline: "Proposed by Jordan Kim, Nov 5". */
   personName: (verb, actor, date) => `${verb} by ${actor}${date ? `, ${date}` : ""}`,
-  personBy: verb => `${verb} by `,
   /** Before a rejecting or retiring person's note, for a screen reader. */
   note: "Note: ",
   /** The relation chip's trailing count of the other relations, and how a screen reader says it. */
@@ -256,14 +255,6 @@ export function decisionNote(card) {
 export function inlineChips(card, locale = undefined, now = new Date()) {
   const link = meaningLink(card);
   return { person: personChip(card, locale, now), link, more: link ? card.links.length - 1 : 0 };
-}
-
-/** How many data points the inline card shows, at most the hosts' five: the title, the pill, the reason or note line,
- * the person chip and the relation slot, when each is there. */
-export function inlineDataPoints(card) {
-  const { person, link } = inlineChips(card);
-  const line = decisionNote(card) || card.document.typeLabel || card.document.rationale;
-  return 2 + (line ? 1 : 0) + (person ? 1 : 0) + (link ? 1 : 0);
 }
 
 /** The links of each relation and direction (`key`, such as "constrained_by:backlink"), in the card's link order.

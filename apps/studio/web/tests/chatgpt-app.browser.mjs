@@ -16,7 +16,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { extname, join, normalize } from 'node:path';
+import { dirname, extname, join, normalize } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -26,6 +26,7 @@ import { CARD_WORDS } from '../src/mcp-apps-cards.mjs';
 const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
 const email = process.env.STUDIO_LOGIN_EMAIL;
 const password = process.env.STUDIO_LOGIN_PASSWORD;
+const teammateLogin = { email: process.env.SUPABUILD_HARNESS_TEAMMATE_EMAIL, password: process.env.SUPABUILD_HARNESS_TEAMMATE_PASSWORD };
 assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
@@ -60,19 +61,20 @@ const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 41
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
 const DEMO_PROJECT = 'Tessera cards';
 const EMPTY_PROJECT = 'Tessera cards (empty)';
-/** The audit's mutating flows (fresh proposals, decided and cleaned up) run here, seeded like the demo project, so the
- * demo project's history keeps its seeded proposers within Studio's 100-publication history window. */
+/** Every flow that creates or decides documents runs here, seeded like the demo project, so the demo project holds
+ * only its seeded documents (its lists show no harness proposals) and its history keeps the seeded proposers within
+ * Studio's 100-publication history window. */
 const SCRATCH_PROJECT = 'Tessera cards (scratch)';
 const FULLSCREEN_CLEARANCE = 184;
 
 // ---------- Studio session, projects and the ChatGPT- and Claude-shaped OAuth connections ----------
 
-async function signIn(browser) {
+async function signIn(browser, login = { email, password }) {
   const context = await browser.newContext({ baseURL: origin });
   const page = await context.newPage();
   await page.goto('/');
-  await page.getByLabel('Email', { exact: true }).fill(email);
-  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByLabel('Email', { exact: true }).fill(login.email);
+  await page.getByLabel('Password', { exact: true }).fill(login.password);
   const response = page.waitForResponse(r => new URL(r.url()).pathname === '/auth/password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   assert.equal((await response).status(), 200, 'Password sign-in must succeed.');
@@ -82,6 +84,27 @@ async function signIn(browser) {
 }
 
 const session = async context => (await context.request.get('/auth/session')).json();
+
+/** Lets the teammate signed in as `member` publish in `project`: the founder (`context`) grants them, once, the
+ * organization's narrowest role that can create and edit there but not approve. Returns `member`. */
+async function grantProject(context, member, project) {
+  const { csrfToken, organizations } = await session(context);
+  const base = `/api/v1/admin/organizations/${organizations[0].id}`;
+  const memberId = (await session(member)).user.id;
+  const { grants } = await (await context.request.get(`${base}/resources/${project.id}/access`)).json();
+  if (grants.some(grant => grant.subject_id === memberId && grant.resource_id === project.id && grant.effect === 'allow')) return member;
+  const { roles } = await (await context.request.get(base)).json();
+  const role = roles.map(item => ({ ...item, permissions: item.actions ?? [] }))
+    .filter(item => ['create', 'edit'].every(action => item.permissions.includes(action)) && !item.permissions.includes('approve'))
+    .sort((a, b) => a.permissions.length - b.permissions.length)[0];
+  assert.ok(role, 'The organization needs a role that can create and edit without approving.');
+  const granted = await context.request.post(`${base}/grants`, {
+    headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
+    data: { resourceId: project.id, subjectType: 'user', subjectId: memberId, roleId: role.id, effect: 'allow', delegable: false, expiresAt: null },
+  });
+  assert.ok(granted.ok(), `Grant the teammate ${role.name} on ${project.name}: ${await granted.text()}`);
+  return member;
+}
 
 async function ensureProject(context, name) {
   let current = await session(context);
@@ -309,8 +332,7 @@ async function startHost(tokens, project) {
     define: { __HARNESS_ORIGINS__: JSON.stringify(ORIGINS) },
     build: { outDir: hostDist, emptyOutDir: true, rolldownOptions: { input: { index: join(hostRoot, 'index.html'), sandbox: join(hostRoot, 'sandbox.html') } } },
   });
-  const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty), mcpProxy(PORTS.claude, tokens.claude)];
-  if (tokens.scratch) servers.push(mcpProxy(PORTS.scratch, tokens.scratch));
+  const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty), mcpProxy(PORTS.claude, tokens.claude), mcpProxy(PORTS.scratch, tokens.scratch)];
   servers.push(createServer(async (req, res) => {
     const path = new URL(req.url, ORIGINS.host).pathname;
     if (path === '/sandbox.html') return void res.writeHead(404).end('The sandbox has its own origin.');
@@ -800,7 +822,8 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'inline', expectText: /Superseded[\s\S]*Superseded by/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Per-tier cap on explainer spend/ },
     ] },
-    // A proposal the team rejected, and a method it stopped using: each pill, then the sentence naming who did it.
+    // A proposal the team rejected, and a method it stopped using: each pill, the person's note, then the byline
+    // naming who did it.
     { variant: 'rejected', kind: 'decision', tool: 'show_decision', args: { document_id: doc('14') }, states: [
       { state: 'inline', expectText: /Rejected[\s\S]*Note:\s*Shard reads are what caused the July timeouts[\s\S]*Rejected by/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Shard reads are what caused the July timeouts/ },
@@ -840,19 +863,26 @@ function cells({ threadId, haveWorking, live }) {
     themes.flatMap(theme => (state.widths ?? widths).map(width => ({ ...variant, ...state, host, theme, width, mcp: state.mcp ?? (host === 'chatgpt' ? 'seeded' : 'claude') }))))));
 }
 
-/** Publishes a new proposed decision as an agent and returns its id. */
+/** Publishes `content` as a new document `card-accept-<run>.md` in `folder` (its relative links resolve from there),
+ * keyed by `run` so a retry returns the same document, and returns its id. */
+async function createDocument(token, folder, content, run = randomUUID()) {
+  const created = await callTool(token, 'create', { path: `knowledge/${folder}/card-accept-${run}.md?key=card-accept-${run}`, body: content });
+  assert.ok(!created.isError, `create ${folder}/card-accept-${run}.md: ${JSON.stringify(created.structuredContent)}`);
+  return created.structuredContent.documentId;
+}
+
+const proposalContent = (title, extension, body) => `---\ntype: Decision\ntitle: ${JSON.stringify(title)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`;
+
+/** A fresh proposal titled `title` plus its run's tag, so a flow finds its own card among earlier runs'. */
 async function createProposal(token, title, { extension = '  rationale: People decide where they read the proposal.\n', body = 'A person with approve may accept or reject a proposal on its card in chat.' } = {}) {
   const run = randomUUID();
-  const created = await callTool(token, 'create', {
-    path: `knowledge/decisions/card-accept-${run}.md?key=card-accept-${run}`,
-    body: `---\ntype: Decision\ntitle: ${JSON.stringify(`${title} (${run.slice(0, 8)})`)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`,
-  });
-  assert.ok(!created.isError, `create the proposal: ${JSON.stringify(created.structuredContent)}`);
-  return created.structuredContent.documentId;
+  return createDocument(token, 'decisions', proposalContent(`${title} (${run.slice(0, 8)})`, extension, body), run);
 }
 
 /** Opens a decision's inline card and returns its frame. */
 const openDecision = (page, id, extra = {}) => openView(page, new URLSearchParams({ tool: 'show_decision', args: JSON.stringify({ document_id: id }), theme: 'light', mode: 'inline', mcp: 'seeded', ...extra }));
+/** The same, for a proposal in the scratch project, where every decide flow runs. */
+const openScratch = (page, id, extra = {}) => openDecision(page, id, { mcp: 'scratch', ...extra });
 const acceptButton = frame => frame.locator('[data-actions]').getByRole('button', { name: 'Accept', exact: true });
 
 async function assertAccepted(token, id) {
@@ -877,7 +907,7 @@ async function withPages(browser, count, name, steps, options = { viewport: VIEW
 async function acceptFromCard(browser, token) {
   const id = await createProposal(token, 'Accept proposals from their card');
   await withPages(browser, 1, 'accept-from-card', async page => {
-    const frame = await openDecision(page, id);
+    const frame = await openScratch(page, id);
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
     await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
@@ -897,7 +927,7 @@ const DECIDED = JSON.parse(await readFile(new URL('../src/mcp-apps-decide-fixtur
 async function acceptStaleCard(browser, token) {
   const ids = [await createProposal(token, 'First of two open cards'), await createProposal(token, 'Second of two open cards')];
   await withPages(browser, 2, 'accept-stale-card', async (first, second) => {
-    const frames = [await openDecision(first, ids[0]), await openDecision(second, ids[1])];
+    const frames = [await openScratch(first, ids[0]), await openScratch(second, ids[1])];
     await acceptButton(frames[0]).click({ timeout: 10_000 });
     await frames[0].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
     const accept = acceptButton(frames[1]);
@@ -918,7 +948,7 @@ async function acceptStaleCard(browser, token) {
 async function hostRejectsDecide(browser, token) {
   const id = await createProposal(token, 'Host rejects the decide call');
   await withPages(browser, 1, 'host-rejects-decide', async page => {
-    const frame = await openDecision(page, id, { reject: 'decide_proposal' });
+    const frame = await openScratch(page, id, { reject: 'decide_proposal' });
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
     await frame.getByText(CARD_WORDS.nothingDecided, { exact: true }).waitFor({ timeout: 30_000 });
@@ -935,7 +965,7 @@ async function hostRejectsDecide(browser, token) {
 async function outageThenRetry(browser, token) {
   const id = await createProposal(token, 'Outage, then retry');
   await withPages(browser, 1, 'outage-then-retry', async page => {
-    const frame = await openDecision(page, id, { rejectOnce: 'decide_proposal,show_decision' });
+    const frame = await openScratch(page, id, { rejectOnce: 'decide_proposal,show_decision' });
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
     await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
@@ -962,7 +992,7 @@ async function rereadOnScrollBack(browser, token) {
   const id = await createProposal(token, 'Re-read when scrolled back');
   const rationale = `Updated while the card was out of view (${randomUUID().slice(0, 8)}).`;
   await withPages(browser, 1, 'reread-on-scroll-back', async page => {
-    const frame = await openDecision(page, id);
+    const frame = await openScratch(page, id);
     await acceptButton(frame).waitFor({ timeout: 10_000 });
     // A long conversation below the card, so the host can scroll it out of view.
     await page.evaluate(() => {
@@ -989,7 +1019,7 @@ async function rereadOnScrollBack(browser, token) {
 async function staleRereadAfterAccept(browser, token) {
   const id = await createProposal(token, 'A slow re-read after an accept');
   await withPages(browser, 1, 'stale-reread-after-accept', async page => {
-    const frame = await openDecision(page, id);
+    const frame = await openScratch(page, id);
     const accept = acceptButton(frame);
     await accept.waitFor({ timeout: 10_000 });
     await page.evaluate(() => {
@@ -1119,14 +1149,25 @@ function auditFacts() {
  * (`<state>-<host>-<theme>-<width>.png`) and one results.json record per cell with its boxes and checks (overlap,
  * alignment within 1px, equal gaps, touch sizes). Inline cells run at 680 under a mouse and at 390 and 320 under touch,
  * fullscreen cells at 1220 and at 390 under touch, each in Claude's and ChatGPT's tokens, light and dark. Decide flows
- * run only on proposals the audit creates, in the scratch project (`scratch`: its project and connection), and every
- * document a harness flow made there is decided away at the end; the demo project is only read. */
+ * run only on proposals the audit creates, in the scratch project (`scratch`: its project, the founder's connection,
+ * and `proposer`, the teammate's connection that publishes them), and every document a harness flow made there is
+ * decided away at the end; the demo project is only read. The proposals a flow decides are copies of the seeded
+ * proposals (their title, scope, rationale, links and body), so every card reads as the team's own. */
 async function auditGrid(browser, context, token, scratch) {
   // Each audit is its own record: a run never writes into a folder an earlier run filled.
   assert.ok(!existsSync(shots) || !readdirSync(shots).length, `${shots} already holds an audit; give this run a fresh folder`);
   await mkdir(shots, { recursive: true });
   const { csrfToken } = await session(context);
-  const make = (title, options) => createProposal(scratch.token, title, options);
+  const proposer = scratch.proposer ?? scratch.token;
+  // A copy of seeded proposal `key` in its own folder, so its relative links resolve as the original's do. A captured
+  // document (a lesson) keeps its capture provenance under a capture id of its own.
+  const copy = async key => {
+    const { path } = TESSERA.files[key];
+    const run = randomUUID();
+    const content = (await readFile(join(tesseraRoot, path), 'utf8')).replace(/^(\s+capture_id:\s*)(\S+)$/m, `$1$2-${run.slice(0, 8)}`);
+    return createDocument(proposer, dirname(path), content, run);
+  };
+  const propose = (title, extension, body) => createDocument(proposer, 'decisions', proposalContent(title, extension, body));
   const decideInStudio = async (id, action, rationale) => {
     const head = await agentKnowledge(scratch.token, 'read', {});
     const response = await context.request.post(`/api/v1/projects/${scratch.project.id}/knowledge/decisions`, {
@@ -1138,7 +1179,7 @@ async function auditGrid(browser, context, token, scratch) {
   // The scratch project's harness documents decided away (rejecting a proposal, retiring an accepted one), this
   // audit's and any an earlier run left: before the grid, and again after it.
   const sweep = async () => {
-    for (const file of (await agentKnowledge(scratch.token, 'read', {})).files.filter(item => item.path.startsWith('decisions/card-accept-'))) {
+    for (const file of (await agentKnowledge(scratch.token, 'read', {})).files.filter(item => /(^|\/)card-accept-[^/]+\.md$/.test(item.path))) {
       const status = file.content.match(/^\s+status:\s*(\w+)\s*$/m)?.[1];
       if (status === 'proposed') await decideInStudio(file.id, 'reject', 'Harness fixture.');
       else if (status === 'accepted') await decideInStudio(file.id, 'retire', 'Harness fixture.');
@@ -1184,8 +1225,8 @@ async function auditGrid(browser, context, token, scratch) {
   });
   const accepted = frame => frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
 
-  // Inline states (built once the stress fixtures exist): `id` or `tool` names what to show; `act` (optional) drives the card and calls `shoot(state)` for each
-  // state it reaches.
+  // Inline states (built once the stress fixtures exist): `id` or `tool` names what to show, or `fresh` the seeded
+  // proposal each cell copies; `act` (optional) drives the card and calls `shoot(state)` for each state it reaches.
   const inline = ids => [
     { state: 'proposal', id: doc('21') },
     { state: 'accepted', id: doc('01') },
@@ -1199,7 +1240,7 @@ async function auditGrid(browser, context, token, scratch) {
     { state: 'long-note', id: ids.longNote, scratch: true },
     { state: 'zoom-proposal', id: doc('21'), zoom: 2 },
     { state: 'zoom-accepted', id: doc('01'), zoom: 2 },
-    { state: 'accepting', fresh: 'Accepting from the card', act: async ({ page, frame, shoot }) => {
+    { state: 'accepting', fresh: '21', act: async ({ page, frame, shoot }) => {
       const held = decideHeld(page, 'decide_proposal');
       await held.install();
       await acceptButton(frame).click({ timeout: 10_000 });
@@ -1209,11 +1250,11 @@ async function auditGrid(browser, context, token, scratch) {
       held.release();
       await accepted(frame);
     } },
-    { state: 'stale', fresh: 'Stale after another decision', act: async ({ page, frame, shoot }) => {
+    { state: 'stale', fresh: '10', act: async ({ page, frame, shoot }) => {
       await shoot('stale-before');
       const other = await browser.newPage({ viewport: { width: 680, height: 900 } });
       try {
-        const otherFrame = await openDecision(other, await make('Decided first, elsewhere'), { mcp: 'scratch' });
+        const otherFrame = await openScratch(other, await copy('21'));
         await acceptButton(otherFrame).click({ timeout: 10_000 });
         await accepted(otherFrame);
       } finally { await other.close(); }
@@ -1226,13 +1267,13 @@ async function auditGrid(browser, context, token, scratch) {
       await frame.getByRole('status').filter({ hasText: CARD_WORDS.changed }).waitFor({ timeout: 30_000 });
       await shoot('stale-reloaded');
     } },
-    { state: 'permission', fresh: 'Refused for want of approve', act: async ({ page, frame, shoot }) => {
+    { state: 'permission', fresh: '20', act: async ({ page, frame, shoot }) => {
       await refuseDecide(page);
       await acceptButton(frame).click({ timeout: 10_000 });
       await frame.getByText('You need approve permission to decide.', { exact: true }).waitFor({ timeout: 30_000 });
       await shoot('permission');
     } },
-    { state: 'transient', fresh: 'A brief outage, then a retry', extra: { rejectOnce: 'decide_proposal,show_decision' }, act: async ({ frame, shoot }) => {
+    { state: 'transient', fresh: '32', extra: { rejectOnce: 'decide_proposal,show_decision' }, act: async ({ frame, shoot }) => {
       await acceptButton(frame).click({ timeout: 10_000 });
       await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
       await shoot('transient');
@@ -1251,7 +1292,7 @@ async function auditGrid(browser, context, token, scratch) {
     for (const host of ['claude', 'chatgpt']) for (const theme of ['light', 'dark']) for (const [width, { viewport, touch }] of Object.entries(widths)) {
       const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme: theme, hasTouch: touch });
       try {
-        const id = spec.fresh ? await make(spec.fresh) : spec.id;
+        const id = spec.fresh ? await copy(spec.fresh) : spec.id;
         const frame = await opened(page, { tool: spec.tool, id, args: spec.args ?? { document_id: id }, host, theme, mode, scratch: spec.scratch || !!spec.fresh, extra: spec.extra });
         if (spec.zoom) await frame.evaluate(zoom => { document.documentElement.style.fontSize = `${zoom * 100}%`; }, spec.zoom);
         const shoot = async state => {
@@ -1307,12 +1348,16 @@ async function auditGrid(browser, context, token, scratch) {
   ];
   for (const [spec, mode, widths] of lists) await run(spec, mode, widths);
   // Stress fixtures, made once in the scratch project and shared by every cell.
-  const longTitle = await make('Hold EU-Frankfurt at the 25% step through Resolve week, then step to 100% only after the on-call rotation confirms rollback');
+  const longTitle = await propose('Hold EU-Frankfurt at the 25% step through Resolve week, then step to 100% only after the on-call rotation confirms rollback',
+    '  applies_to: [frankfurt-cutover, ingest-gateway]\n  rationale: "Resolve week brings the most traffic of the year, and the rollback bar wants the whole on-call rotation watching the 100% step."\n  links:\n    - rel: constrained_by\n      target: cutover-rollback-bar.md\n',
+    'Owner: Jordan Kim, SDK + Reliability.\n\nEU-Frankfurt stays at 25% through Resolve week. The 100% step waits until the on-call rotation has confirmed the rollback path on the step\'s thread.');
   const links = ['cutover-rollback-bar.md', 'ingest-schema-freeze.md', 'cohort-queries-read-replica.md', 'anomaly-rollout-gates.md', 'billing-meter-own-table.md', 'otlp-maps-to-existing-fields.md', 'android-sdk-metric-flush.md', 'proguard-mapping-upload-in-ci.md'];
-  const eightRelations = await make('Eight relations on one proposal', {
-    extension: `  rationale: One proposal that relates to eight documents.\n  links:\n${links.map((target, index) => `    - rel: ${index < 3 ? 'constrained_by' : index < 5 ? 'depends_on' : 'references'}\n      target: ${target}\n`).join('')}`,
-  });
-  const longNote = await make('Read cohorts from the ingest shards during the keynote');
+  const eightRelations = await propose('Run the Frankfurt 100% step only after the ingest checks pass',
+    `  applies_to: [frankfurt-cutover, ingest-gateway]\n  rationale: "The 100% step touches ingest, billing and the SDK paths at once, so it waits on every check those teams already hold."\n  links:\n${links.map((target, index) => `    - rel: ${index < 3 ? 'constrained_by' : index < 5 ? 'depends_on' : 'references'}\n      target: ${target}\n`).join('')}`,
+    'Owner: Jordan Kim, SDK + Reliability.\n\nBefore the 100% step, the step\'s thread records the rollback bar, the DDL freeze, replica reads, the anomaly gates, the billing meter, OTLP mapping, the Android flush and ProGuard uploads as passing.');
+  const longNote = await propose('Read cohorts from the ingest shards during the keynote',
+    '  applies_to: [cohort-builder]\n  rationale: "The replica lags by up to fifteen minutes under keynote traffic, and the live demo needs cohorts that include the last few minutes."\n',
+    'Owner: Jordan Kim, SDK + Reliability.\n\nDuring the keynote window only, the cohort builder reads from the ingest shards instead of the analytics read replica.');
   await decideInStudio(longNote, 'reject', 'Shard reads are what caused the July timeouts and the replica decision moved cohort reads off the shards for that reason, so I am rejecting this. I will set a replica lag alert at ten minutes instead, page the on-call when it fires, and we can look at the numbers together after the keynote, once the traffic is back to normal and Marcus is back from leave.');
   const longName = await fixture('audit-long-name', doc('21'), content => { content.proposedBy = { ...content.proposedBy, actor: 'Maximiliana Alexandrova-Wolfenstein Harrington' }; });
   const noName = await fixture('audit-no-name', doc('21'), content => { content.proposedBy = null; });
@@ -1331,6 +1376,7 @@ async function auditGrid(browser, context, token, scratch) {
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 let stopHost;
 let context;
+let teammate;
 try {
   context = await signIn(browser);
   const project = await ensureProject(context, DEMO_PROJECT);
@@ -1346,14 +1392,18 @@ try {
     console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
     const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
     console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
-    // The audit's mutating flows run in their own project, seeded the same way.
-    const scratch = audit && await ensureProject(context, SCRATCH_PROJECT);
-    const scratchToken = scratch && await connectAs(context, scratch);
-    if (scratch) await seed(context, scratch, scratchToken);
+    // Flows that create or decide documents run in their own project, seeded the same way.
+    const scratch = await ensureProject(context, SCRATCH_PROJECT);
+    const scratchToken = await connectAs(context, scratch);
+    await seed(context, scratch, scratchToken);
+    // Who proposes the audit's proposals: the teammate named by SUPABUILD_HARNESS_TEAMMATE_EMAIL and _PASSWORD, through
+    // their own connection (a proposal names who published it), else the founder.
+    teammate = audit && teammateLogin.email && await signIn(browser, teammateLogin);
+    const proposerToken = teammate && await connectAs(await grantProject(context, teammate, scratch), scratch);
     if (!audit) await mkdir(shots, { recursive: true });
     stopHost = await startHost({ seeded: token, empty: emptyToken, claude: claudeToken, scratch: scratchToken }, project);
     if (audit) {
-      const results = await auditGrid(browser, context, token, { project: scratch, token: scratchToken });
+      const results = await auditGrid(browser, context, token, { project: scratch, token: scratchToken, proposer: proposerToken });
       assert.equal(results.filter(result => !result.ok).length, 0, 'audit cells failed their checks');
     } else {
       const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
@@ -1374,19 +1424,20 @@ try {
         console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
       }
       if (!only || only.includes('accept')) {
-        const accepted = await acceptFromCard(browser, token);
+        const accepted = await acceptFromCard(browser, scratchToken);
         console.log(JSON.stringify({ step: 'accept a proposed decision from its card', documentId: accepted }));
-        const stale = await acceptStaleCard(browser, token);
+        const stale = await acceptStaleCard(browser, scratchToken);
         console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
-        console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
-        console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
-        console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, token) }));
-        console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, token) }));
+        console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, scratchToken) }));
+        console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, scratchToken) }));
+        console.log(JSON.stringify({ step: 'a card scrolled back into view re-reads its proposal and shows the new content', documentId: await rereadOnScrollBack(browser, scratchToken) }));
+        console.log(JSON.stringify({ step: 'a re-read that returns after an accept leaves the card accepted', documentId: await staleRereadAfterAccept(browser, scratchToken) }));
       }
     }
   }
 } finally {
   await stopHost?.();
   if (context) await revokeOwnConnections(context);
+  if (teammate) await revokeOwnConnections(teammate);
   await browser.close();
 }

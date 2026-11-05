@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { useId, useState } from "react";
-import { ArrowLeft, Network, Send } from "lucide-react";
+import { Network, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";

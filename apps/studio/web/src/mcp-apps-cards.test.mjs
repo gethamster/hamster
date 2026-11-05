@@ -5,7 +5,7 @@ import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
-  CARD_WORDS, decisionNote, inlineChips, inlineDataPoints, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
+  CARD_WORDS, decisionNote, inlineChips, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -151,20 +151,6 @@ test("the one relation chip carries the meaning and folds in the rest as +N", ()
   assert.equal(CARD_WORDS.moreName(3), "3 more relations");
 });
 
-test("an inline card shows at most five data points in every state", () => {
-  const many = { outgoing: constrained.outgoing, backlinks: [{ rel: "constrained_by", document: summary(PROJECT, "C", "proposed") }] };
-  const states = {
-    proposal: decided("proposed", { canDecide: true, proposedBy: { actor: "Jordan Kim", at: AT }, links: many }),
-    accepted: decided("accepted", { ...receipt("accept", "studio", ""), links: many }),
-    rejected: decided("historical", { ...receipt("reject", "studio", "Shard reads caused the timeouts."), links: many }, { status: "rejected" }),
-    retired: decided("historical", { ...receipt("retire", "studio", ""), links: many }, { status: "retired" }),
-    superseded: decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [...many.backlinks, { rel: "supersedes", document: summary(OTHER, "Newer", "accepted") }] } }, { status: "superseded" }),
-    bare: decided("reference", {}, { rationale: "" }),
-  };
-  assert.deepEqual(Object.fromEntries(Object.entries(states).map(([state, card]) => [state, inlineDataPoints(card)])),
-    { proposal: 5, accepted: 5, rejected: 5, retired: 5, superseded: 4, bare: 2 });
-});
-
 test("a rejecting or retiring person's note takes the reason line's place", () => {
   assert.equal(decisionNote(decided("historical", receipt("reject", "studio", "Shard reads caused the timeouts."))), "Shard reads caused the timeouts.");
   assert.equal(decisionNote(decided("historical", receipt("retire", "studio", "Office Wi-Fi hid it."))), "Office Wi-Fi hid it.");
@@ -192,7 +178,7 @@ test("fullscreen facts: who stands behind it (or what superseded it), and Applie
   assert.deepEqual(decisionFacts(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }, { appliesTo: [] }), "en-US", NOW).map(fact => fact.label), ["Proposed"]);
 });
 
-test("a list row names who proposed it, or that it needs the person's decision where they can decide; others say why they hold", () => {
+test("a list row names who proposed it, or that it needs the person's decision where they can decide; others, and a proposal with no known proposer, say why they hold", () => {
   const rows = [
     summary(DOC, "Hold at 25%", "proposed", { rationale: "Clean since Sep 22.", proposedBy: { actor: "Jordan Kim", at: AT } }),
     summary(OTHER, "Slack alerts", "proposed", { type: "Scope" }),
@@ -200,13 +186,13 @@ test("a list row names who proposed it, or that it needs the person's decision w
   ];
   const decider = decisionsCard({ decisions: rows, canDecide: true });
   assert.deepEqual(decider.decisions.map(row => rowMeta(row, true, "en-US", NOW)), [
-    { text: "Awaiting your decision · Jordan Kim", name: "Awaiting your decision, proposed by Jordan Kim", person: null },
+    { text: "Awaiting your decision ·\u00a0Jordan Kim", name: "Awaiting your decision, proposed by Jordan Kim", person: null },
     { text: "Awaiting your decision", name: "Awaiting your decision", person: null },
     { text: "Scope · Pending ALTERs re-ran.", name: "Scope · Pending ALTERs re-ran.", person: null },
   ]);
   assert.deepEqual(decider.decisions.slice(0, 2).map(row => rowMeta(row, false, "en-US", NOW)), [
-    { text: "Jordan Kim · Nov 5", name: "Proposed by Jordan Kim, Nov 5", person: { actor: "Jordan Kim", at: AT } },
-    { text: "", name: "", person: null },
+    { text: "Jordan Kim ·\u00a0Nov 5", name: "Proposed by Jordan Kim, Nov 5", person: { actor: "Jordan Kim", at: AT } },
+    { text: "Scope", name: "Scope", person: null },
   ]);
   assert.equal(decisionsCard({ decisions: rows }).canDecide, false);
   assert.equal(refreshedRow({ ...decider.decisions[0], id: DOC }, decided("accepted")).proposedBy, null);

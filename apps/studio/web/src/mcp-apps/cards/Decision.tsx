@@ -88,10 +88,10 @@ type Landing = RefObject<boolean>;
 function Byline({ person }: { person: Person }) {
   return <p className="mcp-apps-byline">
     <PersonAvatar name={person.actor} className="mcp-apps-avatar" />
-    <span>
-      <span className="sr-only">{CARD_WORDS.personBy(person.verb)}</span>
+    <span className="sr-only">{CARD_WORDS.personName(person.verb, person.actor, person.date)}</span>
+    <span aria-hidden="true">
       <span className="mcp-apps-byline-name" dir="auto">{person.actor}</span>
-      {person.date && <span className="mcp-apps-nowrap"><span aria-hidden="true"> · </span><span className="sr-only">, </span>{person.date}</span>}
+      {person.date && <span className="mcp-apps-nowrap"> · {person.date}</span>}
     </span>
   </p>;
 }
@@ -176,8 +176,6 @@ function Activity({ card }: { card: DecisionCard }) {
 export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCard; onDecided?: (result: ToolResultLike) => void; landing?: Landing }) {
   const { document } = card;
   const { actions, notice } = useDecide(card, onDecided);
-  const person = personChip(card, bridge.locale());
-  const byline = person && <Byline person={person} />;
   const relations = useRef<HTMLElement>(null);
   const toRelations = () => {
     relations.current?.scrollIntoView({ block: "start" });
@@ -202,7 +200,7 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
     </div>
     <div className="mcp-apps-footer">
       {notice}
-      {actions.length > 0 && <Actions actions={actions} byline={byline} />}
+      <Actions actions={actions} />
     </div>
   </div>;
 }
