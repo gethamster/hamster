@@ -1,5 +1,5 @@
 import { App, type McpUiDisplayMode, type McpUiHostContext } from "@modelcontextprotocol/ext-apps";
-import { cardMeta, followUpResult, hostShowsTitle, isEntrypoint, isStudioUrl, type ToolResultLike } from "../chatgpt-cards.mjs";
+import { cardMeta, followUpResult, hostShowsTitle, isEntrypoint, isStudioUrl, type ToolResultLike } from "../mcp-apps-cards.mjs";
 
 /**
  * The only module that talks to the host, through the MCP Apps bridge. The view
@@ -83,7 +83,7 @@ app.onhostcontextchanged = patch => applyHostContext(patch);
 function guard<T>(request: Promise<T>): Promise<T | undefined> {
   return request.catch(error => {
     console.warn("The host refused a request from the card.", error);
-    setState({ failure: "ChatGPT couldn't complete that. Try again." });
+    setState({ failure: "The host couldn't complete that. Try again." });
     return undefined;
   });
 }

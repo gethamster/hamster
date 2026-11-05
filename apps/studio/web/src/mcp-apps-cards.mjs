@@ -1,4 +1,4 @@
-// ChatGPT card models: each card tool's structuredContent, shaped for the view in src/chatgpt.
+// MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
 import { knowledgeHash, knowledgeRoute } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";

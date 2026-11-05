@@ -1,7 +1,7 @@
 import { MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
-import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../chatgpt-cards.mjs";
+import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Empty, expandAction, Heading, Rows, Section, studioAction, useRowLimit } from "./shared";
 
@@ -22,35 +22,35 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
 
 /** The thread's name, then where it stands: the state pill and the attention line. */
 function ThreadHeading({ card }: { card: ThreadCard }) {
-  return <div className="chatgpt-stack-tight">
+  return <div className="mcp-apps-stack-tight">
     <Heading title={card.title} />
-    <p className="chatgpt-status"><StatusPill>{card.state}</StatusPill>{card.stage && <span>{card.stage}</span>}</p>
+    <p className="mcp-apps-status"><StatusPill>{card.state}</StatusPill>{card.stage && <span>{card.stage}</span>}</p>
   </div>;
 }
 
 export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
     <ThreadHeading card={card} />
-    {card.waiting && <p className="chatgpt-prose" dir="auto">{card.waiting}</p>}
-    {card.progress && <Section label="Progress"><p className="chatgpt-prose" dir="auto">{card.progress}</p></Section>}
+    {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+    {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
     <Section label="Questions">
       {card.questions.length ? <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
         subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>
-        : <p className="chatgpt-muted">No questions.</p>}
-      {card.openQuestions.length > 0 && <p className="chatgpt-muted">To answer a question, reply in this chat.</p>}
+        : <p className="mcp-apps-muted">No questions.</p>}
+      {card.openQuestions.length > 0 && <p className="mcp-apps-muted">To answer a question, reply in this chat.</p>}
     </Section>
     <Section label="Deliveries">
       {card.deliveries.length ? <Rows>{card.deliveries.map(delivery => <ListRow key={delivery.id} icon={<Truck size={16} />} title={deliveryTitle(delivery)}
         subtitle={delivery.problem || undefined} trailing={<StatusPill>{deliveryLabel(delivery)}</StatusPill>} />)}</Rows>
-        : <p className="chatgpt-muted">No deliveries yet.</p>}
+        : <p className="mcp-apps-muted">No deliveries yet.</p>}
     </Section>
   </CardFrame>;
   const [first] = card.openQuestions;
   return <CardFrame full={false}>
     <ThreadHeading card={card} />
-    {card.waiting && <p className="chatgpt-prose" dir="auto">{card.waiting}</p>}
-    {first && first.question !== card.waiting && <p className="chatgpt-prose" dir="auto">{first.question}</p>}
-    {(card.openQuestions.length > 0 || card.latestDelivery) && <p className="chatgpt-muted">
+    {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+    {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
+    {(card.openQuestions.length > 0 || card.latestDelivery) && <p className="mcp-apps-muted">
       {[
         card.openQuestions.length > 0 && `${card.openQuestions.length} open ${card.openQuestions.length === 1 ? "question" : "questions"}`,
         card.latestDelivery && `${deliveryTitle(card.latestDelivery)}: ${deliveryLabel(card.latestDelivery).toLowerCase()}`,

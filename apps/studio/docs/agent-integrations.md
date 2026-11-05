@@ -66,7 +66,7 @@ The branch-agent example qualifies the adapter locally while the native System a
 
 Mutation callers retain the same operation ID after a timeout or lost response. A changed request needs a new operation ID. Document editing requires the observed sequence and an unambiguous text match; stale changes return a conflict rather than replacing concurrent work. An artifact, preview, or release exists only when the owning service returns its real reference and evidence. An unconnected project can collaborate but cannot claim a completed build.
 
-## ChatGPT cards
+## MCP Apps cards
 
 A ChatGPT connection sees six card tools beside the six path tools: `open_decisions`, `find_decisions`, `show_decision`, `capture`, `show_thread` and `get_guidance`. It also sees the MCP Apps resource `ui://supabuild/view-v1.html` that renders them, and a routing paragraph before the server instructions. Each card tool translates its arguments to one path call (`read`, `search` or `create`) and runs it through the same route, schema checks, grant, links and `untrusted` marking, so a card reaches nothing the path tools don't. `capture` records a decision or intent as a proposal through the Discovery agent, with a key derived from its content and a 10-second hold; a person still accepts it in Studio.
 
