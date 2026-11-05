@@ -549,6 +549,8 @@ impl Supervisor {
             .env("IS_SANDBOX", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            // gh 2.103.2 sends telemetry by default to a host the thread policy denies.
+            .env("GH_TELEMETRY", "0")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(false);
         // Keep the provider's egress trust and proxy settings; nothing else is inherited.
