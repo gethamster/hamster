@@ -3,7 +3,7 @@
 
 Studio places sandboxes only through sandbox access, which fronts an OpenShell
 gateway running sandboxes on the user's Docker. This adds the ``openshell``,
-``sandbox-access`` and ``sandbox-images`` components, their two services, the
+``local-sandbox-access`` and ``sandbox-images`` components, their two services, the
 ``system sandbox prepare`` and ``system sandbox enroll`` initialisers, and Studio's
 sandbox access settings. Artifact entries are placeholders until
 ``native-local-darwin.py assemble`` binds the built archives.
@@ -35,7 +35,9 @@ def compose(catalog):
             "a complete Mac catalog with Studio, identity and the system helper is required")
     used = {port for service in services.values() for port in service.get("ports", {}).values()}
     require(GATEWAY_PORT not in used and ACCESS_PORT not in used, "sandbox ports are already assigned")
-    for name in ("openshell", "sandbox-access", "sandbox-images"):
+    # The Mac build enrolls with a local provisioner credential; the standalone
+    # ``sandbox-access`` component keeps its own source and pin.
+    for name in ("openshell", "local-sandbox-access", "sandbox-images"):
         profile["artifacts"].setdefault(name, dict(PLACEHOLDER))
     sandbox = "{state}/config/sandbox"
     services["openshell-gateway"] = {
@@ -46,7 +48,7 @@ def compose(catalog):
         "inheritEnvironment": ["HOME"], "ports": {"http": GATEWAY_PORT}, "stateDirectories": ["config/sandbox/gateway-state"],
     }
     services["sandbox-access"] = {
-        "artifact": "sandbox-access", "role": "service", "executable": "bin/system-sandbox-access",
+        "artifact": "local-sandbox-access", "role": "service", "executable": "bin/system-sandbox-access",
         "arguments": [], "environment": {"SANDBOX_ACCESS_CONFIG": sandbox + "/access.json"},
         "inheritEnvironment": [], "ports": {"http": ACCESS_PORT}, "stateDirectories": ["config/sandbox/access-state"],
     }
