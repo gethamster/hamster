@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Reuse the owning macOS Studio producer and retain its completed package."""
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('studio_native_producer', Path(__file__).with_name('native-local-darwin-build.py'))
+producer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(producer)
+
+
+def main():
+    producer.require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Use the native macOS ARM64 worker')
+    identity = json.loads(os.environ['RELEASE_SOURCE_IDENTITY'])
+    inputs = Path(os.environ['RELEASE_SOURCE_INPUTS']).resolve()
+    cache = Path(os.environ['CARGO_TARGET_DIR']).resolve()
+    tools = {name: subprocess.check_output(command, text=True).strip() for name, command in {
+        'rustc': ['rustc', '-vV'], 'node': ['node', '--version'], 'npm': ['npm', '--version']}.items()}
+    key = {'source': identity, 'tools': tools, 'platform': 'darwin/arm64'}
+    identifier = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+    root = cache / 'managed-studio' / identifier
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / 'build.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        completed = root / 'completed'
+        if not completed.exists():
+            with tempfile.TemporaryDirectory(prefix='attempt-', dir=root) as temporary:
+                attempt = Path(temporary).resolve()
+                source = attempt / 'source'
+                subprocess.run(['git', 'clone', '--quiet', str(inputs / 'source.bundle'), str(source)], check=True)
+                producer.require(producer.source_identity(source, identity['commit_sha']) == identity['tree_sha'], 'Source bundle identity differs')
+                version = identity['commit_sha']
+                def execute(command, cwd, env, log):
+                    try:
+                        producer.execute(command, cwd, env, log)
+                    finally:
+                        if log.exists():
+                            with log.open() as stream:
+                                shutil.copyfileobj(stream, sys.stdout)
+                            sys.stdout.flush()
+                producer.build('studio', source, identity['commit_sha'], version, attempt / 'work',
+                               cache / 'studio-target', attempt / 'package', jobs=2, runner=execute)
+                package = attempt / 'package'
+                # The controller retains the downloadable archive, not another copy of its expanded payload.
+                files = ['studio-darwin-arm64.tar.gz', 'provenance.json', 'build.json']
+                retained = attempt / 'retained'
+                retained.mkdir()
+                for name in files:
+                    shutil.copyfile(package / name, retained / name)
+                receipt = {'inputs': key, 'files': {name: producer.assembly.sha(retained / name) for name in files}}
+                (retained / 'build-receipt.json').write_text(json.dumps(receipt, sort_keys=True) + '\n')
+                retained.rename(completed)
+        receipt = json.loads((completed / 'build-receipt.json').read_text())
+        producer.require(receipt['inputs'] == key and all(producer.assembly.sha(completed / name) == value for name, value in receipt['files'].items()), 'Retained Studio package changed')
+        output = Path('dist-native-studio')
+        output.mkdir(exist_ok=True)
+        for path in completed.iterdir():
+            target = output / path.name
+            producer.require(not target.exists() or producer.assembly.sha(target) == producer.assembly.sha(path), 'Studio output conflicts')
+            shutil.copyfile(path, target)
+        print(json.dumps({'retained_build': identifier, 'artifacts': receipt['files']}, sort_keys=True))
+
+
+if __name__ == '__main__':
+    main()
