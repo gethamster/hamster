@@ -103,6 +103,10 @@ mod tests {
                 tenant_id: "tenant".into(),
                 horde_token: None,
                 releases_token: None,
+                releases_scope: Some(crate::credentials::ReleaseScope {
+                    tenant_id: "release-tenant".into(),
+                    project_id: "release-project".into(),
+                }),
                 signals_token: None,
                 signals_diagnosis_token: None,
                 repo: Some("/private/repos/welcome".into()),

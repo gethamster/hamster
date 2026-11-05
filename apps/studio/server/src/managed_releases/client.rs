@@ -25,10 +25,22 @@ impl Client {
         let Some(token) = token_for(org, tenant, project)? else {
             return Ok(None);
         };
+        let grants = backend_credentials()?;
+        if let Some(scope) = grants
+            .get(project)
+            .and_then(|grant| grant.releases_scope.as_ref())
+        {
+            return Self::new(&endpoint, &scope.tenant_id, &scope.project_id, &token).map(Some);
+        }
         Self::new(&endpoint, tenant, project, &token).map(Some)
     }
 
     fn new(base: &str, tenant: &str, project: &str, token: &str) -> AppResult<Self> {
+        if [tenant, project].iter().any(|value| {
+            value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+        }) {
+            return Err(unavailable());
+        }
         let mut endpoint = Url::parse(base).map_err(|_| unavailable())?;
         if !matches!(endpoint.scheme(), "https" | "http")
             || endpoint.host_str().is_none()
@@ -156,10 +168,7 @@ impl Client {
 
 /// Installation enrollment remains limited to explicitly configured organizations.
 pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
-    let grants: HashMap<String, Credentials> = serde_json::from_str(
-        &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
-    )
-    .map_err(|_| unavailable())?;
+    let grants = backend_credentials()?;
     if let Some(grant) = grants.get(project) {
         if grant.organization_id != org || grant.tenant_id != tenant {
             return Err(AppError::Forbidden);
@@ -185,6 +194,13 @@ pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Opt
         .filter(|token| token.len() >= 32))
 }
 
+fn backend_credentials() -> AppResult<HashMap<String, Credentials>> {
+    serde_json::from_str(
+        &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
+    )
+    .map_err(|_| unavailable())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +218,8 @@ mod tests {
             "https://example.test/private/v1/managed/tenant%2Fone/project"
         );
         assert!(Client::new("https://token@example.test", "tenant", "project", "fixture").is_err());
+        assert!(Client::new("https://example.test", "", "project", "fixture").is_err());
+        assert!(Client::new("https://example.test", "tenant", "", "fixture").is_err());
         assert!(
             Client::new(
                 "https://example.test?token=secret",
