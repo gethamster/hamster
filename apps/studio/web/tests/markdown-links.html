@@ -1,0 +1,12 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { MarkdownView } from '/src/MarkdownView.tsx';
+import '/src/index.css';
+// Studio routes on the hash, so any hash change here would be a route change in the app.
+window.hashChanges = 0;
+window.addEventListener('hashchange', () => { window.hashChanges += 1; });
+const spacer = Array.from({ length: 60 }, (_, index) => `Paragraph ${index + 1} of filler text between the reference and its footnote.`).join('\n\n');
+const content = `A claim with a footnote.[^1] An [outside link](https://example.com/page).\n\n${spacer}\n\n[^1]: The footnote text.`;
+createRoot(document.getElementById('root')).render(React.createElement(MarkdownView, { content, frontmatter: false }));
+</script></body></html>

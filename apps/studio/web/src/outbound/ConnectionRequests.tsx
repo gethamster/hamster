@@ -48,7 +48,7 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
   };
   if (!connections.length && !error) return null;
   return <DividedList aria-label="Connection requests">
-    {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label} actions={connection.verified ? <Button size="sm" disabled={!!busy} onClick={() => void revoke(connection)}>Revoke</Button> : <Button size="sm" render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>} />)}
+    {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label} actions={connection.verified ? <Button size="sm" disabled={!!busy} onClick={() => void revoke(connection)}>Revoke</Button> : <Button size="sm" nativeButton={false} render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>} />)}
     {error && <p role="alert">{error}</p>}
   </DividedList>;
 }

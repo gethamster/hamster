@@ -12,8 +12,10 @@ const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
 ];
 
-/** One connection's event webhook, for clients that receive webhooks but never subscribe themselves (a Grok routine). */
-/** `initial` is the saved webhook, loaded before the panel opens so the panel does not grow after it appears. */
+/**
+ * One connection's event webhook, for clients that receive webhooks but never subscribe themselves (a Grok routine).
+ * `initial` is the saved webhook, loaded before the panel opens so the panel does not grow after it appears.
+ */
 export function AgentWebhook({ connectionId, initial, onClose }: { connectionId: string; initial: Webhook | null; onClose: () => void }) {
   const [current, setCurrent] = useState<Webhook | null>(initial);
   const [url, setUrl] = useState('');

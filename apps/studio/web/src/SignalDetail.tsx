@@ -74,6 +74,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
       ]}
       trailing={[{ label: copied ? "ID copied" : inference ? "Copy trace ID" : "Copy signal ID", icon: copied ? Check : Copy, active: copied, onClick: () => void copyId() }]} />
     <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || item.status} />} />
+    <span role="status" className="sr-only">{copied ? "ID copied" : ""}</span>
     <p className="signal-context">{[signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ")}</p>
     {error && <div role="alert" className="grid justify-items-start gap-2"><p className="text-sm text-destructive">{error}</p>{!inference && !detail && <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry</Button>}</div>}
     {!inference && !detail && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
@@ -99,7 +100,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
         </dl>
         {view === "incidents" && item.status === "open" && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
         {closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
-          <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = crypto.randomUUID(); }} />
+          <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = crypto.randomUUID(); }} />
           <p className="text-sm text-muted-foreground">Record an operator closure without marking the service as recovered.</p>
           <div className="flex gap-2"><Button disabled={busy} type="submit">Close incident</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
         </form>}
