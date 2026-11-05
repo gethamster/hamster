@@ -76,15 +76,23 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
   useEffect(()=>{
     let live=true;let timer=0;const started=Date.now();
     async function poll(session:Session){
-      const {ready}=await call('/resolve',session.csrfToken,{thread_id:thread,port});
-      if(!live)return;
-      if(!ready){
-        if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}
-        timer=window.setTimeout(()=>void poll(session).catch(fail),POLL_MS);return;
+      try{
+        const {ready}=await call('/resolve',session.csrfToken,{thread_id:thread,port});
+        if(!live)return;
+        if(ready){
+          setOpening({phase:'opening'});
+          const launch=await call('/launch',session.csrfToken,{thread_id:thread,port,operation_id:crypto.randomUUID()});
+          if(live)handOff(session,launch,'_self');
+          return;
+        }
+      }catch(cause){
+        // A busy Studio or a sandbox that is not ready yet is part of waking.
+        if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)))throw cause;
       }
-      setOpening({phase:'opening'});
-      const launch=await call('/launch',session.csrfToken,{thread_id:thread,port,operation_id:crypto.randomUUID()});
-      if(live)handOff(session,launch,'_self');
+      if(!live)return;
+      if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}
+      setOpening({phase:'starting'});
+      timer=window.setTimeout(()=>void poll(session).catch(fail),POLL_MS);
     }
     function fail(cause:unknown){
       if(live)setOpening({phase:'failed',message:(cause as Error).message||unavailable});

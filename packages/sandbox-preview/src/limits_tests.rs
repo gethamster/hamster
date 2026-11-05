@@ -58,8 +58,8 @@ async fn a_page_load_of_many_files_meets_no_request_window() {
     }
 }
 
-#[tokio::test]
-async fn one_preview_holds_at_most_eight_streams() {
+#[tokio::test(start_paused = true)]
+async fn one_preview_holds_at_most_eight_streams_and_queues_the_rest() {
     let f = fixture();
     let launch = issue(&f).await;
     let (host, cookie) = activate(&f, &launch).await;
@@ -73,15 +73,19 @@ async fn one_preview_holds_at_most_eight_streams() {
         assert_eq!(response.status(), StatusCode::OK);
         open.push(response);
     }
-    let response = crate::public_router(f.app.clone())
-        .oneshot(guest(&host, &cookie))
-        .await
-        .expect("HTTP");
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let queued = tokio::spawn(crate::public_router(f.app.clone()).oneshot(guest(&host, &cookie)));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!queued.is_finished(), "a ninth stream waits");
     open.pop();
-    let response = crate::public_router(f.app.clone())
+    let response = queued.await.expect("task").expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK);
+    let late = crate::public_router(f.app.clone())
         .oneshot(guest(&host, &cookie))
         .await
         .expect("HTTP");
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        late.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "a stream that never frees refuses after the wait"
+    );
 }

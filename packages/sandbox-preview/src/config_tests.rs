@@ -631,23 +631,46 @@ fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
     );
 }
 
+/// A dashboard-created team: a `p` + 18 hex resource id as tenant id, and the
+/// member-chosen slug as host label (the live `jeremiah` tenant's shape).
 #[test]
 fn the_tenant_env_source_takes_its_origin_from_the_host_label() {
-    let config = TenantSource::new("https://jeremiah.tryhamster.dev")
+    let mut source = TenantSource::new("https://jeremiah.tryhamster.dev");
+    source.env.insert(
+        "SYSTEM_AGENT_OPENSHELL_WORKSPACE",
+        "p52d401b86519366142".into(),
+    );
+    let config = source
         .load()
-        .expect("a team renamed after creation");
-    assert!(config.tenant("tenant-a.tryhamster.dev").is_none());
+        .expect("a label that differs from the tenant id");
+    assert!(
+        config
+            .tenant("p52d401b86519366142.tryhamster.dev")
+            .is_none()
+    );
     let tenant = config
         .tenant("jeremiah.tryhamster.dev")
         .expect("label origin");
-    assert_eq!(tenant.id, "tenant-a");
-    assert_eq!(tenant.workspace, "tenant-a");
+    assert_eq!(tenant.origin, "https://jeremiah.tryhamster.dev");
+    assert_eq!(tenant.id, "p52d401b86519366142");
+    assert_eq!(tenant.workspace, "p52d401b86519366142");
     assert_eq!(
         tenant.studio_origin,
-        "https://studio-internal.team-tenant-a.svc.cluster.local"
+        "https://studio-internal.team-p52d401b86519366142.svc.cluster.local"
     );
-    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    assert_eq!(config.preview_host_prefix, "pv-p52d401b86519366142");
     assert_eq!(config.preview_domain, "tryhamster.io");
+    let host = format!("pv-p52d401b86519366142-{}.tryhamster.io", "0".repeat(32));
+    assert!(crate::policy::preview_host(
+        &host,
+        &config.preview_domain,
+        &config.preview_host_prefix
+    ));
+    assert!(
+        host.split('.')
+            .next()
+            .is_some_and(|label| label.len() <= 63)
+    );
 }
 
 #[test]

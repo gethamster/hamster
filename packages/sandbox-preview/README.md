@@ -230,6 +230,7 @@ A preview session lives 60 minutes after its last successful check. While the
 preview is in use (a request since the last lease, or an open stream) a lease
 revalidates the same user session and current execute permission every 20
 seconds, with a five-second total deadline, and each success renews the session.
+An open live-reload socket counts as use. One check runs at a time per preview.
 An idle session is not checked, so Studio records use only while someone looks;
 its next request checks first when the last check is 20 seconds old. Requests
 inside one lease ask Studio nothing, so a page of hundreds of files costs no
@@ -254,12 +255,14 @@ applications are outside this surface.
 
 Fixed bounds are 64 pending/active previews globally, eight per tenant, two per
 actor, eight concurrent streams per preview (HTTP responses and WebSockets; a
-browser opens about six connections to one host), 128 active operations
+request past them waits up to 30 seconds for one), 128 active operations
 globally, 32 KiB/100 headers, 32 MiB request body and 64 MiB response body, and
-for a WebSocket 32 MiB toward the guest and 64 MiB from it. Control calls and the
+for a WebSocket 32 MiB toward the guest and 64 MiB from it over its lifetime,
+after which it closes and the dev server reconnects. Control calls and the
 ticket handoff are limited to 120 per validated identity per minute; the open
-page's sign-in check and wake polls spend a separate window of the same size, so
-waiting members cannot block launches. Guest
+link's sign-in check and the page's wake polls spend a separate window of the
+same size, so waiting members cannot block launches. A request without a session
+cookie spends no window. Guest
 traffic has no request window, because a cap on request count blocks a normal
 page load. Each guest request opens one `ForwardTcp`, which Access counts in the
 tenant's runtime window (600 a minute). That window is the preview's own: the

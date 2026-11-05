@@ -121,8 +121,13 @@ impl LiveBackend {
 }
 
 pub(super) async fn json_response(response: reqwest::Response, limit: usize) -> Result<Value> {
-    if !response.status().is_success() {
+    // A Studio outage is not a denial: the open page sends a denied member to sign
+    // in, which would loop while Studio is down.
+    if response.status().is_client_error() {
         return Err(Error::denied());
+    }
+    if !response.status().is_success() {
+        return Err(Error::unavailable());
     }
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();

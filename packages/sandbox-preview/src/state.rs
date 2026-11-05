@@ -24,8 +24,10 @@ pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(3600);
 pub(crate) const TICKET_LIFETIME: Duration = Duration::from_secs(60);
 /// How often an active session asks Studio again; also the revocation bound.
 pub(crate) const LEASE: Duration = Duration::from_secs(20);
-/// Concurrent streams per preview. A browser opens about 6 connections to one host.
+/// Concurrent streams per preview, HTTP responses and WebSockets together.
 pub(crate) const STREAMS: usize = 8;
+/// How long a request waits for one of its preview's streams.
+pub(crate) const STREAM_WAIT: Duration = Duration::from_secs(30);
 const MAX_SESSIONS: usize = 64;
 
 pub(crate) struct Grant {
@@ -39,6 +41,8 @@ pub(crate) struct Grant {
     pub streams: Arc<tokio::sync::Semaphore>,
     renewed: AtomicU64,
     used: AtomicBool,
+    /// Held while a lease check runs, so concurrent requests share one check.
+    pub lease: tokio::sync::Mutex<()>,
 }
 
 impl Grant {
@@ -195,6 +199,7 @@ impl Store {
             streams: Arc::new(tokio::sync::Semaphore::new(STREAMS)),
             renewed: AtomicU64::new(0),
             used: AtomicBool::new(false),
+            lease: tokio::sync::Mutex::new(()),
         });
         next.insert(
             host.clone(),

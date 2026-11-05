@@ -4,7 +4,7 @@ use crate::{
     backend::{Resolved, Target, User},
     config::Tenant,
     policy,
-    state::{Grant, LEASE},
+    state::{Grant, LEASE, STREAM_WAIT},
     transport::{Tunnel, bridge},
 };
 use axum::{
@@ -70,8 +70,8 @@ async fn ready(State(app): State<App>) -> StatusCode {
 #[derive(Clone, Copy)]
 enum Window {
     Control,
-    /// The open page's sign-in check and its 5 second wake polls, so members
-    /// waiting for an app cannot use up the window launches need.
+    /// The open link's sign-in check and the page's 5 second wake polls, so
+    /// members waiting for an app cannot use up the window launches need.
     Open,
 }
 
@@ -85,8 +85,10 @@ async fn authenticated(
         Window::Control => tenant.id.clone(),
         Window::Open => format!("{}:open", tenant.id),
     };
-    let permit = app.limits.admit(&key).await.map_err(|_| Error::limited())?;
+    // A visitor without a session cookie spends no window, so the public open
+    // link cannot be used to exhaust it.
     let cookie = policy::session_cookie(headers, &tenant.origin).map_err(|_| Error::denied())?;
+    let permit = app.limits.admit(&key).await.map_err(|_| Error::limited())?;
     let user = tokio::time::timeout(
         Duration::from_secs(5),
         app.backend.session(&tenant, &cookie),
@@ -402,9 +404,20 @@ pub(crate) async fn check(app: &App, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
+/// Check access when the last check is a lease old. One check runs at a time per
+/// preview, so a burst of requests after an idle gap asks Studio once.
+async fn lease(app: &App, grant: &Grant) -> Result<()> {
+    let _turn = grant.lease.lock().await;
+    if grant.lease_due() {
+        check(app, grant).await?;
+    }
+    Ok(())
+}
+
 /// The lease: while the preview is in use, check access every 20 seconds and close
-/// every stream when it fails. An idle session is not checked, so Studio records
-/// use only while someone looks; its next request checks first.
+/// every stream when it fails. Use is a request since the last lease or an open
+/// stream, so a tab holding a live-reload socket counts as looking. An idle
+/// session is not checked; its next request checks first.
 fn watch(app: App, grant: Arc<Grant>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(LEASE);
@@ -414,7 +427,7 @@ fn watch(app: App, grant: Arc<Grant>) {
             tokio::select! {
                 _=grant.cancel.cancelled()=>break,
                 _=tokio::time::sleep_until(grant.expires())=>if grant.expired() {grant.cancel.cancel();break;},
-                _=interval.tick()=>if grant.take_activity() && check(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
+                _=interval.tick()=>if grant.take_activity() && lease(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
             }
         }
         app.reap();
@@ -463,16 +476,17 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
     }
     let cookie = policy::preview_cookie(request.headers()).map_err(|_| Error::denied())?;
     let grant = app.store.lookup(&host, &cookie)?;
+    // Requests past the preview's streams wait for one rather than fail, because a
+    // browser on HTTP/2 sends every module of a dev server page at once.
+    let slot = tokio::select! {
+        biased;
+        _=grant.cancel.cancelled()=>return Err(Error::denied()),
+        slot=tokio::time::timeout(STREAM_WAIT,grant.streams.clone().acquire_owned())=>
+            slot.map_err(|_| Error::limited())?.map_err(|_| Error::unavailable())?,
+    };
     let permit = app.limits.stream()?;
-    let slot = grant
-        .streams
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| Error::limited())?;
     grant.touch();
-    if grant.lease_due()
-        && let Err(error) = check(&app, &grant).await
-    {
+    if let Err(error) = lease(&app, &grant).await {
         grant.cancel.cancel();
         return Err(error);
     }
@@ -493,13 +507,13 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
     if let Some(browser) = browser
         && response.status() == StatusCode::SWITCHING_PROTOCOLS
     {
-        let headers =
-            policy::websocket_response(response.headers()).map_err(|_| Error::unavailable())?;
-        let tunnel = response
-            .extensions()
-            .get::<Tunnel>()
-            .and_then(Tunnel::take)
-            .ok_or_else(Error::unavailable)?;
+        let accepted = policy::websocket_response(response.headers())
+            .ok()
+            .zip(response.extensions().get::<Tunnel>().and_then(Tunnel::take));
+        let Some((headers, tunnel)) = accepted else {
+            cancel.cancel();
+            return Err(Error::unavailable());
+        };
         tokio::spawn(async move {
             let _held = (permit, slot);
             let _ended = cancel.clone().drop_guard();
