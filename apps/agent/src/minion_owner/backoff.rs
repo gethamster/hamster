@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FIRST: Duration = Duration::from_secs(30);
+const FIRST: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
@@ -53,7 +53,7 @@ impl Backoff {
     }
 
     /// Records a failure and returns the delay before the next attempt:
-    /// 30s doubling to a 30-minute cap, jittered into its upper half.
+    /// 5s doubling to a 30-minute cap, jittered into its upper half.
     pub(super) fn failed(&mut self, subject: &str, now: Instant) -> Duration {
         self.failed_with(subject, now, jitter())
     }
@@ -89,14 +89,14 @@ mod tests {
         let mut backoff = Backoff::default();
         let now = Instant::now();
         assert!(backoff.ready("p", now));
-        let delays: Vec<_> = (0..10)
+        let delays: Vec<_> = (0..12)
             .map(|_| backoff.failed_with("p", now, 1.0))
             .collect();
-        assert_eq!(delays[0], Duration::from_secs(30));
-        assert_eq!(delays[1], Duration::from_secs(60));
-        assert_eq!(delays[5], Duration::from_secs(960));
-        assert_eq!(delays[6], CAP);
+        assert_eq!(delays[0], Duration::from_secs(5));
+        assert_eq!(delays[1], Duration::from_secs(10));
+        assert_eq!(delays[8], Duration::from_secs(1280));
         assert_eq!(delays[9], CAP);
+        assert_eq!(delays[11], CAP);
         assert!(!backoff.ready("p", now + CAP - Duration::from_secs(1)));
         assert!(backoff.ready("p", now + CAP));
         assert!(
@@ -105,7 +105,10 @@ mod tests {
         );
         backoff.succeeded("p");
         assert!(backoff.ready("p", now));
-        assert_eq!(backoff.failed_with("p", now, 0.0), Duration::from_secs(15));
+        assert_eq!(
+            backoff.failed_with("p", now, 0.0),
+            Duration::from_millis(2500)
+        );
     }
 
     #[test]
