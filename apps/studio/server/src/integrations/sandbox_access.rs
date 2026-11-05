@@ -104,7 +104,8 @@ fn builder_name(rest: &str, project: Uuid) -> bool {
 
 /// A project's snapshot build sandbox (`sb-<compact project>-<3 alphanumerics>`), placed by System's
 /// own actor. It is created only while the project has a claimed build or trial,
-/// and it attaches only the providers that clone the project's repositories.
+/// and it attaches no provider: Studio serves the sources to the owner as git
+/// bundles (`/internal/project-snapshots/source`), so no credential enters it.
 ///
 /// A verification sandbox (`sv-<compact project>-<3>`, `verify`) is the same,
 /// but only while a build's candidate awaits its check on the target runtime,
@@ -132,17 +133,10 @@ async fn authorize_builder(
     let Some(building) = building else {
         return Err(AppError::Forbidden);
     };
-    let sources = crate::source::project_sources(pool, project)
-        .await
-        .unwrap_or_default();
     if input.actor_id != SYSTEM_PLACEMENT_ACTOR
         || !builder_name(rest, project)
         || (input.action == "create" && !building)
-        || (input.action != "detach_provider"
-            && input
-                .providers
-                .iter()
-                .any(|provider| !sources.iter().any(|source| &source.provider == provider)))
+        || (input.action != "detach_provider" && !input.providers.is_empty())
         || input.template_project.is_some()
         || (!verify && input.workload_template.is_some())
     {

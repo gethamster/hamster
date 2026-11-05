@@ -1,11 +1,10 @@
 # The project snapshot build sandbox (`sb-<project>`), placed by the lifecycle owner
-# from the pinned `snapshot-builder` template on the Docker runtime. It clones the
-# project's default branch with the project's own source provider (an Our Git
-# provider brings its own endpoint) and builds the project's recipe with the
-# runtime's Docker daemon (in the Kata guest, over its Unix socket). It holds no
-# registry credential: the owner downloads the saved image and sandbox access
-# pushes it. Its only credential is the GitHub installation token that the
-# gateway injects for `git` to github.com.
+# from the pinned `snapshot-builder` template on the Docker runtime. It builds the
+# project's recipe with the runtime's Docker daemon (in the Kata guest, over its
+# Unix socket). It holds no credential: hosted Kata refuses a placement with a
+# credential provider. Studio fetches the project's repositories and private git
+# dependencies and the owner copies them in as git bundles, the owner downloads
+# the saved image, and sandbox access pushes it.
 #
 # Recipe build steps need public package and image hosts. The product decision is
 # open public HTTP/HTTPS egress (any public host on 443 and 80, private ranges
@@ -23,17 +22,6 @@ filesystem_policy:
 landlock:
   compatibility: hard_requirement
 network_policies:
-  # Clone only: the attached github-installation provider admits clone and fetch.
-  github:
-    name: github
-    binaries:
-      - path: /usr/bin/git
-    endpoints:
-      - host: github.com
-        port: 443
-        protocol: rest
-        access: read-write
-        enforcement: enforce
   # INTERIM curated build egress (see the header). Kata cannot attest guest
   # executables, so the rule selects every binary. BuildKit's client resolves
   # public Docker Hub stages with anonymous pull tokens.
