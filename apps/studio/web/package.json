@@ -15,6 +15,7 @@
     "test:people-panel": "node tests/people-panel.browser.mjs",
     "test:project-variables": "node tests/project-variables.browser.mjs",
     "test:model-settings": "node tests/model-settings.browser.mjs",
+    "test:settings-scopes": "node tests/settings-scopes.browser.mjs",
     "test:conversation-stream": "node tests/conversation-stream.browser.mjs",
     "test:chat-attachments": "node tests/chat-attachments.browser.mjs",
     "test:source-branches": "node tests/source-branches.browser.mjs",
