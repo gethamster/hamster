@@ -144,6 +144,7 @@ impl FixtureConfig {
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),
             google_audience: access_origin,
+            local_provisioner_token_file: None,
             provisioner_emails: BTreeSet::from([
                 "unused-local-provisioner@example.iam.gserviceaccount.com".into(),
             ]),

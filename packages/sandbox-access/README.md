@@ -577,6 +577,18 @@ installation’s Zitadel TLS trust. Enrollment still requires a Google ID token
 with the exact `google_audience` and an allowlisted verified service-account email.
 The independent Studio web OAuth client is separate from this machine identity.
 
+A single Mac installation with no Google identity sets
+`"local_provisioner_token_file": "/absolute/path/provisioner-token"` in the `local`
+profile instead. The file holds one owner-only (mode `0600`) bearer token of at
+least 32 printable ASCII bytes, read once at startup; Access refuses to start if
+group or others can read it. Enrollment then accepts exactly
+`Authorization: Bearer <token>` (compared in constant time) and refuses Google ID
+tokens. The setting is rejected for `hosted` and `standalone`, for a non-loopback
+`listen`, and for a relative path. With it set, `google_audience` and
+`provisioner_emails` may be omitted; without it they behave as before. The local
+profile also needs no `snapshot_registry`, `snapshot_push` or
+`owner_installation_providers`.
+
 Enroll `PUT /v1/tenants/<instance_id>/workspace` with the actual Studio public CA PEM
 the registered runtime/owner identity, and, if supplied, the exact fixed
 authorization endpoint. Enrollment returns public identity metadata only. Native Agent

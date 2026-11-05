@@ -1186,7 +1186,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     );
     let first_step = help["steps"][0].as_str().unwrap_or_default();
     assert!(
-        first_step.contains("in a ChatGPT Work chat or a dot"),
+        first_step.contains("in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot"),
         "{help}"
     );
     assert!(!first_step.contains("Codex"), "{help}");

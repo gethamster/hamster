@@ -174,11 +174,10 @@ proposal is waiting for the person to decide.
 
 For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
 both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that
-supports MCP Events, such as ChatGPT in a Work chat or a dot, subscribes itself
-(`events/subscribe`) to what the person asks it to watch. Any other client, such as a Grok
-routine or a Cursor automation,
-gets events through a webhook: set it with `update webhook`, or the person adds it in Studio
-settings.
+supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with Cloud selected) or
+a dot, subscribes itself (`events/subscribe`) to what the person asks it to watch. Any other
+client, such as a Grok routine or a Cursor automation, gets events through a webhook: set it
+with `update webhook`, or the person adds it in Studio settings.
 
 ## webhook
 

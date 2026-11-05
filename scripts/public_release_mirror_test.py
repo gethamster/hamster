@@ -372,10 +372,12 @@ class InstallScriptTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.root / "home").mkdir()
         self.log = self.root / "urls"
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
-        payload = b"system binary"
+        payload = (b'#!/bin/sh\nif [ "$1" = --version ]; then echo "system ${FAKE_SYSTEM_VERSION:-0.1.12}"; exit 0; fi\n'
+                   b'printf "%s\\n" "$*" >> "$0.args"\n')
         archive_root = self.root / "archive"
         (archive_root / "bin").mkdir(parents=True)
         (archive_root / "bin/system").write_bytes(payload)
@@ -416,6 +418,7 @@ esac
 
     def run_install(self, *args, system="Linux", machine="x86_64", **extra):
         environment = {
+            "SYSTEM_SKIP_INSTALL": "1",
             **extra,
             "PATH": str(self.bin) + os.pathsep + os.defpath,
             "SUPABUILD_TEST_UNAME_S": system,
@@ -427,7 +430,7 @@ esac
             "TMPDIR": str(self.root),
         }
         return subprocess.run(["sh", str(ROOT / "distribution/install.sh"), *args], text=True,
-                              capture_output=True, env=environment)
+                              capture_output=True, env=environment, start_new_session=True)
 
     def test_track_selects_its_exact_release(self):
         result = self.run_install("--track", "early-release")
@@ -441,9 +444,62 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
         self.assertTrue((prefix / "bin/system").is_file())
-        self.assertEqual(result.stdout.strip(),
-                         f"Installed the Hamster OSS `system` CLI for linux-amd64 at {prefix}/bin/system")
+        self.assertIn(f"Installed the system CLI for linux-amd64 at {prefix}/bin/system", result.stdout)
+        self.assertIn(f"Added {prefix}/bin to your PATH in ", result.stdout)
         self.assertNotIn("supabuild", (ROOT / "distribution/install.sh").read_text().lower())
+
+    def test_path_line_is_added_once_to_the_shell_profile(self):
+        prefix = self.root / "prefix"
+        for _ in range(2):
+            result = self.run_install("--prefix", str(prefix), SHELL="/bin/zsh")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        profile = (self.root / "home/.zprofile").read_text()
+        self.assertEqual(profile.count(f'export PATH="{prefix}/bin:$PATH"'), 1)
+
+    def fake_docker(self, info_ok):
+        self.command("docker", "#!/bin/sh\n" + ("exit 0\n" if info_ok else "exit 1\n"))
+
+    def test_running_docker_starts_the_full_install_with_the_track(self):
+        self.fake_docker(True)
+        result = self.run_install("--track", "early-release", SYSTEM_SKIP_INSTALL="")
+        self.assertIn("[2/3] Checking that Docker is running…", result.stdout)
+        self.assertIn("Docker is running.", result.stdout)
+        self.assertIn("[3/3] Installing System", result.stdout)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "home/.local/bin/system.args").read_text(), "install --track early-release\n")
+
+    def test_an_older_cli_installs_only_the_cli(self):
+        self.fake_docker(True)
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", FAKE_SYSTEM_VERSION="0.1.11")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("installs the system CLI only", result.stdout)
+        self.assertFalse((self.root / "home/.local/bin/system.args").exists())
+
+    def test_docker_check_can_be_skipped(self):
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")
+        self.assertIn("[2/3] Skipping the Docker check.", result.stdout)
+        self.assertEqual((self.root / "home/.local/bin/system.args").read_text(), "install\n")
+
+    def test_installed_but_stopped_docker_app_is_started_and_awaited(self):
+        apps = self.root / "apps"
+        (apps / "OrbStack.app").mkdir(parents=True)
+        flag = self.root / "started"
+        self.command("open", f'#!/bin/sh\necho "$@" >> "{self.root}/open"\n: > "{flag}"\n')
+        self.command("docker", f'#!/bin/sh\n[ -f "{flag}" ]\n')
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(apps),
+                                  SYSTEM_DOCKER_POLL_SECONDS="1")
+        self.assertIn("OrbStack is installed but not running", result.stdout)
+        self.assertIn("Waiting for Docker…", result.stdout)
+        self.assertIn("-a OrbStack", (self.root / "open").read_text())
+        self.assertIn("[3/3] Installing System", result.stdout)
+
+    def test_missing_docker_without_a_terminal_exits_with_one_instruction(self):
+        # No docker, no app, and no controlling terminal (run_install starts a new session).
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(self.root / "none"),
+                                  SYSTEM_DOCKER=str(self.root / "no-docker"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Docker is required", result.stderr)
+        self.assertNotIn("[3/3]", result.stdout)
 
     def test_envelope_uses_signed_public_artifact_location(self):
         value = json.loads(self.catalog.read_bytes())

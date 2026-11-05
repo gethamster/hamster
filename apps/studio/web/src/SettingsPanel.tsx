@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Camera, Radio, BadgeCheck, Building2, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Camera, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -22,7 +22,6 @@ import { AccountSecurity } from "./AccountSecurity";
 
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
-import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
 import { ProjectSnapshots } from "./ProjectSnapshots";
 import { useAuth } from "./auth/AuthBoundary";
@@ -47,7 +46,6 @@ const organizationPages: SettingsNavItem[] = [
 ];
 const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
-  { id: "releases", label: "Releases", icon: Package },
   { id: "snapshots", label: "Sandbox snapshot", icon: Camera },
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
 ];
@@ -207,7 +205,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "github" && <GitHubAccount />}
             {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={activeProjectId} />}
             {open && page === "snapshots" && orgId && <ProjectSnapshots key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
