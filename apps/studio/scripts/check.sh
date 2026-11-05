@@ -24,7 +24,7 @@ database_checks() {
   python3 -I scripts/migrations.py snapshot
   DATABASE_URL="$TEST_DATABASE_URL" cargo run --manifest-path server/Cargo.toml --locked -q -- migrate
   # One process per test: smokes set process-wide STUDIO_* variables.
-  python3 -I scripts/database_tests.py --skip postgres_teammate_question_preserves_author_executor_and_revocation
+  python3 -I scripts/database_tests.py
 }
 
 if [[ "${1:-}" == --database ]]; then
