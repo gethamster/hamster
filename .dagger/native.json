@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "checks": {
+    "test": [
+      [
+        "cargo",
+        "test",
+        "--locked",
+        "--release",
+        "-p",
+        "system-setup",
+        "--lib",
+        "host_update"
+      ]
+    ]
+  },
+  "build": [
+    [
+      "cargo",
+      "build",
+      "--locked",
+      "--release",
+      "--bin",
+      "system"
+    ],
+    [
+      "python3",
+      "-c",
+      "import os,subprocess; subprocess.run([\"python3\",\"scripts/package-helper.py\",\"--binary\",os.environ[\"CARGO_TARGET_DIR\"]+\"/release/system\",\"--platform\",\"darwin-arm64\",\"--output\",\"dist-native\"],check=True)"
+    ]
+  ],
+  "artifacts": "dist-native"
+}
