@@ -249,9 +249,15 @@ impl SystemMcp {
         let outcome = self.perform(&call, access, context, card.wait()).await?;
         Ok(match tools::settle(&call, outcome) {
             Ok(content) => {
-                let can_decide = card == mcp_apps::Card::ShowDecision
+                // A proposal's card, and a decision list's proposal rows, say whether the person
+                // decides here: this host decides on cards and the member holds approve.
+                let decidable = match card {
+                    mcp_apps::Card::ShowDecision => content["document"]["standing"] == "proposed",
+                    mcp_apps::Card::OpenDecisions | mcp_apps::Card::FindDecisions => true,
+                    _ => false,
+                };
+                let can_decide = decidable
                     && mcp_apps::decides(host)
-                    && content["document"]["standing"] == "proposed"
                     && match acceptance::member_approval(&self.state, &access.grant).await {
                         Ok(member) => member.is_some(),
                         Err(error) => {

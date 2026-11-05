@@ -14,8 +14,15 @@ body {
   --sb-composer-clearance: 184px;
   /* A compact icon button's size; touch screens raise it to 44px. */
   --sb-icon: var(--height-control-sm);
-  /* Card buttons and chips take the host's control radius when it sends one (bridge HOST_TOKENS). */
+  /* Card buttons take the host's control radius when it sends one (bridge HOST_TOKENS). */
   --sb-button-radius: var(--radius-pill);
+  /* Chips and tags take Studio's control radius, which follows the host's large radius (`--radius`, bridge
+     HOST_TOKENS). Not the button's pill: a chip's full title may wrap to two lines, and a pill would make a lozenge. */
+  --sb-chip-radius: var(--radius-control);
+  /* The edge of chips, tags and the standing pill. Hosts may paint their secondary background in the page's own
+     colour (Claude dark: both #262624) and send a translucent border (40% alpha), so neither carries a chip; the
+     host's border pulled 35% toward its text colour does: 5.7:1 on Claude dark's #262624, 4.6:1 on its light page. */
+  --sb-edge: color-mix(in oklab, var(--border), var(--foreground) 35%);
 }
 
 /* Two weights: regular, and medium for titles (card, list row, section) and the primary action; Studio's semibold
@@ -225,30 +232,226 @@ html:has(.mcp-apps-card) {
   gap: var(--space-2);
   min-width: 0;
 }
-/* A reference, not an action: its natural height on touch too, and full contrast (no disabled dimming). */
+/* A reference, not an action: its natural height on touch too, and full contrast (no disabled dimming). The one chip
+   a card names shows its full title, wrapping under its label instead of truncating. */
 .mcp-apps-chip {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-1);
   max-width: 100%;
   padding: var(--space-1) var(--space-2);
-  border-radius: var(--sb-button-radius);
+  border-radius: var(--sb-chip-radius);
   background: var(--hover-solid);
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
   color: var(--text-primary);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
   text-decoration: none;
 }
 .mcp-apps-chip-label {
+  flex: none;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 .mcp-apps-chip-title {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+/* The standing pill and Applies to tags share the chip's edge, so the pill never disappears into the page. */
+:is(.mcp-apps-card, .mcp-apps-full) .status-pill,
+.mcp-apps-tag {
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
+}
+.mcp-apps-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mcp-apps-tag {
+  max-width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--sb-chip-radius);
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  overflow-wrap: anywhere;
+}
+/* The briefing: one muted paragraph of when, where and why. The clause naming a person ("Sarah Chen accepted this")
+   reads in body ink; a proposal's lead ("You decide this.") in body ink and the title's weight. */
+:is(.mcp-apps-briefing-lead, .mcp-apps-briefing-actor) {
+  color: var(--text-primary);
+}
+.mcp-apps-briefing-lead {
+  font-weight: var(--weight-medium);
+}
+/* An Applies to slug never breaks at its hyphens: as an inline block no wider than the line, it moves to the next line
+   whole. Only a slug wider than the whole line breaks inside, anywhere, rather than overflowing (nowrap alone would
+   overflow, and the clamp would hide it). */
+.mcp-apps-briefing-slug {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: bottom;
+  overflow-wrap: anywhere;
+}
+/* A proposal flagged for a decision: a dot in the text's own colour (colour stays on the pill), then the words. */
+.mcp-apps-for-you {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+.mcp-apps-for-you::before {
+  content: "";
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: currentColor;
+}
+/* The relations as one text button per kind ("Constrains 4"), each opening fullscreen on its group, as tall as the
+   smallest target (`--target-min`: 24px, 44px on touch). */
+.mcp-apps-relations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  min-width: 0;
+}
+.mcp-apps-relation {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+button.mcp-apps-relation {
+  text-decoration: underline;
+  text-decoration-color: var(--sb-edge);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+button.mcp-apps-relation:hover {
+  color: var(--text-primary);
+  text-decoration-color: currentColor;
+}
+button.mcp-apps-relation:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+.mcp-apps-relation-group {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.mcp-apps-relation-group + .mcp-apps-relation-group {
+  margin-top: var(--space-2);
+}
+/* A group an inline count button opened on scrolls to the record's top edge, its heading focused without a ring. */
+.mcp-apps-relation-group > h4,
+.mcp-apps-detail-body > section[tabindex] {
+  scroll-margin-block-start: var(--space-2);
+  outline: none;
+}
+/* Fullscreen's facts: labels stacked over values in a narrow view, a label column beside a value column from 480px. */
+.mcp-apps-facts {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.mcp-apps-fact {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+@media (min-width: 480px) {
+  .mcp-apps-facts {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: var(--space-2) var(--space-4);
+  }
+  .mcp-apps-fact {
+    display: contents;
+  }
+}
+.mcp-apps-fact-label {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-apps-fact-value {
+  margin: 0;
+  min-width: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+/* Activity: receipts on a vertical rule, newest first; each a dot, the person and date, what they did, their note. */
+.mcp-apps-timeline {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0;
+  padding: 0 0 0 var(--space-4);
+  border-inline-start: 1px solid var(--border);
+  list-style: none;
+}
+.mcp-apps-timeline > li {
+  position: relative;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.mcp-apps-timeline > li::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--space-4) * -1 - var(--space-1) - 0.5px);
+  top: calc((var(--text-body--line-height) - var(--space-2)) / 2);
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--text-muted);
+}
+.mcp-apps-timeline-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+}
+.mcp-apps-timeline-actor {
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+.mcp-apps-timeline-head time {
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-apps-timeline-note {
+  margin: 0;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 2px solid var(--border);
+  color: var(--text-secondary);
 }
 .mcp-apps-back {
   justify-self: start;
+  align-self: flex-start;
   margin-inline-start: calc(var(--space-2) * -1);
 }
 .mcp-apps-notice {

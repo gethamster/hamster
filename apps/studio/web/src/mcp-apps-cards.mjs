@@ -1,6 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
-import { knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
+import { capitalize, knowledgeHash, knowledgeRoute, receiptChannel, receiptVerb, RELATION_ORDER, relationLabel, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 
@@ -50,7 +50,13 @@ export function documentUrl(studioUrl, id, revision) {
 /** A knowledge type people can read beside a decision ("Intent"), or "" for a decision or an untyped document.
  * open_decisions also lists captured intents, so rows and the decision card name any other type. */
 export function typeLabel(type) {
-  return /^decision$/i.test(text(type)) ? "" : text(type).replace(/^./, letter => letter.toUpperCase());
+  return /^decision$/i.test(text(type)) ? "" : capitalize(text(type));
+}
+
+/** Who published a proposal's current content, or null; never an actor id. */
+function proposer(value) {
+  const data = object(value);
+  return text(data.actor) ? { actor: text(data.actor), at: text(data.at) } : null;
 }
 
 function decisionRow(item) {
@@ -60,9 +66,21 @@ function decisionRow(item) {
     title: displayTitle(data, "Untitled decision"),
     typeLabel: typeLabel(data.type),
     standing: text(data.standing) || "reference",
-    snippet: (text(data.snippet) || text(data.rationale)).split("\n")[0].trim(),
+    // Why it holds reads better than the body's first line ("Owner: …"), so the row leads with the rationale.
+    snippet: (text(data.rationale) || text(data.snippet)).split("\n")[0].trim(),
+    proposedBy: proposer(data.proposedBy),
     studioUrl: text(data.studioUrl),
   };
+}
+
+/** A list row's line under its title. When the person can decide here (`canDecide`, the list's), a proposal is flagged
+ * for their decision ("Jordan Kim · for your decision"); otherwise it names who proposed it. Any other row says why it
+ * holds, after its type when that isn't Decision. */
+export function rowMeta(row, canDecide) {
+  const by = row.proposedBy?.actor;
+  if (row.standing === "proposed" && canDecide) return { forYou: true, text: by ? `${by} · for your decision` : "For your decision" };
+  if (row.standing === "proposed") return { forYou: false, text: by ? `Proposed by ${by}` : "Proposal" };
+  return { forYou: false, text: [row.typeLabel, row.snippet].filter(Boolean).join(" · ") };
 }
 
 /** Decisions in the server's order: open_decisions, or find_decisions when the result names its query.
@@ -76,12 +94,17 @@ export function decisionsCard(data) {
     query: text(source.query),
     decisions,
     total: typeof source.total === "number" ? source.total : decisions.length,
+    canDecide: source.canDecide === true,
     studioUrl: text(source.studioUrl),
   };
 }
 
-const LINK_LABELS = { supersedes: "Supersedes", constrained_by: "Constrained by", depends_on: "Depends on" };
-const BACKLINK_LABELS = { supersedes: "Superseded by", constrained_by: "Constrains", depends_on: "Needed by" };
+
+/** A person's decision on the document, newest first: what they did, who, when, through which channel and why. */
+function receipt(item) {
+  const data = object(item);
+  return { id: text(data.id), action: text(data.action), actor: text(data.actor) || "Someone", at: text(data.at), channel: text(data.channel), note: text(data.rationale) };
+}
 
 export function decisionCard(data) {
   const source = object(data);
@@ -89,11 +112,16 @@ export function decisionCard(data) {
   const { meta, body } = splitFrontmatter(typeof doc.content === "string" ? doc.content : "");
   const studioUrl = text(doc.studioUrl);
   const links = object(source.links);
-  const chip = labels => link => {
+  const chip = direction => link => {
     const target = object(object(link).document);
-    const label = labels[object(link).rel];
+    const rel = text(object(link).rel);
+    const label = relationLabel(rel, direction);
     if (!label || !text(target.id)) return null;
-    return { rel: object(link).rel, label, id: text(target.id), title: displayTitle(target), studioUrl: documentUrl(studioUrl, text(target.id), text(target.revision) || undefined) };
+    return {
+      rel, direction, label, id: text(target.id), title: displayTitle(target),
+      standing: text(target.standing) || "reference", status: text(target.status),
+      studioUrl: documentUrl(studioUrl, text(target.id), text(target.revision) || undefined),
+    };
   };
   return {
     kind: "decision",
@@ -108,7 +136,10 @@ export function decisionCard(data) {
       status: text(meta.find(([key]) => key === "supabuild.status")?.[1]),
       studioUrl,
     },
-    links: [...list(links.outgoing).map(chip(LINK_LABELS)), ...list(links.backlinks).map(chip(BACKLINK_LABELS))].filter(Boolean),
+    links: [...list(links.outgoing).map(chip("outgoing")), ...list(links.backlinks).map(chip("backlink"))].filter(Boolean)
+      .sort((a, b) => RELATION_ORDER.indexOf(a.rel) - RELATION_ORDER.indexOf(b.rel)),
+    receipts: list(source.receipts).map(receipt).filter(item => item.action),
+    proposedBy: proposer(source.proposedBy),
     revision: text(source.revision),
     canDecide: source.canDecide === true,
   };
@@ -117,9 +148,114 @@ export function decisionCard(data) {
 /** The lifecycle words a decided document's frontmatter records. A standing alone reads "Historical" for each. */
 const OUTCOME_LABELS = { rejected: "Rejected", retired: "Retired", superseded: "Superseded" };
 
+/** "Nov 5" (or "Nov 5, 2025" in another year) in the host's locale; "" for a missing or bad time. */
+export function shortDate(at, locale = undefined, now = new Date()) {
+  const date = new Date(at);
+  if (!at || Number.isNaN(date.getTime())) return "";
+  const year = date.getFullYear() === now.getFullYear() ? undefined : "numeric";
+  return date.toLocaleDateString(locale, { month: "short", day: "numeric", year });
+}
+
+/** Who stands behind the document now, in knowledge.mjs's receipt words: the newest decision on it ("accepted",
+ * "rejected", "retired") with its channel and note, or for a proposal who proposed it ("proposed"). */
+function provenance(card) {
+  const latest = card.receipts[0];
+  if (card.document.standing === "proposed") return card.proposedBy ? { verb: "proposed", actor: card.proposedBy.actor, at: card.proposedBy.at, channel: "", note: "" } : null;
+  if (!latest) return null;
+  return { verb: receiptVerb(latest.action), actor: latest.actor, at: latest.at, channel: receiptChannel(latest.channel), note: latest.note };
+}
+
 /** A decision's pill: what happened to it when its frontmatter says so, else its standing. */
 export function decisionLabel(document) {
   return OUTCOME_LABELS[document.status] ?? standingLabel(document.standing);
+}
+
+const is = (link, rel, direction) => link.rel === rel && link.direction === direction;
+
+/** The one relation the inline card names, in full: what replaced the document once that holds; else what it replaces;
+ * else, for a proposal, what constrains it. */
+export function meaningLink(card) {
+  const replacedBy = card.links.find(link => is(link, "supersedes", "backlink") && (link.standing === "accepted" || card.document.status === "superseded"));
+  const replaces = card.links.find(link => is(link, "supersedes", "outgoing"));
+  const constrainedBy = card.document.standing === "proposed" ? card.links.find(link => is(link, "constrained_by", "outgoing")) : undefined;
+  return replacedBy ?? replaces ?? constrainedBy ?? null;
+}
+
+/** Whether `link` is what replaced the document: the chip that leads a superseded card. */
+export function replacesThis(link) {
+  return !!link && is(link, "supersedes", "backlink");
+}
+
+/** The links of each relation and direction (`key`, such as "constrained_by:backlink"), in the card's link order,
+ * leaving out `except` (a link the card already shows). `label` is for display only. */
+export function relationGroups(links, except = null) {
+  const groups = new Map();
+  for (const link of links) {
+    if (link === except) continue;
+    const key = `${link.rel}:${link.direction}`;
+    if (!groups.has(key)) groups.set(key, { key, label: link.label, links: [] });
+    groups.get(key).links.push(link);
+  }
+  return [...groups.values()];
+}
+
+const APPLIES_TO_SHOWN = 2;
+
+/** The card's briefing as styled parts: who decides or decided it and when, a rejecting or retiring person's note, and
+ * where it applies (two slugs, then "and N more"). `lead` is a proposal's opening ("You decide this."), `actor` the
+ * clause naming a person ("Sarah Chen accepted this"), `slug` one Applies to tag; the rest is plain text. */
+export function briefing(card, locale = undefined, now = new Date()) {
+  const parts = [];
+  const push = (kind, value) => parts.push({ kind, text: value });
+  const on = at => { const date = shortDate(at, locale, now); return date ? ` on ${date}` : ""; };
+  const who = provenance(card);
+  if (card.document.standing === "proposed") {
+    push("lead", card.canDecide ? "You decide this." : "Waiting for someone who can accept it.");
+    if (who) { push("text", " "); push("actor", `${who.actor} proposed it`); push("text", `${on(who.at)}.`); }
+  } else if (who) {
+    push("actor", `${who.actor} ${who.verb} this`);
+    const said = `${on(who.at)}${who.channel ? ` ${who.channel}` : ""}`;
+    push("text", who.note && who.verb !== "accepted" ? `${said}: “${who.note}”` : `${said}.`);
+  }
+  const tags = card.document.appliesTo;
+  if (tags.length) {
+    const shown = tags.slice(0, APPLIES_TO_SHOWN);
+    push("text", `${parts.length ? " " : ""}Applies to `);
+    shown.forEach((tag, index) => {
+      if (index) push("text", index === shown.length - 1 && tags.length === shown.length ? " and " : ", ");
+      push("slug", tag);
+    });
+    push("text", tags.length > shown.length ? ` and ${tags.length - shown.length} more.` : ".");
+  }
+  return parts;
+}
+
+/** Fullscreen's fact block, one labelled row each: who stands behind it ("Accepted" · "Sarah Chen · Nov 5 · in
+ * Studio", or "Replaced by" and what replaced it), where it applies, and how many documents it relates to (each
+ * counted once, whatever the number of relations to it). */
+export function decisionFacts(card, locale = undefined, now = new Date()) {
+  const facts = [];
+  const named = meaningLink(card);
+  const who = provenance(card);
+  if (replacesThis(named)) facts.push({ kind: "link", label: named.label, link: named });
+  else if (who) facts.push({ kind: "who", label: capitalize(who.verb), text: [who.actor, shortDate(who.at, locale, now), who.channel].filter(Boolean).join(" · ") });
+  if (card.document.appliesTo.length) facts.push({ kind: "tags", label: "Applies to", tags: card.document.appliesTo });
+  const documents = new Set(card.links.map(link => link.id)).size;
+  if (documents) facts.push({ kind: "count", label: "Related", count: documents });
+  return facts;
+}
+
+/** What a card leads with when the document has no rationale: a scope's first requirement, else its first paragraph. */
+export function leadText(document) {
+  if (document.rationale) return document.rationale;
+  const lines = document.body.split("\n").map(line => line.trim());
+  const heading = line => /^#{1,6}\s/.test(line);
+  const start = lines.findIndex(line => /^#{1,6}\s+requirements\b/i.test(line)) + 1;
+  const section = start ? lines.slice(start) : [];
+  const end = section.findIndex(heading);
+  const item = (end < 0 ? section : section.slice(0, end)).find(Boolean) ?? "";
+  const first = item || (lines.find(line => line && !heading(line)) ?? "");
+  return first.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
 }
 
 // Discovery's tool steps, in words. Steps without a mapping only count toward the total.
@@ -437,7 +573,8 @@ export function pendingOperation(operation, outcome) {
 
 /** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */
 export function refreshedRow(row, card) {
-  return card?.kind === "decision" && card.document.id === row.id ? { ...row, title: card.document.title, standing: card.document.standing } : row;
+  if (card?.kind !== "decision" || card.document.id !== row.id) return row;
+  return { ...row, title: card.document.title, standing: card.document.standing, proposedBy: card.document.standing === "proposed" ? card.proposedBy : null };
 }
 
 /** A follow-up result from a path tool (a poll or an answer) for the card already shown. Path tools carry no card

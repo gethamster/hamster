@@ -233,7 +233,7 @@ async function seed(context, project, token) {
   }
   const thread = await context.request.post('/api/v1/threads', {
     headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
-    data: { orgId: scope.orgId, projectId: project.id, idea: 'Frankfurt cutover: 100% step and rollback', operationId: 'tessera-seed-thread-1' },
+    data: { orgId: scope.orgId, projectId: project.id, idea: 'Frankfurt cutover: 100% step and rollback', operationId: `tessera-seed-thread-${project.id}` },
   });
   assert.equal(thread.status(), 200, `Create the seed thread: ${await thread.text()}`);
   return { threadId: (await thread.json()).id };
@@ -616,9 +616,18 @@ function cells({ threadId, haveWorking, live }) {
       // A panel taller than the record: the rows keep their spacing, and the free space stays below them.
       { state: 'fullscreen-tall', mode: 'fullscreen', widths: ['tall'], expectText: /Acceptance criteria/ },
     ] },
-    // A decision the per-tier cap superseded: its pill says so (its "Superseded by" chip doesn't count).
+    // A decision the per-tier cap superseded: its pill says so, and its "Replaced by" chip names what holds now.
     { variant: 'superseded', kind: 'decision', tool: 'show_decision', args: { document_id: doc('15') }, states: [
-      { state: 'inline', expectText: /Superseded(?! by)/ },
+      { state: 'inline', expectText: /Superseded[\s\S]*Replaced by/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Per-tier cap on explainer spend/ },
+    ] },
+    // A proposal the team rejected, and a method it stopped using: each pill, then the sentence naming who did it.
+    { variant: 'rejected', kind: 'decision', tool: 'show_decision', args: { document_id: doc('14') }, states: [
+      { state: 'inline', expectText: /Rejected[\s\S]*rejected this on/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Shard reads are what caused the July timeouts/ },
+    ] },
+    { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
+      { state: 'inline', expectText: /Retired[\s\S]*retired this on/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /drafting/i }] : []),
@@ -757,21 +766,39 @@ async function outageThenRetry(browser, token) {
   return id;
 }
 
-/** A decidable proposal's inline card on a touch screen: its buttons are at least 44 px tall, and its title link
- * keeps the heading at the height it has under a mouse. */
+/** A decidable proposal's inline card on a touch screen: its buttons (Accept, Reject and one per relation kind) are at
+ * least 44 px tall, its relation chip's tap area is at least 44 px tall, its Applies to slugs are text rather than
+ * targets, and its title link keeps the heading at the height it has under a mouse. */
 async function touchTargets(browser) {
   const measureCard = async options => {
     let facts;
     await withPages(browser, 1, `touch-${options.hasTouch ? 'coarse' : 'fine'}`, async page => {
       const frame = await openDecision(page, doc('21'));
       await acceptButton(frame).waitFor({ timeout: 10_000 });
-      facts = await frame.evaluate(() => ({
-        coarse: matchMedia('(pointer: coarse)').matches,
-        heading: document.querySelector('.mcp-apps-heading').getBoundingClientRect().height,
-        titleLink: Boolean(document.querySelector('.mcp-apps-heading a[href]')),
-        buttons: [...document.querySelectorAll('button')].filter(button => button.getClientRects().length)
-          .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
-      }));
+      facts = await frame.evaluate(() => {
+        // A link's tap area may reach past its box (the touch overlay), so walk the hit test out from its centre.
+        const tapHeight = target => {
+          const box = target.getBoundingClientRect();
+          const x = box.left + Math.min(box.width / 2, 8);
+          const hits = y => document.elementFromPoint(x, y)?.closest('a, button') === target;
+          let top = box.top + box.height / 2, bottom = top;
+          while (hits(top - 1)) top -= 1;
+          while (hits(bottom + 1)) bottom += 1;
+          return Math.round(bottom - top + 1);
+        };
+        return {
+          coarse: matchMedia('(pointer: coarse)').matches,
+          heading: document.querySelector('.mcp-apps-heading').getBoundingClientRect().height,
+          titleLink: Boolean(document.querySelector('.mcp-apps-heading a[href]')),
+          buttons: [...document.querySelectorAll('button')].filter(button => button.getClientRects().length)
+            .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
+          relations: [...document.querySelectorAll('.mcp-apps-relations button')]
+            .map(button => ({ label: (button.textContent ?? '').trim(), height: button.getBoundingClientRect().height })),
+          chips: [...document.querySelectorAll('a.mcp-apps-chip')].map(chip => ({ label: (chip.textContent ?? '').trim(), height: tapHeight(chip) })),
+          slugs: document.querySelectorAll('.mcp-apps-briefing-slug').length,
+          slugTargets: document.querySelectorAll(':is(a, button) .mcp-apps-briefing-slug').length,
+        };
+      });
     }, { viewport: VIEWPORTS.inline.phone, ...options });
     return facts;
   };
@@ -783,8 +810,13 @@ async function touchTargets(browser) {
   assert.ok(coarse.titleLink, 'A decidable card links its title to Studio.');
   const small = coarse.buttons.filter(button => button.height < 44);
   assert.deepEqual(small, [], 'Touch buttons are at least 44 px tall.');
+  assert.ok(coarse.relations.length > 0, 'The proposal shows a relation count button.');
+  assert.deepEqual(coarse.relations.filter(button => button.height < 44), [], 'Relation count buttons are at least 44 px tall on touch.');
+  assert.ok(coarse.chips.length > 0, 'The proposal names what constrains it as a chip.');
+  assert.deepEqual(coarse.chips.filter(chip => chip.height < 44), [], "The relation chip's tap area is at least 44 px tall on touch.");
+  assert.ok(coarse.slugs > 0 && coarse.slugTargets === 0, 'Applies to slugs are text in the sentence, not tap targets.');
   assert.equal(coarse.heading, fine.heading, 'The title link leaves the heading height unchanged on touch.');
-  return { heading: coarse.heading, buttons: coarse.buttons.length };
+  return { heading: coarse.heading, buttons: coarse.buttons.length, relations: coarse.relations, chips: coarse.chips };
 }
 
 // ---------- Run ----------

@@ -5,7 +5,7 @@ import { EmptyList } from "@/components/EmptyList";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { standingLabel } from "../../knowledge.mjs";
-import { INLINE_ROWS, MORE_ROWS, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
+import { INLINE_ROWS, MORE_ROWS, rowMeta, type ActionOutcome, type DecisionRow, type ErrorCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 
 /** `id` keys the button when labels may repeat, such as a question's options. A `disabled` action stays focusable
@@ -109,11 +109,21 @@ const STANDING_ICONS: Record<string, ReactNode> = {
   historical: <FileX2 size={16} />,
 };
 
-export function DecisionListRow({ decision, onOpen }: { decision: DecisionRow; onOpen?: (decision: DecisionRow) => void }) {
+/** A document's standing as an icon: a check for accepted guidance, a clock for a proposal, a cross for history. */
+export function standingIcon(standing: string) {
+  return STANDING_ICONS[standing] ?? <FileText size={16} />;
+}
+
+/** A list row: the title, then for a proposal "● For your decision" when the person decides here (`canDecide`, the
+ * list's) or who proposed it, and for any other row why it holds in up to two lines; its standing on the right. */
+export function DecisionListRow({ decision, canDecide, onOpen }: { decision: DecisionRow; canDecide: boolean; onOpen?: (decision: DecisionRow) => void }) {
+  const meta = rowMeta(decision, canDecide);
   return <ListRow
-    icon={STANDING_ICONS[decision.standing] ?? <FileText size={16} />}
+    icon={standingIcon(decision.standing)}
     title={decision.title}
-    subtitle={[decision.typeLabel, decision.snippet].filter(Boolean).join(" · ") || undefined}
+    subtitle={meta.forYou ? <span className="mcp-apps-for-you">{meta.text}</span> : meta.text}
+    subtitleTitle={meta.text || undefined}
+    subtitleLines={decision.standing === "proposed" ? 1 : 2}
     trailing={<StatusPill>{standingLabel(decision.standing)}</StatusPill>}
     onClick={() => onOpen ? onOpen(decision) : void bridge.open(decision.studioUrl)}
   />;

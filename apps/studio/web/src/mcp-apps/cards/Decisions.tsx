@@ -19,7 +19,7 @@ function groups(decisions: DecisionRow[]) {
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
   if (!rows.length) return <Empty message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
-  const row = (decision: DecisionRow) => <DecisionListRow key={decision.id || decision.title} decision={decision} onOpen={onOpen} />;
+  const row = (decision: DecisionRow) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} onOpen={onOpen} />;
   if (card.mode === "find") return <Rows>{rows.map(row)}</Rows>;
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(row)}</Rows></Section>)}</>;
 }

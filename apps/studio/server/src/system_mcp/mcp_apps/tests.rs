@@ -976,7 +976,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     ok("open_decisions", &decisions);
     assert_eq!(
         decisions["structuredContent"],
-        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"]})
+        json!({"revision":null,"total":0,"decisions":[],"studioUrl":page,"untrusted":["decisions"],"canDecide":true})
     );
 
     // Published knowledge: one decision among better-matching goals.

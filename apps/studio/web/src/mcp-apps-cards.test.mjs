@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
-  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard,
+  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, briefing, decisionFacts, leadText, meaningLink, relationGroups, rowMeta,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -88,8 +88,9 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.equal(card.document.rationale, "Teams asked.");
   assert.deepEqual(card.document.appliesTo, []);
   assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
-  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"]]);
+  assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Replaces", "Keep org checks"], ["Replaced by", "Newer rule"], ["References", "Notes"]]);
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
+  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted guidance"], ["proposed", "Proposal"], ["reference", "Reference"]]);
 });
 
 test("decision cards carry canDecide and the reviewed revision", () => {
@@ -111,6 +112,126 @@ test("scope links show Depends on chips", () => {
     },
   }));
   assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Depends on", "Export uses UTF-8"], ["Needed by", "Scheduled exports"]]);
+});
+
+const NOW = new Date("2026-11-05T12:00:00Z");
+const decided = (standing, extra = {}, appliesTo = ["clickhouse-events-ddl", "frankfurt-cutover"]) => cardModel("decision", ok({
+  document: { ...summary(DOC, "Freeze DDL", standing, { appliesTo }), content: "" },
+  ...extra,
+}));
+const said = parts => parts.map(part => part.text).join("");
+const receipt = (action, channel, rationale) => ({ receipts: [{ id: "r", action, actor: "Sarah Chen", at: "2026-11-05T09:00:00Z", channel, rationale }] });
+
+test("the briefing says who decided, when and where, in the receipt words, and quotes a rejecting or retiring person's note", () => {
+  const accepted = briefing(decided("accepted", receipt("accept", "studio", "Agreed.")), "en-US", NOW);
+  assert.equal(said(accepted), "Sarah Chen accepted this on Nov 5 in Studio. Applies to clickhouse-events-ddl and frankfurt-cutover.");
+  assert.deepEqual(accepted.filter(part => part.kind !== "text"), [
+    { kind: "actor", text: "Sarah Chen accepted this" }, { kind: "slug", text: "clickhouse-events-ddl" }, { kind: "slug", text: "frankfurt-cutover" },
+  ]);
+  assert.equal(said(briefing(decided("accepted", receipt("accept", "mcp-app", ""), []), "en-US", NOW)), "Sarah Chen accepted this on Nov 5 from a card in chat.");
+  assert.equal(said(briefing(decided("historical", receipt("reject", "studio", "Shard reads are what caused the July timeouts."), []), "en-US", NOW)),
+    "Sarah Chen rejected this on Nov 5 in Studio: “Shard reads are what caused the July timeouts.”");
+  assert.equal(said(briefing(decided("historical", receipt("retire", "system", "Office devices are gone."), []), "en-US", NOW)), "Sarah Chen retired this on Nov 5: “Office devices are gone.”");
+  assert.equal(said(briefing(decided("reference"), "en-US", NOW)), "Applies to clickhouse-events-ddl and frankfurt-cutover.");
+});
+
+test("the briefing names two Applies to slugs, then how many more", () => {
+  const tags = count => said(briefing(decided("reference", {}, ["a", "b", "c", "d", "e"].slice(0, count))));
+  assert.equal(tags(1), "Applies to a.");
+  assert.equal(tags(2), "Applies to a and b.");
+  assert.equal(tags(3), "Applies to a, b and 1 more.");
+  assert.equal(tags(5), "Applies to a, b and 3 more.");
+  assert.equal(briefing(decided("reference", {}, ["a", "b", "c", "d", "e"])).filter(part => part.kind === "slug").length, 2);
+});
+
+test("a proposal's briefing says first who decides it, then who proposed it", () => {
+  const proposedBy = { actor: "Sarah Chen", at: "2026-11-05T09:00:00Z" };
+  const decidable = briefing(decided("proposed", { canDecide: true, proposedBy }, []), "en-US", NOW);
+  assert.deepEqual(decidable.slice(0, 1), [{ kind: "lead", text: "You decide this." }]);
+  assert.equal(said(decidable), "You decide this. Sarah Chen proposed it on Nov 5.");
+  assert.equal(said(briefing(decided("proposed", { proposedBy }, []), "en-US", NOW)), "Waiting for someone who can accept it. Sarah Chen proposed it on Nov 5.");
+  assert.equal(said(briefing(decided("proposed", { canDecide: true, proposedBy: { actor: "Sarah Chen" } }, ["a"]), "en-US", NOW)), "You decide this. Sarah Chen proposed it. Applies to a.");
+});
+
+const related = (standing, links, extra = {}) => decided(standing, { links, ...extra });
+
+test("the inline card names what replaced the document once that holds, else what it replaces, else a proposal's constraint", () => {
+  const card = related("historical", {
+    outgoing: [{ rel: "references", document: summary(PROJECT, "Notes", "reference") }, { rel: "supersedes", document: summary(OTHER, "Older", "historical", { status: "superseded" }) }],
+    backlinks: [{ rel: "constrained_by", document: summary(OTHER, "B", "accepted") }, { rel: "constrained_by", document: summary(PROJECT, "C", "proposed") }, { rel: "supersedes", document: summary(PROJECT, "Newer", "accepted") }],
+  });
+  const named = meaningLink(card);
+  assert.deepEqual([named.label, named.title], ["Replaced by", "Newer"]);
+  assert.deepEqual(relationGroups(card.links, named).map(group => [group.key, group.label, group.links.map(link => link.title)]),
+    [["supersedes:outgoing", "Replaces", ["Older"]], ["constrained_by:backlink", "Constrains", ["B", "C"]], ["references:outgoing", "References", ["Notes"]]]);
+  assert.equal(relationGroups(card.links).length, 4);
+  assert.equal(decisionLabel(card.links.find(link => link.title === "Older")), "Superseded");
+  // A replacement still awaiting a decision doesn't yet replace anything.
+  assert.equal(meaningLink(related("accepted", { backlinks: [{ rel: "supersedes", document: summary(PROJECT, "Newer", "proposed") }] })), null);
+  const proposal = links => meaningLink(related("proposed", links))?.label ?? null;
+  assert.equal(proposal({ outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "references", document: summary(PROJECT, "Notes", "reference") }] }), "Constrained by");
+  assert.equal(proposal({ outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "supersedes", document: summary(PROJECT, "Flat cap", "accepted") }] }), "Replaces");
+  assert.equal(meaningLink(related("accepted", { outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }] })), null);
+});
+
+test("each link says which relation it is and from which side; its label is only its words", () => {
+  const card = related("accepted", {
+    outgoing: [{ rel: "constrained_by", document: summary(OTHER, "Rollback bar", "accepted") }, { rel: "has", document: summary(PROJECT, "Part", "reference") }],
+    backlinks: [{ rel: "constrained_by", document: summary(PROJECT, "Cohort reads", "accepted") }],
+  });
+  assert.deepEqual(card.links.map(link => [link.rel, link.direction, link.label]),
+    [["constrained_by", "outgoing", "Constrained by"], ["constrained_by", "backlink", "Constrains"]]);
+});
+
+test("fullscreen facts: who stands behind it (or what replaced it), Applies to, and the related count", () => {
+  const card = related("accepted", { outgoing: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }], backlinks: [{ rel: "references", document: summary(OTHER, "Notes", "reference") }] }, receipt("accept", "studio", ""));
+  // Notes both references and is referenced by this document: one related document, two relations.
+  assert.deepEqual(decisionFacts(card, "en-US", NOW), [
+    { kind: "who", label: "Accepted", text: "Sarah Chen · Nov 5 · in Studio" },
+    { kind: "tags", label: "Applies to", tags: ["clickhouse-events-ddl", "frankfurt-cutover"] },
+    { kind: "count", label: "Related", count: 1 },
+  ]);
+  const proposed = decisionFacts(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: "2026-11-05T09:00:00Z" } }, []), "en-US", NOW);
+  assert.deepEqual(proposed, [{ kind: "who", label: "Proposed", text: "Jordan Kim · Nov 5" }]);
+  assert.equal(decisionFacts(decided("historical", receipt("retire", "mcp-app", "Gone."), []), "en-US", NOW)[0].text, "Sarah Chen · Nov 5 · from a card in chat");
+  const superseded = decisionFacts(related("historical", { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] }, receipt("accept", "studio", "")), "en-US", NOW);
+  assert.deepEqual([superseded[0].kind, superseded[0].label, superseded[0].link.title], ["link", "Replaced by", "Per-tier cap"]);
+});
+
+test("a proposal's list row is flagged for the person's decision only when they can decide here, else names its proposer", () => {
+  const rows = [
+    summary(DOC, "Hold at 25%", "proposed", { rationale: "Clean since Sep 22.", proposedBy: { actor: "Jordan Kim", at: "2026-11-05T09:00:00Z" } }),
+    summary(OTHER, "Slack alerts", "proposed", { type: "Scope" }),
+    summary(PROJECT, "Freeze DDL", "accepted", { rationale: "Pending ALTERs re-ran.\nMore." }),
+  ];
+  const decider = decisionsCard({ decisions: rows, canDecide: true });
+  assert.equal(decider.canDecide, true);
+  assert.deepEqual(decider.decisions.map(row => rowMeta(row, decider.canDecide)), [
+    { forYou: true, text: "Jordan Kim · for your decision" },
+    { forYou: true, text: "For your decision" },
+    { forYou: false, text: "Pending ALTERs re-ran." },
+  ]);
+  const reader = decisionsCard({ decisions: rows });
+  assert.equal(reader.canDecide, false);
+  assert.deepEqual(reader.decisions.map(row => rowMeta(row, reader.canDecide)), [
+    { forYou: false, text: "Proposed by Jordan Kim" },
+    { forYou: false, text: "Proposal" },
+    { forYou: false, text: "Pending ALTERs re-ran." },
+  ]);
+  assert.equal(decider.decisions[2].proposedBy, null);
+  const accepted = decided("accepted", { revision: "r2" });
+  assert.equal(refreshedRow({ ...decider.decisions[0], id: DOC }, accepted).proposedBy, null);
+});
+
+test("a card leads with the rationale, else a scope's first requirement, else the first paragraph", () => {
+  const lead = (rationale, content) => leadText(cardModel("decision", ok({ document: { ...summary(DOC, "Slack alerts", "proposed"), rationale, content } })).document);
+  const scope = "---\ntype: Scope\n---\n# Slack alerts\n\nOwner: Sarah Chen.\n\n## Requirements\n\n1. An admin picks one channel.\n2. One message per insight.\n";
+  assert.equal(lead("Customers asked.", scope), "Customers asked.");
+  assert.equal(lead("", scope), "An admin picks one channel.");
+  assert.equal(lead("", "# Slack alerts\n\nOwner: Sarah Chen.\n"), "Owner: Sarah Chen.");
+  assert.equal(lead("", ""), "");
+  // An empty Requirements section leads with the document's first paragraph, not the next section's line.
+  assert.equal(lead("", "# Slack alerts\n\nOwner: Sarah Chen.\n\n## Requirements\n\n## Acceptance criteria\n\n- Tests cover it.\n"), "Owner: Sarah Chen.");
 });
 
 test("refusals become the error card, with the decision and unavailable copy", () => {

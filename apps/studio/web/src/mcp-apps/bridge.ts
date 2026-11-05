@@ -187,6 +187,16 @@ export const bridge = {
     if (result) applyHostContext({ displayMode: result.mode });
   },
 
+  /** Whether the host shows the view fullscreen now. */
+  isFullscreen(): boolean {
+    return state.hostContext.displayMode === "fullscreen";
+  },
+
+  /** The host's locale for dates ("Nov 5"), when it sends one. */
+  locale(): string | undefined {
+    return state.hostContext.locale;
+  },
+
   /** Replaces what the model knows about this card. Always sent: an update overwrites the last one. */
   async updateModelContext(text: string): Promise<void> {
     if (!app.getHostCapabilities()?.updateModelContext) return;
