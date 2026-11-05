@@ -51,7 +51,7 @@ Optional managed Releases uses `STUDIO_MANAGED_RELEASES_URL` for the private
 `releasesToken` must match that managed service and its explicit tenant/project
 allowlist. Keep both endpoints and tokens in private installation configuration.
 
-**Settings → Releases** reads the existing project source configuration and can
+**Settings → your project → Releases** reads the existing project source configuration and can
 enable or disable build-only execution, update the source-controlled recipe,
 platform, and required checks, inspect execution and publication results, and
 download retained artifacts. Source identity and credential references stay with
@@ -70,7 +70,7 @@ See [runtime operation](local-runtime.md) for restart and ownership boundaries.
 
 ## Verification
 
-`./scripts/check.sh` runs formatting, Rust type checking, Rust unit tests, frontend unit tests, and the production frontend build. Browser smoke uses `npm --prefix web run test:browser` with the private candidate environment. `web/src/documents/smoke.mjs` exercises real concurrent Yjs clients; its restore mode checks durable state after restarting the backend. Database policy tests are explicitly enabled with `TEST_DATABASE_URL`; fixtures roll back. Keep evidence honest: smoke identity, actual Google login, provider delivery, validated Run, accepted immutable preview and verified release are separate gates.
+`./scripts/check.sh` runs formatting, Rust type checking, Rust unit tests, frontend unit tests, and the production frontend build. `./scripts/check.sh --database` runs the database checks against an isolated `TEST_DATABASE_URL`.
 
 The dedicated-identity browser check uses an isolated installation and disposable
 credentials supplied through a private file:

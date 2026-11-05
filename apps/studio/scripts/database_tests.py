@@ -7,10 +7,9 @@ runs alone: the test binaries are built once, then every matching ignored test i
 executed with --exact in a fresh process, in order.
 
 Selection: every ignored test in the studio-db crate, and every ignored test whose name
-contains postgres_ elsewhere in the workspace. --skip removes a test by name.
+contains postgres_ elsewhere in the workspace.
 """
 
-import argparse
 import json
 import os
 import subprocess
@@ -49,13 +48,10 @@ def selected(directory, test):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--skip", action="append", default=[], help="test name to leave out")
-    args = parser.parse_args()
     failures, passed = [], 0
     for executable, directory, target in binaries():
         for test in ignored(executable):
-            if not selected(directory, test) or test.split("::")[-1] in args.skip:
+            if not selected(directory, test):
                 continue
             started = time.monotonic()
             result = subprocess.run(

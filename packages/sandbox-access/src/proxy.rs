@@ -205,6 +205,7 @@ pub async fn forward(
     authorize(&app, &binding, &context, &operation, &token)
         .await
         .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+    release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
         &binding,
@@ -337,6 +338,51 @@ pub async fn forward(
         parts,
         Body::new(StreamBody::new(stream)),
     ))
+}
+
+/// A create pinned to an earlier request that never produced a sandbox (the gateway
+/// refused it) would otherwise hold the name forever. Under the sandbox fence, a new
+/// create may replace that intent once the pinned gateway confirms the sandbox absent;
+/// the gateway's unique names still admit at most one sandbox.
+async fn release_abandoned_create(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    operation_id: uuid::Uuid,
+) -> Result<(), ApiError> {
+    use crate::proto::openshell::v1::GetSandboxRequest;
+    if operation.method != "CreateSandbox" {
+        return Ok(());
+    }
+    let requested = operation
+        .request_id
+        .clone()
+        .unwrap_or_else(|| operation_id.to_string());
+    let Some(existing) = app
+        .store
+        .route(&binding.tenant_id, &operation.sandbox_ref)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable"))?
+    else {
+        return Ok(());
+    };
+    if existing.creation_operation == requested {
+        return Ok(());
+    }
+    let mut client = crate::provision::admin_client_for(app, existing.runtime).await?;
+    match client
+        .get_sandbox(GetSandboxRequest {
+            name: operation.sandbox_ref.clone(),
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+        })
+        .await
+    {
+        Err(status) if status.code() == tonic::Code::NotFound => app
+            .store
+            .release_route(&binding.tenant_id, &operation.sandbox_ref)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable")),
+        // A sandbox exists, or its state is unknown: keep the original intent.
+        _ => Ok(()),
+    }
 }
 
 fn select_runtime(
@@ -788,6 +834,50 @@ mod authorize_body_tests {
 mod runtime_tests {
     use super::*;
     use crate::runtime::{Runtime, StandardRuntime};
+
+    #[tokio::test]
+    async fn a_refused_create_does_not_hold_its_sandbox_name() {
+        let fixture = crate::test_fixture::fixture().await;
+        let app = fixture.app.clone();
+        let binding = app.store.prepare("tenant-a").expect("fixture binding");
+        let first = uuid::Uuid::new_v4();
+        let second = uuid::Uuid::new_v4();
+        let create = |id: uuid::Uuid| Operation {
+            action: "create",
+            sandbox_ref: "tw-0123456789ab-158".into(),
+            method: "CreateSandbox".into(),
+            request_id: Some(id.to_string()),
+            update_profile: None,
+            providers: Vec::new(),
+            workload_template: None,
+        };
+        // The first create pinned its intent and the gateway refused it.
+        select_runtime(&app, &binding, &create(first), None, first).expect("first intent");
+        assert!(select_runtime(&app, &binding, &create(second), None, second).is_err());
+        release_abandoned_create(&app, &binding, &create(second), second)
+            .await
+            .expect("absent sandbox releases the intent");
+        select_runtime(&app, &binding, &create(second), None, second).expect("new intent");
+        // Once a sandbox exists under the name, a different create keeps the original intent.
+        let third = uuid::Uuid::new_v4();
+        fixture.state.sandboxes.lock().await.insert(
+            "tenant-a".into(),
+            vec![crate::proto::openshell::v1::Sandbox {
+                metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+                    name: "tw-0123456789ab-158".into(),
+                    workspace: "tenant-a".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        );
+        release_abandoned_create(&app, &binding, &create(third), third)
+            .await
+            .expect("lookup");
+        assert!(select_runtime(&app, &binding, &create(third), None, third).is_err());
+        // The pinned request itself always proceeds.
+        select_runtime(&app, &binding, &create(second), None, second).expect("same intent");
+    }
 
     #[tokio::test]
     async fn create_pins_default_and_preserves_legacy_sessions() {

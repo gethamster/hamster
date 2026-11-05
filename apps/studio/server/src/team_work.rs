@@ -779,7 +779,6 @@ pub(crate) async fn delegate(
             crate::knowledge_files::request_scope::accept_authored(
                 state,
                 &grant,
-                context.automation_grant_id.is_some(),
                 scope,
                 &format!("{conversation}:{op}"),
             )
@@ -790,7 +789,6 @@ pub(crate) async fn delegate(
             crate::knowledge_files::request_scope::accepted(
                 state,
                 &grant,
-                context.automation_grant_id.is_some(),
                 &format!("{conversation}:{op}"),
                 title,
                 message,

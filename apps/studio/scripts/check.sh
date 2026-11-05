@@ -24,7 +24,7 @@ database_checks() {
   python3 -I scripts/migrations.py snapshot
   DATABASE_URL="$TEST_DATABASE_URL" cargo run --manifest-path server/Cargo.toml --locked -q -- migrate
   # One process per test: smokes set process-wide STUDIO_* variables.
-  python3 -I scripts/database_tests.py --skip postgres_teammate_question_preserves_author_executor_and_revocation
+  python3 -I scripts/database_tests.py
 }
 
 if [[ "${1:-}" == --database ]]; then
@@ -43,10 +43,7 @@ npm --prefix web ci --no-audit --no-fund
 npm --prefix web test
 npm --prefix web run build
 
-if [[ "${1:-}" == --qualify ]]; then
-  database_checks
-  npm --prefix web run test:browser
-elif [[ $# -gt 0 && "${1:-}" != --web ]]; then
-  echo 'Usage: apps/studio/scripts/check.sh [--qualify | --database | --web]' >&2
+if [[ $# -gt 0 && "${1:-}" != --web ]]; then
+  echo 'Usage: apps/studio/scripts/check.sh [--database | --web]' >&2
   exit 2
 fi

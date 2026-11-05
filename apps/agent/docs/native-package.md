@@ -33,10 +33,10 @@ Settings connection selection does not rewrite a compiled model: build the
 package with the desired provider and model before activation.
 The existing native call-budget wrapper still governs these requests. Strict
 token accounting is unsupported by this gateway adapter and fails closed.
-A supervisory invocation granted `strict_tokens` cannot run on these routers: the
-wrapper refuses it before reserving or sending a model call. Installation never
-downgrades that authority to `bounded_calls`; those separately approved byte/call
-budgets retain their existing durable reservation, deadline and revocation checks.
+A `strict_tokens` budget cannot run on these routers: the wrapper refuses it
+before reserving or sending a model call. Installation never downgrades it to
+`bounded_calls`; bounded byte/call budgets retain their durable reservation,
+deadline and revocation checks.
 Package startup with synthetic credentials does not establish Argon capacity,
 real model execution, or tool-signature replay; qualify those against the exact
 published Adam dependency and assembled application before activation.

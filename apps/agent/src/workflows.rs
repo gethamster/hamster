@@ -225,34 +225,6 @@ mod signals_contract_tests {
     use super::*;
 
     #[test]
-    fn event_trigger_proposal_has_no_caller_selected_authority() {
-        let original = json!({"operationId":"stable-proposal","targetId":"work",
-            "targetVersion":3,"action":"agent.invoke","intent":"routine","arguments":{},
-            "expiresAt":"2026-10-12T00:00:00Z","maxInvocations":2,"maxAttempts":1,
-            "budgetKind":"bounded_calls","maxModelCalls":2,"maxInputBytes":10000,"maxOutputBytes":10000});
-        let legacy: AutomationRequest = serde_json::from_value(original.clone()).unwrap();
-        assert_eq!(serde_json::to_value(legacy).unwrap(), original);
-        let mut event = original;
-        event["trigger"] = json!({"kind":"signals.finding.created.v1"});
-        let parsed: AutomationRequest = serde_json::from_value(event.clone()).unwrap();
-        assert_eq!(serde_json::to_value(parsed).unwrap(), event);
-        for key in [
-            "binding",
-            "cursor",
-            "runId",
-            "releaseId",
-            "grantId",
-            "actorId",
-        ] {
-            let mut forged = event.clone();
-            forged["trigger"][key] = json!("forged");
-            assert!(serde_json::from_value::<AutomationRequest>(forged).is_err());
-        }
-        event["trigger"]["kind"] = json!("caller.custom_event");
-        assert!(serde_json::from_value::<AutomationRequest>(event).is_err());
-    }
-
-    #[test]
     fn feedback_preserves_exact_findings_and_operation() {
         let input = json!({"threadId":"thread","operationId":"original-repair","expectedVersion":7,
             "command":{"action":"feedback","payload":{"commit":"exact-commit","text":"Repair",
@@ -422,148 +394,6 @@ pub struct GoalEvidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DecisionCreate {
-    pub invocation_id: String,
-    pub respondent_id: String,
-    pub kind: DecisionKind,
-    pub question: String,
-    pub operation_id: String,
-    pub expires_at: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionKind {
-    Approval,
-    Clarification,
-    Connection,
-    Scope,
-    Budget,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InvocationCreate {
-    pub grant_id: String,
-    pub target_id: String,
-    pub target_version: i64,
-    pub action: RegisteredAction,
-    pub operation_id: String,
-    pub arguments: serde_json::Map<String, Value>,
-    pub work_ref: Option<Value>,
-    pub max_tokens: i64,
-    pub max_attempts: u8,
-    pub deadline: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AutomationRequest {
-    pub operation_id: String,
-    pub target_id: String,
-    pub target_version: i64,
-    pub action: RegisteredAction,
-    pub intent: AutomationIntent,
-    pub arguments: serde_json::Map<String, Value>,
-    pub expires_at: String,
-    pub max_invocations: u8,
-    pub max_attempts: u8,
-    pub budget_kind: BoundedCallBudget,
-    pub max_model_calls: u8,
-    pub max_input_bytes: i64,
-    pub max_output_bytes: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<AutomationTrigger>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timezone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub local_time: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub weekdays: Option<Vec<u8>>,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", deny_unknown_fields)]
-pub enum AutomationTrigger {
-    #[serde(rename = "signals.finding.created.v1")]
-    SignalsFindingCreated {},
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum AutomationIntent {
-    Invocation,
-    Routine,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub enum BoundedCallBudget {
-    #[serde(rename = "bounded_calls")]
-    BoundedCalls,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub enum RegisteredAction {
-    #[serde(rename = "agent.invoke")]
-    AgentInvoke,
-    #[serde(rename = "agent.continue")]
-    AgentContinue,
-    #[serde(rename = "work.submit")]
-    WorkSubmit,
-    #[serde(rename = "work.feedback")]
-    WorkFeedback,
-    #[serde(rename = "signals.remediate")]
-    SignalsRemediate,
-    #[serde(rename = "signals.inspect")]
-    SignalsInspect,
-    #[serde(rename = "connection.use")]
-    ConnectionUse,
-    #[serde(rename = "outbound.send")]
-    OutboundSend,
-    #[serde(rename = "document.edit")]
-    DocumentEdit,
-    #[serde(rename = "discussion.message")]
-    DiscussionMessage,
-    #[serde(rename = "release.accept")]
-    ReleaseAccept,
-    #[serde(rename = "release.promote")]
-    ReleasePromote,
-    #[serde(rename = "knowledge.read")]
-    KnowledgeRead,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RoutineCreate {
-    pub grant_id: String,
-    pub target_id: String,
-    pub action: RegisteredAction,
-    pub timezone: String,
-    pub local_time: String,
-    pub weekdays: Vec<u8>,
-    pub arguments: serde_json::Map<String, Value>,
-    pub max_tokens: i64,
-    pub max_attempts: u8,
-    pub operation_id: String,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RoutinePause {
-    pub id: String,
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InvocationFinish {
-    pub invocation_id: String,
-    pub operation_id: String,
-    pub summary: String,
-    pub source_refs: Vec<InvocationEvidence>,
-    #[serde(default)]
-    pub receipt_refs: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct InvocationEvidence {
-    pub resource_id: String,
-    pub version: i64,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceLookup {
     pub resource_id: String,
 }
@@ -632,7 +462,6 @@ pub struct ConnectionRequest {
     pub project_id: String,
     pub ownership: ConnectionOwnership,
     pub provider: ConnectionProvider,
-    pub invocation_id: Option<String>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

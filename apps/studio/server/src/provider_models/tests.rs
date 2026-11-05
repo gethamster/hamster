@@ -68,7 +68,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         project_id: None,
         resource_id: None,
         policy_revision: 0,
-        automation_grant_id: None,
         external_grant_id: None,
         capabilities: vec![],
     };
@@ -150,7 +149,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         project_id: None,
         resource_id: None,
         policy_revision: 0,
-        automation_grant_id: None,
         external_grant_id: None,
         capabilities: vec![],
     };

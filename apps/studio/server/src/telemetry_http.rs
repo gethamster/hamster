@@ -128,9 +128,6 @@ pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
         ("gen_ai.request.model", row.get::<String, _>("model_id")),
         ("inference.outcome", outcome.into()),
     ];
-    if let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
-        attributes.push(("agent.invocation.id", invocation.to_string()));
-    }
     if let Some(claimed) = row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("claimed_at") {
         attributes.push((
             "model.admission.duration_ms",
@@ -144,30 +141,10 @@ pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
         outcome != "completed",
     );
 }
-pub(crate) fn operation(name: &str, context: &crate::intelligence::ExecutionContext) {
-    let start = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let mut attributes = vec![
-        ("event.name", name.to_owned()),
-        ("app.organization_id", context.organization_id.to_string()),
-        ("actor.id", context.actor_id.to_string()),
-    ];
-    if let Some(project) = context.project_id {
-        attributes.push(("app.project_id", project.to_string()));
-    }
-    if let Some(target) = context.resource_id {
-        attributes.push(("resource.id", target.to_string()));
-    }
-    record("system.operation", start, attributes, false);
-}
-
 /// A signed native callback relays only fixed inference metadata, never guest credentials.
 fn native_span(
     context: &crate::intelligence::ExecutionContext,
     session: &str,
-    invocation: Option<Uuid>,
     binding: Option<Uuid>,
     mut span: Value,
 ) -> crate::error::AppResult<Value> {
@@ -260,9 +237,6 @@ fn native_span(
         }
     }
     accepted.push(json!({"key":"agent.session.id","value":{"stringValue":session}}));
-    if let Some(id) = invocation {
-        accepted.push(json!({"key":"agent.invocation.id","value":{"stringValue":id.to_string()}}));
-    }
     if let Some(id) = binding {
         accepted.push(json!({"key":"service.instance.id","value":{"stringValue":id.to_string()}}));
     }
@@ -276,11 +250,10 @@ fn native_span(
 pub(crate) fn native_inference(
     context: &crate::intelligence::ExecutionContext,
     session: &str,
-    invocation: Option<Uuid>,
     binding: Option<Uuid>,
     span: Value,
 ) -> crate::error::AppResult<()> {
-    let safe = native_span(context, session, invocation, binding, span)?;
+    let safe = native_span(context, session, binding, span)?;
     if let Some(exporter) = exporter()
         && exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
         tracing::warn!("Studio native telemetry queue full; sample dropped");
@@ -305,7 +278,6 @@ mod native_tests {
             project_id: Some(project),
             resource_id: None,
             policy_revision: 1,
-            automation_grant_id: None,
             external_grant_id: None,
             capabilities: vec![],
         };
@@ -317,7 +289,7 @@ mod native_tests {
             "startTimeUnixNano":(now-1_000_000).to_string(),"endTimeUnixNano":now.to_string(),
             "attributes":[{"key":"conversation.id","value":{"stringValue":"forged"}},
             {"key":"inference.first_token_ms","value":{"doubleValue":1.0}}],"private":"never export"});
-        let safe = native_span(&context, "session", None, None, input.clone()).unwrap();
+        let safe = native_span(&context, "session", None, input.clone()).unwrap();
         let encoded = safe.to_string();
         assert!(
             encoded.contains(&conversation.to_string()) && encoded.contains(&project.to_string())
@@ -325,17 +297,17 @@ mod native_tests {
         assert!(!encoded.contains("forged") && !encoded.contains("never export"));
         input["attributes"] = json!([{"key":"gen_ai.prompt.static_prefix_hash","value":{"stringValue":"0123456789abcdef"}}]);
         assert!(
-            native_span(&context, "session", None, None, input.clone())
+            native_span(&context, "session", None, input.clone())
                 .unwrap()
                 .to_string()
                 .contains("0123456789abcdef")
         );
         input["attributes"] = json!([{"key":"gen_ai.prompt.static_prefix_hash","value":{"stringValue":"system prompt text"}}]);
-        assert!(native_span(&context, "session", None, None, input.clone()).is_err());
+        assert!(native_span(&context, "session", None, input.clone()).is_err());
         input["attributes"] = json!([{"key":"prompt","value":{"stringValue":"x"}}]);
-        assert!(native_span(&context, "session", None, None, input.clone()).is_err());
+        assert!(native_span(&context, "session", None, input.clone()).is_err());
         input["attributes"] =
             json!([{"key":"inference.first_token_ms","value":{"doubleValue":-1}}]);
-        assert!(native_span(&context, "session", None, None, input).is_err());
+        assert!(native_span(&context, "session", None, input).is_err());
     }
 }

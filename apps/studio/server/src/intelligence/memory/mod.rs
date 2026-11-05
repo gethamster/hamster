@@ -62,14 +62,14 @@ impl Caller<'_> {
 /// client, in one of their projects. Its agent works for them alone, so their private
 /// memory (which spans every project in the organization) applies there even though the
 /// session can write project files. A dreaming run's own conversation is the owner's too
-/// (`dreaming::confine` limits it to the run's two tools). Thread work, automations and
-/// Studio's other isolated conversations are never a person's own session.
+/// (`dreaming::confine` limits it to the run's two tools). Thread work and Studio's other
+/// isolated conversations are never a person's own session.
 pub(crate) async fn own_session(
     state: &AppState,
     ctx: &ExecutionContext,
     conversation: Uuid,
 ) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.thread_id IS NULL AND c.project_id IS NOT NULL AND c.automation_grant_id IS NULL AND (NOT c.isolated OR c.creation_operation LIKE 'memory-dream:%') AND c.application_id='system-agent' AND r.private)")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN resources r ON r.id=c.id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.thread_id IS NULL AND c.project_id IS NOT NULL AND (NOT c.isolated OR c.creation_operation LIKE 'memory-dream:%') AND c.application_id='system-agent' AND r.private)")
         .bind(conversation).bind(ctx.organization_id).bind(ctx.actor_id)
         .fetch_one(&state.pool).await?)
 }
@@ -82,9 +82,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let channel = match ctx.conversation_id {
         Some(conversation) => Channel::Conversation(conversation),
-        None if ctx.external_grant_id.is_none() && ctx.automation_grant_id.is_none() => {
-            Channel::Browser
-        }
+        None if ctx.external_grant_id.is_none() => Channel::Browser,
         None => return Err(AppError::Forbidden),
     };
     let storage = Storage::configured()?;
@@ -338,7 +336,7 @@ async fn verify_human_message(
     let Some((operation, text)) =
         newest.filter(|(operation, _)| proof.is_none_or(|p| p == operation))
     else {
-        // No human message to stand behind it (a System, forwarded or automation turn).
+        // No human message to stand behind it (a System or forwarded turn).
         return Err(AppError::Forbidden);
     };
     if document::support(body, &text) < document::SUPPORTED {

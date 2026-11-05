@@ -1,6 +1,6 @@
 # External agents
 
-Studio owns the human identity, project grants, shared work, documents, and delivery decisions, and serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`. Adam owns sessions and durable headless invocations. The System repository composes those services; its earlier dashboard is not the current workspace.
+Studio owns the human identity, project grants, shared work, documents, and delivery decisions, and serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`. Adam owns sessions. The System repository composes those services; its earlier dashboard is not the current workspace.
 
 The native `system-agent` application supplies Chief, specialists, skills, memory,
 and continuing coordination. Browser conversations already use Adam sessions,

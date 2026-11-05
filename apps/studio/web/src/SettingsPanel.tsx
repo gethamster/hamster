@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Radio, BadgeCheck, Building2, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -15,9 +15,8 @@ import { Providers } from "./Providers";
 import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
 import { AgentConnections } from "./AgentConnections";
-import { GitHubAccount } from "./GitHubSettings";
+import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { SourceSettings } from "./SourceSettings";
-import { IntelligenceRoutines } from "./IntelligenceRecords";
 import { IdentitySettings } from "./admin/IdentitySettings";
 import { AccountSecurity } from "./AccountSecurity";
 
@@ -27,14 +26,13 @@ import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "source" | "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
   { id: "github", label: "Source", icon: GitBranch },
-  { id: "routines", label: "Routines", icon: Clock },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "identity", label: "Identity", icon: Fingerprint },
@@ -45,18 +43,28 @@ const organizationPages: SettingsNavItem[] = [
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
-  { id: "github-organization", label: "Source", icon: GitBranch },
+  { id: "github-organization", label: "GitHub", icon: GitBranch },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
+];
+const projectPages: SettingsNavItem[] = [
+  { id: "source", label: "Source", icon: GitBranch },
   { id: "releases", label: "Releases", icon: Package },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
-  { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const installationPages: SettingsNavItem[] = [{ id: "updates", label: "Updates", icon: CloudDownload }];
 
-// Deep link: `#settings` or `#settings/<page>`. Returns null when the hash is not a settings link,
+// Deep link: `#settings`, `#settings/<page>`, or `#settings/projects/<id>/<page>`.
+// Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
+  const project = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
+  if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ?? "") as SettingsPage | "" : null;
+}
+export function settingsProjectFromHash(hash = window.location.hash): string | null {
+  const match = /^#settings\/projects\/([^/]+)\/(source|releases|variables)$/.exec(hash);
+  try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
 const replaceHash = (hash: string) => history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
@@ -68,15 +76,18 @@ export function leavesSettingsToPageBeneath(event: HashChangeEvent) {
   return settingsPageFromHash(new URL(event.oldURL).hash) !== null && location.hash === beneathHash;
 }
 
-export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage }: {
+export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPage, initialProjectId }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   orgId: string;
   projectId: string;
   initialPage?: SettingsPage;
+  initialProjectId?: string;
 }) {
   const { session } = useAuth();
   const [selected, setPage] = useState<SettingsPage>("appearance");
+  const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
+  useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
   const [mode, setMode] = useState(() => {
     try { return readAppearance(window.localStorage); } catch { return "system"; }
   });
@@ -113,14 +124,20 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   }, []);
   // The server enforces every page; the nav only hides pages the session cannot use.
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
-  const hasProject = session.projects.some(p => p.orgId === orgId);
+  const projects = session.projects.filter(p => p.orgId === orgId);
+  const hasProject = projects.length > 0;
   const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
+  const projPages = orgId && managesOrg && hasProject ? projectPages : [];
   const instPages = session.canManageInstance ? installationPages : [];
-  const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...instPages].map(item => item.id)];
-  const page: SettingsPage = visible.includes(selected) ? selected : "appearance";
-  useEffect(() => { if (open) replaceHash(`#settings/${page}`); }, [open, page]);
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
-    aria-current={page === id ? "page" : undefined} onClick={() => setPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
+  const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id)];
+  const activeProjectId = settingsProjectId || projects[0]?.id || "";
+  const isProjectPage = projectPages.some(item => item.id === selected);
+  const page: SettingsPage = visible.includes(selected) && (!isProjectPage || projects.some(project => project.id === activeProjectId)) ? selected : "appearance";
+  const destination = projectPages.some(item => item.id === page) ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
+  useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem, scopedProjectId?: string) => <Button key={id} variant="ghost" className="nav-row"
+    aria-current={page === id && (!scopedProjectId || scopedProjectId === activeProjectId) ? "page" : undefined}
+    onClick={() => { if (scopedProjectId) setSettingsProjectId(scopedProjectId); setPage(id); }}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
   // Esc that a control inside already handled (an inline edit, an open row panel) does not close Settings.
   return <Dialog.Root open={open} onOpenChange={(next, details) => {
@@ -138,21 +155,30 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             <section className="settings-navigation-group">{navItem({id:"providers",label:"Providers",icon:Cpu})}{navItem({id:"models",label:"Models",icon:SlidersHorizontal})}</section>
             <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
               <h3 id="personal-settings-label">Personal</h3>
-              {personalPages.map(navItem)}
+              {personalPages.map(item => navItem(item))}
             </section>
             {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
               <h3 id="organization-settings-label">Organization</h3>
-              {orgPages.map(navItem)}
+              {orgPages.map(item => navItem(item))}
             </section>}
+            {projPages.length > 0 && projects.map(project => <section key={project.id} aria-label={`Project: ${project.name}`} className="settings-navigation-group">
+              <h3 className="truncate" title={project.name}>{project.name}</h3>
+              {projPages.map(item => navItem(item, project.id))}
+            </section>)}
             {instPages.length > 0 && <section aria-label="Installation settings" className="settings-navigation-group">
               <h3>Installation</h3>
-              {instPages.map(navItem)}
+              {instPages.map(item => navItem(item))}
             </section>}
           </nav>
           <div className="settings-mobile-pages">
-            <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value=>setPage(value as SettingsPage)} options={[
+            <PillPicker variant="field" ariaLabel="Settings page" value={destination} onChange={value=>{
+              const selectedProject = settingsProjectFromHash(`#settings/${value}`);
+              if (selectedProject) setSettingsProjectId(selectedProject);
+              setPage(settingsPageFromHash(`#settings/${value}`) || 'appearance');
+            }} options={[
               {value:'providers',label:'Providers'}, {value:'models',label:'Models'}, ...personalPages.map(item=>({value:item.id,label:item.label})),
               ...orgPages.map(item=>({value:item.id,label:item.label})),
+              ...projects.flatMap(project=>projPages.map(item=>({value:`projects/${encodeURIComponent(project.id)}/${item.id}`,label:`${project.name} · ${item.label}`}))),
               ...instPages.map(item=>({value:item.id,label:item.label})),
             ]}/>
           </div>
@@ -168,10 +194,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "github-organization" && orgId && <SourceSettings orgId={orgId} />}
-            {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={projectId} />}
-            {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
-            {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
+            {open && page === "github-organization" && orgId && <GitHubOrganization orgId={orgId} />}
+            {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
               <SettingsSection>
