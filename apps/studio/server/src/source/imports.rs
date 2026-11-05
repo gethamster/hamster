@@ -139,6 +139,28 @@ pub(super) async fn approve(
             "The selected repository changed. Review it again.".into(),
         ));
     }
+    let branch = format!("refs/heads/{}", binding.base_branch);
+    let reference = format!("our_git:import:{}", input.operation_id);
+    let prior_response = |row: sqlx::postgres::PgRow| -> AppResult<Json<Value>> {
+        if row.get::<String, _>("repository_id") != binding.repository_id
+            || row.get::<String, _>("branch_ref") != branch
+            || row.get::<String, _>("commit_sha") != input.commit_sha
+            || row.get::<String, _>("tree_sha") != input.tree_sha
+        {
+            return Err(AppError::Conflict(
+                "The import approval operation was already used for different source.".into(),
+            ));
+        }
+        Ok(Json(
+            json!({"revisionId":row.get::<Uuid,_>("id"),"commitSha":input.commit_sha,"treeSha":input.tree_sha}),
+        ))
+    };
+    // Reconcile an uncertain approval before checking a branch that may have
+    // advanced since the successful write.
+    if let Some(row) = sqlx::query("SELECT id,repository_id,branch_ref,commit_sha,tree_sha FROM source_merged_revisions WHERE project_id=$1 AND approval_reference=$2")
+        .bind(project).bind(&reference).fetch_optional(&state.pool).await? {
+        return prior_response(row);
+    }
     let (_, head, commit, tree) = inspect(&binding, &input.commit_sha).await?;
     if head != input.base_sha || tree != input.tree_sha {
         return Err(AppError::Conflict(
@@ -150,6 +172,21 @@ pub(super) async fn approve(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 AND org_id=$2 FOR UPDATE")
+            .bind(project)
+            .bind(org)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    if let Some(row) = sqlx::query("SELECT id,repository_id,branch_ref,commit_sha,tree_sha FROM source_merged_revisions WHERE project_id=$1 AND approval_reference=$2")
+        .bind(project).bind(&reference).fetch_optional(&mut *tx).await? {
+        let result = prior_response(row)?;
+        tx.commit().await?;
+        return Ok(result);
+    }
     if bindings::project_selection(&mut tx, project, org)
         .await?
         .as_slice()
@@ -159,8 +196,7 @@ pub(super) async fn approve(
             "The selected repository changed. Review it again.".into(),
         ));
     }
-    let branch = format!("refs/heads/{}", binding.base_branch);
-    let reference = format!("our_git:import:{}", input.operation_id);
+
     let inserted: Option<Uuid> = sqlx::query_scalar("INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,'our_git',$2,$3,$4,$5,$6,now()) ON CONFLICT(project_id,provider,repository_id,branch_ref,commit_sha) DO NOTHING RETURNING id")
         .bind(project).bind(&binding.repository_id).bind(&branch).bind(&commit).bind(&tree).bind(reference).fetch_optional(&mut *tx).await?;
     let row = sqlx::query("SELECT id,tree_sha FROM source_merged_revisions WHERE project_id=$1 AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4")
