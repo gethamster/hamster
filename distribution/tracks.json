@@ -1048,13 +1048,13 @@
         "sandbox-access": {
           "artifacts": {
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.50/sandbox-access-051468c7c7740326.tar.gz",
-              "sha256": "051468c7c774032624b56f3b7351b1d114e45dd2756dc6e3f087ff422db40383",
-              "bytes": 8342794
+              "bytes": 8412647,
+              "sha256": "1d4b9d5a056b0cd4584f9022a78b7a461fb84363dc8957ff52bc94545095e431",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.54/sandbox-access-1d4b9d5a056b0cd4.tar.gz"
             }
           },
-          "source_commit": "9672b055215d0d58f394dd6e8ec604e68f0a1a39",
-          "version": "9672b055215d0d58f394dd6e8ec604e68f0a1a39"
+          "source_commit": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1",
+          "version": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1"
         },
         "sandbox-preview": {
           "artifacts": {
@@ -1191,8 +1191,8 @@
       "feature_flags": {
         "studio.release-details": false
       },
-      "generation": 36,
-      "release_id": "system-v0.1.42-source.2",
+      "generation": 39,
+      "release_id": "system-07d13b08018269ffd708b89d",
       "targets": {
         "docker-linux-arm64": {
           "components": [
@@ -1306,9 +1306,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.52/manifest.json",
-            "sha256": "2b33ad51b27fa34fb6591e0976a73fcde75161d98e6d6ae7a853828684e3b49d",
-            "bytes": 10939
+            "bytes": 9127,
+            "sha256": "753e3ae03430dd516a3c2f1f8259bf0176713ecab45155e907ee995195ce6fa9",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/82da14a27c60da1942754f0cb1a12a9a9c517d7dc43a71ca6dd3ed46266ddf91/manifest.json"
           }
         }
       }
