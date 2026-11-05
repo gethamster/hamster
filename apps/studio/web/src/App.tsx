@@ -80,7 +80,7 @@ function WorkspaceApp() {
   const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === settingsProjectFromHash())?.orgId || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
@@ -131,12 +131,17 @@ function WorkspaceApp() {
     const route=(event:HashChangeEvent)=>{
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
       const settings=settingsPageFromHash();
-      if(settings!==null){setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(settingsProjectFromHash()??undefined);setSettingsOpen(true);return;}
-      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);}
+      if(settings!==null){
+        const targetProject = settingsProjectFromHash();
+        const targetOrganization = session.projects.find(project => project.id === targetProject)?.orgId;
+        if(targetOrganization)setOrgId(targetOrganization);
+        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
+      }
+      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
-  },[]);
+  },[session.projects]);
   const conversations = useMemo(()=>{
     const graph:any[]=reconcileConversations([],items);
     for(const node of graph){

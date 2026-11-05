@@ -14,6 +14,7 @@ const reply = (route, body) => route.fulfill({ contentType: 'application/json', 
 const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { id: 'project-2', orgId: 'org-1', name: 'Second project' }];
 let session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects };
 const reads = [];
+await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/v1/admin/organizations/org-1/github', route => reply(route, {
   configured: true, appSlug: 'fixture', installations: [], repositories: [], projects, projectRepositories: [],
@@ -22,7 +23,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases', rout
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { available: false, configuration: null, builds: [] });
 });
-await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables', route => {
+await page.route('**/api/v1/admin/organizations/*/projects/*/variables', route => {
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } });
 });
@@ -70,6 +71,19 @@ try {
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await first.count(), 0);
   assert.equal(await second.count(), 0);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  session = { ...session, organizations: [
+    { id: 'org-1', name: 'First organization', canManageOrganization: true },
+    { id: 'org-2', name: 'Second organization', canManageOrganization: true },
+  ], projects: [...projects, { id: 'project-3', orgId: 'org-2', name: 'Third project' }] };
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-3/variables`);
+  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  await page.getByRole('region', { name: 'Project: Third project', exact: true }).waitFor();
+  assert.ok(reads.includes('/api/v1/admin/organizations/org-2/projects/project-3/variables'));
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-1/variables`);
+  await first.waitFor();
+  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/variables'));
   assert.deepEqual(errors, []);
   console.log('Per-project settings groups, scoped links, empty state, permissions and narrow layout passed.');
 } finally {
