@@ -275,9 +275,9 @@ instructions a Studio-configured routine is given.
   proposed it and `studioUrl`) and offer to open it; `show_decision` runs only when the
   person asks, and its tool description says a `decision.requested` event is not that ask.
   The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
-  chat and a Dot share one connection), and a Dot run that called a card tool has ended
+  chat and a dot share one connection), and a dot run that called a card tool has ended
   with no reply (no documentation says whether that is a host limit), so text first means
-  the person hears about the decision either way. A Dot can wake without the event's data
+  the person hears about the decision either way. A dot can wake without the event's data
   (openai/codex#50714), so each event's description names the read that returns the
   current items: `read threads`, `read discovery/<invocationId>` or
   `read knowledge?standing=proposed`.
@@ -320,10 +320,10 @@ instructions a Studio-configured routine is given.
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
   a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
-  subscribes itself in a ChatGPT Work chat or a dot, and only when the person asks it to
-  watch something; in any other ChatGPT chat it cannot, and `read help` tells the person to
-  ask from a Work chat or a dot. Until it holds
-  a subscription, `read help` says the connection hears no events and its `suggestion`
+  subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
+  and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
+  and `read help` tells the person to ask from a Work chat or a dot. Until it holds a
+  subscription, `read help` says the connection hears no events and its `suggestion`
   offers to watch decisions, threads and Discovery asks and says how the agent will tell the
   person about each (a decision in text first, its card only on request). After a yes the
   agent calls `events/subscribe` and keeps what the person approved as the watch's
