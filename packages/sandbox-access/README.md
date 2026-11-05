@@ -432,8 +432,10 @@ The lifecycle owner builds its tenant's snapshots; no operator is involved.
 3. It places `sb-<12 hex of the project>` from `snapshot-builder` on the Docker
    runtime, with the project's source provider only (Studio authorizes the name
    for System's placement actor while the project has a claimed build). The
-   template's pinned policy admits `git` to GitHub and BuildKit's client to
-   Docker Hub's token service; Our Git brings its own provider endpoint. The
+   template's pinned policy admits `git` to GitHub (the only credential) and,
+   as interim build egress, a curated list of public toolchain and image hosts
+   as plain TCP (open public egress for this template awaits Kata support for
+   it); Our Git brings its own provider endpoint. The
    sandbox clones the default branch, builds the recipe on the thread image with
    the runtime's Docker daemon, runs `/etc/system/sandbox.verify` with networking
    off, and saves the snapshot and its base with `docker save`.

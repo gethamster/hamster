@@ -483,6 +483,37 @@ async fn claims(
         1,
         "one build per project and runtime: {claimed:?}"
     );
+    // Once the owner reported its runtimes, a request for another is refused.
+    let standard = http(
+        app,
+        &rebuild,
+        json!({"runtime":"standard"}),
+        None,
+        cookie,
+        csrf,
+    )
+    .await;
+    assert_eq!(standard.status(), StatusCode::CONFLICT);
+    // One queued before that (for example before Studio's first claim after a
+    // restart) ends at the next claim instead of waiting.
+    sqlx::query(
+        "INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger) VALUES($1,'standard','requested','manual')",
+    )
+    .bind(project)
+    .execute(pool)
+    .await?;
+    http(app, claim, runtimes.clone(), Some(owner), "", "").await;
+    let waiting: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT build_status,build_log_tail FROM project_snapshots WHERE project_id=$1 AND runtime='standard'",
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        waiting,
+        [("failed".to_owned(), Some(absent_runtime("standard")))],
+        "no stuck standard request: it fails and stays visible"
+    );
     // A building record is not claimed again until its lease expires.
     sqlx::query("UPDATE project_snapshots SET build_started_at=now() - interval '61 minutes' WHERE project_id=$1")
         .bind(project)

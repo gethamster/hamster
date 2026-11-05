@@ -33,6 +33,8 @@ pub const MAX_UPLOAD_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 /// The largest JSON document (index, manifest, config) access parses.
 const MAX_DOCUMENT: u64 = 4 * 1024 * 1024;
+/// The longest a small registry request (not a blob transfer) may take.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const OCI_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const OCI_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 
@@ -136,11 +138,14 @@ pub async fn upload(
     let archive = directory.path().join("snapshot.tar");
     receive(body, &archive).await?;
     let layout = directory.path().join("layout");
+    // A daemon that loaded the thread image (rather than pulling it) saves it
+    // with a manifest of its own; its config digest still names the image.
+    let thread_config = crate::thread_image::config_digest(auth, thread).await;
     let thread = thread.to_owned();
     let image = tokio::task::spawn_blocking(move || {
         unpack(&archive, &layout)?;
         std::fs::remove_file(&archive)?;
-        select(&layout, &thread)
+        select_with(&layout, &thread, thread_config.as_deref())
     })
     .await
     .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "verification_failed"))?
@@ -357,10 +362,19 @@ fn runtime_fields(config: &Value) -> Value {
 /// and exactly one other image whose layers extend it and which starts the
 /// same way.
 pub fn select(layout: &Path, thread: &str) -> Result<Image> {
+    select_with(layout, thread, None)
+}
+
+/// [`select`], also accepting the thread image by `config`, its image config
+/// digest (hex), which access read from the registry.
+pub fn select_with(layout: &Path, thread: &str, config: Option<&str>) -> Result<Image> {
     let wanted = digest_of(thread).context("the runtime's thread image is not pinned")?;
     let images = images(layout)?;
     let (bases, others): (Vec<Image>, Vec<Image>) = images.into_iter().partition(|image| {
-        image.manifest[7..] == *wanted || image.config_digest.get(7..) == Some(wanted)
+        let config_hex = image.config_digest.get(7..);
+        image.manifest[7..] == *wanted
+            || config_hex == Some(wanted)
+            || (config.is_some() && config_hex == config)
     });
     let base = bases
         .first()
@@ -398,15 +412,15 @@ pub fn select(layout: &Path, thread: &str) -> Result<Image> {
 }
 
 /// A registry endpoint for `repository` (`host[:port]/name`).
-struct Registry {
-    http: reqwest::Client,
-    base: String,
-    name: String,
+pub(crate) struct Registry {
+    pub(crate) http: reqwest::Client,
+    pub(crate) base: String,
+    pub(crate) name: String,
     authorization: Option<String>,
 }
 
 impl Registry {
-    async fn new(auth: PushAuth, repository: &str) -> Result<Self> {
+    pub(crate) async fn new(auth: PushAuth, repository: &str) -> Result<Self> {
         let (host, name) = repository.split_once('/').context("repository host")?;
         let local =
             host.starts_with("localhost:") || host == "localhost" || host.starts_with("127.0.0.1");
@@ -426,7 +440,7 @@ impl Registry {
         })
     }
 
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
         let request = self.http.request(method, url);
         match &self.authorization {
             Some(value) => request.header(reqwest::header::AUTHORIZATION, value),
@@ -438,6 +452,7 @@ impl Registry {
         let url = format!("{}/v2/{}/blobs/{digest}", self.base, self.name);
         if self
             .request(reqwest::Method::HEAD, &url)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?
             .status()
@@ -450,6 +465,7 @@ impl Registry {
                 reqwest::Method::POST,
                 &format!("{}/v2/{}/blobs/uploads/", self.base, self.name),
             )
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         ensure!(
@@ -494,6 +510,7 @@ impl Registry {
             )
             .header(reqwest::header::CONTENT_TYPE, OCI_MANIFEST)
             .body(bytes)
+            .timeout(REQUEST_TIMEOUT)
             .send()
             .await?;
         ensure!(

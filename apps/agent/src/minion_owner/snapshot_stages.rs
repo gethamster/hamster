@@ -104,10 +104,10 @@ else
   url=$remote
   set -- -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN"
 fi
-git "$@" clone --quiet --depth 1 --branch "$branch" "$url" "$dir" >&2
+git "$@" clone --quiet --no-tags --depth 1 --branch "$branch" "$url" "$dir" >&2
 if [ "$commit" != - ] && [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
-  git "$@" -C "$dir" fetch --quiet --depth 1 origin "$commit" >&2 \
-    || git "$@" -C "$dir" fetch --quiet --unshallow origin "+refs/heads/*:refs/remotes/origin/*" >&2
+  git "$@" -C "$dir" fetch --quiet --no-tags --depth 1 origin "$commit" >&2 \
+    || git "$@" -C "$dir" fetch --quiet --no-tags --unshallow origin "+refs/heads/*:refs/remotes/origin/*" >&2
   git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" >&2
 fi
 git -C "$dir" rev-parse HEAD
@@ -134,25 +134,82 @@ for path in "$@"; do
 done
 "#;
 
+/// The named build context a recipe mounts to read its private git
+/// dependencies: `--mount=type=bind,from=gitdeps,target=/gitdeps`.
+pub const GITDEPS_CONTEXT: &str = "gitdeps";
+
+/// Prints the GitHub git dependencies the lockfiles of the repository in the
+/// first argument pin (`Cargo.lock` sources and `package-lock.json` resolved
+/// URLs, at HEAD), one per line, as written.
+pub const GIT_DEPENDENCIES: &str = r##"set -eu
+cd "/sandbox/build/repos/$1"
+git grep -h -I -o -E 'git\+(https://github\.com/|ssh://git@github\.com/)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+[^"#[:space:]]*#[0-9a-f]{40}' \
+  HEAD -- '*Cargo.lock' '*package-lock.json' | sort -u || true
+"##;
+
+/// Mirrors git dependencies into `/sandbox/build/gitdeps/<dir>/github.com/<owner>/<name>`
+/// (bare repositories, each holding its pinned commits as `refs/commit/<commit>`,
+/// and a `<name>.git` link), the named build context [`GITDEPS_CONTEXT`] of
+/// that stage. Arguments: the directory, then `<owner>/<name> <commit>` pairs.
+/// git fetches from GitHub with the project's installation token, which the
+/// gateway injects (the sandbox holds a placeholder), or anonymously without
+/// one. A dependency that cannot be fetched is reported, not fatal: the recipe
+/// fails if it needs it. The report is `gitdeps/<dir>.txt`.
+pub const MIRROR: &str = r#"set -u
+dir=$1; shift
+export GIT_TERMINAL_PROMPT=0
+mkdir -p /sandbox/build/gitdeps
+cd /sandbox/build/gitdeps
+rm -rf "$dir" "$dir.txt"
+root=$dir/github.com
+while [ $# -ge 2 ]; do
+  repo=$1 commit=$2; shift 2
+  mkdir -p "$root/$repo" && git init --quiet --bare "$root/$repo" >&2 || exit 1
+  # Only the pinned commit and no tags. When the remote refuses that,
+  # the branches (still no tags), with the commit among them.
+  if git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
+      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+$commit:refs/commit/$commit" >&2 \
+    || { git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
+      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+refs/heads/*:refs/heads/*" >&2 \
+      && git -C "$root/$repo" update-ref "refs/commit/$commit" "$commit^{commit}" >&2; }; then
+    echo "git dependency github.com/$repo $commit: mirrored" >> "$dir.txt"
+  else
+    echo "git dependency github.com/$repo $commit: not fetched with the project's GitHub access" >> "$dir.txt"
+  fi
+done
+for path in "$root"/*/*; do
+  [ -d "$path" ] && [ ! -L "$path" ] && [ ! -e "$path.git" ] && ln -s "${path##*/}" "$path.git"
+done
+cat "$dir.txt" 2>/dev/null || true
+"#;
+
 /// Builds each stage (arguments: base image, then the stage directories in
 /// order) and leaves the last one as `system-snapshot:staged`, each stage's
-/// `sandbox.env` in `out/env/<dir>`. The log is `out/build.log`. Exit 10: a
-/// build failed; 12: a recipe changed the image's user.
+/// `sandbox.env` in `out/env/<dir>`. A stage with mirrored git dependencies
+/// gets them as the named build context [`GITDEPS_CONTEXT`]. The base must be
+/// in the build daemon already (the owner loads it): a build never pulls it.
+/// The log is `out/build.log`. Exit 10: a build failed; 12: a recipe changed
+/// the image's user.
 pub const STAGES: &str = r#"set -u
 base=$1; shift
 cd /sandbox/build
 rm -rf out && mkdir -p out/env
 exec >out/build.log 2>&1
 export DOCKER_BUILDKIT=1
-docker image inspect "$base" >/dev/null 2>&1 || docker pull --quiet "$base" || exit 10
+docker image inspect "$base" >/dev/null 2>&1 || { echo "the thread image $base is not in the build daemon"; exit 10; }
 docker tag "$base" system-snapshot-base:build || exit 10
 platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$base") || exit 10
 user=$(docker image inspect --format '{{.Config.User}}' "$base") || exit 10
 previous=system-snapshot-base:build
 for dir in "$@"; do
   echo "==> stage $dir: docker build ($platform)"
+  contexts=
+  if [ -d "gitdeps/$dir" ]; then
+    cat "gitdeps/$dir.txt"
+    contexts="--build-context gitdeps=/sandbox/build/gitdeps/$dir"
+  fi
   git -C "repos/$dir" archive --format=tar HEAD \
-    | docker build --progress=plain --platform "$platform" --build-arg BASE="$previous" \
+    | docker build --progress=plain --platform "$platform" --build-arg BASE="$previous" $contexts \
         -f .system/sandbox.Dockerfile -t "system-snapshot:stage-$dir" - || exit 10
   if [ "$(docker image inspect --format '{{.Config.User}}' "system-snapshot:stage-$dir")" != "$user" ]; then
     echo "the recipe of $dir changes the image's USER; a snapshot must start as the thread image does"
@@ -271,6 +328,50 @@ done
 exit $status
 "#;
 
+/// One GitHub repository a lockfile pins at a commit.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct GitDependency {
+    /// `<owner>/<name>`, without `.git`.
+    pub repository: String,
+    pub commit: String,
+}
+
+/// The [`GIT_DEPENDENCIES`] lines as distinct repositories and commits;
+/// anything that is not a plain GitHub `owner/name` and full commit is skipped.
+pub fn parse_git_dependencies(stdout: &[u8]) -> Vec<GitDependency> {
+    let name = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    };
+    let mut found: Vec<GitDependency> = String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| {
+            let url = line.trim().strip_prefix("git+")?;
+            let path = url
+                .strip_prefix("https://github.com/")
+                .or_else(|| url.strip_prefix("ssh://git@github.com/"))?;
+            let (_, commit) = url.rsplit_once('#')?;
+            let path = path.split(['?', '#']).next()?;
+            let (owner, repository) = path.split_once('/')?;
+            let repository = repository.strip_suffix(".git").unwrap_or(repository);
+            (name(owner)
+                && name(repository)
+                && commit.len() == 40
+                && commit.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| GitDependency {
+                repository: format!("{owner}/{repository}"),
+                commit: commit.to_ascii_lowercase(),
+            })
+        })
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 /// The source a clone reported: its commit and recipe.
 #[derive(Debug)]
 pub struct Cloned {
@@ -325,6 +426,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn git_fetches_skip_tags_and_fall_back_without_them() {
+        let fetches: Vec<&str> = MIRROR.lines().filter(|l| l.contains(" fetch ")).collect();
+        assert_eq!(fetches.len(), 2);
+        assert!(fetches.iter().all(|line| line.contains("--no-tags")));
+        // By commit first, then the branches.
+        assert!(fetches[0].contains("+$commit:refs/commit/$commit"));
+        assert!(fetches[1].contains("+refs/heads/*:refs/heads/*"));
+        assert!(MIRROR.contains("update-ref \"refs/commit/$commit\""));
+        // The credential path is unchanged: helper only, no token in a URL.
+        assert!(MIRROR.matches("credential.helper=").count() == 2);
+        assert!(!MIRROR.contains("x-access-token:"));
+        assert!(
+            CLONE
+                .lines()
+                .filter(|l| l.contains("fetch ") || l.contains("clone "))
+                .all(|l| l.contains("--no-tags"))
+        );
+    }
+
+    #[test]
     fn fingerprint_and_paths_match_the_cli_builder() {
         // Same values as packages/system/src/snapshot.rs: the CLI and the owner
         // must agree, or every owner build would look changed.
@@ -358,6 +479,41 @@ mod tests {
             parse_environments(b"notes Q0FSR09fSE9NRT0veAo=\n").unwrap(),
             [("notes".to_owned(), b"CARGO_HOME=/x\n".to_vec())]
         );
+    }
+
+    #[test]
+    fn git_dependencies_are_github_repositories_at_pinned_commits() {
+        let commit = "e80e0f11666539fc51ce999662c6070df11f51ed";
+        let lines = format!(
+            "git+https://github.com/gethamster/adam.git?rev={commit}#{commit}\n\
+             git+https://github.com/gethamster/adam?branch=main#{commit}\n\
+             git+ssh://git@github.com/o/web.git#{}\n\
+             git+https://github.com/o/$(x)#{commit}\n\
+             git+https://github.com/o/short#abc\n",
+            "A".repeat(40)
+        );
+        assert_eq!(
+            parse_git_dependencies(lines.as_bytes()),
+            [
+                GitDependency {
+                    repository: "gethamster/adam".into(),
+                    commit: commit.into()
+                },
+                GitDependency {
+                    repository: "o/web".into(),
+                    commit: "a".repeat(40)
+                },
+            ]
+        );
+        assert!(!system_sandbox_recipe::binds_context(
+            "RUN --mount=type=bind,from=gitdeps,target=/gitdeps make"
+        ));
+        assert!(!system_sandbox_recipe::binds_context(
+            "RUN --mount=type=secret,id=github_token make"
+        ));
+        assert!(system_sandbox_recipe::binds_context(
+            "RUN --mount=target=/s make"
+        ));
     }
 
     #[test]

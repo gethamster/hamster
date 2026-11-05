@@ -98,6 +98,18 @@ fn accepts_a_snapshot_that_extends_the_current_thread_image() {
     let thread = format!("registry.example/thread-minion@{}", base.manifest);
     let found = check(archive(&[&base, &chained], false), &thread).expect("test fixture");
     assert_eq!(found.config_digest, chained.config);
+    // A daemon that loaded the thread image saves it under another manifest:
+    // the registry's config digest still names it, and nothing else does.
+    let directory = tempfile::tempdir().expect("test fixture");
+    let path = directory.path().join("a.tar");
+    std::fs::write(&path, archive(&[&base, &snapshot], false)).expect("test fixture");
+    let layout = directory.path().join("layout");
+    unpack(&path, &layout).expect("test fixture");
+    let resaved = format!("registry.example/thread-minion@sha256:{}", "e".repeat(64));
+    assert!(select(&layout, &resaved).is_err());
+    let found = select_with(&layout, &resaved, Some(&base.config[7..])).expect("test fixture");
+    assert_eq!(found.config_digest, snapshot.config);
+    assert!(select_with(&layout, &resaved, Some(&"f".repeat(64))).is_err());
 }
 
 #[test]

@@ -15,13 +15,22 @@
 //! owner. A build whose stages are unchanged on the same base (the fingerprint)
 //! records the current snapshot again, without an image build.
 //!
+//! The build daemon never pulls: the owner loads the runtime's thread image
+//! into it from sandbox access when it lacks it (see `snapshot_base`). A recipe
+//! that names the `gitdeps` build context gets the GitHub git dependencies its
+//! lockfiles pin, mirrored by the sandbox's git with the project's GitHub
+//! access (see `snapshot_stages::MIRROR`), so no credential enters the build.
+//!
 //! A trial builds one repository at an exact commit (optionally with an
 //! uploaded recipe) with the others at their default-branch heads, runs the
 //! checks and records only passed or failed: it is never uploaded or served.
 use super::placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
+use super::snapshot_base;
+use super::snapshot_protect;
 use super::snapshot_stages::{
     self as stages, CLONE, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH,
-    MAX_REPOSITORIES, OBJECTS, RECIPE, STAGES, TARGET_CHECK,
+    GIT_DEPENDENCIES, GITDEPS_CONTEXT, MAX_REPOSITORIES, MIRROR, OBJECTS, RECIPE, STAGES,
+    TARGET_CHECK,
 };
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, bail, ensure};
@@ -50,6 +59,10 @@ const MAX_ARCHIVE: u64 = 24 * 1024 * 1024 * 1024;
 const PLACEMENT_RETRIES: u32 = 8;
 /// The build log tail recorded with a failed build.
 const LOG_TAIL: u64 = 16 * 1024;
+/// The longest the thread image download waits for a response or the next chunk.
+const IDLE: Duration = Duration::from_secs(120);
+/// How long the owner waits before asking a busy sandbox access again.
+const BUSY_RETRY: Duration = Duration::from_secs(15);
 
 /// What the owner needs to build its tenant's snapshots.
 pub struct Builder {
@@ -187,6 +200,40 @@ struct Placed {
     id: String,
 }
 
+/// A verify sandbox (`sv-`) placed on the target runtime and not yet deleted.
+/// It carries its authority because the runtime differs from the build's.
+#[derive(serde::Serialize, Deserialize)]
+struct PlacedVerify {
+    name: String,
+    id: String,
+    authority: Authority,
+}
+
+/// Where the owner records the verify sandbox of a project.
+fn verify_record(scratch: &std::path::Path, project: Uuid) -> PathBuf {
+    scratch.join(format!("{}.verify.json", project.simple()))
+}
+
+/// Deletes the verify sandbox the record at `path` names, then the record.
+/// `false` when there is no (readable) record. A failed delete keeps the
+/// record so the next sweep retries.
+async fn sweep_verify(placement: &dyn Placement, path: &std::path::Path) -> Result<bool> {
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return Ok(false);
+    };
+    let Ok(stale) = serde_json::from_slice::<PlacedVerify>(&bytes) else {
+        let _ = tokio::fs::remove_file(path).await;
+        return Ok(false);
+    };
+    placement
+        .delete(&stale.authority, &stale.name, &stale.id)
+        .await
+        .with_context(|| format!("deleting the stale verify sandbox {}", stale.name))?;
+    let _ = tokio::fs::remove_file(path).await;
+    journal(json!({"event": "stale_verify_deleted", "sandbox": stale.name}));
+    Ok(true)
+}
+
 /// Access's refusal body, `{"error":{"code","message"}}`, as one line.
 fn refusal(status: reqwest::StatusCode, body: &Value) -> String {
     let error = &body["error"];
@@ -228,6 +275,61 @@ impl Builder {
             .await?)
     }
 
+    /// Downloads the runtime's thread image archive from sandbox access to
+    /// `path` (at most [`snapshot_base::MAX_ARCHIVE`] bytes). Access serves a
+    /// few at a time; a busy answer is retried (the caller bounds the time).
+    /// A response or chunk that does not arrive within [`IDLE`] fails it.
+    async fn thread_image(&self, runtime: Runtime, path: &std::path::Path) -> Result<()> {
+        use futures::StreamExt;
+        use tokio::io::AsyncWriteExt;
+        let response = loop {
+            let request = self
+                .access_http()?
+                .get(format!(
+                    "{}/v1/owner/thread-image",
+                    self.sandbox_access.trim_end_matches('/')
+                ))
+                .query(&[("runtime", runtime_name(runtime))])
+                .bearer_auth(self.identity.bearer().await?)
+                .send();
+            let response = tokio::time::timeout(IDLE, request)
+                .await
+                .context("sandbox access did not answer")??;
+            if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+                break response;
+            }
+            tokio::time::sleep(BUSY_RETRY).await;
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let body: Value = response.json().await.unwrap_or(Value::Null);
+            bail!("{}", refusal(status, &body));
+        }
+        ensure!(
+            response
+                .content_length()
+                .is_none_or(|length| length <= snapshot_base::MAX_ARCHIVE),
+            "the thread image archive is too large"
+        );
+        let mut file = tokio::fs::File::create(path).await?;
+        let mut size = 0u64;
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = tokio::time::timeout(IDLE, body.next())
+            .await
+            .context("the thread image download stalled")?
+        {
+            let chunk = chunk?;
+            size += chunk.len() as u64;
+            ensure!(
+                size <= snapshot_base::MAX_ARCHIVE,
+                "the thread image archive is too large"
+            );
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+
     async fn studio(&self, path: &str, body: Value) -> Result<Value> {
         let (status, text) = self.post(path, body).await?;
         ensure!(
@@ -261,8 +363,30 @@ impl Builder {
         Ok((status, response.text().await.unwrap_or_default()))
     }
 
+    /// Deletes the verify sandboxes an earlier owner left (every record) and
+    /// the image archives it left in the scratch directory.
+    async fn sweep_scratch(&self) {
+        let Ok(mut dir) = tokio::fs::read_dir(&self.scratch).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let path = entry.path();
+            let name = path.to_string_lossy();
+            if name.ends_with(".verify.json")
+                && let Err(error) = sweep_verify(self.placement.as_ref(), &path).await
+            {
+                journal(json!({"event": "stale_verify_failed", "error": format!("{error:#}")}));
+            } else if name.ends_with(".tar")
+                && let Err(error) = tokio::fs::remove_file(&path).await
+            {
+                journal(json!({"event": "stale_archive_failed", "error": format!("{error:#}")}));
+            }
+        }
+    }
+
     /// Claims and runs builds and trials until the process stops.
     pub async fn run(self) {
+        self.sweep_scratch().await;
         loop {
             match self.next().await {
                 Ok(true) => continue,
@@ -459,8 +583,14 @@ impl Builder {
             organization: job.organization.clone(),
             conversation: job.project.to_string(),
         };
-        // A build sandbox an interrupted owner left for this project is deleted first.
+        // The build and verify sandboxes an interrupted owner left for this
+        // project are deleted first; while one cannot be, the job fails.
         tokio::fs::create_dir_all(&self.scratch).await?;
+        sweep_verify(
+            self.placement.as_ref(),
+            &verify_record(&self.scratch, job.project),
+        )
+        .await?;
         let placed = self
             .scratch
             .join(format!("{}.sandbox.json", job.project.simple()));
@@ -567,6 +697,9 @@ impl Builder {
             .collect();
         providers.sort_unstable();
         providers.dedup();
+        let record = verify_record(&self.scratch, job.project);
+        // Never overwrite the record of a verify sandbox that still exists.
+        sweep_verify(self.placement.as_ref(), &record).await?;
         let template = format!("sv-{}", &job.project.simple().to_string()[..14]);
         let name = format!("sv{}", &sandbox_name(job.project)[2..]);
         let sandbox = self
@@ -584,6 +717,21 @@ impl Builder {
             )
             .await
             .context("placing the check on the target runtime")?;
+        tokio::fs::create_dir_all(&self.scratch).await?;
+        let tracked = tokio::fs::write(
+            &record,
+            serde_json::to_vec(&PlacedVerify {
+                name: name.clone(),
+                id: sandbox.id.clone(),
+                authority: authority.clone(),
+            })?,
+        )
+        .await;
+        if let Err(error) = tracked {
+            // Never leave an untracked sandbox behind.
+            let _ = self.placement.delete(&authority, &name, &sandbox.id).await;
+            return Err(error).context("recording the verify sandbox");
+        }
         journal(json!({"event": "target_check", "project": job.project, "sandbox": name}));
         let session = Session {
             builder: self,
@@ -594,10 +742,13 @@ impl Builder {
             docker: false,
         };
         let result = session.target_check(job, dirs, commits).await;
-        if let Err(error) = self.placement.delete(&authority, &name, &sandbox.id).await {
-            journal(
+        match self.placement.delete(&authority, &name, &sandbox.id).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(&record).await;
+            }
+            Err(error) => journal(
                 json!({"event": "delete_failed", "sandbox": name, "error": format!("{error:#}")}),
-            );
+            ),
         }
         result
     }
@@ -846,8 +997,14 @@ impl Session<'_> {
                 log: "The recipes and the files they copy are unchanged on this base: no image build.".into(),
             });
         }
+        for (dir, recipe) in stage_dirs.iter().zip(&recipes) {
+            if String::from_utf8_lossy(recipe).contains(GITDEPS_CONTEXT) {
+                self.mirror(job, dir).await?;
+            }
+        }
+        let daemon_base = self.daemon_base(job, base).await?;
         journal(json!({"event": "building", "project": job.project, "stages": stage_dirs}));
-        let mut args = vec![base.as_str()];
+        let mut args = vec![daemon_base.as_str()];
         args.extend(stage_dirs.iter().map(String::as_str));
         let (code, _, stderr) = self.output(STAGES, &args).await?;
         if code != 0 {
@@ -857,6 +1014,9 @@ impl Session<'_> {
                 _ => "The build sandbox failed",
             };
             return Ok(Outcome::Failed(self.log(what, code, &stderr).await?));
+        }
+        if let Some(refusal) = self.protected().await? {
+            return Ok(Outcome::Failed(refusal));
         }
         let stage_args: Vec<&str> = stage_dirs.iter().map(String::as_str).collect();
         let (code, stdout, stderr) = self.output(ENVIRONMENTS, &stage_args).await?;
@@ -909,6 +1069,199 @@ impl Session<'_> {
             .await;
         let _ = tokio::fs::remove_file(&archive).await;
         outcome
+    }
+
+    /// The refusal when the built stages change an owner-trusted file of the
+    /// thread image or how the sandbox starts (see `snapshot_protect`).
+    async fn protected(&self) -> Result<Option<String>> {
+        let mut listings = Vec::new();
+        for image in ["system-snapshot-base:build", "system-snapshot:staged"] {
+            let mut args = vec![image];
+            args.extend(snapshot_protect::PROTECTED);
+            let (code, stdout, stderr) = self.output(snapshot_protect::LISTING, &args).await?;
+            ensure!(
+                code == 0,
+                "listing the owner-trusted files of {image} failed: {}",
+                String::from_utf8_lossy(&stderr)
+            );
+            listings.push(String::from_utf8_lossy(&stdout).into_owned());
+        }
+        let changes = snapshot_protect::changes(&listings[0], &listings[1])?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        journal(json!({"event": "protected_refused", "changes": changes}));
+        Ok(Some(format!(
+            "A recipe changes owner-trusted files of the thread image, which every member's threads run with their credentials. Remove these steps from the recipe:\n{}",
+            changes
+                .iter()
+                .map(|change| format!("- the snapshot {change}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )))
+    }
+
+    /// Mirrors the GitHub git dependencies of the stage `dir` for its
+    /// `gitdeps` build context.
+    async fn mirror(&self, job: &Job, dir: &str) -> Result<()> {
+        let (code, stdout, stderr) = self.output(GIT_DEPENDENCIES, &[dir]).await?;
+        ensure!(
+            code == 0,
+            "reading the git dependencies of {dir} failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let dependencies = stages::parse_git_dependencies(&stdout);
+        if dependencies.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec![dir];
+        for dependency in &dependencies {
+            args.extend([dependency.repository.as_str(), dependency.commit.as_str()]);
+        }
+        let (code, stdout, stderr) = self.output(MIRROR, &args).await?;
+        ensure!(
+            code == 0,
+            "mirroring the git dependencies of {dir} failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        journal(
+            json!({"event": "git_dependencies", "project": job.project, "repository": dir,
+            "report": String::from_utf8_lossy(&stdout).lines().collect::<Vec<_>>()}),
+        );
+        Ok(())
+    }
+
+    /// The build daemon's reference to the runtime's thread image: the pinned
+    /// reference when the daemon has it, else the image loaded from sandbox
+    /// access (see `snapshot_base`).
+    async fn daemon_base(&self, job: &Job, thread: &str) -> Result<String> {
+        let (code, _, _) = self
+            .output(r#"docker image inspect "$1" >/dev/null 2>&1"#, &[thread])
+            .await?;
+        if code == 0 {
+            return Ok(thread.to_owned());
+        }
+        if let Some(pin) = snapshot_base::pinned(thread) {
+            let (code, stdout, _) = self
+                .output(
+                    snapshot_base::CACHED,
+                    &[&snapshot_base::cache_repository(pin)],
+                )
+                .await?;
+            let verified = snapshot_base::Verified::read(&self.builder.scratch, pin).await;
+            if code == 0
+                && let Some(cached) = snapshot_base::cached(
+                    &String::from_utf8_lossy(&stdout),
+                    &verified.accepted(pin),
+                )
+            {
+                journal(json!({"event": "base_cached", "project": job.project, "image": cached}));
+                return Ok(cached);
+            }
+        }
+        let started = Instant::now();
+        let archive = self
+            .builder
+            .scratch
+            .join(format!("{}.base.tar", job.project.simple()));
+        // The download, upload and load share the build's deadline.
+        let loaded = tokio::time::timeout(self.remaining()?, self.load_base(job, thread, &archive))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("loading the thread image ran out of time")));
+        let _ = tokio::fs::remove_file(&archive).await;
+        let loaded = loaded?;
+        journal(
+            json!({"event": "base_loaded", "project": job.project, "image": loaded,
+            "seconds": started.elapsed().as_secs()}),
+        );
+        Ok(loaded)
+    }
+
+    async fn load_base(
+        &self,
+        job: &Job,
+        thread: &str,
+        archive: &std::path::Path,
+    ) -> Result<String> {
+        tokio::fs::create_dir_all(&self.builder.scratch).await?;
+        self.builder
+            .thread_image(job.runtime, archive)
+            .await
+            .context("sandbox access did not provide the thread image")?;
+        let (path, pinned_thread) = (archive.to_path_buf(), thread.to_owned());
+        let base =
+            tokio::task::spawn_blocking(move || snapshot_base::verify(&path, &pinned_thread))
+                .await?
+                .context("the thread image archive is refused")?;
+        self.upload_file(archive, "/sandbox/build/base.tar").await?;
+        let manifest = base.manifest.as_deref().unwrap_or("-");
+        let pin = snapshot_base::pinned(thread).context("the thread image is not pinned")?;
+        let repository = snapshot_base::cache_repository(pin);
+        let (code, stdout, stderr) = self
+            .output(snapshot_base::LOAD, &[&base.config, manifest, &repository])
+            .await?;
+        ensure!(
+            code == 0,
+            "loading the thread image into the build daemon failed (exit {code}): {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        snapshot_base::Verified {
+            config: base.config,
+            manifest: base.manifest,
+        }
+        .write(&self.builder.scratch, pin)
+        .await?;
+        Ok(String::from_utf8_lossy(&stdout).trim().to_owned())
+    }
+
+    /// Copies a local file into the sandbox in ordered chunks.
+    async fn upload_file(&self, local: &std::path::Path, remote: &str) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let placement = &self.builder.placement;
+        let command = |offset: u64| -> Vec<String> {
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                snapshot_base::APPEND.into(),
+                "sh".into(),
+                remote.into(),
+                offset.to_string(),
+            ]
+        };
+        placement
+            .exec(
+                self.authority,
+                self.name,
+                self.id,
+                vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    r#": > "$1""#.into(),
+                    "sh".into(),
+                    remote.into(),
+                ],
+                Vec::new(),
+            )
+            .await?;
+        let mut file = tokio::fs::File::open(local).await?;
+        let mut offset = 0u64;
+        loop {
+            self.remaining()?;
+            let mut chunk = Vec::with_capacity(snapshot_base::UPLOAD_CHUNK);
+            (&mut file)
+                .take(snapshot_base::UPLOAD_CHUNK as u64)
+                .read_to_end(&mut chunk)
+                .await?;
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            let length = chunk.len() as u64;
+            placement
+                .exec(self.authority, self.name, self.id, command(offset), chunk)
+                .await
+                .with_context(|| format!("uploading {remote} at {offset} bytes"))?;
+            offset += length;
+        }
     }
 
     /// Pushes the archive as the project's candidate, checks the candidate on
@@ -1125,6 +1478,86 @@ fn parse_claim(claim: &Value) -> Result<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::minion_owner::placement::Sandbox;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder {
+        deleted: Mutex<Vec<(String, String)>>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Placement for Recorder {
+        async fn sandbox(&self, _: &Authority, _: &str) -> Result<Option<Sandbox>> {
+            unimplemented!()
+        }
+        async fn create(&self, _: &Authority, _: &Create<'_>) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn start(&self, _: &Authority, _: &str, _: &str) -> Result<()> {
+            unimplemented!()
+        }
+        async fn stop(&self, _: &Authority, _: &str, _: &str) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn delete(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
+            anyhow::ensure!(!self.fail, "access is down");
+            self.deleted.lock().unwrap().push((name.into(), id.into()));
+            Ok(())
+        }
+        async fn exec(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+            _: Vec<u8>,
+        ) -> Result<()> {
+            unimplemented!()
+        }
+        async fn forward(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: u16,
+            _: adam::BoxStream<'static, bytes::Bytes>,
+        ) -> Result<crate::minion_owner::placement::Inbound> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_leftover_verify_sandbox_is_deleted_and_its_record_removed() {
+        let dir = std::env::temp_dir().join(format!("sv-sweep-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = verify_record(&dir, Uuid::nil());
+        assert!(path.to_string_lossy().ends_with(".verify.json"));
+        let recorder = Recorder::default();
+        // No record: nothing to do.
+        assert!(!sweep_verify(&recorder, &path).await.unwrap());
+        let record = PlacedVerify {
+            name: "sv-abc".into(),
+            id: "id-1".into(),
+            authority: Authority::default(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        // A failed delete keeps the record for the next sweep.
+        let down = Recorder {
+            fail: true,
+            ..Default::default()
+        };
+        assert!(sweep_verify(&down, &path).await.is_err());
+        assert!(path.exists());
+        assert!(sweep_verify(&recorder, &path).await.unwrap());
+        assert_eq!(
+            *recorder.deleted.lock().unwrap(),
+            [("sv-abc".to_string(), "id-1".to_string())]
+        );
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn claims_and_refusals_are_read() {
