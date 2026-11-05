@@ -133,16 +133,14 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   return <section className="grid gap-2" aria-label={`${name} model`}>
     <SettingsSection label={name} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
-        <>
-          <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
-            onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
-          {!selected.connectionId?<SettingsRow label="Model" description={inherited}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
-            <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
-              onChange={modelId=>{const next={...selected,modelId};onChange(next);onApply(next);}}/>
-            :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
-              onChange={event=>onChange({...selected,modelId:event.target.value})} onBlur={()=>onApply(selected)}
-              onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();onApply(selected);}}}/>}</div>}/>}
-        </>
+        <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
+          onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
+        {!selected.connectionId?<SettingsRow label="Model" description={inherited}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
+          <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
+            onChange={modelId=>{const next={...selected,modelId};onChange(next);onApply(next);}}/>
+          :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
+            onChange={event=>onChange({...selected,modelId:event.target.value})} onBlur={()=>onApply(selected)}
+            onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();onApply(selected);}}}/>}</div>}/>}
       </DividedList>
     </SettingsSection>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}

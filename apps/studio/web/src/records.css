@@ -86,9 +86,6 @@
   border-radius: 0;
   overflow: hidden;
 }
-.artifact-stack details + details {
-  border-top: 0;
-}
 .artifact-stack summary {
   display: flex;
   align-items: center;
