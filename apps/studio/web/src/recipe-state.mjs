@@ -8,7 +8,7 @@ import { relativeTime } from "./snapshot-state.mjs";
 /** The longest Dockerfile Studio accepts: "Add to repository" attaches it to a thread request. */
 export const MAX_RECIPE_BYTES = 10 * 1024;
 export const TRIAL_POLL_MS = 5000;
-export const RECIPE_PATH = ".system/sandbox.Containerfile";
+export const RECIPE_PATH = ".system/sandbox.Dockerfile";
 export const GUIDE_URL = "https://github.com/gethamster/oss-system/blob/main/apps/agent/delivery/recipe-guide.md";
 
 const bytes = (text) => new TextEncoder().encode(text).length;

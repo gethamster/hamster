@@ -14,7 +14,7 @@ use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
 /// The recipe a repository commits to contribute to its project's snapshot.
-pub(crate) const RECIPE: &str = ".system/sandbox.Containerfile";
+pub(crate) const RECIPE: &str = ".system/sandbox.Dockerfile";
 
 #[derive(Clone, Debug)]
 pub(crate) struct SnapshotSource {

@@ -182,7 +182,7 @@ function Summary({ state, unlinked, sourceHref }: { state: SnapshotState; unlink
     case "failed": return <>{state.current ? "Threads use the last good snapshot." : "Threads start on the plain thread image."} {builderProblem(state.build?.logTail)
       ? "The builder had a problem, not the recipe: rebuild to try again."
       : "Fix the recipe on main, or rebuild to try again."}</>;
-    default: return <>No <code>.system/sandbox.Containerfile</code> on main, so new threads start on the plain thread image.</>;
+    default: return <>No <code>.system/sandbox.Dockerfile</code> on main, so new threads start on the plain thread image.</>;
   }
 }
 
@@ -232,5 +232,5 @@ function Recipe() {
       <li>fetch dependencies from the project's lockfiles</li>
       <li>optionally write <code>/etc/system/sandbox.env</code> with variables such as <code>CARGO_HOME</code> for coding sessions</li>
     </ul>
-    <p>Each repository adds its own <code>.system/sandbox.Containerfile</code>: create one, upload a Dockerfile, or write it by hand under Recipes below.</p></div>;
+    <p>Each repository adds its own <code>.system/sandbox.Dockerfile</code>: create one, upload a Dockerfile, or write it by hand under Recipes below.</p></div>;
 }

@@ -1,6 +1,6 @@
 //! Project snapshot trials: build and check a project's snapshot from one of
 //! its repositories at an exact commit, optionally with an uploaded recipe in
-//! place of that repository's `.system/sandbox.Containerfile`, without serving it.
+//! place of that repository's `.system/sandbox.Dockerfile`, without serving it.
 //!
 //! A trial runs the build pipeline of a real snapshot (the other repositories
 //! at their default-branch heads, the offline checks) and records only passed

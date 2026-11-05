@@ -1,7 +1,7 @@
 //! What runs inside a snapshot build sandbox, and how the owner reads it.
 //!
 //! A project links one or more repositories. Each repository whose commit has
-//! `.system/sandbox.Containerfile` is one stage: its recipe builds on the previous
+//! `.system/sandbox.Dockerfile` is one stage: its recipe builds on the previous
 //! stage's image (the first on the runtime's thread image) with that
 //! repository's tree as the build context. After each stage the builder copies
 //! out the stage's `/etc/system/sandbox.env` and moves its
@@ -16,7 +16,7 @@ use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 /// The recipe path in each repository.
-pub const RECIPE: &str = ".system/sandbox.Containerfile";
+pub const RECIPE: &str = ".system/sandbox.Dockerfile";
 /// The most repositories one snapshot chains (Studio records at most this many).
 pub const MAX_REPOSITORIES: usize = 10;
 /// Exit codes of [`STAGES`] and [`FINISH`].
@@ -136,12 +136,12 @@ git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" >&2
 git -C "$dir" rev-parse HEAD
 if [ "$recipe" != - ]; then
   mkdir -p "$dir/.system"
-  printf '%s' "$recipe" | base64 -d > "$dir/.system/sandbox.Containerfile"
-  git -C "$dir" add .system/sandbox.Containerfile
+  printf '%s' "$recipe" | base64 -d > "$dir/.system/sandbox.Dockerfile"
+  git -C "$dir" add .system/sandbox.Dockerfile
   git -C "$dir" -c user.name=System -c user.email=system@localhost commit --quiet --allow-empty -m 'Uploaded snapshot recipe' >&2
 fi
-if git -C "$dir" cat-file -e "HEAD:.system/sandbox.Containerfile" 2>/dev/null; then
-  git -C "$dir" cat-file -p "HEAD:.system/sandbox.Containerfile" | base64 | tr -d '\n'; echo
+if git -C "$dir" cat-file -e "HEAD:.system/sandbox.Dockerfile" 2>/dev/null; then
+  git -C "$dir" cat-file -p "HEAD:.system/sandbox.Dockerfile" | base64 | tr -d '\n'; echo
 else
   echo NONE
 fi
@@ -234,7 +234,7 @@ for dir in "$@"; do
   fi
   git -C "repos/$dir" archive --format=tar HEAD \
     | docker build --progress=plain --platform "$platform" --build-arg BASE="$previous" $contexts \
-        -f .system/sandbox.Containerfile -t "system-snapshot:stage-$dir" - || exit 10
+        -f .system/sandbox.Dockerfile -t "system-snapshot:stage-$dir" - || exit 10
   if [ "$(docker image inspect --format '{{.Config.User}}' "system-snapshot:stage-$dir")" != "$user" ]; then
     echo "the recipe of $dir changes the image's USER; a snapshot must start as the thread image does"
     exit 12

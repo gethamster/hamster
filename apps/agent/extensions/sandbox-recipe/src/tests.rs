@@ -229,7 +229,7 @@ fn context_paths_are_what_the_recipe_copies() {
     let read = |path: &str| std::fs::read_to_string(repository().join(path)).unwrap();
     assert_eq!(
         context_paths(&read(
-            "examples/local-projects/notes/.system/sandbox.Containerfile"
+            "examples/local-projects/notes/.system/sandbox.Dockerfile"
         ))
         .unwrap(),
         [
@@ -242,7 +242,7 @@ fn context_paths_are_what_the_recipe_copies() {
     );
     assert_eq!(
         context_paths(&read(
-            "examples/local-projects/hello-node/.system/sandbox.Containerfile"
+            "examples/local-projects/hello-node/.system/sandbox.Dockerfile"
         ))
         .unwrap(),
         [

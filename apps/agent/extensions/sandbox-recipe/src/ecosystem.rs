@@ -113,7 +113,7 @@ pub fn skipped_dir(path: &str) -> bool {
 
 /// The dependency files of a repository tree at `root` (paths relative to it, with
 /// `/` separators), skipping [`skipped_dir`] directories and nested projects that
-/// have their own `.system/sandbox.Containerfile`. In a git work tree the candidates
+/// have their own `.system/sandbox.Dockerfile`. In a git work tree the candidates
 /// are the files git tracks or would track (ignored files are left out, as they
 /// are from the build context); elsewhere the directory is walked without
 /// following symbolic links.
@@ -240,9 +240,9 @@ mod tests {
             "target/debug/Cargo.toml",
             ".github/package.json",
             "examples/demo/go.mod",
-            "nested/.system/sandbox.Containerfile",
+            "nested/.system/sandbox.Dockerfile",
             "nested/go.mod",
-            ".system/sandbox.Containerfile",
+            ".system/sandbox.Dockerfile",
         ] {
             let path = root.path().join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(
             project_files(root.path()).unwrap(),
             [
-                ".system/sandbox.Containerfile",
+                ".system/sandbox.Dockerfile",
                 "Cargo.lock",
                 "Cargo.toml",
                 "web/package.json"

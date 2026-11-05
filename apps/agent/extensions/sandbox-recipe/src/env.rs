@@ -4,7 +4,7 @@
 //! toolchain locations is accepted ([`PATH_KEYS`], absolute paths, and
 //! [`FLAG_KEYS`], `true` or `false`); every other key is refused.
 
-/// Written by a repository's `.system/sandbox.Containerfile`; absent in older snapshots.
+/// Written by a repository's `.system/sandbox.Dockerfile`; absent in older snapshots.
 pub const FILE: &str = "/etc/system/sandbox.env";
 pub const MAX_BYTES: u64 = 64 * 1024;
 pub const MAX_VALUE: usize = 4096;

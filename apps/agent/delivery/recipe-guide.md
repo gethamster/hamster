@@ -1,6 +1,6 @@
 # Writing a sandbox recipe
 
-A sandbox recipe is a repository's `.system/sandbox.Containerfile`. System builds the
+A sandbox recipe is a repository's `.system/sandbox.Dockerfile`. System builds the
 project's snapshot from the recipe on the default branch: the thread image plus the
 toolchains and dependency caches the repository needs, so a thread builds and tests
 without downloading. The repository is the only source of truth; Studio stores no
@@ -132,7 +132,7 @@ Working examples, each proven offline: `examples/local-projects/hello-python`
 
 1. Read the repository: ecosystems, every manifest and lockfile, version pins, and
    the test command.
-2. Write `.system/sandbox.Containerfile`; run `system-agent recipe check` until it
+2. Write `.system/sandbox.Dockerfile`; run `system-agent recipe check` until it
    reports no errors.
 3. Commit on the delivery branch and push.
 4. Ask for a trial build of that commit (Delivery's `snapshot_trial`). It
