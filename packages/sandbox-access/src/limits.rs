@@ -38,7 +38,8 @@ impl Limits {
     pub async fn admit(&self, key: &str) -> Result<OwnedSemaphorePermit, ApiError> {
         let mut windows = self.windows.lock().await;
         windows.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
-        if windows.len() > 1001 && !windows.contains_key(key) {
+        // Each identity can hold two windows: its own and its forward budget.
+        if windows.len() > 2002 && !windows.contains_key(key) {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         let entry = windows.entry(key.to_owned()).or_insert((Instant::now(), 0));
