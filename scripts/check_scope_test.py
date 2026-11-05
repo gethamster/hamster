@@ -41,6 +41,8 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(network, {'agent_runtime', 'sandbox_access'})
         federation, _ = jobs(['apps/agent/extensions/model-federation/Cargo.lock'])
         self.assertEqual(federation, {'agent_runtime', 'model_broker'})
+        recipe, _ = jobs(['apps/agent/extensions/sandbox-recipe/src/check.rs'])
+        self.assertEqual(recipe, {'agent_runtime', 'studio_runtime', 'studio_database', 'system_runtime'})
 
     def test_package_jobs_stay_separate(self):
         sandbox, _ = jobs(['packages/sandbox-access/src/lib.rs', 'packages/sandbox-credential-relay/src/lib.rs'])

@@ -129,6 +129,9 @@ def affected(path):
     if (under(path, 'apps/agent/extensions/sandbox-network-profile')
             or under(path, 'apps/agent/extensions/sandbox-placement-policy')):
         jobs.update(('agent_runtime', 'sandbox_access'))
+    elif under(path, 'apps/agent/extensions/sandbox-recipe'):
+        # The recipe check: system-agent, Studio's upload check and `system snapshot build`.
+        jobs.update(('agent_runtime', 'studio_runtime', 'studio_database', 'system_runtime'))
     elif under(path, 'apps/agent/extensions/model-federation'):
         jobs.update(('agent_runtime', 'model_broker'))
     elif under(path, 'apps/agent'):
