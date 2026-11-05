@@ -80,6 +80,15 @@ with the shared Access origin. Only the configured prefix is accepted by the
 public listener; tenant origins remain unchanged. Standalone installations
 retain the `pv` prefix.
 
+Thread sandboxes placed from a project template carry that template's name in
+their provenance. For a `thread-minion` owner binding the preview then accepts
+only an enrolled `thread-minion` image or the project's recorded snapshot
+`<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`, with `project_id` from the
+owner binding. The prefix is the optional top-level `snapshot_registry` (same
+rule as Access) or, by default, derived from each enrolled `thread-minion` image
+as Access derives it: `…/oss-foundry/dashboard/thread-minion` gives
+`…/oss-foundry/snapshots`.
+
 ### Tenant namespace source
 
 With `SANDBOX_PREVIEW_CONFIG` unset and `SANDBOX_PREVIEW_SOURCE=tenant-env`, the
@@ -101,6 +110,7 @@ the mounts the native agent uses, and the rest are literals in the pod spec:
 | `SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` | JSON owner tuples; must include `thread-minion` |
 | `SYSTEM_SERVICE_IDENTITY_FILE` | Runtime identity; its issuer must be the tenant origin `https://<tenant id>.tryhamster.dev` |
 | `SANDBOX_PREVIEW_STUDIO_CA_FILE` | Studio CA PEM |
+| `SANDBOX_PREVIEW_SNAPSHOT_REGISTRY` | Optional snapshot prefix override |
 
 Studio is `https://studio-internal.team-<id>.svc.cluster.local`. Every rule above
 applies; `check-config` validates either source.

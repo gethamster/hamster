@@ -165,6 +165,7 @@ pub(crate) fn fixture() -> Fixture {
                     version: 1,
                     docker: None,
                     owner_workloads: vec![],
+                    snapshot_prefixes: vec![],
                 }),
             )
         })
@@ -635,6 +636,7 @@ async fn changing_owner_generation_revokes_an_existing_preview() {
         generation: 1,
         sandbox_id: f.sandbox,
         workload_template: "team-workspace".into(),
+        project_id: Some(Uuid::new_v4()),
     });
     let launch = issue(&f).await;
     let (host, cookie) = activate(&f, &launch).await;

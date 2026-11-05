@@ -1,8 +1,10 @@
 //! Strict, operator-enrolled destinations; user requests cannot choose an upstream.
+use crate::policy::lower_hex;
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 use std::{collections::HashMap, path::Path, sync::Arc};
 use url::Url;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
@@ -25,6 +27,8 @@ struct Input {
     preview_host_prefix: String,
     access_origin: String,
     access_ca_pem: String,
+    #[serde(default)]
+    snapshot_registry: Option<String>,
     tenants: Vec<TenantInput>,
 }
 
@@ -85,6 +89,7 @@ pub(crate) struct Tenant {
     pub version: u64,
     pub docker: Option<Workload>,
     pub owner_workloads: Vec<Workload>,
+    pub snapshot_prefixes: Vec<String>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -106,6 +111,24 @@ impl Tenant {
                 owner.image == image
                     && owner.template == template
                     && owner.version.to_string() == version
+            })
+    }
+
+    /// A thread sandbox placed from a project template runs either an enrolled
+    /// `thread-minion` image or this project's recorded snapshot
+    /// `<prefix>/<tenant>/<project>@sha256:<64 lowercase hex>`.
+    pub(crate) fn project_image_matches(&self, image: &str, project: Uuid) -> bool {
+        self.owner_workloads
+            .iter()
+            .any(|owner| owner.template == "thread-minion" && owner.image == image)
+            || self.snapshot_prefixes.iter().any(|prefix| {
+                image
+                    .strip_prefix(&format!(
+                        "{prefix}/{}/{}@sha256:",
+                        self.id,
+                        project.hyphenated()
+                    ))
+                    .is_some_and(|hash| lower_hex(hash, 64))
             })
     }
 }
@@ -199,6 +222,41 @@ fn namespace(tenant_id: &str) -> String {
     } else {
         format!("team-{}", &crate::policy::digest(tenant_id)[..24])
     }
+}
+
+/// A snapshot repository prefix `<host>[:port]/<path>` without a scheme, tag,
+/// digest or trailing slash; the same rule as sandbox-access.
+fn validate_registry(registry: &str) -> anyhow::Result<()> {
+    ensure!(
+        !registry.is_empty()
+            && registry.len() <= 255
+            && !registry.contains("://")
+            && !registry.contains('@')
+            && !registry.starts_with('/')
+            && !registry.ends_with('/')
+            && !registry.contains("//")
+            && registry
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._:/-".contains(&b)),
+        "snapshot_registry must be a repository prefix such as registry.example/team/snapshots"
+    );
+    Ok(())
+}
+
+/// Access's default snapshot repository for a runtime (sandbox-access
+/// `project_snapshot::derived_registry`): the sibling `snapshots` repository of
+/// the thread-minion image's parent, so `host/p1/dashboard/thread-minion@sha256:…`
+/// trusts `host/p1/snapshots`. An image too shallow to stay inside the
+/// operator's namespace derives none.
+fn derived_registry(thread_image: &str) -> Option<String> {
+    let (repository, _) = thread_image.rsplit_once("@sha256:")?;
+    let (parent, name) = repository.rsplit_once('/')?;
+    let (grandparent, _) = parent.rsplit_once('/')?;
+    let (host, namespace) = grandparent.split_once('/')?;
+    if name.is_empty() || host.is_empty() || namespace.is_empty() || namespace.ends_with('/') {
+        return None;
+    }
+    Some(format!("{grandparent}/snapshots"))
 }
 
 fn origin(value: &str) -> anyhow::Result<Url> {
@@ -308,6 +366,7 @@ impl Config {
             preview_host_prefix,
             access_origin: required("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
             access_ca_pem: public_file(&required("SYSTEM_AGENT_OPENSHELL_CA_FILE")?)?,
+            snapshot_registry: optional("SANDBOX_PREVIEW_SNAPSHOT_REGISTRY"),
             tenants: vec![TenantInput {
                 studio_origin: format!(
                     "https://studio-internal.{}.svc.cluster.local",
@@ -382,6 +441,9 @@ impl Config {
                 matches!(input.tenants.as_slice(), [only] if only.tenant_id == owner),
                 "a tenant preview prefix serves exactly that one tenant"
             );
+        }
+        if let Some(registry) = &input.snapshot_registry {
+            validate_registry(registry)?;
         }
         client(&input.access_ca_pem)?;
         let mut tenants = HashMap::new();
@@ -478,6 +540,19 @@ impl Config {
                 );
                 owner_workloads.push(workload);
             }
+            let snapshot_prefixes = match &input.snapshot_registry {
+                Some(registry) => vec![registry.clone()],
+                None => owner_workloads
+                    .iter()
+                    .filter(|owner| owner.template == "thread-minion")
+                    .filter_map(|owner| derived_registry(&owner.image))
+                    .fold(Vec::new(), |mut prefixes, prefix| {
+                        if !prefixes.contains(&prefix) {
+                            prefixes.push(prefix);
+                        }
+                        prefixes
+                    }),
+            };
             let identity =
                 system_identity::ServiceClient::load(Path::new(&value.service_identity_file))
                     .context("invalid tenant identity")?;
@@ -497,6 +572,7 @@ impl Config {
                 version,
                 docker,
                 owner_workloads,
+                snapshot_prefixes,
             });
             ensure!(
                 tenants.insert(tenant.origin.clone(), tenant).is_none(),
