@@ -320,7 +320,7 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     if standing == GONE {
         return data;
     }
-    data["canDecide"] = json!(status["decider"] == true && standing == "proposed");
+    data["canDecide"] = json!(DecisionKey::of(status).waiting());
     let mut untrusted = Vec::new();
     if document["title"].is_string() {
         data["title"] = document["title"].clone();

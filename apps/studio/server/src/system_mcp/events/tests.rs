@@ -37,7 +37,7 @@ fn secret() -> String {
     format!("whsec_{}", STANDARD.encode([5u8; 32]))
 }
 
-fn some_grant() -> Grant {
+pub(super) fn some_grant() -> Grant {
     Grant {
         id: Uuid::new_v4(),
         actor_id: Uuid::new_v4(),
@@ -51,13 +51,14 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
     json!({"name": event, "arguments": arguments, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
 }
 
-/// A subscriber callback: echoes verification challenges (unless told not to), records
-/// every event and answers it with the next scripted status (200 once the script ends).
+/// A subscriber callback: echoes verification challenges (unless told not to), counting them,
+/// records every event and answers it with the next scripted status (200 once the script ends).
 #[derive(Clone, Default)]
 pub(super) struct Callback {
     echo: bool,
     statuses: Arc<Mutex<Vec<u16>>>,
     seen: Seen,
+    pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn callback(
@@ -67,6 +68,9 @@ async fn callback(
 ) -> (StatusCode, Json<Value>) {
     let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
     if body["type"] == "verification" {
+        callback
+            .challenges
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let challenge = if callback.echo {
             body["challenge"].clone()
         } else {
@@ -758,6 +762,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // The routine names which decision is waiting, and who proposed it.
+    assert!(
+        help["suggestion"]["onYes"][1]
+            .as_str()
+            .is_some_and(|step| step.contains(
+                "give data.title, data.proposedBy.actor and data.studioUrl when they are present"
+            )),
+        "{help}"
+    );
     // Grok Bot registers as Cursor with Cursor's web and loopback callbacks: Cursor's help, as
     // before the host lookup. A registration that is gone reads as other, not its raw id.
     let mut grok_bot = owner.clone();

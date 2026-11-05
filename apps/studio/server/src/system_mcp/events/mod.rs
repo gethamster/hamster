@@ -380,18 +380,18 @@ pub async fn subscribe(
     }
     let id = subscription_id(grant.id, url, offer.name, &arguments);
     let fingerprint = hex::encode(Sha256::digest(secret_text.as_bytes()));
-    if !verified(state, grant, url, &fingerprint).await {
+    if !recently_verified(state, grant, url, &fingerprint).await {
         verify(sender, &id, url, &secret).await?;
-        store::verified(&state.pool, grant.id, url, &fingerprint)
+        store::record_verification(&state.pool, grant.id, url, &fingerprint)
             .await
             .map_err(internal)?;
     }
     // Read the proposals already waiting first; the transaction that creates the subscription
-    // records them, so no sweep meets it without them and they never arrive as events.
+    // records them, so no sweep meets it without them and they never arrive as events. The
+    // listing reads object storage, so it cannot run inside that transaction, and it calls
+    // knowledge directly because `update webhook` reaches it through the router.
     let seen = if offer.name == DECISION_REQUESTED {
-        sweep::seen(state, grant, &id, only)
-            .await
-            .map_err(internal)?
+        sweep::seen(state, grant, only).await.map_err(internal)?
     } else {
         Vec::new()
     };
@@ -445,7 +445,7 @@ pub async fn unsubscribe(
 
 /// Whether this callback answered a challenge signed with this secret for the grant within
 /// `VERIFIED_FOR`. A cache that cannot be read is no proof: the callback is challenged.
-async fn verified(state: &AppState, grant: &Grant, url: &str, fingerprint: &str) -> bool {
+async fn recently_verified(state: &AppState, grant: &Grant, url: &str, fingerprint: &str) -> bool {
     match store::verification(&state.pool, grant.id, url).await {
         Ok(stored) => stored.as_deref() == Some(fingerprint),
         Err(error) => {
