@@ -53,15 +53,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
-    let mut daemon = tokio::process::Command::new("git")
-        .args([
-            "daemon",
-            "--export-all",
-            "--reuseaddr",
-            "--listen=127.0.0.1",
-        ])
+    let exec_path = git(&repo, &["--exec-path"])?;
+    let mut daemon = tokio::process::Command::new(FsPath::new(&exec_path).join("git-daemon"))
+        .args(["--export-all", "--reuseaddr", "--listen=127.0.0.1"])
         .arg(format!("--port={port}"))
         .arg(format!("--base-path={}", directory.path().display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()?;
     let address = format!("127.0.0.1:{port}");
