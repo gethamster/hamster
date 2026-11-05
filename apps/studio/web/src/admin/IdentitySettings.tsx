@@ -7,7 +7,9 @@ import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
 import { SettingsRow } from '@/components/SettingsSection';
-import { Choice, Field, FormSection } from './AdminControls';
+import { DividedList } from '@/components/DividedList';
+import { DetailRow } from '@/components/DetailRow';
+import { Choice, Field, FormSection, formClass } from './AdminControls';
 
 type Member = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 type IdentityData = {
@@ -67,7 +69,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
     {reauthenticate && <Reauthenticate />}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading identity settings…</p>}
     {!data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
-    {privateLink && <div className="grid gap-3 rounded-lg border border-border p-4">
+    {privateLink && <div className={formClass}>
       <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
       <p className="text-sm text-muted-foreground">This link grants account access. Share it only with its intended recipient.</p>
       <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
@@ -80,9 +82,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
       {tab === 'members' && <section className="grid gap-3" aria-label="Members">
         <p className="text-sm text-muted-foreground">Suspending a membership removes access to this organization. The person’s identity account stays active.</p>
         {data.users.length === 0 && <p className="text-sm text-muted-foreground">No members.</p>}
-        {data.users.map(user => <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3" key={user.id}>
-          <div className="min-w-0"><p className="text-sm font-medium">{user.name}{user.recovery ? ' · Recovery account' : ''}</p><p className="break-all text-xs text-muted-foreground">{user.email || user.subject}</p><p className="text-xs text-muted-foreground">{user.active ? 'Active membership' : 'Suspended membership'}</p></div>
-          <div className="flex flex-wrap gap-2">
+        <DividedList card>{data.users.map(user => <DetailRow key={user.id} icon={null} title={`${user.name}${user.recovery ? ' · Recovery account' : ''}`} meta={<>{user.email || user.subject}<br />{user.active ? 'Active membership' : 'Suspended membership'}</>} actions={<>
             {manageIdentity && user.subject && user.active && <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
               const value = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(user.id)}/recovery`, { method: 'POST', body: '{}' });
               if (alive.current) setPrivateLink({ label: `Recovery link for ${user.name}`, url: value.recoveryUrl });
@@ -91,8 +91,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
               await request(`${base}/users/${encodeURIComponent(user.id)}/active`, { method: 'POST', body: JSON.stringify({ active: !user.active }) });
               if (alive.current) setNotice(user.active ? `Membership suspended for ${user.name}.` : `Membership restored for ${user.name}.`);
             })}>{user.active ? 'Suspend membership' : 'Restore membership'}</Button>
-          </div>
-        </div>)}
+          </>} />)}</DividedList>
       </section>}
       {tab === 'invitations' && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
@@ -105,7 +104,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
       </FormSection>
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <p className="text-sm text-muted-foreground">No pending invitations.</p>}
-        {data.invitations?.map(invitation => <div key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 text-sm"><div className="min-w-0"><p className="break-all">{invitation.subject}</p>{invitation.expiresAt && <p className="text-xs text-muted-foreground">Expires {new Date(invitation.expiresAt).toLocaleString()}</p>}</div><Button variant="secondary" disabled={busy} onClick={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setNotice('Invitation revoked.'); })}>Revoke invitation</Button></div>)}
+        <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`} actions={<Button variant="secondary" disabled={busy} onClick={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setNotice('Invitation revoked.'); })}>Revoke invitation</Button>} />)}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
@@ -121,7 +120,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
       <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>
         {!data.providers.length && <p className="text-sm text-muted-foreground">No identity providers configured for this organization.</p>}
-        {data.providers.map(provider => <p key={provider.id} className="text-sm">{provider.name}</p>)}
+        <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
       </section>
       {manageIdentity && <FormSection label="Add single sign-on provider" onSubmit={addProvider} aria-label="Add single sign-on provider">
         <fieldset disabled={busy} className="grid min-w-0 gap-3">

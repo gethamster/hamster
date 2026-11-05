@@ -7,6 +7,8 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { ListToolbar } from './components/ListToolbar';
 import { useProjectSelection } from './components/useProjectSelection';
+import { DividedList } from './components/DividedList';
+import { DetailRow } from './components/DetailRow';
 import { EmptyList } from './components/EmptyList';
 import './telemetry.css';
 import { Choice, Field, formClass } from './admin/AdminControls';
@@ -58,7 +60,7 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
   const loading = !!project && configured && !data && !error;
   return <section className="telemetry-view" aria-label="Telemetry" aria-busy={busy || loading}>
     <PanelContentHeader title="Telemetry" />
-    {projects.length > 0 && <Choice label="Project" items={projects} value={project} onValueChange={setProject} />}
+    {projects.length > 0 && <div className={formClass}><Choice label="Project" items={projects} value={project} onValueChange={setProject} /></div>}
     <ListToolbar filters={[
       { ariaLabel: 'Environment', singularLabel: 'Environment', pluralLabel: 'Environments', values: filterEnvironment, onChange: setFilterEnvironment,
         options: environments.map(value => ({ value, label: value })) },
@@ -77,15 +79,12 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
       }); }}>
         <Field label="Application name"><Input required maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
-        <div className="flex gap-2"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
+        <div className="settings-form-actions"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
       </form>}
       {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
     {emptyMessage && <EmptyList message={emptyMessage} />}
-    {visible.length > 0 && <div className="divide-y divide-border">{visible.map(item => <article key={item.id} className="flex items-center justify-between gap-3 py-3 text-sm">
-      <div><p className="font-medium">{item.name}</p><p className="text-muted-foreground">{item.environment}</p><p className="text-muted-foreground">{item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}</p></div>
-      {!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>}
-    </article>)}</div>}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`} actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>} />)}</DividedList>}
     </div>
   </section>;
 }

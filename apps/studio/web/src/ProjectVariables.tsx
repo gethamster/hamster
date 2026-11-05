@@ -97,7 +97,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     </form>}
     {!records && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {records?.length === 0 && !form && <p className="text-sm text-muted-foreground">No variables configured for this project.</p>}
-    {!!records?.length && <DividedList>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
+    {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>

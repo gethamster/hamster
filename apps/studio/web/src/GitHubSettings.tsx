@@ -50,7 +50,7 @@ export function GitHubAccount() {
     {data && !data.configured && <p className="text-sm text-muted-foreground">This installation has no GitHub App yet. An operator sets it up with <code>cargo dev github-app</code> or the installation's GitHub settings.</p>}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start are created as your GitHub account. Your token never enters a sandbox: the gateway adds it to requests to GitHub.</p>
-      <DividedList>
+      <DividedList card>
         <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
           meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
           actions={<>
@@ -127,7 +127,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
       <div className="grid gap-2">
         <h3 className="text-sm font-medium">Installations</h3>
         {data.installations.length === 0 && <p className="text-sm text-muted-foreground">No GitHub accounts connected yet.</p>}
-        {data.installations.length > 0 && <DividedList>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
+        {data.installations.length > 0 && <DividedList card>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
           meta={item.accountType}
           actions={<Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { await disconnectGitHubInstallation(orgId, item.id); await refresh(); }, `${item.account} disconnected.`)}>Disconnect</Button>} />)}</DividedList>}
         <div className="flex flex-wrap gap-2">
@@ -141,7 +141,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
       {projectId && <>
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       <div className="grid gap-2">
-        <DividedList>{data.projects.filter(project => project.id === projectId).map(project => {
+        <DividedList card>{data.projects.filter(project => project.id === projectId).map(project => {
           const current = selected(project.id);
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : 'No repositories'}
@@ -163,7 +163,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
               </fieldset>
               <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
               <p className="text-xs text-muted-foreground">New threads use this selection. Existing threads keep the repositories and base branches they first started with.</p>
-              <div className="flex gap-2"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
+              <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
             </form>}
           </DetailRow>;
         })}</DividedList>
