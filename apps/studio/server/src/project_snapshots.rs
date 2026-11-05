@@ -181,6 +181,7 @@ pub struct CurrentSnapshot {
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(crate::snapshot_trials::router())
+        .merge(sources::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/snapshots",
             get(list),
@@ -902,6 +903,9 @@ async fn requests_route(
 #[path = "project_snapshot_runtimes.rs"]
 mod runtimes;
 pub(crate) use runtimes::require_reported;
+
+#[path = "project_snapshot_sources.rs"]
+mod sources;
 
 #[path = "project_snapshot_triggers.rs"]
 mod triggers;

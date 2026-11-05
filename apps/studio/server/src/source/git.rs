@@ -9,13 +9,7 @@ pub(super) struct Checkout {
 }
 impl Checkout {
     pub async fn empty(remote: &str) -> AppResult<Self> {
-        let token = studio_core::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
-            .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
-        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(AppError::Unavailable(
-                "Invalid Our Git merge credential.".into(),
-            ));
-        }
+        let token = our_git_token()?;
         let checkout = Self {
             directory: tempfile::tempdir().map_err(|e| AppError::Internal(e.into()))?,
             token,
@@ -56,37 +50,8 @@ impl Checkout {
         input: Option<&str>,
         date: Option<&str>,
     ) -> AppResult<String> {
-        let mut command = Command::new("git");
+        let mut command = hardened(self.path(), Some(&format!("Bearer {}", self.token)));
         command
-            .current_dir(self.path())
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", self.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
-            .env(
-                "GIT_CONFIG_VALUE_0",
-                format!("Authorization: Bearer {}", self.token),
-            )
-            .env("GIT_AUTHOR_NAME", "System Source")
-            .env("GIT_AUTHOR_EMAIL", "source@localhost")
-            .env("GIT_COMMITTER_NAME", "System Source")
-            .env("GIT_COMMITTER_EMAIL", "source@localhost")
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "credential.helper=",
-                "-c",
-                "http.followRedirects=false",
-                "-c",
-                "protocol.file.allow=never",
-                "-c",
-                "protocol.ext.allow=never",
-            ])
             .args(args)
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -129,4 +94,58 @@ impl Checkout {
             .map(|value| value.trim().to_owned())
             .map_err(|e| AppError::Internal(e.into()))
     }
+}
+
+/// Studio's Our Git credential (the merge token).
+pub(super) fn our_git_token() -> AppResult<String> {
+    let token = studio_core::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
+        .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(AppError::Unavailable(
+            "Invalid Our Git merge credential.".into(),
+        ));
+    }
+    Ok(token)
+}
+
+/// A `git` command in `directory` that reads no user or system configuration,
+/// runs no hooks, never prompts, follows no redirect, refuses the `file` and
+/// `ext` transports, and sends `authorization` (when given) as an HTTP header,
+/// so the credential is never in a URL, the repository config or the arguments.
+pub(super) fn hardened(directory: &Path, authorization: Option<&str>) -> Command {
+    let mut command = Command::new("git");
+    command
+        .current_dir(directory)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", directory)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "System Source")
+        .env("GIT_AUTHOR_EMAIL", "source@localhost")
+        .env("GIT_COMMITTER_NAME", "System Source")
+        .env("GIT_COMMITTER_EMAIL", "source@localhost");
+    if let Some(authorization) = authorization {
+        command
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env(
+                "GIT_CONFIG_VALUE_0",
+                format!("Authorization: {authorization}"),
+            );
+    }
+    command.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "protocol.ext.allow=never",
+    ]);
+    command
 }

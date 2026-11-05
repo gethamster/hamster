@@ -3,10 +3,11 @@
 //! The owner claims one queued build (or, when none is queued, one trial) at a
 //! time from Studio and runs it in a short-lived `sb-<project>` sandbox placed
 //! from the pinned `snapshot-builder` template on a runtime that can run Docker
-//! builds. The sandbox clones each repository the project links with the
-//! project's own source providers, builds the repositories' recipes as chained
-//! stages on the runtime's current thread-minion image, and runs the offline
-//! checks (see `snapshot_stages`).
+//! builds. The sandbox holds no source credential: Studio serves each
+//! repository the project links as a git bundle, which the owner copies in
+//! (see `snapshot_bundles`). The sandbox builds the repositories' recipes as
+//! chained stages on the runtime's current thread-minion image and runs the
+//! offline checks (see `snapshot_stages`).
 //!
 //! A build saves the snapshot and its base to an image archive. The owner
 //! downloads it and hands it to sandbox access, which verifies it, chooses the
@@ -18,8 +19,9 @@
 //! The build daemon never pulls: the owner loads the runtime's thread image
 //! into it from sandbox access when it lacks it (see `snapshot_base`). A recipe
 //! that names the `gitdeps` build context gets the GitHub git dependencies its
-//! lockfiles pin, mirrored by the sandbox's git with the project's GitHub
-//! access (see `snapshot_stages::MIRROR`), so no credential enters the build.
+//! lockfiles pin, which Studio fetches with the project's GitHub access and
+//! the sandbox mirrors from bundles (see `snapshot_stages::MIRROR`), so no
+//! credential enters the sandbox or the build.
 //!
 //! A trial builds one repository at an exact commit (optionally with an
 //! uploaded recipe) with the others at their default-branch heads, runs the
@@ -27,9 +29,8 @@
 use super::placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
 use super::snapshot_base;
 use super::snapshot_stages::{
-    self as stages, CLONE, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH,
-    GIT_DEPENDENCIES, GITDEPS_CONTEXT, MAX_REPOSITORIES, MIRROR, OBJECTS, RECIPE, STAGES,
-    TARGET_CHECK,
+    self as stages, ENVIRONMENTS, EXIT_BUILD, EXIT_CHECK, EXIT_USER, FINISH, GIT_DEPENDENCIES,
+    GITDEPS_CONTEXT, MAX_REPOSITORIES, OBJECTS, RECIPE, STAGES, TARGET_CHECK,
 };
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, bail, ensure};
@@ -91,18 +92,14 @@ struct Target {
     builder: bool,
 }
 
-/// One repository of the claimed project, in link order.
+/// One repository of the claimed project, in link order. Studio serves its
+/// source (see `snapshot_bundles`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Repository {
     provider: String,
     repository_id: String,
     full_name: String,
-    default_branch: String,
-    #[serde(default)]
-    remote: Option<String>,
-    /// The sandbox provider that clones it.
-    sandbox_provider: String,
 }
 
 /// What a claimed job asks for.
@@ -542,13 +539,6 @@ impl Builder {
                 json!({"event": "stale_deleted", "project": job.project, "sandbox": stale.name}),
             );
         }
-        let mut providers: Vec<String> = job
-            .repositories
-            .iter()
-            .map(|repository| repository.sandbox_provider.clone())
-            .collect();
-        providers.sort_unstable();
-        providers.dedup();
         // Placement can fail briefly (a gateway or access restart); retry, with a
         // new name, before recording the build as failed.
         let mut attempt = 0;
@@ -559,7 +549,8 @@ impl Builder {
                 name: &name,
                 template: BUILDER_TEMPLATE,
                 policy: &self.policy,
-                providers: &providers,
+                // No credential: hosted Kata refuses a placement with one.
+                providers: &[],
                 command: &["/bin/sleep", "infinity"],
             };
             match self.placement.create(&authority, &create).await {
@@ -604,9 +595,9 @@ impl Builder {
     }
 
     /// Places `sv-<project>` from the candidate (template `sv-<14 hex>`) on the
-    /// target runtime with that runtime's thread policy and the project's
-    /// source providers, clones each repository at the built commit into
-    /// /sandbox/repos, and runs [`TARGET_CHECK`]. `Err(log)` when a check fails.
+    /// target runtime with that runtime's thread policy and no provider,
+    /// copies each repository at the built commit into /sandbox/repos, and
+    /// runs [`TARGET_CHECK`]. `Err(log)` when a check fails.
     async fn check_on_target(
         &self,
         job: &Job,
@@ -628,13 +619,6 @@ impl Builder {
                 .as_ref()
                 .context("the standard runtime has no thread policy")?,
         };
-        let mut providers: Vec<String> = job
-            .repositories
-            .iter()
-            .map(|repository| repository.sandbox_provider.clone())
-            .collect();
-        providers.sort_unstable();
-        providers.dedup();
         let template = format!("sv-{}", &job.project.simple().to_string()[..14]);
         let name = format!("sv{}", &sandbox_name(job.project)[2..]);
         let sandbox = self
@@ -646,7 +630,7 @@ impl Builder {
                     name: &name,
                     template: &template,
                     policy,
-                    providers: &providers,
+                    providers: &[],
                     command: &["/bin/sleep", "infinity"],
                 },
             )
@@ -802,12 +786,8 @@ impl Session<'_> {
             } else {
                 "our_git"
             };
-            let remote = repository.remote.clone().unwrap_or_else(|| "-".into());
             ensure!(
-                stages::safe(&repository.full_name)
-                    && stages::safe(&repository.default_branch)
-                    && stages::safe(&dir)
-                    && (kind == "github" || stages::safe(&remote)),
+                stages::safe(&repository.full_name) && stages::safe(&dir),
                 "the project repository {} has an unsupported name",
                 repository.full_name
             );
@@ -832,17 +812,13 @@ impl Session<'_> {
                 _ => ("-".into(), "-".into()),
             };
             let (code, stdout, stderr) = self
-                .output(
-                    CLONE,
-                    &[
-                        kind,
-                        &repository.full_name,
-                        &repository.default_branch,
-                        &remote,
-                        &dir,
-                        &commit,
-                        &recipe,
-                    ],
+                .clone_source(
+                    job,
+                    repository,
+                    &dir,
+                    &commit,
+                    &recipe,
+                    "/sandbox/build/repos",
                 )
                 .await?;
             let cloned = stages::parse_clone(code, &stdout, &stderr)
@@ -1020,16 +996,7 @@ impl Session<'_> {
         if dependencies.is_empty() {
             return Ok(());
         }
-        let mut args = vec![dir];
-        for dependency in &dependencies {
-            args.extend([dependency.repository.as_str(), dependency.commit.as_str()]);
-        }
-        let (code, stdout, stderr) = self.output(MIRROR, &args).await?;
-        ensure!(
-            code == 0,
-            "mirroring the git dependencies of {dir} failed: {}",
-            String::from_utf8_lossy(&stderr)
-        );
+        let stdout = self.mirror_bundles(job, dir, &dependencies).await?;
         journal(
             json!({"event": "git_dependencies", "project": job.project, "repository": dir,
             "report": String::from_utf8_lossy(&stdout).lines().collect::<Vec<_>>()}),
@@ -1130,7 +1097,7 @@ impl Session<'_> {
                 vec![
                     "/bin/sh".into(),
                     "-c".into(),
-                    r#": > "$1""#.into(),
+                    r#"mkdir -p "$(dirname "$1")" && : > "$1""#.into(),
                     "sh".into(),
                     remote.into(),
                 ],
@@ -1218,7 +1185,7 @@ impl Session<'_> {
         })
     }
 
-    /// Fresh clones at the built commits, then [`TARGET_CHECK`].
+    /// Fresh copies at the built commits, then [`TARGET_CHECK`].
     async fn target_check(
         &self,
         job: &Job,
@@ -1226,26 +1193,8 @@ impl Session<'_> {
         commits: &[String],
     ) -> Result<std::result::Result<String, String>> {
         for ((repository, dir), commit) in job.repositories.iter().zip(dirs).zip(commits) {
-            let kind = if repository.provider == "github" {
-                "github"
-            } else {
-                "our_git"
-            };
-            let remote = repository.remote.clone().unwrap_or_else(|| "-".into());
             let (code, stdout, stderr) = self
-                .output(
-                    CLONE,
-                    &[
-                        kind,
-                        &repository.full_name,
-                        &repository.default_branch,
-                        &remote,
-                        dir,
-                        commit,
-                        "-",
-                        "/sandbox/repos",
-                    ],
-                )
+                .clone_source(job, repository, dir, commit, "-", "/sandbox/repos")
                 .await?;
             if let Err(error) = stages::parse_clone(code, &stdout, &stderr) {
                 return Ok(Err(format!("cloning {}: {error:#}", repository.full_name)));
@@ -1288,6 +1237,9 @@ impl Session<'_> {
         Ok(path)
     }
 }
+
+#[path = "snapshot_bundles.rs"]
+mod bundles;
 
 /// A claim from either queue.
 fn parse_claim(claim: &Value) -> Result<Job> {
@@ -1440,7 +1392,7 @@ mod tests {
         assert!(
             matches!(&trial.work, Work::Trial { recipe: Some(recipe), .. } if recipe == b"ARG BASE\n")
         );
-        assert_eq!(trial.repositories[0].sandbox_provider, "our-git-1");
+        assert_eq!(trial.repositories[0].repository_id, "r");
         let build = parse_claim(
             &json!({"snapshot":{"projectId":Uuid::nil(),"runtime":"standard",
             "build":{"trigger":"base"},"current":null},"organizationId":"org","repositories":[]}),

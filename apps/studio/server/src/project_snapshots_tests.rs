@@ -361,6 +361,25 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     claims(&app, &pool, &owner, &cookie, &csrf, org, other).await?;
     runtimes_tests::exercise(&app, &pool, &owner, &cookie, &csrf, org, actor).await?;
+    source_scope(
+        &app,
+        &pool,
+        &owner,
+        &runtime_service,
+        &cookie,
+        &csrf,
+        project,
+    )
+    .await?;
+    let idle = self::project(&pool, org, actor, "snap-idle").await?;
+    let request = json!({"projectId": idle, "repositoryId": "1"});
+    assert_eq!(
+        http(&app, SOURCE, request, Some(&owner), "", "")
+            .await
+            .status(),
+        StatusCode::FORBIDDEN,
+        "no source for a project without a running build or trial"
+    );
 
     // Deleting a project deletes its records.
     sqlx::query(
@@ -372,6 +391,55 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         current(&pool, project, SnapshotRuntime::Docker).await?,
         None
+    );
+    Ok(())
+}
+
+const SOURCE: &str = "/internal/project-snapshots/source";
+
+/// Only the lifecycle owner reads a source, and only of a project with a
+/// running build: here `project`, which has no linked repository.
+async fn source_scope(
+    app: &Router,
+    pool: &sqlx::PgPool,
+    owner: &str,
+    service: &str,
+    cookie: &str,
+    csrf: &str,
+    project: Uuid,
+) -> anyhow::Result<()> {
+    sqlx::query("UPDATE project_snapshots SET build_status='building' WHERE project_id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    let request = json!({"projectId": project, "repositoryId": "1"});
+    let status = |response: axum::response::Response| response.status();
+    assert_eq!(
+        status(http(app, SOURCE, request.clone(), None, cookie, csrf).await),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status(http(app, SOURCE, request.clone(), Some(service), "", "").await),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        status(http(app, SOURCE, request, Some(owner), "", "").await),
+        StatusCode::NOT_FOUND,
+        "only the project's own repositories"
+    );
+    assert_eq!(
+        status(
+            http(
+                app,
+                SOURCE,
+                json!({"projectId": project, "repositoryId": "1", "commit": "main"}),
+                Some(owner),
+                "",
+                ""
+            )
+            .await
+        ),
+        StatusCode::BAD_REQUEST
     );
     Ok(())
 }

@@ -85,31 +85,33 @@ pub fn merge_env(stages: &[(String, Vec<u8>)]) -> Result<String> {
         .collect())
 }
 
-/// Clones one repository into `/sandbox/build/repos/<dir>` and prints the
-/// commit, then the recipe (base64) or `NONE`. With a commit, that commit is
-/// checked out (fetched by hash, else from the full history); with a recipe
+/// Where the owner copies the git bundles Studio serves (see [`CLONE`] and
+/// [`MIRROR`]); each script removes the bundles it used.
+pub const BUNDLES: &str = "/sandbox/.bundles";
+
+/// Clones one repository from a git bundle (Studio fetched it with its own
+/// credential, one commit deep, as `refs/commit/<commit>`) into
+/// `/sandbox/build/repos/<dir>` and prints the commit, then the recipe (base64)
+/// or `NONE`. The commit is listed as shallow, so the bundle needs no history
+/// and the commit ID is the source's. With a commit, that commit is checked
+/// out; with `-`, the bundle's (the default branch tip). With a recipe
 /// (base64), it replaces the repository's recipe in a local commit, so the
-/// build context holds it. Arguments: provider kind, repository, branch,
-/// remote, directory, commit or `-`, recipe or `-`, and optionally the
-/// directory to clone into (default `/sandbox/build/repos`).
+/// build context holds it. Arguments: bundle, directory, commit or `-`, recipe
+/// or `-`, and optionally the directory to clone into (default
+/// `/sandbox/build/repos`).
 pub const CLONE: &str = r#"set -eu
-kind=$1 name=$2 branch=$3 remote=$4 dir=$5 commit=$6 recipe=$7 root=${8:-/sandbox/build/repos}
+bundle=$1 dir=$2 commit=$3 recipe=$4 root=${5:-/sandbox/build/repos}
 mkdir -p "$root"
 cd "$root"
 rm -rf "$dir"
-if [ "$kind" = github ]; then
-  url="https://github.com/$name.git"
-  set -- -c credential.helper='!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f'
-else
-  url=$remote
-  set -- -c http.followRedirects=false -c "http.$remote.extraHeader=Authorization: Bearer $OUR_GIT_TOKEN"
+if [ "$commit" = - ]; then
+  commit=$(git bundle list-heads "$bundle" | sed -n '1s/ .*//p')
 fi
-git "$@" clone --quiet --no-tags --depth 1 --branch "$branch" "$url" "$dir" >&2
-if [ "$commit" != - ] && [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
-  git "$@" -C "$dir" fetch --quiet --no-tags --depth 1 origin "$commit" >&2 \
-    || git "$@" -C "$dir" fetch --quiet --no-tags --unshallow origin "+refs/heads/*:refs/remotes/origin/*" >&2
-  git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" >&2
-fi
+git init --quiet "$dir" >&2
+printf '%s\n' "$commit" > "$dir/.git/shallow"
+git -C "$dir" fetch --quiet --no-tags "$bundle" "+refs/commit/$commit:refs/commit/$commit" >&2
+rm -f "$bundle"
+git -C "$dir" -c advice.detachedHead=false checkout --quiet "$commit" >&2
 git -C "$dir" rev-parse HEAD
 if [ "$recipe" != - ]; then
   mkdir -p "$dir/.system"
@@ -150,11 +152,11 @@ git grep -h -I -o -E 'git\+(https://github\.com/|ssh://git@github\.com/)[A-Za-z0
 /// Mirrors git dependencies into `/sandbox/build/gitdeps/<dir>/github.com/<owner>/<name>`
 /// (bare repositories, each holding its pinned commits as `refs/commit/<commit>`,
 /// and a `<name>.git` link), the named build context [`GITDEPS_CONTEXT`] of
-/// that stage. Arguments: the directory, then `<owner>/<name> <commit>` pairs.
-/// git fetches from GitHub with the project's installation token, which the
-/// gateway injects (the sandbox holds a placeholder), or anonymously without
-/// one. A dependency that cannot be fetched is reported, not fatal: the recipe
-/// fails if it needs it. The report is `gitdeps/<dir>.txt`.
+/// that stage. Arguments: the directory, then `<owner>/<name> <commit> <bundle>`
+/// triples. Studio fetched each bundle with the project's GitHub access (or
+/// anonymously without one); `-` is a dependency Studio could not fetch. A
+/// dependency that is not mirrored is reported, not fatal: the recipe fails
+/// if it needs it. The report is `gitdeps/<dir>.txt`.
 pub const MIRROR: &str = r#"set -u
 dir=$1; shift
 export GIT_TERMINAL_PROMPT=0
@@ -162,21 +164,22 @@ mkdir -p /sandbox/build/gitdeps
 cd /sandbox/build/gitdeps
 rm -rf "$dir" "$dir.txt"
 root=$dir/github.com
-while [ $# -ge 2 ]; do
-  repo=$1 commit=$2; shift 2
-  mkdir -p "$root/$repo" && git init --quiet --bare "$root/$repo" >&2 || exit 1
-  # Only the pinned commit and no tags. When the remote refuses that,
-  # the branches (still no tags), with the commit among them.
-  if git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
-      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+$commit:refs/commit/$commit" >&2 \
-    || { git -c credential.helper='!f() { test "$1" = get || exit 0; test -n "${GITHUB_INSTALLATION_TOKEN:-}" || exit 0; echo username=x-access-token; echo "password=$GITHUB_INSTALLATION_TOKEN"; }; f' \
-      -C "$root/$repo" fetch --quiet --no-tags "https://github.com/$repo.git" "+refs/heads/*:refs/heads/*" >&2 \
-      && git -C "$root/$repo" update-ref "refs/commit/$commit" "$commit^{commit}" >&2; }; then
-    echo "git dependency github.com/$repo $commit: mirrored" >> "$dir.txt"
-  else
-    echo "git dependency github.com/$repo $commit: not fetched with the project's GitHub access" >> "$dir.txt"
+bundles=
+while [ $# -ge 3 ]; do
+  repo=$1 commit=$2 bundle=$3; shift 3
+  if [ "$bundle" != - ]; then
+    bundles="$bundles $bundle"
+    mkdir -p "$root/$repo" && { [ -f "$root/$repo/HEAD" ] || git init --quiet --bare "$root/$repo" >&2; } || exit 1
+    printf '%s\n' "$commit" >> "$root/$repo/shallow"
+    if git -C "$root/$repo" fetch --quiet --no-tags "$bundle" "+refs/commit/$commit:refs/commit/$commit" >&2; then
+      echo "git dependency github.com/$repo $commit: mirrored" >> "$dir.txt"
+      continue
+    fi
+    grep -v "^$commit\$" "$root/$repo/shallow" > "$root/$repo/shallow.kept"; mv "$root/$repo/shallow.kept" "$root/$repo/shallow"
   fi
+  echo "git dependency github.com/$repo $commit: not fetched with the project's GitHub access" >> "$dir.txt"
 done
+[ -z "$bundles" ] || rm -f $bundles
 for path in "$root"/*/*; do
   [ -d "$path" ] && [ ! -L "$path" ] && [ ! -e "$path.git" ] && ln -s "${path##*/}" "$path.git"
 done
@@ -305,7 +308,7 @@ docker builder prune --force --keep-storage 10GB >/dev/null 2>&1 || true
 "#;
 
 /// The check on the target runtime, in a sandbox placed from the candidate
-/// with the thread policy (after [`CLONE`] put fresh clones in /sandbox/repos):
+/// with the thread policy (after [`CLONE`] put fresh copies in /sandbox/repos):
 /// seeds /sandbox from /usr/local/share/system-minion/seed as the thread entry
 /// does on first boot, then runs every `sandbox.verify.d` script as the thread
 /// user, in its repository, with the snapshot's `sandbox.env`.
@@ -426,23 +429,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn git_fetches_skip_tags_and_fall_back_without_them() {
-        let fetches: Vec<&str> = MIRROR.lines().filter(|l| l.contains(" fetch ")).collect();
-        assert_eq!(fetches.len(), 2);
-        assert!(fetches.iter().all(|line| line.contains("--no-tags")));
-        // By commit first, then the branches.
-        assert!(fetches[0].contains("+$commit:refs/commit/$commit"));
-        assert!(fetches[1].contains("+refs/heads/*:refs/heads/*"));
-        assert!(MIRROR.contains("update-ref \"refs/commit/$commit\""));
-        // The credential path is unchanged: helper only, no token in a URL.
-        assert!(MIRROR.matches("credential.helper=").count() == 2);
-        assert!(!MIRROR.contains("x-access-token:"));
-        assert!(
-            CLONE
-                .lines()
-                .filter(|l| l.contains("fetch ") || l.contains("clone "))
-                .all(|l| l.contains("--no-tags"))
+    fn sources_come_from_bundles_without_a_network_or_credential() {
+        for script in [CLONE, MIRROR] {
+            let fetches: Vec<&str> = script.lines().filter(|l| l.contains(" fetch ")).collect();
+            assert_eq!(fetches.len(), 1, "{script}");
+            // From the bundle file, the exact commit, no tags.
+            assert!(
+                fetches[0].contains("\"$bundle\" \"+refs/commit/$commit:refs/commit/$commit\"")
+            );
+            assert!(fetches[0].contains("--no-tags"));
+            for remote in [
+                "https://",
+                "credential.helper",
+                "TOKEN",
+                "extraHeader",
+                " clone ",
+            ] {
+                assert!(!script.contains(remote), "{remote} in {script}");
+            }
+            // The commit is shallow before the fetch, so no history is needed.
+            assert!(script.find("/shallow\"").unwrap() < script.find(" fetch ").unwrap());
+            assert!(script.contains("rm -f"), "the bundle is removed");
+        }
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "protocol.file.allow=always",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A one-commit-deep bundle of `commit`, as Studio serves it.
+    fn bundle(source: &std::path::Path, commit: &str, path: &std::path::Path) {
+        let bare = path.with_extension("git");
+        git(
+            source,
+            &["init", "--quiet", "--bare", bare.to_str().unwrap()],
         );
+        let url = format!("file://{}", source.display());
+        let refspec = format!("+{commit}:refs/commit/{commit}");
+        git(&bare, &["fetch", "--quiet", "--depth=1", &url, &refspec]);
+        let reference = format!("refs/commit/{commit}");
+        git(
+            &bare,
+            &[
+                "bundle",
+                "create",
+                "--quiet",
+                path.to_str().unwrap(),
+                &reference,
+            ],
+        );
+    }
+
+    #[test]
+    fn clone_checks_out_a_bundle_commit_with_its_id() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "--quiet"]);
+        let mut commits = Vec::new();
+        for n in 1..=2 {
+            std::fs::write(source.join("file"), n.to_string()).unwrap();
+            git(&source, &["add", "file"]);
+            git(&source, &["commit", "--quiet", "-m", "c"]);
+            commits.push(git(&source, &["rev-parse", "HEAD"]));
+        }
+        let root = fixture.path().join("repos");
+        for (commit, wanted) in [(&commits[0], commits[0].as_str()), (&commits[1], "-")] {
+            let path = fixture.path().join("source.bundle");
+            bundle(&source, commit, &path);
+            let output = std::process::Command::new("/bin/sh")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "-c",
+                    CLONE,
+                    "sh",
+                    path.to_str().unwrap(),
+                    "app",
+                    wanted,
+                    "-",
+                ])
+                .arg(&root)
+                .output()
+                .unwrap();
+            let cloned = parse_clone(
+                output.status.code().unwrap_or(-1),
+                &output.stdout,
+                &output.stderr,
+            )
+            .unwrap();
+            assert_eq!(&cloned.commit, commit);
+            assert!(cloned.recipe.is_none());
+            assert!(!path.exists(), "the bundle is removed");
+            assert_eq!(git(&root.join("app"), &["rev-parse", "HEAD"]), *commit);
+        }
     }
 
     #[test]
