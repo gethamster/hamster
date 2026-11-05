@@ -169,10 +169,10 @@ function Upload({ orgId, projectId, runtime, repositories, initial, asking, onCl
     <label className="recipe-file text-sm"><span className="cursor-pointer underline underline-offset-4">Choose a file</span>
       <input type="file" className="sr-only" aria-label="Dockerfile file" onChange={event => void choose(event.target.files?.[0])} /></label>
     <textarea aria-label="Dockerfile" value={text} rows={10} spellCheck={false} autoComplete="off" placeholder={"ARG BASE\nFROM ${BASE}\n…"}
-      className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none"
+      className="recipe-textarea w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none"
       onChange={event => edit(event.target.value)} />
     {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-    <div className="recipe-actions">
+    <div className="recipe-actions recipe-upload-actions">
       <Button size="sm" disabled={phase.kind === "checking" || (phase.kind === "trial" && trialPending(trial))} onClick={() => void check()}>
         {phase.kind === "checking" ? <><Loader size={14} aria-hidden="true" className="snapshot-spin" />Checking…</> : "Check and try it"}</Button>
     </div>

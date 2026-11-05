@@ -1,5 +1,16 @@
 import { request } from './api';
 
+export function releasesRoute(hash: string): { projectId: string | null } | null {
+  if (hash === '#releases' || hash === '#settings/releases') return { projectId: null };
+  const legacy = /^#settings\/projects\/([^/]+)\/releases$/.exec(hash);
+  if (legacy) {
+    try { return { projectId: decodeURIComponent(legacy[1]) }; } catch { return null; }
+  }
+  return hash.startsWith('#releases?')
+    ? { projectId: new URLSearchParams(hash.slice('#releases?'.length)).get('project') }
+    : null;
+}
+
 export type ReleaseConfiguration = {
   mode: 'disabled' | 'build_only' | 'publish' | 'deploy'; revision: number; recipe: string; platform: string;
   requiredChecks: string[]; environment?: string; variableNames?: string[]; secretNames?: string[]; publicationMethod?: 'destination' | 'recipe'; publicationSecretNames?: string[]; deploymentSecretNames?: string[]; source: { provider: string; repositoryId: string; branch: string };

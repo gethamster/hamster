@@ -1,3 +1,4 @@
+import { SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { setApiSession, type Session } from '../api'
 import { Login } from './Login'
@@ -15,6 +16,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [expired, setExpired] = useState(false)
   const generation = useRef(0)
   const refresh = useCallback(async () => {
     const requestGeneration = ++generation.current
@@ -27,6 +29,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       if (requestGeneration !== generation.current) return
       setApiSession(next)
       setSession(next)
+      setExpired(false)
       setError('')
     } catch (failure) {
       if (requestGeneration === generation.current) setError(failure instanceof Error ? failure.message : 'Could not load your account.')
@@ -38,11 +41,13 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }, [refresh])
   useEffect(() => {
     const check = () => { if (document.visibilityState === 'visible') void refresh() }
+    // An expired session shows sign-in at once, even when the tab is not in front.
+    const expired = () => { setExpired(true); void refresh() }
     document.addEventListener('visibilitychange', check)
-    window.addEventListener('studio-session-expired', check)
+    window.addEventListener('studio-session-expired', expired)
     return () => {
       document.removeEventListener('visibilitychange', check)
-      window.removeEventListener('studio-session-expired', check)
+      window.removeEventListener('studio-session-expired', expired)
     }
   }, [refresh])
   const logout = useCallback(async () => {
@@ -60,6 +65,6 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }, [session])
   if (loading) return <main className="flex min-h-screen items-center justify-center"><p role="status">Loading…</p></main>
   const loginRequested = ['authRequest', 'mfa'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset)=/.test(window.location.hash)
-  if (!session || loginRequested) return <Login onAuthenticated={refresh} sessionError={error} />
+  if (!session || loginRequested) return <Login onAuthenticated={refresh} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }
