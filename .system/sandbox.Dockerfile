@@ -74,7 +74,8 @@ COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/
 # the sources (`links` needs a build script); fetching reads only manifests and
 # lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) with the token as an HTTP
 # header for this step only, never in a URL; the step fails if the token is anywhere
-# in the cache.
+# in the cache. Only this step mounts the secret, so the
+# npm cache and sandbox.env steps cannot hold it.
 RUN --mount=type=secret,id=github_token,required=true \
     cd /tmp/deps \
  && for manifest in $(find . -name Cargo.toml); do \

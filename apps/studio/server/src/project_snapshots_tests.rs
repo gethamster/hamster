@@ -293,6 +293,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .status(),
         StatusCode::CONFLICT
     );
+    // A late result of an earlier attempt never replaces the running build.
+    let mut late = ready(project, "docker", '9');
+    late["sourceCommit"] = json!("b".repeat(40));
+    assert_eq!(
+        http(&app, record, late, Some(&owner), "", "")
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    // A build whose owner stopped without a result does not block members forever.
+    sqlx::query(
+        "UPDATE project_snapshots SET build_started_at=now()-interval '3 hours' WHERE project_id=$1",
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let requested = http(
+        &app,
+        &rebuild,
+        json!({"runtime":"docker"}),
+        None,
+        &cookie,
+        &csrf,
+    )
+    .await;
+    assert_eq!(
+        requested.status(),
+        StatusCode::OK,
+        "a stale build is replaced"
+    );
+    assert_eq!(
+        body(requested).await["snapshot"]["build"]["status"],
+        "requested"
+    );
     let running = current(&pool, project, SnapshotRuntime::Docker).await?;
     assert_eq!(
         running.as_ref().map(|s| s.image.as_str()),
@@ -303,7 +337,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     failed["status"] = json!("failed");
     failed["image"] = Value::Null;
     failed["baseImage"] = Value::Null;
-    failed["logTail"] = json!(format!("{}tail-end", "x".repeat(20_000)));
+    failed["logTail"] = json!(format!(
+        "{}Authorization: Bearer secret-token-123\ntail-end",
+        "x".repeat(20_000)
+    ));
     let failed = body(http(&app, record, failed, Some(&owner), "", "").await).await;
     assert_eq!(failed["snapshot"]["build"]["status"], "failed");
     assert_eq!(failed["snapshot"]["current"]["image"], first["image"]);
@@ -311,6 +348,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .as_str()
         .expect("log");
     assert!(log.len() <= LOG_TAIL_BYTES && log.ends_with("tail-end"));
+    assert!(
+        !log.contains("secret-token-123"),
+        "the stored tail has no credentials"
+    );
     let second = ready(project, "docker", '3');
     http(&app, record, second.clone(), Some(&owner), "", "").await;
     assert_eq!(
@@ -526,12 +567,37 @@ async fn claims(
         StatusCode::BAD_REQUEST,
         "a candidate is never recorded as the served snapshot"
     );
+    // A result that names an earlier claim (its lease was taken over) is refused,
+    // whatever its status; the current claim records even though the claimed
+    // record has no fingerprint yet.
+    let claimed_at = reclaimed["claim"]["snapshot"]["build"]["startedAt"].clone();
+    let mut stale = ready(project, "docker", '6');
+    stale["claimedAt"] = json!("2000-01-01T00:00:00Z");
+    let stale_none = json!({"projectId": project, "runtime": "docker", "status": "none",
+        "claimedAt": "2000-01-01T00:00:00Z"});
+    for stale in [stale, stale_none] {
+        assert_eq!(
+            http(
+                app,
+                "/internal/project-snapshots/record",
+                stale,
+                Some(owner),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            StatusCode::CONFLICT,
+            "a superseded claim never records"
+        );
+    }
     // No recipe (here: no repository) leaves no record.
     let none = body(
         http(
             app,
             "/internal/project-snapshots/record",
-            json!({"projectId": project, "runtime": "docker", "status": "none"}),
+            json!({"projectId": project, "runtime": "docker", "status": "none",
+                "claimedAt": claimed_at}),
             Some(owner),
             "",
             "",
@@ -555,6 +621,7 @@ async fn claims(
     let newer = format!("registry.example/thread-minion@sha256:{}", digest('d'));
     let both = json!({"runtimes":[{"runtime":"docker","baseImage":newer},{"runtime":"standard","baseImage":newer}]});
     let mut ours = Vec::new();
+    let mut docker_claimed_at = Value::Null;
     loop {
         let next = body(http(app, claim, both.clone(), Some(owner), "", "").await).await;
         let snapshot = &next["claim"]["snapshot"];
@@ -562,6 +629,9 @@ async fn claims(
             break;
         }
         if snapshot["projectId"] == json!(project) {
+            if snapshot["runtime"] == "docker" {
+                docker_claimed_at = snapshot["build"]["startedAt"].clone();
+            }
             ours.push((
                 snapshot["runtime"].clone(),
                 snapshot["build"]["trigger"].clone(),
@@ -581,15 +651,21 @@ async fn claims(
     failed["status"] = json!("failed");
     failed["image"] = Value::Null;
     failed["baseImage"] = Value::Null;
-    http(
-        app,
-        "/internal/project-snapshots/record",
-        failed,
-        Some(owner),
-        "",
-        "",
-    )
-    .await;
+    failed["claimedAt"] = docker_claimed_at;
+    assert_eq!(
+        http(
+            app,
+            "/internal/project-snapshots/record",
+            failed,
+            Some(owner),
+            "",
+            "",
+        )
+        .await
+        .status(),
+        StatusCode::OK,
+        "the claim records its result"
+    );
     let after = body(http(app, claim, both, Some(owner), "", "").await).await;
     assert!(after["claim"].is_null(), "{after}");
     // A new default-branch commit requeues a source build; the same commit does not.

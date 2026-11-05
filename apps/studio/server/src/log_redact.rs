@@ -3,7 +3,6 @@
 //! Covers OpenShell `openshell:resolve:` placeholders, GitHub tokens
 //! (`ghp_`, `gho_`, `ghs_`, `ghu_`, `github_pat_`), `x-access-token:…@` URL
 //! credentials, and `Authorization` / `Bearer` values.
-// TODO(stack): share with the redaction in `project_snapshots` once both layers merge.
 use regex::Regex;
 use std::sync::LazyLock;
 
