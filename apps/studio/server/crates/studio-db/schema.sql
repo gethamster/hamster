@@ -2039,6 +2039,7 @@ CREATE TABLE public.project_snapshot_trials (
     thread_id uuid,
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone,
+    attempts bigint DEFAULT 0 NOT NULL,
     finished_at timestamp with time zone,
     CONSTRAINT project_snapshot_trials_log_tail_check CHECK ((length(log_tail) <= 16384)),
     CONSTRAINT project_snapshot_trials_recipe CHECK ((((recipe_source = 'upload'::text) = (recipe IS NOT NULL)) AND ((recipe IS NULL) OR (recipe_sha256 IS NOT NULL)))),
