@@ -223,6 +223,12 @@ def stage_payload(name, source, target, packages, root):
 
 
 def stage_walgit_tools(root):
+    # Walgit's pack fallback uses the multi-pack reuse mode added in Git 2.47.
+    # Bundling an older builder Git can pass startup but fail real fetches.
+    version = capture(["git", "version"], root)
+    match = re.fullmatch(r"git version (\d+)\.(\d+)\.(\d+)(?:[. -].*)?", version)
+    producer.require(match is not None and tuple(map(int, match.groups())) >= (2, 47, 0),
+                     "Walgit requires Git 2.47 or newer for multi-pack reuse")
     for tool in ("git", "git-lfs", "sort", "comm"):
         selected = shutil.which(tool)
         producer.require(selected is not None, "Required WALGIT runtime tool missing: " + tool)
