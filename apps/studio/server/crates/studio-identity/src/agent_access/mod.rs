@@ -277,11 +277,33 @@ impl OperationGuard {
     }
 }
 /// Hold through one admitted capability call, not through a background Run.
-/// Revocation waits for admitted calls; after it returns no new call can proceed.
+/// Revocation commits first, so no new call is admitted, then waits up to
+/// `REVOKE_DRAIN` for admitted calls to finish.
 pub async fn operation_guard(state: &AppState, id: Uuid) -> AppResult<OperationGuard> {
     connection_guard(state, id, true).await
 }
+/// Under the load balancer's 30s backend timeout, so a slow drain never fails the revoke.
+const REVOKE_DRAIN: &str = "10s";
+/// Wait for calls admitted before a committed revocation. A long-running call must not
+/// block the revocation itself: it is already in effect for every new call.
+async fn drain_revoked(state: &AppState, id: Uuid) {
+    let drained = async {
+        let guard = connection_guard_within(state, id, false, REVOKE_DRAIN).await?;
+        guard.commit().await
+    };
+    if let Err(error) = drained.await {
+        tracing::warn!(connection = %id, %error, "revoked agent connection still has calls in flight");
+    }
+}
 async fn connection_guard(state: &AppState, id: Uuid, shared: bool) -> AppResult<OperationGuard> {
+    connection_guard_within(state, id, shared, "30s").await
+}
+async fn connection_guard_within(
+    state: &AppState,
+    id: Uuid,
+    shared: bool,
+    timeout: &str,
+) -> AppResult<OperationGuard> {
     use sqlx::Connection;
     static READERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
@@ -298,7 +320,8 @@ async fn connection_guard(state: &AppState, id: Uuid, shared: bool) -> AppResult
             AppError::Unavailable("Agent operations are busy. Try again shortly.".into())
         })?;
     let mut connection = sqlx::PgConnection::connect_with(&state.pool.connect_options()).await?;
-    sqlx::query("SET statement_timeout='30s'")
+    sqlx::query("SELECT set_config('statement_timeout',$1,false)")
+        .bind(timeout)
         .execute(&mut connection)
         .await?;
     let query = if shared {

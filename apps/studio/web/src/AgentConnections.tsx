@@ -137,7 +137,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         : 'Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.'}</p>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant={revoke ? 'destructive' : 'default'} disabled={busy} onClick={() => void act(async () => {
-          if (revoke) { await revokeAgentAccess(connection.id); if (mounted.current) close(); await refresh(); }
+          if (revoke) {
+            try { await revokeAgentAccess(connection.id); }
+            catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${(failure as Error).message}`); }
+            if (mounted.current) close(); await refresh();
+          }
           else { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }
         })}>{revoke ? 'Revoke access' : 'Replace token'}</Button>
         <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={close}>Cancel</Button>
