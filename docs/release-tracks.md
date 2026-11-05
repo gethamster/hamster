@@ -185,8 +185,8 @@ then upgrades it to the frozen preview candidate. This snapshot does not replace
 the General channel or qualify General release, and it does not change the
 protected installation's catalog, binaries, feature flags, or policy settings.
 
-The normal release path runs only the five-minute developer-preview and
-thirty-minute early-release qualification windows. It performs no separate
+The normal release path qualifies developer preview and early release from
+verified public smoke and fresh healthy request traffic. It performs no separate
 General qualification, publication, or protected-installation update. Retained
 unflagged repair records remain available for the existing verified cleanup flow.
 The protected installation must report General; its actual identities, artifact
@@ -465,7 +465,7 @@ not derive or publish a general-release promotion.
 
 ### Completion and candidate identity
 
-A release is complete only when its exact candidate covers all five supported
+A release is complete only when its exact candidate covers all four supported
 targets, passes developer-preview production testing, advances to early release,
 passes early production testing, and its release-owned test tenants are deleted.
 Artifact publication, a green deployment, and configuration verification alone
@@ -503,15 +503,15 @@ creating duplicate tenants. Test tenants expire after two hours.
    isolated test identity. Test thread creation and persistence, one bounded
    agent/OpenShell operation, preview access, and expected authorization denials.
    Do not enable a production authentication bypass.
-3. Observe the enrolled preview tenant for five healthy minutes. Require
+3. Confirm fresh healthy activity from the enrolled preview tenant. Require
    successful non-health traffic and no unexpected browser exceptions, failed
    first-party resources, server errors, crashes, or restarts.
 4. Promote the same artifact digests through the protected proposal, signing,
    and verification flow to early release. Preserve and test early-release
    feature defaults.
 5. Create two fresh ephemeral production tenants directly on the exact early
-   candidate. Repeat the public-URL checks, verify tenant isolation, and observe
-   both tenants for thirty healthy minutes.
+   candidate. Repeat the public-URL checks, verify tenant isolation, and confirm
+   fresh healthy activity from both tenants.
 6. Preserve the qualification and cleanup evidence, delete the release-owned
    tenants through the existing deletion flow, and verify completion. Record
    successful early qualification and cleanup as release completion. Stop;
@@ -575,10 +575,11 @@ The scheduled workflow resumes durable records after an interruption; expiry
 uses the same ownership-checked deletion flow. Delete only tenants enrolled to
 that release, and require completed deletion evidence before marking it complete.
 
-The production observation windows are five minutes for preview and thirty
-minutes for early release. Each candidate retains its frozen policy through
-retries. Configuration smokes do not consume the observation budget, and a
-blocked observation is persisted before the next scheduled attempt. Ordinary
+New candidates add no elapsed-time delay after successful qualification. Set
+`SYSTEM_RELEASE_PREVIEW_SECONDS` or `SYSTEM_RELEASE_EARLY_SECONDS` explicitly
+when an observation interval is required. Existing candidates retain their
+frozen policy through retries. Incomplete observations are persisted for the
+next scheduled attempt. Ordinary
 local/self-hosted installations gain no cloud credentials or mandatory reporter.
 
 The workflow reuses `OSS_CI_APP_ID` and `OSS_CI_APP_PRIVATE_KEY` only for

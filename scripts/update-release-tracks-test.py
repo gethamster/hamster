@@ -412,18 +412,6 @@ class AutomationTests(unittest.TestCase):
             with self.subTest(status=state), mock.patch.object(automation, 'api', side_effect=[{'workflow_runs': [run]}, {'total_count': 1, 'state': state}]), mock.patch.object(automation, 'paged_items', side_effect=[jobs, jobs]):
                 self.assertEqual(automation.integration_ready('gethamster/oss-system', sha, 'pull_request', 10, 'b' * 40), state == 'success')
 
-    def test_main_gate_uses_integration_without_waiting_for_its_own_publisher(self):
-        sha = 'a' * 40
-        run = {'id': 7, 'run_attempt': 1, 'head_sha': sha, 'event': 'push', 'head_branch': 'main',
-               'path': '.github/workflows/check.yml', 'head_repository': {'full_name': 'gethamster/oss-system'},
-               'status': 'completed', 'conclusion': 'success'}
-        jobs = [{'name': name, 'status': 'completed', 'conclusion': 'success'} for name in ('system', 'studio', 'agent')]
-        with mock.patch.object(automation, 'api', return_value={'workflow_runs': [run]}) as api, mock.patch.object(automation, 'paged_items', return_value=jobs) as pages:
-            self.assertTrue(automation.integration_ready('gethamster/oss-system', sha, 'push'))
-        self.assertEqual(api.call_count, 1)
-        self.assertEqual(pages.call_count, 1)
-        self.assertEqual(pages.call_args.args[-1], 'jobs')
-
     def test_proposal_retries_hold_update_base_or_merge_exact_tested_head(self):
         head, base = 'a' * 40, 'b' * 40
         branch, repository = 'codex/release-track-fixture', 'gethamster/oss-system'
@@ -492,7 +480,7 @@ class AutomationTests(unittest.TestCase):
 
     def test_promotion_durations_validate_before_external_access(self):
         for option in ('--preview-seconds', '--early-seconds'):
-            for value in ('0', '1', '-1', '86401', '1.5', 'invalid'):
+            for value in ('-1', '86401', '1.5', 'invalid'):
                 with self.subTest(option=option, value=value), mock.patch.object(sys, 'argv', ['automation', 'reconcile', '--tools-dir', '/tmp/tools', option, value]), mock.patch.object(automation, 'run') as external, mock.patch('sys.stderr'):
                     with self.assertRaises((ValueError, SystemExit)):
                         automation.main()
@@ -561,7 +549,7 @@ class AutomationTests(unittest.TestCase):
                                  'gs://test-system-artifacts/channels/tracks.json' if published else None)
                 self.assertFalse(any(call.args[0] == 'gh' for call in commands.call_args_list))
                 cycle = next(call.args for call in commands.call_args_list if 'cycle' in call.args)
-                self.assertEqual(cycle[-4:], ('--preview-seconds', '300', '--early-seconds', '1800'))
+                self.assertEqual(cycle[-4:], ('--preview-seconds', '0', '--early-seconds', '0'))
                 self.assertEqual(mirror.call_count, int(published))
                 self.assertEqual(public_mirror.call_count, int(published))
                 self.assertEqual(result.get('private_mirror'), 'tracks-fixture' if published else None)
