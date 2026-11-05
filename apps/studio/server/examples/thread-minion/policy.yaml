@@ -93,10 +93,13 @@ network_policies:
         access: read-write
         enforcement: enforce
   # Public package registries, read-only and uncredentialed: a project snapshot is a
-  # warm cache, and a thread that adds or bumps a dependency downloads it. Only the
-  # package managers' own binaries (and processes they start) reach them. OpenShell
-  # matches the resolved executable, so cargo is the toolchain binary behind the
-  # /usr/local/bin link; crate archives redirect from crates.io to static.crates.io.
+  # warm cache, and a thread that adds or bumps a dependency downloads it. Scope is by
+  # executable, not by purpose. OpenShell matches the resolved executable, so cargo is
+  # the toolchain binary behind the /usr/local/bin link, and processes cargo starts
+  # (build scripts, proc macros, test binaries) inherit crates.io access. The npm rule
+  # names /usr/local/bin/node, so EVERY node process reaches registry.npmjs.org: npm,
+  # the Claude Code harness and any project JavaScript. Crate archives redirect from
+  # crates.io to static.crates.io.
   crates_io:
     name: crates_io
     binaries:
