@@ -604,3 +604,83 @@ fn explicit_retirement_stops_only_old_owned_process_and_preserves_state() -> Res
     )?;
     Ok(())
 }
+
+#[test]
+fn issuer_hold_keeps_localhost_identities_off_numeric_issuer_catalogs() {
+    let state = Path::new("/state");
+    let numeric = Some("http://127.0.0.1:{port:identity/http}");
+    let reason = configure::issuer_hold(state, Some("http://localhost:18883"), numeric)
+        .expect("a localhost identity cannot take a numeric issuer catalog");
+    assert!(reason.contains("http://localhost:18883"));
+    assert!(reason.contains("http://127.0.0.1:18883"));
+    assert!(reason.contains("system stop --state-dir /state"));
+    assert!(reason.contains("system install --state-dir <new directory>"));
+    // A new identity is provisioned at 127.0.0.1, and one already there keeps it.
+    assert_eq!(configure::issuer_hold(state, None, numeric), None);
+    assert_eq!(
+        configure::issuer_hold(state, Some("http://127.0.0.1:18883"), numeric),
+        None
+    );
+    // Catalogs without local sandbox access keep a recorded localhost issuer.
+    for template in [Some("http://localhost:{port:identity/http}"), None] {
+        assert_eq!(
+            configure::issuer_hold(state, Some("http://localhost:18883"), template),
+            None
+        );
+    }
+    // Hosted issuers are not loopback identities.
+    assert_eq!(
+        configure::issuer_hold(state, Some("https://id.example.com"), numeric),
+        None
+    );
+}
+
+#[test]
+fn localhost_identity_holds_sandbox_catalog_before_any_process_change() -> Result<()> {
+    let installation = installation()?;
+    let identity = installation.state.join("config/studio-identity");
+    fs::create_dir_all(&identity)?;
+    fs::write(
+        identity.join("installation.json"),
+        br#"{"issuer":"http://localhost:18883"}"#,
+    )?;
+    let processes = fs::read(installation.state.join("processes.json"))?;
+    let generated = fs::read(installation.state.join("native-generated.json"))?;
+    let mut next = installation.catalog.clone();
+    next["profile"]["artifacts"]["zitadel"] = next["profile"]["artifacts"]["two"].clone();
+    next["profile"]["services"]["studio"] = json!({"artifact":"two","role":"service","executable":"service","arguments":[],"ports":{},"stateDirectories":[],"environment":{"STUDIO_PUBLIC_ORIGIN":"http://localhost:18410"},"inheritEnvironment":[]});
+    next["profile"]["services"]["identity"] = json!({"artifact":"zitadel","role":"service","executable":"service","arguments":["--studio-origin","http://localhost:18410","--issuer","http://127.0.0.1:{port:identity/http}"],"ports":{"http":17633},"stateDirectories":[],"environment":{},"inheritEnvironment":[]});
+    for name in ["identity", "studio"] {
+        next["order"].as_array_mut().unwrap().push(json!(name));
+    }
+    let reason = hold(&installation.state, &next)?.context("localhost identity must hold")?;
+    assert!(reason.contains("http://127.0.0.1:18883"));
+    let path = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join("release/local-sandbox.json");
+    fs::write(&path, serde_json::to_vec(&next)?)?;
+    let error = apply(
+        &installation.state,
+        "local",
+        &path,
+        &["identity".into(), "studio".into()],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(format!("{error:#}"), reason);
+    assert_eq!(
+        fs::read(installation.state.join("processes.json"))?,
+        processes
+    );
+    assert_eq!(
+        fs::read(installation.state.join("native-generated.json"))?,
+        generated
+    );
+    // Without a recorded identity, the same catalog provisions a 127.0.0.1 issuer.
+    fs::remove_file(identity.join("installation.json"))?;
+    assert_eq!(hold(&installation.state, &next)?, None);
+    assert_eq!(hold(&installation.state, &installation.catalog)?, None);
+    Ok(())
+}

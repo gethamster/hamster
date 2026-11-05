@@ -252,15 +252,12 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
             // OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback
             // address, so catalogs with local sandbox access name 127.0.0.1. An
             // existing identity keeps the issuer its tokens already carry.
-            let numeric = catalog.profile.services["identity"]
-                .arguments
-                .windows(2)
-                .any(|pair| pair[0] == "--issuer" && pair[1].starts_with("http://127.0.0.1:"));
-            let recorded: Option<String> =
-                fs::read(state.join("config/studio-identity/installation.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                    .and_then(|proof| proof["issuer"].as_str().map(str::to_owned));
+            let template = issuer_template(&catalog.profile.services["identity"].arguments);
+            let recorded = recorded_issuer(state);
+            if let Some(reason) = issuer_hold(state, recorded.as_deref(), template) {
+                bail!(reason);
+            }
+            let numeric = template.is_some_and(|issuer| issuer.starts_with(NUMERIC_ISSUER));
             let host = if numeric { "127.0.0.1" } else { "localhost" };
             recorded.unwrap_or_else(|| format!("http://{host}:{identity_port}"))
         } else {
@@ -350,6 +347,52 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     *catalog = serde_json::from_value(value)?;
     Ok(())
 }
+const NUMERIC_ISSUER: &str = "http://127.0.0.1:";
+
+/// The signed `--issuer` value of the identity launcher, before substitution.
+pub(super) fn issuer_template(arguments: &[String]) -> Option<&str> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--issuer")
+        .map(|pair| pair[1].as_str())
+}
+
+/// The issuer an existing identity already carries in its users' tokens.
+pub(super) fn recorded_issuer(state: &Path) -> Option<String> {
+    fs::read(state.join("config/studio-identity/installation.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|proof| proof["issuer"].as_str().map(str::to_owned))
+}
+
+/// Explain why an installation whose identity was created at `http://localhost`
+/// cannot take a catalog with local sandbox access.
+///
+/// That catalog's OpenShell gateway accepts a plain-HTTP issuer only on a numeric
+/// loopback address. Moving the issuer would change the identity's external domain
+/// and every Studio account, invitation and administrator keyed by it, so the
+/// installation keeps its current release instead.
+pub(super) fn issuer_hold(
+    state: &Path,
+    recorded: Option<&str>,
+    template: Option<&str>,
+) -> Option<String> {
+    template.filter(|issuer| issuer.starts_with(NUMERIC_ISSUER))?;
+    let port = url::Url::parse(recorded?)
+        .ok()
+        .filter(|issuer| issuer.scheme() == "http" && issuer.host_str() == Some("localhost"))?
+        .port()?;
+    let state = state.display();
+    Some(format!(
+        "This installation stays on its current release: its sign-in service was set up at \
+         http://localhost:{port}, and the new release's local sandbox access needs it at \
+         http://127.0.0.1:{port}. Existing accounts cannot be moved automatically. To use \
+         the new release, stop this installation with `system stop --state-dir {state}`, then \
+         install into a new directory with `system install --state-dir <new directory>`. \
+         This installation's data stays in {state}."
+    ))
+}
+
 pub(super) fn write(catalog: &Catalog, state: &Path) -> Result<()> {
     for file in &catalog.files {
         let path = paths::under(state, &file.path)?;

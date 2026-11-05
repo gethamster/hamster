@@ -38,6 +38,25 @@ pub(crate) fn installed(state: &Path, scope: &str) -> Result<Value> {
     Ok(serde_json::to_value(receipt.catalog)?)
 }
 
+/// Explain why this installation cannot take a signed catalog, before anything is
+/// downloaded or stopped. `None` admits the update.
+pub(crate) fn hold(state: &Path, catalog: &Value) -> Result<Option<String>> {
+    let state = paths::state(state, false)?;
+    let Some(arguments) = catalog["profile"]["services"]["identity"]["arguments"].as_array() else {
+        return Ok(None);
+    };
+    let arguments = arguments
+        .iter()
+        .map(|argument| argument.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .context("invalid identity launch arguments")?;
+    Ok(configure::issuer_hold(
+        &state,
+        configure::recorded_issuer(&state).as_deref(),
+        configure::issuer_template(&arguments),
+    ))
+}
+
 /// Return the existing native process/readiness report with the shared health field.
 pub(crate) fn health(state: &Path, scope: &str) -> Result<Value> {
     let state = paths::state(state, false)?;
