@@ -443,7 +443,7 @@ esac
         self.assertTrue((prefix / "bin/system").is_file())
         self.assertEqual(result.stdout.strip(),
                          f"Installed the Hamster OSS `system` CLI for linux-amd64 at {prefix}/bin/system")
-        self.assertNotIn("upabuild", (ROOT / "distribution/install.sh").read_text().replace("supabuild-install", ""))
+        self.assertNotIn("supabuild", (ROOT / "distribution/install.sh").read_text().lower())
 
     def test_envelope_uses_signed_public_artifact_location(self):
         value = json.loads(self.catalog.read_bytes())

@@ -673,7 +673,7 @@ Users can install the exact bootstrap for the selected track with:
 
 ```sh
 curl -fsSL https://tryhamster.dev/install.sh | sh
-SYSTEM_TRACK=early-release curl -fsSL https://tryhamster.dev/install.sh | sh
+curl -fsSL https://tryhamster.dev/install.sh | SYSTEM_TRACK=early-release sh
 ```
 
 `distribution/install.sh` defaults to `general-release` (override with
