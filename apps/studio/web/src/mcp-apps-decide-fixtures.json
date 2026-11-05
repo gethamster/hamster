@@ -3,7 +3,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"action\":\"accept\",\"channel\":\"mcp-app\",\"documentId\":\"22222222-2222-4222-8222-222222222222\",\"replayed\":false,\"reviewedRevision\":\"33333333-3333-4333-8333-333333333333\",\"revision\":\"44444444-4444-4444-8444-444444444444\",\"studioUrl\":\"https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\"}"
+        "text": "{\"action\":\"accept\",\"documentId\":\"22222222-2222-4222-8222-222222222222\",\"replayed\":false,\"reviewedRevision\":\"33333333-3333-4333-8333-333333333333\",\"revision\":\"44444444-4444-4444-8444-444444444444\",\"studioUrl\":\"https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\"}"
       }
     ],
     "structuredContent": {
@@ -12,7 +12,6 @@
       "reviewedRevision": "33333333-3333-4333-8333-333333333333",
       "revision": "44444444-4444-4444-8444-444444444444",
       "replayed": false,
-      "channel": "mcp-app",
       "studioUrl": "https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
     },
     "isError": false
@@ -21,7 +20,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"forbidden\",\"message\":\"You do not have access to this action.\",\"recovery\":\"You need approve permission on this project to decide. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":403}}"
+        "text": "{\"error\":{\"code\":\"forbidden\",\"message\":\"You do not have access to this action.\",\"recovery\":\"You need approve permission on this project to decide.\",\"retryable\":false,\"status\":403}}"
       }
     ],
     "structuredContent": {
@@ -30,7 +29,7 @@
         "status": 403,
         "message": "You do not have access to this action.",
         "retryable": false,
-        "recovery": "You need approve permission on this project to decide. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+        "recovery": "You need approve permission on this project to decide."
       }
     },
     "isError": false
@@ -39,7 +38,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"conflict\",\"message\":\"Only a proposed record can be decided; author a new proposal instead.\",\"recovery\":\"It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":409}}"
+        "text": "{\"error\":{\"code\":\"conflict\",\"message\":\"Only a proposed record can be decided; author a new proposal instead.\",\"recovery\":\"It was already decided or changed.\",\"retryable\":false,\"status\":409}}"
       }
     ],
     "structuredContent": {
@@ -48,7 +47,7 @@
         "status": 409,
         "message": "Only a proposed record can be decided; author a new proposal instead.",
         "retryable": false,
-        "recovery": "It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+        "recovery": "It was already decided or changed."
       }
     },
     "isError": false
@@ -57,7 +56,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"The requested item was not found.\",\"recovery\":\"It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":false,\"status\":404}}"
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"The requested item was not found.\",\"recovery\":\"It was already decided or changed.\",\"retryable\":false,\"status\":404}}"
       }
     ],
     "structuredContent": {
@@ -66,7 +65,7 @@
         "status": 404,
         "message": "The requested item was not found.",
         "retryable": false,
-        "recovery": "It was already decided or changed. Open it in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+        "recovery": "It was already decided or changed."
       }
     },
     "isError": false
@@ -75,7 +74,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"unavailable\",\"message\":\"Knowledge object storage configuration failed.\",\"recovery\":\"Nothing was decided. Try again, or decide in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111\",\"retryable\":true,\"status\":503}}"
+        "text": "{\"error\":{\"code\":\"unavailable\",\"message\":\"Knowledge object storage configuration failed.\",\"recovery\":\"Nothing was decided. Try again.\",\"retryable\":true,\"status\":503}}"
       }
     ],
     "structuredContent": {
@@ -84,7 +83,7 @@
         "status": 503,
         "message": "Knowledge object storage configuration failed.",
         "retryable": true,
-        "recovery": "Nothing was decided. Try again, or decide in Studio: https://studio.example/#knowledge&project=11111111-1111-4111-8111-111111111111"
+        "recovery": "Nothing was decided. Try again."
       }
     },
     "isError": true

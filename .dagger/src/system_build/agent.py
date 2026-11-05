@@ -1,0 +1,44 @@
+"""Build native Agent packages and their OCI image from the same retained files."""
+import json
+import dagger
+from dagger import dag
+from .services import BUILD
+
+RUNTIME = 'debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251'
+
+
+def output(source, source_inputs, source_identity, platform, variables):
+    if platform not in {'linux/amd64', 'linux/arm64'}:
+        raise ValueError('Use the enrolled native worker for macOS')
+    values = json.loads(variables)
+    required = {'EXECUTION_PROFILE', 'SANDBOX_BACKEND', 'MODEL_PROVIDER', 'MODEL_ID', 'CONTEXT_WINDOW_TOKENS'}
+    if set(values) != required:
+        raise ValueError('Explicit Agent execution settings are required')
+    container = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+                 .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 libssl-dev pkg-config clang cmake && rm -rf /var/lib/apt/lists/*'])
+                 .with_mounted_cache('/usr/local/cargo/registry', dag.cache_volume('system-agent-registry'))
+                 .with_mounted_cache('/usr/local/cargo/git', dag.cache_volume('system-agent-git'))
+                 .with_mounted_cache('/target', dag.cache_volume('system-agent-' + platform.replace('/', '-')))
+                 .with_directory('/recipe', source, exclude=['.git', 'target', 'dist-native'])
+                 .with_directory('/inputs', source_inputs).with_workdir('/recipe'))
+    if platform == 'linux/arm64':
+        # GCC crashes under the managed worker's ARM emulator. The packaging
+        # subprocesses preserve PATH while intentionally clearing compiler env.
+        container = container.with_exec(['ln', '-s', '/usr/bin/clang', '/usr/local/bin/cc'])
+    for name, value in values.items():
+        container = container.with_env_variable(name, value)
+    return container.with_exec(['python3', 'scripts/managed-agent.py', '--inputs', '/inputs',
+                                '--identity', source_identity, '--cache', '/target', '--output', '/output'])
+
+
+def release(source, source_inputs, source_identity, platform, variables):
+    built = output(source, source_inputs, source_identity, platform, variables)
+    payload = (built.with_exec(['sh', '-ec', 'mkdir /payload && tar -xzf /output/*.tar.gz -C /payload --strip-components=1'])
+               .directory('/payload'))
+    image = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)
+             .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates libssl3 && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --user-group --no-create-home system-native'])
+             .with_directory('/opt/system-native', payload).with_user('10001:10001')
+             .with_exposed_port(8080)
+             .with_entrypoint(['python3', '/opt/system-native/bin/native_package.py', 'launch', '--package',
+                               '/opt/system-native', '--', '--host', '0.0.0.0', '--port', '8080']))
+    return built.directory('/output').with_file('agent.oci.tar', image.as_tarball())

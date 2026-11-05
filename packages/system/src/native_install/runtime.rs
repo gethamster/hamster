@@ -338,6 +338,9 @@ pub(super) fn start_selected(
             write_json(&state.join("processes.json"), &processes)?;
         }
         let deadline = Instant::now() + Duration::from_secs(60);
+        if name == "studio" && !ready(name, catalog) {
+            eprintln!("Waiting for Studio to be ready...");
+        }
         while !ready(name, catalog) {
             ensure!(
                 processes.get(name).is_some_and(alive),
@@ -352,6 +355,22 @@ pub(super) fn start_selected(
     }
     status(catalog, state)
 }
+/// Loopback Studio address with the installation's port offset already applied.
+pub(super) fn studio_url(catalog: &Catalog) -> Option<String> {
+    let service = catalog.profile.services.get("studio")?;
+    let port = service.ports.get("http")?;
+    let origin = service
+        .environment
+        .get("STUDIO_PUBLIC_ORIGIN")
+        .and_then(|origin| url::Url::parse(origin).ok());
+    match origin {
+        Some(origin) if !matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) => {
+            Some(origin.as_str().trim_end_matches('/').to_owned())
+        }
+        Some(origin) => Some(format!("http://{}:{port}", origin.host_str()?)),
+        None => Some(format!("http://127.0.0.1:{port}")),
+    }
+}
 pub(super) fn status(catalog: &Catalog, state: &Path) -> Result<Value> {
     let processes = read(state)?;
     let mut services = BTreeMap::new();
@@ -363,7 +382,7 @@ pub(super) fn status(catalog: &Catalog, state: &Path) -> Result<Value> {
         services.insert(name, json!({"running":running,"ready":ready}));
     }
     Ok(
-        json!({"profile":"native","completeSystem":catalog.complete_system,"ready":healthy,"services":services,"state":state}),
+        json!({"profile":"native","completeSystem":catalog.complete_system,"ready":healthy,"services":services,"state":state,"studioUrl":studio_url(catalog)}),
     )
 }
 pub(super) fn stop(catalog: &Catalog, state: &Path) -> Result<Value> {

@@ -283,3 +283,53 @@ fn public_release_locations_cannot_redirect_or_escape() {
         "https://dl.tryhamster.dev/releases/r1/manifest.json"
     );
 }
+
+#[test]
+fn public_tracks_assembles_the_detached_signature_into_a_verified_envelope() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use p256::{
+        ecdsa::{Signature, SigningKey, signature::Signer},
+        pkcs8::{EncodePublicKey, LineEnding},
+    };
+    use std::collections::HashMap;
+    struct Origin(HashMap<String, Vec<u8>>);
+    impl Storage for Origin {
+        fn fetch_uri(&self, uri: &str, _: u64, output: &mut dyn Write) -> Result<bool> {
+            let Some(bytes) = self.0.get(uri) else {
+                return Ok(false);
+            };
+            output.write_all(bytes)?;
+            Ok(true)
+        }
+        fn fetch(&self, _: &str, _: &str, _: u64, _: &mut dyn Write) -> Result<bool> {
+            anyhow::bail!("public origin has no cloud objects")
+        }
+        fn report(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+            anyhow::bail!("public origin does not accept reports")
+        }
+    }
+    let key = SigningKey::from_bytes((&[7u8; 32]).into()).expect("fixture key");
+    let pem = key
+        .verifying_key()
+        .to_public_key_pem(LineEnding::LF)
+        .expect("pem");
+    let payload = br#"{"schema_version":1,"tracks":{}}"#.to_vec();
+    let signature: Signature = key.sign(&payload);
+    let uri = crate::host_update::model::PUBLIC_TRACKS_URI;
+    let origin = Origin(HashMap::from([
+        (uri.to_owned(), payload.clone()),
+        (format!("{uri}.sig"), signature.to_der().as_bytes().to_vec()),
+    ]));
+    let mut envelope = Vec::new();
+    assert!(public_tracks(&origin, uri, 1 << 20, &mut envelope).expect("tracks"));
+    let verified = crate::host_update::verify::verify_payload(&envelope, &pem).expect("signed");
+    assert_eq!(verified, payload);
+    let value: serde_json::Value = serde_json::from_slice(&envelope).expect("json");
+    assert_eq!(
+        STANDARD.decode(value["payload"].as_str().unwrap()).unwrap(),
+        payload
+    );
+    let mut unsigned = Origin(HashMap::new());
+    unsigned.0.insert(uri.to_owned(), payload);
+    assert!(public_tracks(&unsigned, uri, 1 << 20, &mut Vec::new()).is_err());
+}

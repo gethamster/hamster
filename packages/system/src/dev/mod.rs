@@ -1,4 +1,4 @@
-//! `system dev` (`cargo dev`): the complete local Supabuild stack from one command.
+//! `system dev` (`cargo dev`): the complete local System stack from one command.
 //! Studio, Chief in its team workspace sandbox and thread minions in OpenShell
 //! sandboxes (ADR 0005/0006). Credentials and data stay in a private state
 //! directory outside the checkout; see apps/cli/README.md.
@@ -120,7 +120,7 @@ fn confirm(layout: &layout::Layout) -> Result<bool> {
         bail!("reset needs confirmation; pass --yes");
     }
     eprint!(
-        "Delete all local Supabuild data of slot {} in {} and its Docker containers/volumes? Type `reset`: ",
+        "Delete all local System data of slot {} in {} and its Docker containers/volumes? Type `reset`: ",
         layout::slot().number(),
         layout.state.display()
     );

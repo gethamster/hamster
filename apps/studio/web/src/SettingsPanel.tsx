@@ -49,7 +49,7 @@ const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
   { id: "releases", label: "Releases", icon: Package },
   { id: "snapshots", label: "Sandbox snapshot", icon: Camera },
-  { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
+  { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "providers", label: "Providers", icon: Cpu },
@@ -208,7 +208,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "snapshots" && orgId && <ProjectSnapshots orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "snapshots" && orgId && <ProjectSnapshots key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

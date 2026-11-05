@@ -260,7 +260,7 @@ pub(crate) fn acquire_track_install(
             Box::new(super::portable_install::DirectoryStorage::new(root)?)
         }
         crate::install::ReleaseSource::Github(_) => {
-            Box::new(GithubStorage::new(&options.scope, None)?)
+            Box::new(GithubStorage::public(&options.scope)?)
         }
     };
     let key = staging.join("release-public-key.pem");
@@ -272,7 +272,10 @@ pub(crate) fn acquire_track_install(
         release_dir: staging.to_owned(),
         catalog_path: staging.join("catalog.json"),
         trusted_public_key: key,
-        update_manifest_uri: String::new(),
+        update_manifest_uri: match &options.source {
+            crate::install::ReleaseSource::Directory(_) => String::new(),
+            crate::install::ReleaseSource::Github(_) => super::model::PUBLIC_TRACKS_URI.into(),
+        },
         tenant_id: String::new(),
         installation_id: String::new(),
         status_bucket: String::new(),
@@ -421,9 +424,7 @@ pub(crate) fn register_install(
         crate::install::ReleaseSource::Directory(root) => {
             Box::new(super::portable_install::DirectoryStorage::new(root)?)
         }
-        crate::install::ReleaseSource::Github(_) => {
-            Box::new(GithubStorage::new(&input.scope, None)?)
-        }
+        crate::install::ReleaseSource::Github(_) => Box::new(GithubStorage::public(&input.scope)?),
     };
     let options = Options {
         scope: input.scope.clone(),
@@ -448,7 +449,7 @@ pub(crate) fn register_install(
 fn register_poller(input: &crate::install::InstallOptions, state: &Path) -> Result<()> {
     let config: Configuration =
         serde_json::from_slice(&private_read(&paths::under(state, CONFIG_FILE)?)?)?;
-    let source = GithubStorage::new(&input.scope, None)?;
+    let source = GithubStorage::public(&input.scope)?;
     let private_config = input
         .config
         .as_ref()
@@ -533,7 +534,10 @@ pub(crate) fn dispatch(args: &[String]) -> Result<()> {
         config.scope == scope,
         "native update scope differs from the installed scope"
     );
-    let source = GithubStorage::new(&scope, mirror)?;
+    let source = match mirror {
+        Some(root) => GithubStorage::new(&scope, Some(root))?,
+        None => GithubStorage::public(&scope)?,
+    };
     let config = engine_config(&state, &config)?;
     ensure!(
         private_read(&config.trusted_public_key)? == PUBLIC_KEY.as_bytes(),
@@ -616,7 +620,10 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let state = paths::state(&options.state, false)?;
     // Verify that this is a native installation before acquiring or creating update state.
     updates::installed(&state, &options.scope)?;
-    let source = GithubStorage::new(&options.scope, options.mirror.clone())?;
+    let source = match options.mirror.clone() {
+        Some(root) => GithubStorage::new(&options.scope, Some(root))?,
+        None => GithubStorage::public(&options.scope)?,
+    };
     if options.adopt {
         return adopt(&options, &source, &state, public_key);
     }

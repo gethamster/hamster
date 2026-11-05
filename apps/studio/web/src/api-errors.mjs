@@ -1,7 +1,7 @@
 /** fetch() rejected: the network dropped or Studio was unreachable. It is not an ApiError,
  * because the outcome of a mutation is unknown and pending operations must keep their identity. */
 export class NetworkError extends Error {
-  constructor(options) { super("You're offline or Studio can't be reached.", options); this.name = "NetworkError"; }
+  constructor(options) { super("You’re offline or Studio can’t be reached.", options); this.name = "NetworkError"; }
 }
 
 const transientStatuses = new Set([502, 503, 504]);

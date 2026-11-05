@@ -24,12 +24,3 @@ export function normalizeThreadHierarchy(thread) {
   const { parentThreadId: legacy, ...rest } = thread;
   return { ...rest, threadKind: threadKind(thread), parentThreadIds: [...parentThreadIds(thread)] };
 }
-export function hierarchyChildCandidates(threads,id) {
-  const parent = threads.find(thread=>thread.id===id);
-  return parent ? threads.filter(thread=>parentKind[threadKind(thread)]===threadKind(parent) && !parentThreadIds(thread).includes(id) && (threadKind(thread)==='work' || !parentThreadIds(thread).length)) : [];
-}
-export function threadParents(threads,id) {
-  const thread = threads.find(thread=>thread.id===id);
-  return thread ? parentThreadIds(thread).map(parent=>threads.find(candidate=>candidate.id===parent)).filter(Boolean) : [];
-}
-export function threadChildren(threads,id) { return threads.filter(thread=>parentThreadIds(thread).includes(id)); }

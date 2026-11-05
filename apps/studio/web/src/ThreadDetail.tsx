@@ -4,7 +4,6 @@ import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
-import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -42,7 +41,7 @@ import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
 import { PinButton } from "./PinButton";
-import { Journey } from "./RecordsView";
+import { Journey } from "./Journey";
 import {
   ContextPanel,
   ThreadArtifacts,
@@ -93,7 +92,6 @@ export function Detail({
   inbox,
   needsYou = false,
 }: {
-  hierarchy?: ThreadHierarchyControl;
   inbox?: ReactNode;
   /** The inbox has items waiting on the reader. */
   needsYou?: boolean;

@@ -3,7 +3,7 @@ import json
 from typing import Annotated
 import dagger
 from dagger import DefaultPath, dag, function, object_type
-from . import services
+from . import services, agent, environments
 
 RUST = "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959"
 UBUNTU = "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11"
@@ -12,12 +12,74 @@ PLATFORMS = {"linux/amd64": "linux-amd64", "linux/arm64": "linux-arm64"}
 
 @object_type
 class SystemBuild:
+    @function
+    def assemble_native_catalog(self, platform: str, artifact_inputs: dagger.Directory,
+                                source_inputs: dagger.Directory,
+                                source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        values = json.loads(variables)
+        scripts = {'darwin/arm64': 'managed-native-catalog.py', 'linux/amd64': 'managed-linux-catalog.py'}
+        optional = {'SYSTEM_PROJECT_ID', 'SYSTEM_ARTIFACT_BUCKET'} if platform == 'linux/amd64' else set()
+        if platform not in scripts or 'CATALOG_SPEC' not in values or set(values) - {'CATALOG_SPEC'} - optional:
+            raise ValueError('Select a supported native catalog and its frozen baseline')
+        packages = 'python3 git curl openssl ca-certificates'
+        if platform == 'linux/amd64':
+            packages += ' binutils libssl3 libstdc++6 libgcc-s1 libzstd1 zlib1g liblzma5 libbz2-1.0 libcurl4'
+        container = (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
+                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends ' + packages + ' && rm -rf /var/lib/apt/lists/*'])
+                .with_directory('/recipe', source).with_workdir('/recipe')
+                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs))
+        for name in optional & set(values):
+            container = container.with_env_variable(name, values[name])
+        return (container.with_exec(['python3', 'scripts/' + scripts[platform], '--artifact-inputs', '/inputs',
+                            '--source-inputs', '/sources', '--selection', values['CATALOG_SPEC'], '--output', '/output'])
+                .directory('/output'))
+
+    @function
+    async def test_native_catalog(self, platform: str, artifact_inputs: dagger.Directory,
+                                  source_inputs: dagger.Directory,
+                                  source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await self.assemble_native_catalog(platform, artifact_inputs, source_inputs, source, variables).entries()
+        expected = {'darwin/arm64': {'system-native-local-darwin-arm64.json', 'assembly-receipt.json'},
+                    'linux/amd64': {'system-native-local-linux-x86_64.json', 'provenance.json'}}
+        if not expected[platform] | {'managed-assembly.json'} <= set(entries):
+            raise ValueError('Native catalog assembly is incomplete')
+        return json.dumps({'native_catalog_verified': True})
+
+    @function
+    async def test_components(self, platform: str, artifact_inputs: dagger.Directory,
+                              source_inputs: dagger.Directory, source_identity: str,
+                              source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await self.assemble_components(platform, artifact_inputs, source_inputs, source_identity,
+                                                  source, variables).entries()
+        if set(entries) != {'assembly-inputs.json', 'native-components.tar.gz'}:
+            raise ValueError('Native component assembly is incomplete')
+        return json.dumps({'native_components_verified': True})
+
+    @function
+    def assemble_components(self, platform: str, artifact_inputs: dagger.Directory,
+                            source_inputs: dagger.Directory, source_identity: str,
+                            source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        values = json.loads(variables)
+        if set(values) != {'ASSEMBLY_SPEC'} or json.loads(values['ASSEMBLY_SPEC'])['platform'] != platform:
+            raise ValueError('Exact native component assembly selection required')
+        return (dag.container(platform=dagger.Platform('linux/amd64')).from_(UBUNTU)
+                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 git && rm -rf /var/lib/apt/lists/*'])
+                .with_directory('/recipe', source).with_workdir('/recipe')
+                .with_directory('/inputs', artifact_inputs).with_directory('/sources', source_inputs)
+                .with_exec(['python3', 'scripts/managed-assembly.py', '--artifact-inputs', '/inputs',
+                            '--source-inputs', '/sources', '--identity', source_identity,
+                            '--selection', values['ASSEMBLY_SPEC'], '--output', '/output'])
+                .directory('/output'))
+
     def container(self, platform: str, source: dagger.Directory, variables: str) -> dagger.Container:
         if platform not in PLATFORMS:
             raise ValueError("Use the enrolled native worker for macOS")
+        packages = "build-essential ca-certificates git python3 pkg-config libssl-dev"
+        if platform == "linux/arm64":
+            packages += " clang"
         toolchain = dag.container(platform=dagger.Platform(platform)).from_(RUST)
         result = (dag.container(platform=dagger.Platform(platform)).from_(UBUNTU)
-                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates git python3 pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*"])
+                  .with_exec(["sh", "-ec", "apt-get update && apt-get install -y --no-install-recommends " + packages + " && rm -rf /var/lib/apt/lists/*"])
                   .with_directory("/usr/local/rustup", toolchain.directory("/usr/local/rustup"))
                   .with_directory("/usr/local/cargo", toolchain.directory("/usr/local/cargo"))
                   .with_env_variable("PATH", "/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
@@ -31,8 +93,10 @@ class SystemBuild:
                   .with_env_variable("CARGO_INCREMENTAL", "0")
                   .with_directory("/source", source, exclude=["target", ".git", "dist-native"])
                   .with_workdir("/source"))
+        if platform == "linux/arm64":
+            result = result.with_env_variable("CC", "clang")
         for name, value in json.loads(variables).items():
-            if name in {"PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL"}:
+            if name in {"PATH", "HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "CARGO_INCREMENTAL", "CC"}:
                 raise ValueError("Variable conflicts with the pinned toolchain")
             result = result.with_env_variable(name, value)
         return result
@@ -47,6 +111,61 @@ class SystemBuild:
                 .with_exec(["cargo", "build", "--locked", "--release", "--bin", "system"])
                 .with_exec(["python3", "scripts/package-helper.py", "--binary", "/target/release/system", "--platform", PLATFORMS[platform], "--output", "/output"])
                 .directory("/output"))
+
+    @function
+    async def test_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                                source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        return await environments.test(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def build_environments(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                           source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return await environments.build(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def publish_environments(self, platform: str, artifacts: dagger.Directory, execution: str,
+                                   registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        values = json.loads(variables)
+        if set(values) != {'REGISTRY_BASE'}:
+            raise ValueError('Environment publication requires its configured registry base')
+        result = {}
+        for name in environments.COMPONENTS:
+            binding = json.dumps({'COMPONENT': name, 'REGISTRY_IMAGE': values['REGISTRY_BASE'] + '/' + name})
+            result[name] = json.loads(await services.publish_tenant_image(
+                platform, artifacts, execution, registry_token, secret_versions, binding))
+        return json.dumps(result, sort_keys=True)
+
+    @function
+    async def test_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
+    def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                     source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        if json.loads(variables):
+            raise ValueError('Studio has no build-variable overrides')
+        return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')
+
+    @function
+    async def test_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                         source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+        entries = await agent.output(source, source_inputs, source_identity, platform, variables).directory('/output').entries()
+        if not any(name.endswith('.tar.gz') for name in entries):
+            raise ValueError('Agent package is missing')
+        return json.dumps({'native_package_verified': True})
+
+    @function
+    def build_agent(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
+                    source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+        return agent.release(source, source_inputs, source_identity, platform, variables)
+
+    @function
+    async def publish_agent(self, platform: str, artifacts: dagger.Directory, execution: str,
+                            registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
+        return await services.publish_tenant_image(platform, artifacts, execution, registry_token, secret_versions, variables)
 
     @function
     async def test_model_broker(self, platform: str, source: Annotated[dagger.Directory, DefaultPath("/")], variables: str = "{}") -> str:

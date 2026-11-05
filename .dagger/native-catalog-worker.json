@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "build_function": "assemble-native-catalog",
+  "checks": {"test-native-catalog": [["python3", "-B", "scripts/native-local-darwin-test.py"], ["python3", "-B", "scripts/managed-component-test.py"]]},
+  "build": [["python3", "scripts/managed-native-catalog.py", "--output", "dist-native-catalog"]],
+  "artifacts": "dist-native-catalog"
+}

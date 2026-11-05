@@ -1,5 +1,6 @@
 import { useId, type ComponentPropsWithoutRef, type ReactNode } from "react";
 import { DividedList } from "./DividedList";
+import { StatusRegion } from "./StatusRegion";
 import "./compact-controls.css";
 import "./settings-section.css";
 
@@ -49,5 +50,5 @@ export function SettingsStatus({ label, description, action }: {
   description?: ReactNode;
   action?: ReactNode;
 }) {
-  return <DividedList as="div" card role="status"><SettingsRow label={label} description={description} control={action} /></DividedList>;
+  return <StatusRegion><DividedList as="div" card><SettingsRow label={label} description={description} control={action} /></DividedList></StatusRegion>;
 }
