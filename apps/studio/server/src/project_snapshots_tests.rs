@@ -571,13 +571,17 @@ async fn claims(
     .execute(pool)
     .await?;
     http(app, claim, runtimes.clone(), Some(owner), "", "").await;
-    let waiting: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM project_snapshots WHERE project_id=$1 AND runtime='standard'",
+    let waiting: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT build_status,build_log_tail FROM project_snapshots WHERE project_id=$1 AND runtime='standard'",
     )
     .bind(project)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
-    assert_eq!(waiting, 0, "no stuck standard request");
+    assert_eq!(
+        waiting,
+        [("failed".to_owned(), Some(absent_runtime("standard")))],
+        "no stuck standard request: it fails and stays visible"
+    );
     // A building record is not claimed again until its lease expires.
     sqlx::query("UPDATE project_snapshots SET build_started_at=now() - interval '61 minutes' WHERE project_id=$1")
         .bind(project)

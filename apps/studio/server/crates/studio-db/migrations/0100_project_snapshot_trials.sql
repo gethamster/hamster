@@ -24,7 +24,7 @@ CREATE TABLE project_snapshot_trials (
  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
  started_at TIMESTAMPTZ,
  -- Claims so far; a trial whose leases keep expiring stops being claimed.
- attempts INTEGER NOT NULL DEFAULT 0,
+ attempts BIGINT NOT NULL DEFAULT 0,
  finished_at TIMESTAMPTZ,
  CONSTRAINT project_snapshot_trials_recipe CHECK (
   (recipe_source = 'upload') = (recipe IS NOT NULL)
