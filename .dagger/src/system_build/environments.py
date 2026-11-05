@@ -27,11 +27,15 @@ async def images(source, source_inputs, source_identity, platform, variables):
                .with_file('sdk.bundle', source_inputs.file('sdk.bundle'))
                .with_new_file('.managed-environments.Dockerfile', environment + '\n' + snapshot))
     arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha'], **values}
-    return {name: context.docker_build(dockerfile='.managed-environments.Dockerfile',
-                                      platform=dagger.Platform(platform), target=name,
-                                      build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
-                  .with_label('org.opencontainers.image.revision', identity['commit_sha'])
-            for name in COMPONENTS}
+    built = {name: context.docker_build(dockerfile='.managed-environments.Dockerfile',
+                                       platform=dagger.Platform(platform), target=name,
+                                       build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
+                   .with_label('org.opencontainers.image.revision', identity['commit_sha'])
+             for name in COMPONENTS}
+    # The Docker frontend exports this snapshot-only build argument as ENV.
+    # Runtime settings must match the retained base image exactly.
+    built['system-snapshot'] = built['system-snapshot'].without_env_variable('RUST')
+    return built
 
 
 async def test(source, source_inputs, source_identity, platform, variables):
