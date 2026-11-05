@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested, POLL_MS } from "./snapshot-state.mjs";
+import { canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested, POLL_MS } from "./snapshot-state.mjs";
 
 const digest = "ab".repeat(32);
 const current = { image: `registry/snapshots@sha256:${digest}`, baseImage: `registry/thread@sha256:${"cd".repeat(32)}`, fingerprint: "f", sourceCommit: "995be55".padEnd(40, "0"), readyAt: "2026-11-05T00:00:00Z" };
@@ -22,6 +22,20 @@ test("a build for a new thread image is behind, whether running or failed", () =
   assert.equal(describeSnapshot(record("requested", "base")).kind, "behind");
   assert.equal(describeSnapshot(record("failed", "base")).kind, "behind");
   assert.equal(describeSnapshot(record("ready", "base")).kind, "ready");
+});
+test("a first build is never behind, whatever started it", () => {
+  assert.equal(describeSnapshot(record("requested", "base", null)).kind, "requested");
+  assert.equal(describeSnapshot(record("building", "base", null)).kind, "building");
+  assert.equal(describeSnapshot(record("failed", "base", null)).kind, "failed");
+});
+test("only the runtimes the installation reports are shown", () => {
+  const docker = { ...record("ready"), runtime: "docker" };
+  assert.deepEqual(shownRuntimes([record("ready")], ["docker"]), ["docker"]);
+  assert.deepEqual(shownRuntimes([], ["docker", "standard"]), ["standard", "docker"]);
+  assert.deepEqual(shownRuntimes([docker, record("ready")], null), ["standard", "docker"], "unknown: what records exist");
+  assert.deepEqual(shownRuntimes([], undefined), ["docker"], "unknown and nothing recorded: docker");
+  assert.match(runtimeDescription("docker", ["docker"]), /Where threads run/);
+  assert.match(runtimeDescription("docker", ["standard", "docker"]), /promoted to Docker/);
 });
 test("rebuild needs permission and no build in flight", () => {
   assert.equal(canRebuild(true, describeSnapshot(record("ready"))), true);
@@ -51,6 +65,9 @@ test("an optimistic request replaces or adds the runtime's build", () => {
 });
 test("rebuild failures read plainly", () => {
   assert.match(rebuildMessage({ status: 409 }), /already running/);
+  assert.match(rebuildMessage({ status: 409, message: "A snapshot build is already running for this project." }), /Its result will appear here/);
+  assert.equal(rebuildMessage({ status: 409, message: "This installation has no standard runtime, so it cannot build a snapshot for it." }),
+    "This installation has no standard runtime, so it cannot build a snapshot for it.");
   assert.match(rebuildMessage({ status: 403 }), /permission/);
   assert.equal(rebuildMessage({ status: 500, message: "Studio can't reach the server right now." }), "Studio can't reach the server right now.");
   assert.match(rebuildMessage(undefined), /Try again/);

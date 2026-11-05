@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, Hammer, Loader, RefreshCw, type LucideIcon } from "lucide-react";
 import { useAuth } from "./auth/AuthBoundary";
 import { ApiError, post, request } from "./api";
@@ -9,13 +9,14 @@ import { PillPicker } from "./components/PillPicker";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import {
-  PROVIDER_LABEL, RUNTIMES, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, shortCommit, shortDigest, withRequested,
+  PROVIDER_LABEL, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested,
   type SnapshotRecord, type SnapshotRuntime, type SnapshotState, type SourceContribution,
 } from "./snapshot-state.mjs";
 import { ProjectRecipes } from "./ProjectRecipes";
 import "./project-snapshots.css";
 
-type Listing = { snapshots: SnapshotRecord[]; permissions?: { rebuild?: boolean } };
+// `runtimes`: the runtimes this installation builds snapshots for; null until Studio learns them.
+type Listing = { snapshots: SnapshotRecord[]; runtimes?: SnapshotRuntime[] | null; permissions?: { rebuild?: boolean } };
 const base = (org: string, project: string) => `/api/v1/organizations/${org}/projects/${project}/snapshots`;
 
 export function ProjectSnapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
@@ -36,6 +37,7 @@ export function ProjectSnapshots({ orgId, projectId }: { orgId: string; projectI
 function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
   const { session } = useAuth();
   const [records, setRecords] = useState<SnapshotRecord[] | null>(null);
+  const [reported, setReported] = useState<SnapshotRuntime[] | null>(null);
   const [permitted, setPermitted] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -46,6 +48,7 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
     const listing = await request<Listing>(base(orgId, projectId), { signal });
     if (!mounted.current || signal?.aborted) return;
     setRecords(listing.snapshots);
+    setReported(listing.runtimes ?? null);
     setPermitted(listing.permissions?.rebuild === true);
   }, [orgId, projectId]);
 
@@ -88,14 +91,14 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
   }
 
   if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
-  const shown = RUNTIMES.filter(runtime => runtime === "standard" || records.some(record => record.runtime === runtime));
+  const shown = shownRuntimes(records, reported);
   const failed = records.some(record => describeSnapshot(record).kind === "failed");
   return <div className="grid gap-5" aria-busy={asking !== null}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {shown.map(runtime => <RuntimeSnapshot key={runtime} runtime={runtime} record={records.find(record => record.runtime === runtime)}
-      canAsk={permitted} busy={asking !== null} onRebuild={() => void rebuild(runtime)} />)}
-    <ProjectRecipes orgId={orgId} projectId={projectId} records={records} permitted={permitted} failed={failed} />
+      description={runtimeDescription(runtime, shown)} canAsk={permitted} busy={asking !== null} onRebuild={() => void rebuild(runtime)} />)}
+    <ProjectRecipes orgId={orgId} projectId={projectId} records={records} permitted={permitted} failed={failed} runtime={shown[0]} />
   </div>;
 }
 
@@ -108,12 +111,11 @@ const BADGE: Record<SnapshotState["kind"], { label: string; icon: LucideIcon; va
   none: { label: "No snapshot", icon: CircleDashed, variant: "outline" },
 };
 
-function RuntimeSnapshot({ runtime, record, canAsk, busy, onRebuild }: { runtime: SnapshotRuntime; record?: SnapshotRecord; canAsk: boolean; busy: boolean; onRebuild: () => void }) {
+function RuntimeSnapshot({ runtime, record, description, canAsk, busy, onRebuild }: { runtime: SnapshotRuntime; record?: SnapshotRecord; description: string; canAsk: boolean; busy: boolean; onRebuild: () => void }) {
   const state = describeSnapshot(record);
   const badge = BADGE[state.kind];
   const Icon = badge.icon;
   const label = RUNTIME_LABEL[runtime];
-  const description = runtime === "standard" ? "Where threads start." : "Used once a thread is promoted to Docker.";
   const rebuildOffered = canAsk;
   return <SettingsSection label={`${label} threads`} description={description}>
     <DividedList as="div" card>
@@ -126,7 +128,7 @@ function RuntimeSnapshot({ runtime, record, canAsk, busy, onRebuild }: { runtime
         {state.kind === "none" ? <Recipe /> : <>
           {state.current && <Details state={state} showBuild={state.kind === "ready"} />}
           <Sources state={state} />
-          {state.kind === "failed" && state.build?.logTail && <Log text={state.build.logTail} />}
+          {state.build?.status === "failed" && state.build.logTail && <Log text={state.build.logTail} />}
         </>}
       </SettingsRow>
     </DividedList>
@@ -186,9 +188,13 @@ function Sources({ state }: { state: SnapshotState }) {
 }
 
 function Log({ text }: { text: string }) {
+  const label = useId();
+  const log = useRef<HTMLPreElement>(null);
+  // The error is at the end: show the last lines first; scrolling up reads earlier ones.
+  useLayoutEffect(() => { if (log.current) log.current.scrollTop = log.current.scrollHeight; }, [text]);
   // A focusable region so keyboard users can scroll the log; it wraps and scrolls inside itself.
-  return <div className="snapshot-log-wrap"><p className="snapshot-log-label" id="snapshot-log-label">Build log, last lines</p>
-    <pre className="snapshot-log" tabIndex={0} role="region" aria-labelledby="snapshot-log-label">{text}</pre></div>;
+  return <div className="snapshot-log-wrap"><p className="snapshot-log-label" id={label}>Build log, last lines</p>
+    <pre ref={log} className="snapshot-log" tabIndex={0} role="region" aria-labelledby={label}>{text}</pre></div>;
 }
 
 function Recipe() {

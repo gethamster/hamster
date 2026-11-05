@@ -352,22 +352,30 @@ pub async fn record(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value
     row.map(view).ok_or(AppError::NotFound)
 }
 
-/// No recipe: a project that never had a snapshot keeps no record (status
-/// none); one with an earlier snapshot keeps it, with a failed build that
-/// says why.
+/// No recipe. The default branches are the same for every runtime, so this
+/// ends the project's records without a snapshot on every runtime (a build
+/// still running on another runtime records its own result). A project that
+/// never had a snapshot keeps no record (status none). When some runtime has a
+/// snapshot, each record keeps it, or is kept without one, with a failed build
+/// that says why: [`request_base`] then finds a record on every runtime and
+/// requests nothing until a source change, the daily build or a member does.
 async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Value> {
     let runtime = input.runtime.as_str();
     let sources = sources_json(input.sources.as_deref())?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
-        "DELETE FROM project_snapshots WHERE project_id=$1 AND runtime=$2 AND current_image IS NULL",
+        "DELETE FROM project_snapshots WHERE project_id=$1 AND current_image IS NULL
+           AND (runtime=$2 OR build_status<>'building')
+           AND NOT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=$1 AND current_image IS NOT NULL)",
     )
     .bind(input.project_id)
     .bind(runtime)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    let row: Option<Value> = sqlx::query_scalar(
+    let rows: Vec<Value> = sqlx::query_scalar(
         "UPDATE project_snapshots s SET build_status='failed',build_log_tail=$3,build_sources=$4,build_image=NULL,build_base_image=NULL,build_finished_at=now(),updated_at=now()
-         WHERE project_id=$1 AND runtime=$2 RETURNING to_jsonb(s)",
+         WHERE project_id=$1 AND (runtime=$2 OR (current_image IS NULL AND build_status<>'building'))
+         RETURNING to_jsonb(s)",
     )
     .bind(input.project_id)
     .bind(runtime)
@@ -375,9 +383,14 @@ async fn record_none(pool: &sqlx::PgPool, input: &BuildRecord) -> AppResult<Valu
         "No repository's default branch has a .system/sandbox.Dockerfile, so there is no snapshot to build.",
     ))
     .bind(&sources)
-    .fetch_optional(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(row.map(view).unwrap_or(Value::Null))
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .find(|row| row["runtime"] == runtime)
+        .map(view)
+        .unwrap_or(Value::Null))
 }
 
 /// Queue a build for `trigger` unless one is already queued or running, so
@@ -441,7 +454,9 @@ impl ClaimRequest {
 }
 
 /// The owner's runtimes changed or were reported: each runtime gets a record
-/// for every project that has one on another runtime, and a `base` build for
+/// for every project that has a snapshot on another runtime (a request or a
+/// failure without one is not copied: it would build a project with no
+/// recipe, or one only another runtime asked for), and a `base` build for
 /// every ready snapshot built on an earlier thread image. A base build that
 /// failed is not requested again here (the daily build, a push or a member
 /// retries it), so a broken recipe cannot loop.
@@ -449,7 +464,8 @@ async fn request_base(pool: &sqlx::PgPool, runtime: &OwnerRuntime) -> AppResult<
     let name = runtime.runtime.as_str();
     sqlx::query(
         "INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger)
-         SELECT DISTINCT project_id,$1,'requested','base' FROM project_snapshots WHERE runtime<>$1
+         SELECT DISTINCT project_id,$1,'requested','base' FROM project_snapshots
+          WHERE runtime<>$1 AND current_image IS NOT NULL
          ON CONFLICT DO NOTHING",
     )
     .bind(name)
@@ -765,8 +781,16 @@ async fn list(
         Err(AppError::Forbidden) => false,
         Err(error) => return Err(error),
     };
+    // The runtimes this installation builds for; null until the owner reports them.
+    let runtimes = runtimes::reported().map(|runtimes| {
+        runtimes
+            .into_iter()
+            .map(SnapshotRuntime::as_str)
+            .collect::<Vec<_>>()
+    });
     Ok(Json(json!({
         "snapshots": snapshots(&state.pool, project).await?,
+        "runtimes": runtimes,
         "permissions": {"rebuild": can_rebuild},
     })))
 }
@@ -788,6 +812,7 @@ async fn rebuild(
         .check(user.user_id, org, project, "approve")
         .await?;
     require_project(&state.pool, org, project).await?;
+    runtimes::require_reported(input.runtime)?;
     Ok(Json(json!({
         "snapshot": request_rebuild(&state.pool, project, input.runtime, user.user_id).await?
     })))
@@ -810,7 +835,15 @@ async fn claim_route(
     Json(input): Json<ClaimRequest>,
 ) -> AppResult<Json<Value>> {
     agent_access::owner_auth(&state, &headers).await?;
-    Ok(Json(claim(&state.pool, &input).await?))
+    let claimed = claim(&state.pool, &input).await?;
+    runtimes::report(
+        &input
+            .runtimes
+            .iter()
+            .map(|runtime| runtime.runtime)
+            .collect::<Vec<_>>(),
+    );
+    Ok(Json(claimed))
 }
 
 /// Member requests waiting for the builder, oldest first.
@@ -829,6 +862,10 @@ async fn requests_route(
         json!({"requests": rows.into_iter().map(view).collect::<Vec<_>>()}),
     ))
 }
+
+#[path = "project_snapshot_runtimes.rs"]
+mod runtimes;
+pub(crate) use runtimes::require_reported;
 
 #[path = "project_snapshot_triggers.rs"]
 mod triggers;

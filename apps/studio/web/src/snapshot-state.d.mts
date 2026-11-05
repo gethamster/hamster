@@ -19,6 +19,8 @@ export function shortCommit(commit?: string | null): string;
 export function shortDigest(reference?: string | null): string;
 export function relativeTime(iso?: string | null, now?: number): string;
 export function describeSnapshot(record?: SnapshotRecord): SnapshotState;
+export function shownRuntimes(records: SnapshotRecord[] | null, reported?: SnapshotRuntime[] | null): SnapshotRuntime[];
+export function runtimeDescription(runtime: SnapshotRuntime, shown: SnapshotRuntime[]): string;
 export function canRebuild(permitted: boolean | undefined, state: SnapshotState): boolean;
 export function nextPollDelay(records: SnapshotRecord[] | null, visible?: boolean): number | null;
 export function withRequested(records: SnapshotRecord[], runtime: SnapshotRuntime, projectId: string, memberId: string, now?: Date): SnapshotRecord[];
