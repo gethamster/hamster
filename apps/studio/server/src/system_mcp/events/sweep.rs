@@ -5,8 +5,8 @@
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
     observe::{
-        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, guide, invocation_payload,
-        thread_payload,
+        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
+        invocation_payload, thread_payload,
     },
     scoped,
     store::{self, Subscription},
@@ -207,6 +207,9 @@ impl Approval {
     }
 }
 
+/// One changed resource: when it changed, and its status when it is already read.
+type Changed = (Uuid, DateTime<Utc>, Option<Value>);
+
 /// `approval` is asked only for `decision.requested`.
 pub(super) async fn observe<K: Observed>(
     state: &AppState,
@@ -223,8 +226,7 @@ pub(super) async fn observe<K: Observed>(
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
     let since = subscription.observed_through - OVERLAP;
-    // Each changed resource, with its status when it is already read.
-    let (changed, through): (Vec<(Uuid, Option<Value>)>, _) = match offer.name {
+    let (changed, through): (Vec<Changed>, _) = match offer.name {
         DISCOVERY_UPDATED => paged(
             store::changed_invocations(&state.pool, grant, only, since).await?,
             now,
@@ -238,7 +240,7 @@ pub(super) async fn observe<K: Observed>(
                 Some(statuses) => (
                     statuses
                         .into_iter()
-                        .map(|(id, status)| (id, Some(status)))
+                        .map(|(id, at, status)| (id, at, Some(status)))
                         .collect(),
                     now,
                 ),
@@ -248,7 +250,7 @@ pub(super) async fn observe<K: Observed>(
         _ => return Ok(()),
     };
     let mut complete = true;
-    for (resource, read) in changed {
+    for (resource, at, read) in changed {
         let status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
@@ -279,9 +281,7 @@ pub(super) async fn observe<K: Observed>(
         for change in K::changes(previous.as_ref(), &observed) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
-            let (summary, next) = guide(&subscription.event, change, &data, grant.actor_id);
-            data["summary"] = json!(summary);
-            data["next"] = json!(next);
+            describe(&subscription.event, change, &mut data, grant.actor_id);
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",
@@ -298,7 +298,7 @@ pub(super) async fn observe<K: Observed>(
             let body = json!({
                 "eventId": id,
                 "name": subscription.event,
-                "timestamp": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                "timestamp": at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 "data": data,
                 "cursor": null,
             })
@@ -318,16 +318,13 @@ pub(super) async fn observe<K: Observed>(
 
 /// The changed resources, each still to be read, and where the next sweep continues: `now`,
 /// or after the last one read when a full page may leave later changes unread.
-fn paged(
-    changed: Vec<(Uuid, DateTime<Utc>)>,
-    now: DateTime<Utc>,
-) -> (Vec<(Uuid, Option<Value>)>, DateTime<Utc>) {
+fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Changed>, DateTime<Utc>) {
     let through = match changed.last() {
         Some((_, at)) if changed.len() == store::CHANGED_LIMIT => *at + OVERLAP,
         _ => now,
     };
     (
-        changed.into_iter().map(|(id, _)| (id, None)).collect(),
+        changed.into_iter().map(|(id, at)| (id, at, None)).collect(),
         through,
     )
 }
@@ -335,9 +332,13 @@ fn paged(
 /// What a `decision.requested` subscription observes this sweep, by document, each status
 /// carrying the member's `decider`. Nothing while no knowledge in the project moved, or while
 /// a member who cannot decide has no proposal on record. Otherwise the grant's listed
-/// proposals (or its one document), and a read of each recorded proposal no longer listed, so
-/// a decided, removed or unreadable one is seen. `None`: the approval check failed, so this
-/// subscription waits for the next sweep.
+/// proposals (or its one document), a read of each recorded proposal no longer listed, so
+/// a decided, removed or unreadable one is seen, and a full read of each listed proposal that
+/// starts waiting, for `proposedBy`. `None`: the approval check failed, so this subscription
+/// waits for the next sweep.
+///
+/// A publication names no document, so each change carries when the project's knowledge last
+/// moved: exact when one proposal moved, the latest movement when several did.
 async fn decision_statuses(
     state: &AppState,
     grant: &Grant,
@@ -345,10 +346,10 @@ async fn decision_statuses(
     only: Option<Uuid>,
     since: DateTime<Utc>,
     approval: &mut Approval,
-) -> AppResult<Option<BTreeMap<Uuid, Value>>> {
-    if !store::knowledge_moved(&state.pool, grant, since).await? {
-        return Ok(Some(BTreeMap::new()));
-    }
+) -> AppResult<Option<Vec<(Uuid, DateTime<Utc>, Value)>>> {
+    let Some(moved) = store::knowledge_moved(&state.pool, grant, since).await? else {
+        return Ok(Some(Vec::new()));
+    };
     let Some(decider) = approval.decider(state, grant).await else {
         return Ok(None);
     };
@@ -358,17 +359,16 @@ async fn decision_statuses(
         .await?
         .into_iter()
         .collect();
+    // Only a key that was waiting can turn into `accepted`, `rejected` or `withdrawn`.
     let recorded: BTreeSet<Uuid> = keys
         .iter()
-        .filter(|(_, key)| {
-            serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.standing == "proposed")
-        })
+        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.waiting()))
         .map(|(resource, _)| *resource)
         .collect();
     if !decider && recorded.is_empty() {
-        return Ok(Some(BTreeMap::new()));
+        return Ok(Some(Vec::new()));
     }
-    let mut statuses = current(state, grant, &subscription.id, only).await?;
+    let mut statuses = current(state, grant, only).await?;
     for resource in recorded {
         if let std::collections::btree_map::Entry::Vacant(entry) = statuses.entry(resource) {
             entry.insert(document(state, grant, resource).await?);
@@ -381,7 +381,38 @@ async fn decision_statuses(
         let key = serde_json::to_string(&DecisionKey::of(status)).ok();
         key.as_ref() != keys.get(resource)
     });
-    Ok(Some(statuses))
+    // A listed proposal that now waits for this member is read in full, for who proposed it.
+    for (resource, status) in statuses.iter_mut() {
+        if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
+            let read = document(state, grant, *resource).await;
+            read_in_full(status, read, decider, *resource);
+        }
+    }
+    Ok(Some(
+        statuses
+            .into_iter()
+            .map(|(resource, status)| (resource, moved, status))
+            .collect(),
+    ))
+}
+
+/// A listed proposal's full read replaces its listed status. A failed read keeps the listed
+/// status, sent without `proposedBy`, rather than hold every event of the subscription.
+pub(super) fn read_in_full(
+    status: &mut Value,
+    read: AppResult<Value>,
+    decider: bool,
+    resource: Uuid,
+) {
+    match read {
+        Ok(read) => {
+            *status = read;
+            status["decider"] = json!(decider);
+        }
+        Err(error) => {
+            tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
+        }
+    }
 }
 
 /// Most proposals one listing returns (`knowledge.list`'s own ceiling).
@@ -397,7 +428,6 @@ const PROPOSALS_LIMIT: usize = 500;
 async fn current(
     state: &AppState,
     grant: &Grant,
-    subscription: &str,
     only: Option<Uuid>,
 ) -> AppResult<BTreeMap<Uuid, Value>> {
     if let Some(resource) = only {
@@ -418,7 +448,7 @@ async fn current(
     };
     if documents.len() >= PROPOSALS_LIMIT {
         tracing::warn!(
-            %subscription,
+            grant = %grant.id,
             limit = PROPOSALS_LIMIT,
             "MCP Events decision listing is full; proposals past the limit are not observed"
         );
@@ -460,7 +490,6 @@ async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<
 pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
-    subscription: &str,
     only: Option<Uuid>,
 ) -> AppResult<Vec<(Uuid, String)>> {
     // Nothing published yet: nothing to list, and no object storage to ask.
@@ -474,7 +503,7 @@ pub(super) async fn seen(
         return Ok(Vec::new());
     }
     let mut seen = Vec::new();
-    for (resource, mut status) in current(&scoped(state, grant), grant, subscription, only).await? {
+    for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
         status["decider"] = json!(true);
         let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
         seen.push((resource, key));
@@ -503,10 +532,19 @@ async fn progress_held<K: Observed>(
 /// Send one event; 410 ends the subscription, 413 drops only this event.
 async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let subscription = &event.subscription;
-    let Ok(secret) = Secret::parse(&subscription.secret) else {
+    let Ok(mut secret) = Secret::parse(&subscription.secret) else {
         tracing::warn!(subscription = %subscription.id, "stored webhook secret is invalid");
         return;
     };
+    // Within the rotation window the secret a refresh replaced signs as well.
+    if let Some(previous) = subscription.previous_secret.as_deref() {
+        match Secret::parse(previous) {
+            Ok(previous) => secret = secret.rotated_from(previous),
+            Err(_) => {
+                tracing::warn!(subscription = %subscription.id, "stored previous webhook secret is invalid");
+            }
+        }
+    }
     let mut headers = vec![(SUBSCRIPTION_HEADER, subscription.id.as_str())];
     if let Some(value) = &subscription.auth_header {
         headers.push(("authorization", value.as_str()));
@@ -523,7 +561,10 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(error) => Some(format!("Not delivered after retries: {error}.")),
+        Delivery::Failed(failure) => Some(format!(
+            "Not delivered after retries. {}",
+            failure.describe()
+        )),
     };
     if outcome != Delivery::Gone
         && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await

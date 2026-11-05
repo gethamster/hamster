@@ -127,7 +127,7 @@ export function SystemUpdates() {
       </form> : <SettingsStatus label="Release track" description={tracks.find(item => item.id === track)?.name} />}
       {status?.installed?.release_id ? <p className="text-sm">Installed release: {status.installed.release_id}</p> : <SettingsStatus label="Installed release" description="Not checked" />}
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
-      {manifestDigest && <DividedList as="div" card aria-label="Installed configuration">
+      {manifestDigest && <DividedList as="div" role="group" card aria-label="Installed configuration">
         <SettingsRow label="Manifest digest" description={<span className="break-all">{manifestDigest}</span>} />
         {features && Object.entries(features.flags).map(([name, enabled]) => <SettingsRow key={name} label={name} control={enabled ? 'Enabled' : 'Disabled'} />)}
       </DividedList>}
@@ -148,7 +148,7 @@ export function SystemUpdates() {
       {status?.error && <p role="alert" className="text-sm text-destructive">{status.error}</p>}
       {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
         <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>
-        {details && <div className="grid gap-3 text-sm" aria-label="Release details">
+        {details && <div role="group" className="grid gap-3 text-sm" aria-label="Release details">
           <DividedList as="div" card>{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>
         </div>}
       </div>}

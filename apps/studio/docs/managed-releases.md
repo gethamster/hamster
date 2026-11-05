@@ -44,7 +44,7 @@ evidence. Publication retries reuse those retained artifacts.
 
 ## Build variables and secrets
 
-Project and environment values are configured in **Variables and Secrets**.
+Project and environment values are configured in **Variables and secrets**.
 Environment entries override project defaults by name before consumer bindings
 are applied. Saving **Releases** captures build variables and secret IDs/revisions;
 replacing a secret requires another settings save before a new build can use it.

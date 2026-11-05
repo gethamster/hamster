@@ -1,4 +1,5 @@
 import { Button } from "@/components/ui/button";
+import { StatusRegion } from "./StatusRegion";
 
 /** The centred message under a list with nothing to show, with an optional
  * outline action (reset the filters, start the first item). A list that failed
@@ -8,8 +9,9 @@ export function EmptyList({ message, action, role = "status" }: {
   action?: { label: string; onClick: () => void; disabled?: boolean };
   role?: "status" | "alert";
 }) {
-  return <div className="empty-list" role={role}>
+  const content = <>
     <p>{message}</p>
     {action && <Button variant="outline" disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>}
-  </div>;
+  </>;
+  return role === "alert" ? <div className="empty-list" role="alert">{content}</div> : <StatusRegion className="empty-list">{content}</StatusRegion>;
 }

@@ -11,7 +11,8 @@ function storageFor(window) {
   try { return window.localStorage } catch { return undefined }
 }
 
-// The canvas colours, as in index.html's theme-color tags (those cover the first paint).
+// The canvas colours, as in index.html's theme-color tags. public/appearance-boot.js applies
+// this same theme before first paint; appearance.test.mjs keeps the two in sync.
 const themeColors = { light: '#fafaf9', dark: '#141414' }
 
 function applyAppearance(mode, window, document) {

@@ -21,6 +21,11 @@ function recoveryLink(): Recovery | null {
   } catch { /* Invalid recovery links are handled without exposing their contents. */ }
   return null;
 }
+// The local installer opens `#setup=CODE`; a fragment never reaches server logs.
+function setupLink(): string {
+  const value = new URLSearchParams(window.location.hash.slice(1)).get('setup') ?? '';
+  return /^[\w.~-]{1,512}$/.test(value) ? value : '';
+}
 function callbackFlow(): Flow | null {
   const params = new URLSearchParams(window.location.search);
   const id = params.get('mfa');
@@ -32,8 +37,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const code = new URLSearchParams(window.location.search).get('identityError');
     return code === 'existingAccount' ? 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.' : code ? 'Provider sign-in could not finish. Try again.' : '';
   }), [notice, setNotice] = useState('');
-  const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState('');
-  const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>('login');
+  const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState(setupLink);
+  const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>(() => setupLink() ? 'setup' : 'login');
   const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
   const policyId = useId();
   async function readPasswordPolicy() {
@@ -50,14 +55,14 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   useEffect(() => { if (screen === 'setup' || recovery) void readPasswordPolicy(); }, [screen, recovery]);
   async function reload() {
     setLoading(true); setError('');
-    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
+    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); if (!value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
     catch (e) { if (alive.current) setError(e instanceof Error ? e.message : 'Sign-in settings are unavailable.'); }
     finally { if (alive.current) setLoading(false); }
   }
   useEffect(() => {
     alive.current = true;
     void reload();
-    if (recovery || invalidRecovery) { const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url); }
+    if (recovery || invalidRecovery || setupToken) { const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url); }
     return () => { alive.current = false; passkeyAbort.current?.abort(); };
   }, []);
   function restart() {

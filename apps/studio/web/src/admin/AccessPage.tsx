@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -7,6 +7,7 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
+import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow } from '@/components/SettingsSection';
 import { Choice, Empty, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
@@ -24,8 +25,10 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   const [effect, setEffect] = useState('allow');
   const [inheritance, setInheritance] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [revoking, setRevoking] = useState<string | null>(null);
   const generation = useRef(0);
   const alive = useRef(true);
+  const delegableId = useId();
   const resources = data.resources || [];
   const selected = resources.some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
   const current = access?.resource.id === selected ? access : null;
@@ -114,7 +117,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
           <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
-          <SettingsRow label="Allow further sharing of these permissions" control={<input name="delegable" type="checkbox" aria-label="Allow further sharing of these permissions" />} />
+          <SettingsRow label="Allow further sharing of these permissions" htmlFor={delegableId} control={<input id={delegableId} name="delegable" type="checkbox" />} />
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
           <FormActions busy={busy} label="Save access" />
         </fieldset>
@@ -125,7 +128,9 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
         const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';
         return <DetailRow key={grant.id} icon={<Shield size={16} />} title={<>{subject} · {roleLabel(grant.roleName)}</>}
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
-          actions={grant.depth === 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} onClick={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) await reload(); }}>Revoke</Button>} />;
+          actions={grant.depth === 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} aria-expanded={revoking === grant.id} onClick={() => setRevoking(revoking === grant.id ? null : grant.id)}>Revoke</Button>}
+          panel={grant.depth === 0 && revoking === grant.id && <ConfirmInline label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} message={`Revoke ${roleLabel(grant.roleName)} for ${subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+            onConfirm={async () => { if (await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE') && alive.current) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
       })}</DividedList>
     </>}
   </>;
