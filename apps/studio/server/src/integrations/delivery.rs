@@ -10,6 +10,8 @@ mod projection;
 mod projectless_message_smoke;
 mod public_summary;
 mod questions;
+#[cfg(test)]
+mod retry_native_smoke;
 mod revisions;
 mod signals;
 use acceptance::{accept, release};
@@ -51,6 +53,37 @@ async fn scope(state: &AppState, actor: Uuid, id: Uuid, action: &str) -> AppResu
         tenant,
         backend_project,
     })
+}
+/// A thread whose work is a native delivery has no legacy Run to resume, and its project may
+/// have no legacy backend binding. Refuse after the same `execute` check the scope uses, and
+/// name the delivery retry route instead of the misleading repository message.
+async fn refuse_native_delivery_retry(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    permission: &str,
+) -> AppResult<()> {
+    let Some(org) =
+        sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+    else {
+        return Ok(());
+    };
+    state.authz.check(actor, org, id, permission).await?;
+    let latest: Option<Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM team_work w JOIN team_deliveries d ON d.thread_id=w.thread_id WHERE w.thread_id=$1 ORDER BY d.sequence DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(delivery) = latest else {
+        return Ok(());
+    };
+    Err(AppError::Conflict(format!(
+        "This thread's work is a delivery; retry it with create threads/{id}/deliveries/{delivery}/retries."
+    )))
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnswerOrigin {
@@ -191,6 +224,9 @@ async fn dispatch_as(
         } else {
             json!({"conversationId":conversation,"backend":{"agent":receipt}})
         });
+    }
+    if action == "retry" {
+        refuse_native_delivery_retry(state, actor, id, permission).await?;
     }
     let scope = scope(state, actor, id, permission).await?;
     if action == "answer_question" && origin == AnswerOrigin::Agent {
