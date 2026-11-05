@@ -226,11 +226,21 @@ are served at `/mcp` with the same grant as the tools.
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
 | `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title` and `studioUrl`. |
+| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time, as `read knowledge/<documentId>` reports it) and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,
-and `next`, the System call that acts on it (for a question, the answering call only when
-the grant's member is the respondent; for a teammate's question, `read threads/<threadId>`).
+and, as data, the System calls for it: `readWith`, the read that returns the current state,
+and, when the grant's member can act on the change, `answerWith` (a question asked of them,
+or a Discovery ask's input), `messageWith` (a thread that is ready) or `retryWith` (a
+blocked delivery). Each is `{tool, arguments}`. A teammate's question carries no
+`answerWith`.
+
+Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
+instructions about how the model behaves inside the payload, and ChatGPT follows the
+person's instructions for how to respond. Event descriptions say what the event is and
+when it fires. How an agent tells the person lives in text the person approves: the
+`watch_suggestion` that `read help` returns to an `openai` connection, and the
+instructions a Studio-configured routine is given.
 
 - A subscription belongs to the subscribing grant and only reports what that grant can
   read through `read discovery/<invocationId>`, `read threads/<threadId>` or
@@ -248,15 +258,18 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   in the same transaction that creates it, without an event, so subscribing never sends a
   backlog; any proposal published later is sent. Studio re-lists the project's proposals
   only when its knowledge moved (a publication or a decision), so a change of access alone
-  shows at the next movement; one listing covers at most 500 proposals. `next` is text
-  only: tell the person the title, who proposed it (`proposedBy` in
-  `read knowledge/<documentId>`) and `studioUrl`, and offer to open it; `show_decision`
-  runs only when the person asks. The server cannot tell a host that renders cards from
-  one that does not (a ChatGPT Work chat and a Dot share one connection), and a Dot ends
-  its run silently on a card result, so the person hears about the decision either way.
-  A Dot can wake without the event's data (openai/codex#50714), so the event's description
-  tells it to `read knowledge?standing=proposed` and tell the person the same about each
-  proposal waiting for them.
+  shows at the next movement; one listing covers at most 500 proposals. A listed proposal
+  that starts waiting is read in full before it is sent, for `proposedBy`.
+  Studio's suggested watch instructions tell the person in text first (the title, who
+  proposed it and `studioUrl`) and offer to open it; `show_decision` runs only when the
+  person asks, and its tool description says a `decision.requested` event is not that ask.
+  The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
+  chat and a Dot share one connection), and a Dot run that called a card tool has ended
+  with no reply (no documentation says whether that is a host limit), so text first means
+  the person hears about the decision either way. A Dot can wake without the event's data
+  (openai/codex#50714), so each event's description names the read that returns the
+  current items: `read threads`, `read discovery/<invocationId>` or
+  `read knowledge?standing=proposed`.
 - **Subscribe** takes `delivery: {mode: "webhook", url, secret}`. The `whsec_` secret
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. IDs are
@@ -269,9 +282,9 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   `413` drops the event. Events are not replayable (`cursor: null`).
 - **Callbacks** must be HTTPS and every resolved address public; the vetted address is
   pinned for the connection and redirects are refused.
-- Agent-written text (`result`, `inputRequests`, `error`, `progress`, `questions`,
-  `title`) is untrusted content, named in the payload's `untrusted` list and truncated to
-  4000 characters.
+- Agent- or person-written text (`result`, `inputRequests`, `error`, `progress`,
+  `questions`, `title`, `proposedBy`) is untrusted content, named in the payload's
+  `untrusted` list; agent text is truncated to 4000 characters.
 - **Studio-configured webhooks** serve clients that receive webhooks but never call
   `events/subscribe`, such as a Grok routine. In Settings > Agents, a member sets one
   webhook per connection (`PUT /api/v1/agent-connections/{id}/webhook` with `url`, optional
@@ -290,7 +303,10 @@ the grant's member is the respondent; for a teammate's question, `read threads/<
   or Codex through the ChatGPT connection) subscribes itself, but only when the person asks
   it to watch something: until it holds
   a subscription, `read help` says the connection hears no events and its `suggestion`
-  offers to watch decisions, threads and Discovery asks, then `events/subscribe`.
+  offers to watch decisions, threads and Discovery asks and says how the agent will tell the
+  person about each (a decision in text first, its card only on request). After a yes the
+  agent calls `events/subscribe` and keeps what the person approved as the watch's
+  instructions.
 - Every subscription, client or Studio-configured, gets the same events and payloads,
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after

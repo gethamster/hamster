@@ -610,7 +610,7 @@ impl Card {
                 r#"Answer "what did we decide about X": search your team's decision records by words and show the matches as a card, each with its standing (accepted, proposed or historical) and a link. The card already lists the matches, so stop there; call show_decision only when the person asks to open one. Changes nothing."#
             }
             Card::ShowDecision => {
-                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link to Studio; where the host supports it, a proposal's card lets the person accept or reject it themselves. Use when the person asks to open one decision or a proposed scope; get document_id from find_decisions, open_decisions, or a Discovery answer that names a proposed document. Changes nothing."
+                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link to Studio; where the host supports it, a proposal's card lets the person accept or reject it themselves. Use when the person asks to open one decision or a proposed scope. A decision.requested event is not that ask: tell the person about the proposal in text, and open the card when they ask for it. Get document_id from find_decisions, open_decisions, a decision.requested event's documentId, or a Discovery answer that names a proposed document. Changes nothing."
             }
             Card::Capture => {
                 concat!(

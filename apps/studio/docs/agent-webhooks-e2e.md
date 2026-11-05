@@ -73,10 +73,14 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
    and approve Studio's consent page (**Connect ChatGPT** or the name ChatGPT registers).
 2. Use the connector from Dots and ask it to `read help`. Before it subscribes to anything,
    expect `client: openai`, no webhooks, the step "Until then this connection hears no
-   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks.
+   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks
+   and says how Dots will tell you: a waiting decision in text (title, who proposed it,
+   Studio link) with an offer to open it, the card only when you ask.
 3. Ask Dots: "Tell me when a decision is waiting for me, and when my threads and Discovery
-   asks need me." Dots subscribes to `decision.requested`, `thread.updated` and
-   `discovery.updated` itself; Studio checks its callback with a signed challenge first.
+   asks need me." (or say yes to its offer). Dots subscribes to `decision.requested`,
+   `thread.updated` and `discovery.updated` itself; Studio checks its callback with a
+   signed challenge first. How Dots answers each event comes from these instructions, not
+   from the event: payloads carry facts only.
 4. Ask Dots to `read help` again. Expect three `client` subscriptions, "Nothing to set up:
    this client subscribed itself" naming them, and no `suggestion`. If there are none, see
    Troubleshooting.
@@ -95,7 +99,7 @@ Each connected client should then report, in this order:
 | `discovery.updated progress` (repeated) | Chief is working on the ask | nothing |
 | `discovery.updated completed` | Chief started the thread | nothing |
 | `thread.updated started` | The thread started | nothing |
-| `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the `next` call. |
+| `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
 | `thread.updated started` / `progress` | Work continues; progress at most every 30 s | nothing |
 | `thread.updated completed` | The thread finished | Open `studioUrl` to review |
 
@@ -112,10 +116,14 @@ subscribed are not sent; only ones published afterwards are.
    > Use `create knowledge/decisions/webhook-check.md` to propose: "Release notes name the
    > webhook check."
 2. Within a few seconds each client reports `decision.requested requested`: "A proposal
-   is waiting for you to accept or reject it." Dots follows `next`:
-   `show_decision` with the `document_id`. Where no card appears, it reads
-   `knowledge/<documentId>` and gives you `studioUrl`.
-3. Accept it on the card (or in Studio). Each client reports `accepted`. Propose another
+   is waiting for you to accept or reject it." The payload carries facts only:
+   `documentId`, `title`, `proposedBy`, `canDecide`, `studioUrl` and `readWith`, and no
+   instruction. Dots tells you in text, as you approved: the title, who proposed it and the
+   Studio link, and offers to open it. It calls `show_decision` (the card) only when you
+   ask it to open the proposal. A Dot can wake without the event's data
+   (openai/codex#50714); the event's description names `read knowledge?standing=proposed`,
+   which lists what is waiting.
+3. Ask Dots to open it, then accept it on the card (or in Studio). Each client reports `accepted`. Propose another
    and reject it: `rejected`. A proposal that leaves the knowledge graph, or that the
    connection can no longer read, is reported as `withdrawn` with no title.
 4. A member who may not decide (an invited Editor) hears none of these.
@@ -142,7 +150,8 @@ Dots (no header, a 24-hour expiry that Dots refreshes). In the `cargo dev` outpu
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
 - [ ] Dots: OAuth consent completes, `read help` says it hears no events until asked, and after you ask it reports `openai` with three `client` subscriptions.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
-- [ ] An answer from each client, made with the event's `next`, resumes the thread.
+- [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
+- [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.
 - [ ] Both clients receive `decision.requested` requested, then accepted (and, for a second proposal, rejected); an Editor's connection receives none.
 - [ ] Revoking a connection in Settings → Agents stops its events.
 

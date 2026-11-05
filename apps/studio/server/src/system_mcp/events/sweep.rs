@@ -5,8 +5,8 @@
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
     observe::{
-        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, guide, invocation_payload,
-        thread_payload,
+        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
+        invocation_payload, thread_payload,
     },
     scoped,
     store::{self, Subscription},
@@ -279,9 +279,7 @@ pub(super) async fn observe<K: Observed>(
         for change in K::changes(previous.as_ref(), &observed) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
-            let (summary, next) = guide(&subscription.event, change, &data, grant.actor_id);
-            data["summary"] = json!(summary);
-            data["next"] = json!(next);
+            describe(&subscription.event, change, &mut data, grant.actor_id);
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",
@@ -381,6 +379,13 @@ async fn decision_statuses(
         let key = serde_json::to_string(&DecisionKey::of(status)).ok();
         key.as_ref() != keys.get(resource)
     });
+    // A listed proposal that now waits for this member is read in full, for who proposed it.
+    for (resource, status) in statuses.iter_mut() {
+        if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
+            *status = document(state, grant, *resource).await?;
+            status["decider"] = json!(decider);
+        }
+    }
     Ok(Some(statuses))
 }
 

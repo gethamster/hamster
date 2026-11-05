@@ -152,9 +152,35 @@ fn every_event_is_listed_for_webhook_delivery() {
         names,
         vec![DISCOVERY_UPDATED, THREAD_UPDATED, DECISION_REQUESTED]
     );
-    for event in listed["events"].as_array().unwrap() {
+    for (event, list) in listed["events"].as_array().unwrap().iter().zip([
+        "read discovery/<invocationId>",
+        "read threads",
+        "read knowledge?standing=proposed",
+    ]) {
         assert_eq!(event["delivery"], json!(["webhook"]));
         assert_eq!(event["inputSchema"]["additionalProperties"], false);
+        assert!(event["payloadSchema"]["properties"]["readWith"].is_object());
+        assert!(event["payloadSchema"]["properties"].get("next").is_none());
+        // What the event is and when it fires, and a fact for a task woken without its data.
+        let description = event["description"].as_str().unwrap();
+        assert!(
+            description.contains(&format!(
+                "The event data may be missing when a task wakes; {list}"
+            )),
+            "{description}"
+        );
+        for instruction in [
+            "tell the person",
+            "Only when",
+            "show_decision",
+            "answer it:",
+            "call ",
+        ] {
+            assert!(
+                !description.contains(instruction),
+                "{instruction} in {description}"
+            );
+        }
     }
     let decision = &listed["events"][2];
     assert_eq!(
@@ -165,13 +191,7 @@ fn every_event_is_listed_for_webhook_delivery() {
         decision["payloadSchema"]["properties"]["change"]["enum"],
         json!(["requested", "accepted", "rejected", "withdrawn"])
     );
-    assert!(
-        decision["description"]
-            .as_str()
-            .unwrap()
-            .contains("If you wake without the event's data"),
-        "a woken agent without data still knows what to read"
-    );
+    assert!(decision["payloadSchema"]["properties"]["proposedBy"].is_object());
     // The public argument is the path's documentId; the read takes it as id.
     let offer = offer(DECISION_REQUESTED).unwrap();
     assert_eq!((offer.argument, offer.args_key), ("documentId", "id"));
@@ -781,7 +801,11 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         started["studioUrl"],
         format!("http://localhost/#thread={thread}")
     );
-    assert_eq!(started["next"], format!("read threads/{thread}"));
+    assert_eq!(
+        started["readWith"],
+        json!({"tool":"read","arguments":{"path":format!("threads/{thread}")}})
+    );
+    assert!(started.get("next").is_none(), "{started}");
     // New progress inside the gap is held, then reported once the gap has passed.
     step(
         &state,
@@ -830,11 +854,10 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     let (_, asked) = nth(&callback, 5).await.expect("owner question");
     assert_eq!(
-        asked["next"],
-        format!(
-            "update threads/{thread}/questions/{mine}?key=<key> with the person's answer as body"
-        )
+        asked["answerWith"],
+        json!({"tool":"update","arguments":{"path":format!("threads/{thread}/questions/{mine}?key=<key>")}})
     );
+    assert!(theirs.get("answerWith").is_none(), "{theirs}");
 
     // Settings shows whether the receiver accepts events: delivered so far, then a 401.
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
@@ -1160,17 +1183,29 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["standing"], "proposed");
     assert_eq!(data["canDecide"], true);
     assert_eq!(data["title"], "Later proposal");
-    assert_eq!(data["untrusted"], json!(["title"]));
+    assert!(
+        data["proposedBy"]["actor"].is_string() && data["proposedBy"]["at"].is_string(),
+        "who proposed it, by name: {data}"
+    );
+    assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
     assert_eq!(
         data["summary"],
         "A proposal is waiting for you to accept or reject it."
     );
     assert_eq!(
-        data["next"],
-        format!(
-            "Tell the person there is a new decision waiting for them: its title, who proposed it (proposedBy in read knowledge/{later}) and studioUrl, and offer to open it. Only when they ask, call show_decision with document_id {later}."
-        )
+        data["readWith"],
+        json!({"tool":"read","arguments":{"path":format!("knowledge/{later}")}})
     );
+    // Facts only: nothing in the payload tells the model how to respond.
+    let text = data.to_string();
+    for instruction in [
+        "Tell the person",
+        "offer to open",
+        "Only when",
+        "show_decision",
+    ] {
+        assert!(!text.contains(instruction), "{instruction} in {text}");
+    }
     assert!(
         data["studioUrl"]
             .as_str()
@@ -1195,7 +1230,8 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "canDecide",
             "change",
             "documentId",
-            "next",
+            "proposedBy",
+            "readWith",
             "standing",
             "studioUrl",
             "summary",
@@ -1267,7 +1303,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let (_, from_studio) = nth(&studio, 1).await.expect("studio requested");
     assert_eq!(from_studio["change"], "requested");
     assert_eq!(from_studio["documentId"], third.to_string());
-    assert_eq!(from_studio["untrusted"], json!(["title"]));
+    assert_eq!(from_studio["untrusted"], json!(["title", "proposedBy"]));
 
     // Each decision and the removal reach both, one sweep at a time.
     decide(&state, &decider, later, "accept").await?;
@@ -1314,14 +1350,17 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "standing": "gone",
             "untrusted": [],
             "summary": "The proposal is no longer waiting for a decision.",
-            "next": "read knowledge?standing=proposed",
+            "readWith": {"tool": "read", "arguments": {"path": "knowledge?standing=proposed"}},
         }),
         "no title or link once it cannot be read"
     );
     let accepted = &delivered[2].1["data"];
     assert_eq!(accepted["standing"], "accepted");
     assert_eq!(accepted["canDecide"], false);
-    assert_eq!(accepted["next"], format!("read knowledge/{later}"));
+    assert_eq!(
+        accepted["readWith"]["arguments"]["path"],
+        format!("knowledge/{later}")
+    );
     // The subscription to `later` alone heard only its decision (it began while it waited).
     assert_eq!(
         decisions_seen(&one, 1).await,
