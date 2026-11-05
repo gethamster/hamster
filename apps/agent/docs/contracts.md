@@ -20,8 +20,8 @@ Browser clients use the same operations through
 `POST /api/v1/intelligence/operations`, authenticated by Studio's existing
 session and CSRF checks. Background/channel brokers use a separate signed
 service admission surface. This surface is not registered as a conversational
-tool. Verified channel membership and revocable automation grants determine its
-authority; email sender text supplies neither.
+tool. Verified channel membership determines its authority; email sender text
+does not.
 
 The parallel integration team owns external-agent OAuth/MCP/plugin connections,
 grant attenuation and migration 0013. Intelligence owns additive migrations0014-0022 for knowledge, coordination,
@@ -60,56 +60,6 @@ The same mapping authorizes native admission and signed conversation requests.
 Missing or changed revisions fail closed before SDK execution and publication;
 existing roots continue through their originating runtime and configuration.
 
-The broker persists an invocation, its owning conversation, and a lease before
-native dispatch. Prewarming binds the original session before the input fence.
-An expired lease can resume only a demonstrably unstarted stage after authority,
-source, target, deadline and routine checks. Once the input fence is committed,
-the dispatcher observes the original session instead of sending a replacement.
-An exact recorded delivery identity can settle an uncertain response; unrelated
-session activity cannot. Recovery preserves operation, attempt and budget
-identities. Pausing a routine cancels its unfinished invocations durably.
-
-Adam's transport command identity and channel stream delivery identity are
-distinct. Keep both when the owning receipt supplies them; do not infer one
-from the other. A retained terminal session may have released its continuation
-hook. Its exact SDK ownership and terminal status can be observed without
-reclaiming the address or sending input. Studio accepts that witness only for
-the original, already confirmed dispatch after revalidating its authority.
-Runtime termination alone leaves abstract work uncertain until its explicit
-completion evidence is verified.
-
-## Finding-triggered routines
-
-A human proposal may request `trigger: {kind: "signals.finding.created.v1"}` with
-routine intent and `agent.invoke`. It supplies no calendar fields, event cursor,
-release identity, or execution principal. Studio freezes the owning work, Run,
-verified release, sources and initial cursor before human authorization. Calendar
-proposals retain their existing contract.
-
-The native minute handler calls private `signals.ingest {limit:20}` before normal
-work claims. Its response contains only scanned, queued, suppressed and deferred
-counts. A ten-second ingestion timeout leaves ordinary claims available. Studio
-reconciles committed owning events through its durable inbox and existing routine
-occurrences; retries retain the original event, occurrence and invocation identities.
-Signals' exact finding read and resolution read revalidate the owning record without
-depending on the latest-200 list.
-
-An admitted event permits investigation and feedback only within its approved
-existing work and finding references. It cannot start another Run, broaden scope,
-edit unrelated documents, contact people, accept a version, promote a release or
-resolve a finding. Read-only proposals still prohibit feedback. Product acceptance,
-promotion and verified finding resolution retain their separate authorities.
-
-After an exact committed feedback operation changes the target version, the owning
-application may allow only that invocation's bounded closing round and completion.
-The original grant, audience, permission, expiry and budgets remain authoritative.
-That phase admits no new sources or business tools. Native memory skips recall only
-after fresh Studio context returns a grant and the exact finish/get capability
-ceiling. It does not refresh the routine's original baseline for another event.
-
-These interfaces require source and assembled-candidate qualification. A mock
-event fixture is not evidence of a genuine production finding or a verified repair.
-
 A browser question answer and an agent answer have distinct server-issued
 origins. Agent answers require the actual owning question route to explicitly
 permit nonhuman replies. An assignee or actor identifier alone cannot confer
@@ -124,17 +74,15 @@ directory, then change Studio's default for new conversations. Existing
 conversations continue using their stored URL and application revision. Do not
 replace the retained runtime's revision map or replay messages into the new one.
 
-Studio freezes each native invocation and routine's execution owner: runtime URL,
-application ID/revision and execution namespace. An associated conversation
-supplies its actual persisted owner. A legacy row without that association can
+Studio freezes each conversation's execution owner: runtime URL, application
+ID/revision and execution namespace. A legacy row without a persisted owner can
 use only an explicit per-organization retained profile; it cannot inherit a
-changed default. Routine occurrences copy the approved routine's owner.
+changed default.
 
 Private broker assertions carry the listener's fixed runtime URL, application ID
-and revision. Studio filters claims and direct lifecycle operations against the
-stored owner before leases, dispatch, cancellation or budget effects. Returned
-claims carry that owner; the native dispatcher verifies it before using its local
-session endpoint. These fields are private transport metadata and are not model
+and revision. Studio checks channel admissions against the stored owner before
+dispatch or budget effects. An accepted admission carries that owner; the native
+channel verifies it before using its local session endpoint. These fields are private transport metadata and are not model
 arguments. Old broker binaries lacking these fields require explicit retained
 profiles on Studio. Missing or foreign ownership fails closed.
 

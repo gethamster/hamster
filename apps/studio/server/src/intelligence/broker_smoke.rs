@@ -1,23 +1,13 @@
 //! A bounded real PostgreSQL/HTTP regression in a private schema.
 use super::*;
-#[path = "broker/completion_smoke.rs"]
-mod completion_smoke;
 #[path = "channels/email_smoke.rs"]
 mod email_smoke;
 #[path = "channels/ingress_recovery_smoke.rs"]
 mod ingress_recovery_smoke;
-#[path = "broker/invocation_recovery_smoke.rs"]
-mod invocation_recovery_smoke;
-#[path = "broker/native_memory_smoke.rs"]
-mod native_memory_smoke;
 #[path = "broker/shared_creation_smoke.rs"]
 mod shared_creation_smoke;
 #[path = "channels/slack_smoke.rs"]
 mod slack_smoke;
-#[path = "upstream_maintenance/smoke.rs"]
-mod upstream_maintenance_smoke;
-#[path = "broker/work_continuation_smoke.rs"]
-mod work_continuation_smoke;
 use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
@@ -79,7 +69,6 @@ async fn ok(state: &AppState, capability: &str, args: Value) -> anyhow::Result<V
 struct MockRuntimeBinding {
     conversation: Uuid,
     original_url: String,
-    owners: Vec<(Uuid, Value)>,
     legacy: Option<String>,
 }
 async fn mock_runtime_binding(
@@ -90,21 +79,11 @@ async fn mock_runtime_binding(
     let row=sqlx::query("SELECT org_id,runtime_url,application_id,application_revision,execution_tenant,execution_project FROM agent_conversations WHERE id=$1").bind(conversation).fetch_one(&state.pool).await?;
     let org: Uuid = row.get("org_id");
     let original_url: String = row.get("runtime_url");
-    let owners:Vec<(Uuid,Value)>=sqlx::query_as("SELECT id,runtime_owner FROM intelligence_invocations WHERE runtime_owner IS NOT NULL AND org_id=$1 AND (work_ref->>'conversationId'=$2 OR work_ref->>'originConversationId'=$2)").bind(org).bind(conversation.to_string()).fetch_all(&state.pool).await?;
     sqlx::query("UPDATE agent_conversations SET runtime_url=$2 WHERE id=$1")
         .bind(conversation)
         .bind(url)
         .execute(&state.pool)
         .await?;
-    for (id, owner) in &owners {
-        let mut mock_owner = owner.clone();
-        mock_owner["runtimeUrl"] = json!(url);
-        sqlx::query("UPDATE intelligence_invocations SET runtime_owner=$2 WHERE id=$1")
-            .bind(id)
-            .bind(mock_owner)
-            .execute(&state.pool)
-            .await?;
-    }
     let legacy = studio_core::env::var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON").ok();
     let mut configured: Value = serde_json::from_str(legacy.as_deref().unwrap_or("{}"))?;
     configured[org.to_string()] = json!({"runtimeUrl":url,"applicationId":row.get::<String,_>("application_id"),"applicationRevision":row.get::<String,_>("application_revision"),"tenantId":row.get::<String,_>("execution_tenant"),"projectId":row.get::<String,_>("execution_project")});
@@ -117,7 +96,6 @@ async fn mock_runtime_binding(
     Ok(MockRuntimeBinding {
         conversation,
         original_url,
-        owners,
         legacy,
     })
 }
@@ -128,13 +106,6 @@ impl MockRuntimeBinding {
             .bind(self.original_url)
             .execute(&state.pool)
             .await?;
-        for (id, owner) in self.owners {
-            sqlx::query("UPDATE intelligence_invocations SET runtime_owner=$2 WHERE id=$1")
-                .bind(id)
-                .bind(owner)
-                .execute(&state.pool)
-                .await?;
-        }
         unsafe {
             match self.legacy {
                 Some(v) => std::env::set_var("STUDIO_RETAINED_ORGANIZATION_EXECUTION_JSON", v),
@@ -301,198 +272,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let done = json!({"scope":scope,"id":queued["id"],"leaseId":lease["leaseId"],"state":"complete","receipt":{"providerMessageId":"confirmed"}});
     ok(&state, "event.complete", done.clone()).await?;
     ok(&state, "event.complete", done).await?;
-    let grant=c::execute(&state,&context,"automation.grant.create",json!({"targetId":resource,"action":"agent.invoke","operationId":"broker-grant-smoke","expiresAt":Utc::now()+chrono::Duration::days(2),"maxInvocations":2,"tokenBudget":2000,"maxAttempts":1})).await?;
-    let routine=routines::execute(&state,&context,"routine.create",json!({"grantId":grant["id"],"targetId":resource,"action":"agent.invoke","timezone":"America/Los_Angeles","localTime":"09:00","weekdays":[1,2,3,4,5,6,7],"arguments":{"prompt":"Authorized bounded routine"},"maxTokens":100,"maxAttempts":1,"operationId":"broker-routine-smoke"})).await?;
-    let rid = c::id(&routine, "id")?;
-    sqlx::query(
-        "UPDATE intelligence_routines SET next_due_at=now()-interval '1 second' WHERE id=$1",
-    )
-    .bind(rid)
-    .execute(&pool)
-    .await?;
-    let claimed = ok(
-        &state,
-        "routine.claim",
-        json!({"limit":1,"leaseSeconds":120,"allowModel":true}),
-    )
-    .await?;
-    let claim = &claimed["claims"][0];
-    assert_eq!(claim["routineId"], routine["id"]);
-    let routine_bind = json!({"routineId":rid,"invocationId":claim["invocationId"],"leaseId":claim["leaseId"],"conversationId":claim["conversationId"],"sessionId":"native-routine-smoke"});
-    ok(&state, "routine.bind", routine_bind.clone()).await?;
-    ok(&state, "routine.complete", routine_bind.clone()).await?;
-    let routine_invocation = c::id(claim, "invocationId")?;
-    let (_, native_context, _) = invocations::context(&state, routine_invocation).await?;
-    let routine_conversation = native_context.conversation_id.unwrap();
-    native_memory_smoke::exercise(&state, &native_context).await?;
-    work_continuation_smoke::exercise(&state, &native_context, routine_invocation).await?;
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM intelligence_context_sources WHERE conversation_id=$1 AND org_id=$2 AND source_id=$3 AND source_version=1")
-            .bind(routine_conversation)
-            .bind(org)
-            .bind(resource)
-            .fetch_one(&pool)
-            .await?,
-        1,
-        "The actual native context read must capture its admitted source before completion"
-    );
-    let call = Uuid::new_v4();
-    let native_scope = json!({"organizationId":org,"actorId":actor,"conversationId":routine_conversation,"sessionId":"native-routine-smoke"});
-    ok(&state,"budget.reserve",json!({"scope":native_scope,"callId":call,"requestHash":"a".repeat(64),"provider":"openai.responses","modelId":"synthetic-smoke-model","inputBytes":1024,"inputTokens":20,"requestedOutputTokens":30})).await?;
-    let (status,pending)=native_memory_smoke::native(&state,&native_context,"invocation.finish",json!({"invocationId":routine_invocation,"operationId":"explicit-finish-smoke","summary":"Read the actual synthetic source.","sourceRefs":[{"resourceId":resource,"version":1}],"receiptRefs":[]})).await?;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "The read-only work must retain its own evidence-bound completion"
-    );
-    assert_eq!(pending["state"], "completion_pending");
-    let unfinished = ok(&state, "invocation.completions", json!({})).await?;
-    assert_eq!(
-        unfinished["completions"][0]["state"], "completion_pending",
-        "unsettled native usage cannot certify work"
-    );
-    ok(
-        &state,
-        "budget.settle",
-        json!({"scope":native_scope,"callId":call,"inputTokens":20,"outputTokens":10}),
-    )
-    .await?;
-    let finished = completion_smoke::exercise(&state, &native_context, routine_invocation).await?;
-    assert_eq!(finished["completions"][0]["state"], "complete");
-    assert_eq!(
-        finished["completions"][0]["result"]["usage"]["inputTokens"],
-        20
-    );
-    assert_eq!(
-        finished["completions"][0]["result"]["usage"]["outputTokens"],
-        10
-    );
-    let invocation=c::execute(&state,&context,"invocation.create",json!({"grantId":grant["id"],"targetId":resource,"targetVersion":1,"action":"agent.invoke","operationId":"generic-invocation-smoke","arguments":{"prompt":"Bounded generic work"},"workRef":{"externalGrantId":Uuid::new_v4(),"conversationId":Uuid::new_v4()},"maxTokens":100,"maxAttempts":1,"deadline":Utc::now()+chrono::Duration::hours(1)})).await?;
-    assert!(
-        invocation["workRef"]["externalGrantId"].is_null(),
-        "caller cannot forge grant provenance"
-    );
-    assert!(
-        invocation["workRef"]["conversationId"].is_null(),
-        "caller cannot choose an execution session"
-    );
-    let blocked = ok(
-        &state,
-        "invocation.claim",
-        json!({"limit":10,"allowModel":false}),
-    )
-    .await?;
-    assert_eq!(
-        blocked["claims"],
-        json!([]),
-        "unbounded model runtime leaves work queued"
-    );
-    let admitted = ok(
-        &state,
-        "invocation.claim",
-        json!({"limit":10,"allowModel":true}),
-    )
-    .await?;
-    let generic = &admitted["claims"][0];
-    let principal = crate::agent_access::local_principal()?;
-    assert_eq!(generic["auth"]["principalId"], principal.gateway_subject());
-    assert_eq!(generic["auth"]["issuer"], principal.issuer());
-    assert_eq!(generic["auth"]["subject"], principal.subject());
-    assert_eq!(generic["invocationId"], invocation["id"]);
-    let generic_binding = json!({"invocationId":generic["invocationId"],"leaseId":generic["leaseId"],"conversationId":generic["conversationId"],"sessionId":"native-generic-smoke"});
-    ok(&state, "invocation.bind", generic_binding.clone()).await?;
-    let callback = json!({"operation":"invocation.bind","arguments":generic_binding});
-    super::invocations::callback(
-        &state,
-        context.organization_id,
-        context.actor_id,
-        c::id(generic, "conversationId")?,
-        "native-generic-smoke",
-        callback.clone(),
-    )
-    .await?;
-    assert!(
-        super::invocations::callback(
-            &state,
-            context.organization_id,
-            Uuid::new_v4(),
-            c::id(generic, "conversationId")?,
-            "native-generic-smoke",
-            callback
-        )
-        .await
-        .is_err()
-    );
-    assert!(matches!(
-        super::invocations::callback(
-            &state,
-            context.organization_id,
-            context.actor_id,
-            c::id(generic, "conversationId")?,
-            "native-generic-smoke",
-            json!({"operation":"conversation.work","arguments":{
-                "mode":"history","organizationId":context.organization_id,
-                "actorId":Uuid::new_v4(),"conversationId":generic["conversationId"],
-                "sessionId":"native-generic-smoke"}}),
-        )
-        .await,
-        Err(AppError::Forbidden)
-    ));
-
-    let mut changed = generic_binding.clone();
-    changed["sessionId"] = json!("replacement-session");
-    assert_eq!(
-        request(&state, "invocation.bind", changed, "invocation.bind", false)
-            .await?
-            .0,
-        StatusCode::CONFLICT
-    );
-    sqlx::query(
-        "UPDATE intelligence_invocations SET lease_until=now()-interval '1 second' WHERE id=$1",
-    )
-    .bind(c::id(&invocation, "id")?)
-    .execute(&pool)
-    .await?;
-    let recovered = ok(
-        &state,
-        "invocation.claim",
-        json!({"limit":10,"allowModel":true}),
-    )
-    .await?;
-    assert_eq!(recovered["claims"][0]["reconcileOnly"], true);
-    assert_eq!(recovered["claims"][0]["sessionId"], "native-generic-smoke");
-    invocation_recovery_smoke::exercise(&state, &context, resource).await?;
-    c::execute(
-        &state,
-        &context,
-        "automation.grant.revoke",
-        json!({"id":grant["id"]}),
-    )
-    .await?;
-    assert_eq!(
-        request(&state, "routine.bind", routine_bind, "routine.bind", false)
-            .await?
-            .0,
-        StatusCode::FORBIDDEN
-    );
-    let cancellations = ok(&state, "invocation.cancellations", json!({})).await?;
-    let rows = cancellations["cancellations"].as_array().unwrap();
-    let generic_cancel = rows
-        .iter()
-        .find(|r| r["invocationId"] == invocation["id"])
-        .expect("revoked bound work remains cancelable");
-    assert_eq!(generic_cancel["sessionId"], "native-generic-smoke");
-    assert!(generic_cancel["auth"].is_object());
-    ok(&state,"invocation.cancelled",json!({"invocationId":invocation["id"],"conversationId":generic["conversationId"],"sessionId":"native-generic-smoke"})).await?;
-    let after = ok(&state, "invocation.cancellations", json!({})).await?;
-    assert!(
-        after["cancellations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["invocationId"] != invocation["id"]),
-        "durable cancellation receipt prevents starvation"
-    );
     sqlx::query("UPDATE intelligence_channel_bindings SET revoked_at=now() WHERE connection_id=$1")
         .bind(connection)
         .execute(&pool)
@@ -552,12 +331,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     slack_smoke::shared_thread(&state, actor, org, resource).await?;
     shared_creation_smoke::exercise(&state, actor, org).await?;
     crate::intelligence::presentation::runtime_limit_smoke::exercise(&state, actor, org).await?;
-    upstream_maintenance_smoke::exercise(&state, actor, org, resource).await?;
     email_smoke::exercise(&state, actor, org, resource)
         .await
         .map_err(|e| anyhow::anyhow!("email regression: {e:#}"))?;
-    crate::intelligence::runtime_affinity::smoke::exercise(&state, org, actor)
-        .await
-        .map_err(|e| anyhow::anyhow!("affinity regression: {e}"))?;
     Ok(())
 }

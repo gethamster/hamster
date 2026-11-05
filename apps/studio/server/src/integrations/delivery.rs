@@ -16,9 +16,6 @@ use acceptance::{accept, release};
 pub use projection::project_thread;
 use revisions::feedback;
 pub use signals::inspect_signals;
-pub(crate) use signals::{
-    signal_event_matches, signal_event_page, signal_event_ref, signal_trigger_binding,
-};
 
 use super::{clients::Clients, conversations, operations};
 use crate::{
@@ -84,28 +81,6 @@ pub async fn dispatch(
         payload,
         operation_id,
         AnswerOrigin::Agent,
-        None,
-    )
-    .await
-}
-pub(crate) async fn dispatch_with_maintenance(
-    state: &AppState,
-    actor: Uuid,
-    thread: &Value,
-    action: &str,
-    payload: &Value,
-    operation_id: &str,
-    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
-) -> AppResult<Value> {
-    dispatch_as(
-        state,
-        actor,
-        thread,
-        action,
-        payload,
-        operation_id,
-        AnswerOrigin::Agent,
-        maintenance,
     )
     .await
 }
@@ -125,7 +100,6 @@ pub(crate) async fn dispatch_human(
         payload,
         operation_id,
         AnswerOrigin::BrowserHuman,
-        None,
     )
     .await
 }
@@ -137,7 +111,6 @@ async fn dispatch_as(
     payload: &Value,
     operation_id: &str,
     origin: AnswerOrigin,
-    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     let id = thread["id"]
         .as_str()
@@ -224,10 +197,6 @@ async fn dispatch_as(
         state.authz.check(actor, scope.org, id, "execute").await?;
     }
     let mut reserved = payload.clone();
-    if let Some(binding) = maintenance {
-        reserved["upstreamMaintenance"] =
-            serde_json::to_value(binding).map_err(|e| AppError::Internal(e.into()))?;
-    }
     if action == "answer_question" {
         if !payload.is_object() {
             return Err(AppError::Invalid("Provide question arguments.".into()));
@@ -316,7 +285,6 @@ async fn dispatch_as(
         payload,
         operation_id,
         origin,
-        maintenance,
     )
     .await;
     guard.commit().await?;
@@ -332,23 +300,8 @@ async fn execute(
     payload: &Value,
     operation: &str,
     origin: AnswerOrigin,
-    maintenance: Option<&crate::intelligence::upstream_maintenance::Binding>,
 ) -> AppResult<Value> {
     let clients = Clients::configured(scope.org)?;
-    if let Some(binding) = maintenance.filter(|_| action != "build") {
-        let original: Option<Value> = sqlx::query_scalar("SELECT evidence->'upstreamMaintenance' FROM backend_runs WHERE thread_id=$1 AND org_id=$2 AND project_id=$3")
-            .bind(scope.id).bind(scope.org).bind(scope.project).fetch_optional(&state.pool).await?.flatten();
-        let original: crate::intelligence::upstream_maintenance::Binding =
-            serde_json::from_value(original.ok_or(AppError::Forbidden)?)
-                .map_err(|_| AppError::Forbidden)?;
-        if original.policy_id != binding.policy_id
-            || original.policy_revision != binding.policy_revision
-            || original.automation_grant_id != binding.automation_grant_id
-            || original.routine_id != binding.routine_id
-        {
-            return Err(AppError::Forbidden);
-        }
-    }
     match action {
         "feedback" => feedback(state, actor, scope, &clients, payload, operation).await,
         "stop" => cancellation::stop(state, actor, scope, &clients, operation).await,

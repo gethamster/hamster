@@ -1,11 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiSession, operationId, post, request } from "./api";
 
-export type IntelligenceDecision = {
-  id:string;invocationId:string;kind:string;question:string;targetId:string;targetTitle?:string;targetVersion:number;
-  action:string;operationId:string;audience:string[];respondentId:string;policyRevision:number;expiresAt:string;state:string;
-  canReply:boolean;unavailableReason?:string;answer?:string|null;
-};
 export type NativeInput = {
   id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
   options?:{id:string;label:string;description?:string}[];state:string;canReply:boolean;unavailableReason?:string;
@@ -13,11 +8,8 @@ export type NativeInput = {
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};
 };
 export type IntelligenceRecord = {id:string;kind:string;title:string;body?:string;version:number;parentId?:string|null;data?:Record<string,any>;evidence?:{id:string;sourceId:string;sourceVersion:number;body:string;stale?:boolean}[]};
-export type RoutineTrigger = {kind:"calendar"|"signals.finding.created.v1"};
-export type IntelligenceRoutine = {id:string;targetId:string;targetTitle?:string;trigger?:RoutineTrigger;timezone:string|null;localTime:string|null;weekdays:number[]|null;paused:boolean;nextDueAt:string|null;arguments?:Record<string,unknown>};
-export type AutomationRequest={id:string;state:string;assignedTo:string;targetId:string;targetName:string;expiresAt:string;canAuthorize:boolean;unavailableReason?:string;approvedReadSources?:{id:string;name:string;version:number;mode:"read"}[];proposal:{intent:"routine"|"invocation";targetVersion:number;action:string;arguments:Record<string,unknown>;trigger?:RoutineTrigger;timezone?:string;localTime?:string;weekdays?:number[];expiresAt:string;maxInvocations:number;maxAttempts:number;budgetKind:string;maxModelCalls:number;maxInputBytes:number;maxOutputBytes:number}};
-export type IntelligencePresentation = {decisions:IntelligenceDecision[];inputs:NativeInput[];records:IntelligenceRecord[];routines:IntelligenceRoutine[];automation:AutomationRequest[]};
-const empty = ():IntelligencePresentation=>({decisions:[],inputs:[],records:[],routines:[],automation:[]});
+export type IntelligencePresentation = {inputs:NativeInput[];records:IntelligenceRecord[]};
+const empty = ():IntelligencePresentation=>({inputs:[],records:[]});
 export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,active=true) {
   const [value,setValue]=useState<IntelligencePresentation>(empty);
   const [error,setError]=useState("");

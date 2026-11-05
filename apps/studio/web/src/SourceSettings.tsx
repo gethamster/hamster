@@ -1,11 +1,10 @@
 import {useEffect,useState} from 'react';
-import {useAuth} from './auth/AuthBoundary';
 import {request} from './api';
-import {GitHubOrganization} from './GitHubSettings';
+import {GitHubProject} from './GitHubSettings';
 import {Button} from './components/ui/button';
 import {Input} from './components/ui/input';
 import {PillPicker} from './components/PillPicker';
-import {PanelContentHeader} from './components/PanelContentHeader';
+import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {GitBranch} from 'lucide-react';
@@ -13,15 +12,17 @@ import {GitBranch} from 'lucide-react';
 type Creation = {operationId:string;name:string;baseBranch:string};
 type Source = {provider:string;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:{repositoryId:string;fullName:string;displayName?:string;baseBranch:string}[];repositories:{repositoryId:string}[]};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
-export function SourceSettings({orgId}:{orgId:string}) {
- const {session}=useAuth();const projects=session.projects.filter(p=>p.orgId===orgId);
- const [provider,setProvider]=useState('github');const [project,setProject]=useState(projects[0]?.id??'');
- return <section className="grid gap-5" aria-label="Source"><PanelContentHeader title="Source" />
+export function SourceSettings(props:ProjectSettingsProps) {
+ return <ProjectSettings {...props} title="Source" empty="Create a project to configure its source.">
+  {projectId=><ProjectSource orgId={props.orgId} projectId={projectId}/>}
+ </ProjectSettings>;
+}
+function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
+ const [provider,setProvider]=useState('github');
+ return <div className="grid gap-5">
   <PillPicker ariaLabel="Source provider settings" value={provider} onChange={setProvider} options={[{value:'github',label:'GitHub'},{value:'our_git',label:'Our Git'}]} />
-  {provider==='github'?<GitHubOrganization orgId={orgId} hideHeader />:<>
-   {projects.length>0?<><PillPicker ariaLabel="Project" variant="field" value={project} onChange={setProject} options={projects.map(p=>({value:p.id,label:p.name}))} /><OurGit key={project} org={orgId} project={project}/></>:<p>Create a project to configure its source.</p>}
-  </>}
- </section>;
+  {provider==='github'?<GitHubProject orgId={orgId} projectId={projectId}/>:<OurGit org={orgId} project={projectId}/>}
+ </div>;
 }
 function OurGit({org,project}:{org:string;project:string}) {
  const [data,setData]=useState<Source|null>(null);const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);

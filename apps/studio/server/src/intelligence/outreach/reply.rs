@@ -4,9 +4,6 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug)]
 pub struct ResumeIdentity {
     pub actor_id: Uuid,
-    pub automation_grant_id: Option<Uuid>,
-    pub invocation_id: Option<Uuid>,
-    pub auth_attributes: Value,
     /// When execution resumes as the asker, the asker's own agent connection (or none), which
     /// replaces the caller's: a teammate's connection never acts in the asker's session.
     pub asker_external_grant: Option<Option<Uuid>>,
@@ -52,31 +49,18 @@ pub async fn resume_identity_in_tx(
         Routed::Mcp(route) => {
             return Ok(Some(ResumeIdentity {
                 actor_id: route.context.actor_id,
-                automation_grant_id: None,
-                invocation_id: None,
-                auth_attributes: json!({}),
                 asker_external_grant: Some(route.context.external_grant_id),
             }));
         }
         Routed::Slack(route, _) => route,
     };
-    let actor = if route.context.automation_grant_id.is_some()
-        || route.context.external_grant_id.is_some()
-    {
+    let actor = if route.context.external_grant_id.is_some() {
         route.context.actor_id
     } else {
         respondent
     };
-    let attributes = if let Some(grant) = route.context.automation_grant_id {
-        json!({"automationGrantId":grant,"invocationId":route.invocation_id.ok_or(AppError::Forbidden)?,"initiatingActorId":route.context.initiating_actor_id})
-    } else {
-        json!({})
-    };
     Ok(Some(ResumeIdentity {
         actor_id: actor,
-        automation_grant_id: route.context.automation_grant_id,
-        invocation_id: route.invocation_id,
-        auth_attributes: attributes,
         asker_external_grant: None,
     }))
 }

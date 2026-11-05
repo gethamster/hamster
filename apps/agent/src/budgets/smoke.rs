@@ -115,7 +115,7 @@ fn auth() -> adam_protocol::SessionAuthContext {
     }
 }
 fn policy_value(kind: &str) -> Value {
-    json!({"kind":kind,"invocationId":"native-byte-fixture","maxInputBytes":4096,"maxOutputBytes":4096,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
+    json!({"kind":kind,"budgetId":"8c1e02b1-0b0a-41f1-b134-e13a0e888bc8","connectionId":"c3b34820-e3b8-4c5a-8719-51e7da90a013","connectionRevision":1,"maxInputBytes":4096,"maxOutputBytes":4096,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
 }
 fn client() -> StudioClient {
     let (_, principal) = crate::session_proof::receiver().unwrap();
@@ -312,7 +312,6 @@ async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyh
         "openai.responses".into(),
         "no-network-budget-fixture".into(),
         json!({"sessionId":"root"}),
-        auth(),
         serde_json::from_value(original)?,
         abort.clone(),
     );

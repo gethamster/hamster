@@ -21,11 +21,7 @@ pub(super) async fn prepare(
     }
     let conversation = ctx.conversation_id.ok_or(AppError::Forbidden)?;
     let target = ctx.resource_id.unwrap_or(conversation);
-    let owner = if ctx.automation_grant_id.is_some() {
-        ctx.initiating_actor_id
-    } else {
-        ctx.actor_id
-    };
+    let owner = ctx.actor_id;
     // Initial personal connector qualification is private. Shared delegation needs its own
     // explicit credential-owner audience grant; ordinary work read permission is insufficient.
     if provider.ownership == Ownership::Personal
@@ -60,23 +56,14 @@ pub(super) async fn prepare(
         &json!({"sourceId":provider.resource_id}),
     )
     .await?;
-    let invocation: Option<Uuid> = if let Some(grant) = ctx.automation_grant_id {
-        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM intelligence_invocations WHERE org_id=$1 AND grant_id=$2 AND work_ref->>'conversationId'=$3 AND work_ref->>'sessionId'=$4 AND state='running'").bind(ctx.organization_id).bind(grant).bind(conversation.to_string()).bind(&session).fetch_all(&mut *tx).await?;
-        if ids.len() != 1 {
-            return Err(AppError::Forbidden);
-        }
-        Some(ids[0])
-    } else {
-        None
-    };
     let id = Uuid::new_v4();
     let connection = if provider.ownership == Ownership::Organization {
         Some(organization::prepare(&mut tx, ctx, &provider, id).await?)
     } else {
         None
     };
-    sqlx::query("INSERT INTO intelligence_outbound_connections(id,org_id,conversation_id,session_id,owner_id,actor_id,target_id,target_version,execution_context,source_snapshot,provider_id,provider,provider_hash,operation_id,request_hash,invocation_id,ownership,organization_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)")
-        .bind(id).bind(ctx.organization_id).bind(conversation).bind(session).bind(if connection.is_some(){None}else{Some(owner)}).bind(ctx.actor_id).bind(target).bind(version).bind(serde_json::to_value(ctx).map_err(|e|AppError::Internal(e.into()))?).bind(snapshot).bind(provider.id.clone()).bind(serde_json::to_value(&provider).map_err(|e|AppError::Internal(e.into()))?).bind(provider_digest(&provider)?).bind(input.operation_id).bind(c::digest(&args)?).bind(invocation).bind(if connection.is_some(){"organization"}else{"personal"}).bind(connection).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO intelligence_outbound_connections(id,org_id,conversation_id,session_id,owner_id,actor_id,target_id,target_version,execution_context,source_snapshot,provider_id,provider,provider_hash,operation_id,request_hash,ownership,organization_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
+        .bind(id).bind(ctx.organization_id).bind(conversation).bind(session).bind(if connection.is_some(){None}else{Some(owner)}).bind(ctx.actor_id).bind(target).bind(version).bind(serde_json::to_value(ctx).map_err(|e|AppError::Internal(e.into()))?).bind(snapshot).bind(provider.id.clone()).bind(serde_json::to_value(&provider).map_err(|e|AppError::Internal(e.into()))?).bind(provider_digest(&provider)?).bind(input.operation_id).bind(c::digest(&args)?).bind(if connection.is_some(){"organization"}else{"personal"}).bind(connection).execute(&mut *tx).await?;
     let row = load(&mut tx, id).await?;
     guard::valid(state, &mut tx, &row, false).await?;
     let response = native_projection(state, &mut tx, &row, &provider).await?;
