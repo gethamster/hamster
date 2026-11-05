@@ -1142,6 +1142,10 @@ impl Owner {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        if let Some(thread) = binding.thread_id() {
+            self.place_previews(thread, &authority, name, id, &files, activation)
+                .await?;
+        }
         // A thread minion starts with the published knowledge tree at its delegation's bound
         // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
@@ -1218,6 +1222,36 @@ impl Owner {
             json!({"event": "code_checkpoint_placed", "threadId": thread,
             "checkpointId": checkpoint_id, "bytes": checkpoint["size"], "parts": count}),
         );
+        Ok(())
+    }
+
+    /// The previous generation's previews that named a start command, so this boot's
+    /// runtime starts them again. Uploaded before `ready`; nothing when there are none.
+    async fn place_previews(
+        &self,
+        thread: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        files: &boot::Files,
+        activation: &Value,
+    ) -> Result<()> {
+        let count = boot::write_previews(files, activation)?;
+        if count == 0 {
+            return Ok(());
+        }
+        let file = crate::preview_runtime::PREVIEWS;
+        self.placement
+            .upload(
+                authority,
+                name,
+                id,
+                &files.path(file),
+                &format!("/sandbox/.system-minion/boot/{file}"),
+            )
+            .await?;
+        self.store
+            .record(json!({"event": "previews_placed", "threadId": thread, "previews": count}));
         Ok(())
     }
 

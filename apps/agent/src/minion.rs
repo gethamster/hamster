@@ -4,7 +4,7 @@
 //! The process receives only that generation's thread-scoped key; System derives
 //! and checks it per binding. No broker, service secret or provider credentials.
 use anyhow::{Context, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, sync::OnceLock};
 
 pub const BINDING_HEADER: &str = "x-system-minion-binding";
@@ -99,6 +99,48 @@ pub fn active() -> bool {
 /// A delivery minion for one thread, as opposed to the team Chief workspace.
 pub fn thread_minion() -> bool {
     binding().ok().flatten().is_some_and(|b| b.kind == "thread")
+}
+
+/// A file the owner placed in this generation's boot, beside `binding.json`.
+pub fn boot_file(name: &str) -> anyhow::Result<Option<PathBuf>> {
+    Ok(loaded()?
+        .map(|loaded| loaded.path.with_file_name(name))
+        .filter(|path| path.is_file()))
+}
+
+/// The thread conversation's Studio scope (`session.json`), placed by the owner so the
+/// runtime can call Studio outside a turn. Studio admits it only with this binding's key
+/// and only when it matches the thread's own record.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Session {
+    pub conversation_id: uuid::Uuid,
+    pub organization_id: uuid::Uuid,
+    pub actor_id: uuid::Uuid,
+    pub external_grant_id: uuid::Uuid,
+    pub session_id: String,
+}
+
+impl Session {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        ensure!(
+            !self.session_id.is_empty()
+                && self.session_id.len() <= 256
+                && !self.session_id.chars().any(char::is_control),
+            "Invalid conversation session"
+        );
+        Ok(())
+    }
+}
+
+/// This generation's conversation scope, when the owner placed one.
+pub fn session() -> anyhow::Result<Option<Session>> {
+    let Some(path) = boot_file("session.json")? else {
+        return Ok(None);
+    };
+    let session: Session = serde_json::from_slice(&std::fs::read(path)?)?;
+    session.validate()?;
+    Ok(Some(session))
 }
 
 /// Fail startup when a minion has host/provider authority or an unsupported placement.

@@ -615,33 +615,22 @@ pub async fn execute(
                 binding.kind == "thread",
                 "The team workspace is managed by its owner; save a draft checkpoint instead"
             );
-            // Active coding work must finish or be cancelled before idling.
-            ensure!(
-                !crate::coding::Supervisor::in_sandbox()?.any_running()?,
-                "A coding session is still running; inspect or cancel it before suspension"
-            );
-            // A minion cannot stop its own compute. It records the checkpoint and
-            // requests suspension; the external owner stops it after acknowledgement.
             let saved = sandbox
                 .read_binary_file(STATE)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
-            // The stopped sandbox keeps its files; the checkpoint covers it being
-            // deleted while asleep. Suspension is not refused when it fails.
-            let code = crate::code_checkpoint::save(&client, true)
-                .await
-                .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-            let receipt = client
-                .execute(
-                    "team.suspend",
-                    json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
-                        "generation":binding.generation,
-                        "draftCheckpoint":format!("{:x}",Sha256::digest(&saved))}),
-                )
-                .await?;
+            let requested = request_suspension(&client, binding, &saved).await?;
+            if requested["held"] == true {
+                crate::preview_runtime::arm();
+                return Ok(
+                    json!({"held":true,"draftPublished":false,"receipt":requested["receipt"],
+                    "sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"],
+                    "note":"Suspension is held while a member views this thread's preview. Nothing else to do: the runtime suspends this thread once the preview is idle."}),
+                );
+            }
             return Ok(
-                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id,"codeCheckpoint":code}),
+                json!({"suspensionRequested":true,"draftPublished":false,"receipt":requested["receipt"],"sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"]}),
             );
         }
         drop(ownership);
@@ -943,6 +932,36 @@ pub async fn execute(
         observe(&client, sandbox.as_ref(), "active").await?;
     }
     result
+}
+
+/// Ask the owner to stop this thread generation. A minion cannot stop its own compute:
+/// it saves the code and requests suspension; the owner stops it after acknowledgement.
+/// `draft` is the private working copy whose digest the request records. Studio answers
+/// `{"held":true}` instead while a member is using one of the thread's previews.
+pub async fn request_suspension(
+    client: &StudioClient,
+    binding: &crate::minion::Binding,
+    draft: &[u8],
+) -> anyhow::Result<Value> {
+    // Active coding work must finish or be cancelled before idling.
+    ensure!(
+        !crate::coding::Supervisor::in_sandbox()?.any_running()?,
+        "A coding session is still running; inspect or cancel it before suspension"
+    );
+    // The stopped sandbox keeps its files; the checkpoint covers it being
+    // deleted while asleep. Suspension is not refused when it fails.
+    let code = crate::code_checkpoint::save(client, true)
+        .await
+        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+    let receipt = client
+        .execute(
+            "team.suspend",
+            json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
+                "generation":binding.generation,
+                "draftCheckpoint":format!("{:x}",Sha256::digest(draft))}),
+        )
+        .await?;
+    Ok(json!({"held":receipt["held"] == true,"receipt":receipt,"codeCheckpoint":code}))
 }
 
 async fn observe(

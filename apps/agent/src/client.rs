@@ -520,23 +520,7 @@ impl StudioClient {
             !session_id.is_empty() && session_id.len() <= 256,
             "Invalid session identity"
         );
-        let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
-        let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
-        let private = base.scheme() == "http"
-            && base.host_str().is_some_and(|host| {
-                matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-                    || (local && host == "host.docker.internal")
-                    || host.ends_with(".svc.cluster.local")
-            });
-        anyhow::ensure!(
-            (base.scheme() == "https" || private)
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.path() == "/"
-                && base.query().is_none()
-                && base.fragment().is_none(),
-            "Invalid Studio service URL"
-        );
+        let base = tools_url()?;
         let external_grant = match auth.attributes.get("studio_external_grant_id") {
             Some(AuthAttributeValue::One(value)) => {
                 uuid::Uuid::parse_str(value)?;
@@ -555,6 +539,22 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive(session_id, None)?,
             external_grant,
+        })
+    }
+
+    /// The thread conversation's scope the owner placed in this generation's boot, for
+    /// runtime calls outside any turn. Studio checks it against the binding's own record.
+    pub fn from_minion_session(scope: &crate::minion::Session) -> anyhow::Result<Self> {
+        Ok(Self {
+            http: crate::client_transport::scoped()?,
+            base: tools_url()?,
+            organization: scope.organization_id.to_string(),
+            conversation: scope.conversation_id.to_string(),
+            actor: scope.actor_id.to_string(),
+            session: scope.session_id.clone(),
+            turn: None,
+            lineage: SessionLineage::derive(&scope.session_id, None)?,
+            external_grant: Some(scope.external_grant_id.to_string()),
         })
     }
 
@@ -659,6 +659,28 @@ impl StudioClient {
         }
         Ok(result)
     }
+}
+
+/// Studio's tool endpoint: HTTPS, or plain HTTP only to a private host.
+fn tools_url() -> anyhow::Result<url::Url> {
+    let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
+    let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    let private = base.scheme() == "http"
+        && base.host_str().is_some_and(|host| {
+            matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                || (local && host == "host.docker.internal")
+                || host.ends_with(".svc.cluster.local")
+        });
+    anyhow::ensure!(
+        (base.scheme() == "https" || private)
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.path() == "/"
+            && base.query().is_none()
+            && base.fragment().is_none(),
+        "Invalid Studio service URL"
+    );
+    Ok(base)
 }
 
 #[cfg(test)]
