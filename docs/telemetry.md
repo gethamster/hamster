@@ -66,15 +66,13 @@ their ordinary service manager. Signals and Studio use the endpoint and private
 The broker records admission, credential retrieval, upstream headers, first byte,
 first visible content, stream gaps, downstream waits, bytes/tokens, and terminal
 outcome. The upstream-header interval currently includes network connection
-setup. Correlation uses existing conversation, invocation, session, and model-call
-IDs. Studio also exports committed operation and model-accounting metadata.
+setup. Correlation uses existing conversation, session, and model-call IDs. Studio also exports committed operation and model-accounting metadata.
 Built-in producers exclude prompts, completions, tool bodies, and credentials.
 Telemetry export failures do not stop application requests.
 Sandboxed native inference exports through its existing signed Studio callback,
 `telemetry.inference`, with a bounded asynchronous queue. Studio accepts only
 fixed timing fields and supplies authenticated correlation identities; no
-producer token enters the sandbox. The host dispatcher runs with native budget
-admission enabled, while sandbox workers keep their own schedules disabled.
+producer token enters the sandbox.
 Native admission timing starts before the policy lookup; rejected admission is
 also exported as a failed span, without a model-call identity or request payload.
 
@@ -88,19 +86,12 @@ The investigator can claim its assigned job, query its fixed sources/time window
 and record bounded evidence and conclusions. It has no shell, repair, or release
 authority. Queries are limited to 12 per investigation.
 
-To schedule diagnosis, configure `STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON` with an
-array containing `organization_id`, `actor_id`, `target_id` (the diagnostic
-Thread), and `grant_id`. Each binding must reference an existing, authorized,
-revocable `agent.invoke` grant for that actor/Thread using `bounded_calls`.
-The scheduler rechecks permission, audience, expiry, and budget; it does not
-create authority from configuration. It polls every 30 seconds and reserves at
-most 8 model calls, 64 KiB input, 16 KiB output, 16,000 accounting tokens, and one
-attempt per investigation. The grant must permit those bounds. Expired or
-exhausted grants stop scheduling while investigation records remain durable.
+Scheduled diagnosis has been removed; it may return later as a background agent
+run triggered the way dreaming is.
 
 Adam uses the `signals-investigator` specialist and the existing model/budget
-path. The original investigation identity and invocation operation remain stable
-across retries. A failed query is not recovery evidence. Incident recovery still
+path. The original investigation identity and operation ID remain stable across
+retries. A failed query is not recovery evidence. Incident recovery still
 requires successful observations after the latest failure in the same affected
 scope, regardless of an investigation's conclusion.
 
@@ -121,9 +112,3 @@ own authorization.
 image requests a successor through the normal lifecycle owner. The previous
 workspace is stopped and retained, including its filesystem, after the successor
 serves; the development owner does not delete it during qualification.
-
-The development dispatcher routes queued work through Studio to the project's
-current workspace (`SYSTEM_AGENT_WORKSPACE_WORK=1`). Studio validates the original
-invocation and lease, signs the request for the active workspace binding, and
-accepts only matching bind/fence callbacks. A missing workspace holds dispatch;
-it does not start an alternate host execution.

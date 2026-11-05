@@ -4,7 +4,17 @@
 # provider brings its own endpoint) and builds the project's recipe with the
 # runtime's Docker daemon (in the Kata guest, over its Unix socket). It holds no
 # registry credential: the owner downloads the saved image and sandbox access
-# pushes it. Nothing else is reachable.
+# pushes it. Its only credential is the GitHub installation token that the
+# gateway injects for `git` to github.com.
+#
+# Recipe build steps need public package and image hosts. The product decision is
+# open public HTTP/HTTPS egress (any public host on 443 and 80, private ranges
+# denied) for this template only. Neither OpenShell-on-Kata nor the hosted network
+# broker can express "any public host" yet: a Kata guest admits exact host:port
+# pairs only. INTERIM: `build_toolchains` lists the common toolchain hosts
+# instead. Replace it with the open public rule once Kata supports one. The Kata
+# runtime always denies private, link-local and metadata addresses, and the hosts
+# here are plain TCP: no credential is injected for them.
 version: 1
 filesystem_policy:
   include_workdir: false
@@ -24,15 +34,48 @@ network_policies:
         protocol: rest
         access: read-write
         enforcement: enforce
-  # BuildKit resolves a recipe's public Docker Hub stages through its client
-  # (anonymous pull tokens); the daemon pulls the layers itself.
-  docker_hub_token:
-    name: docker_hub_token
+  # INTERIM curated build egress (see the header). Kata cannot attest guest
+  # executables, so the rule selects every binary. BuildKit's client resolves
+  # public Docker Hub stages with anonymous pull tokens.
+  build_toolchains:
+    name: build_toolchains
     binaries:
-      - path: /usr/local/libexec/docker/cli-plugins/docker-buildx
+      - path: /**
     endpoints:
-      - host: auth.docker.io
-        port: 443
-        protocol: rest
-        access: read-only
-        enforcement: enforce
+      # Docker Hub and GitHub Container Registry images for `FROM` stages
+      - { host: auth.docker.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: registry-1.docker.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: production.cloudflare.docker.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: ghcr.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: pkg-containers.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Debian and Ubuntu apt (plain HTTP by default) and Alpine apk
+      - { host: deb.debian.org, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: deb.debian.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: archive.ubuntu.com, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: security.ubuntu.com, port: 80, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: dl-cdn.alpinelinux.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Rust: rustup and cargo
+      - { host: sh.rustup.rs, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: static.rust-lang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: index.crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: static.crates.io, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Node.js: releases, npm and Yarn
+      - { host: nodejs.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: registry.npmjs.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: registry.yarnpkg.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Python: PyPI
+      - { host: pypi.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: files.pythonhosted.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Go: module proxy, checksum database and toolchain downloads
+      - { host: proxy.golang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: sum.golang.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: dl.google.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Java: Maven Central
+      - { host: repo.maven.apache.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: repo1.maven.org, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      # Public GitHub downloads (archives, release assets, raw files); no token
+      - { host: codeload.github.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: objects.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: release-assets.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }
+      - { host: raw.githubusercontent.com, port: 443, protocol: tcp, tls: skip, enforcement: enforce }

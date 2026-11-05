@@ -42,10 +42,6 @@ pub(super) async fn prepare(
     request_hash: String,
     (session, project): (String, Uuid),
 ) -> AppResult<Value> {
-    // ponytail: automation-run Chief asks keep Slack-only outreach; add when a routine needs it.
-    if ctx.automation_grant_id.is_some() {
-        return Err(AppError::Forbidden);
-    }
     if respondent == ctx.actor_id {
         return Err(AppError::Invalid(
             "Ask the person directly; teammate outreach is for someone else.".into(),
@@ -154,7 +150,7 @@ pub(super) async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    let session: Option<Option<String>> = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND creator_id=$3 AND project_id=$4 AND thread_id IS NULL AND application_id='system-agent' AND automation_grant_id IS NULL")
+    let session: Option<Option<String>> = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND creator_id=$3 AND project_id=$4 AND thread_id IS NULL AND application_id='system-agent'")
         .bind(route.conversation_id).bind(org).bind(ctx.actor_id).bind(route.project_id).fetch_optional(&mut *conn).await?;
     if session.flatten().as_deref() != Some(route.session_id.as_str()) {
         return Err(AppError::Forbidden);

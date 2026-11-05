@@ -79,9 +79,6 @@ pub async fn auth(
     if let Some(grant) = context.external_grant_id {
         attrs["studio_external_grant_id"] = json!(grant.to_string());
     }
-    if let Some(grant) = context.automation_grant_id {
-        attrs["studio_automation_grant_id"] = json!(grant.to_string())
-    }
     let principal = crate::agent_access::local_principal()?;
     Ok(
         json!({"attributes":attrs,"authenticator":"studio-service","issuer":principal.issuer(),"principalId":principal.gateway_subject(),"principalType":"service","subject":principal.subject()}),

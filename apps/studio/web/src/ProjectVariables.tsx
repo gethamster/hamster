@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Braces, KeyRound } from 'lucide-react';
-import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
-import { PillPicker } from './components/PillPicker';
+import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
@@ -15,19 +13,10 @@ const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'publication', label: 'Publication' }, { value: 'deployment', label: 'Deployment' },
 ];
 
-export function ProjectVariables({ orgId, projectId }: { orgId: string; projectId: string }) {
-  const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId);
-  const [selected, setSelected] = useState(projectId);
-  const current = projects.find(project => project.id === selected) ?? projects[0];
-  return <section className="grid gap-5" aria-label="Variables and Secrets">
-    <PanelContentHeader title="Variables and Secrets" />
-    {current ? <>
-      <PillPicker ariaLabel="Project" variant="field" value={current.id} onChange={setSelected}
-        options={projects.map(project => ({ value: project.id, label: project.name }))} />
-      <Variables key={`${orgId}:${current.id}`} orgId={orgId} projectId={current.id} />
-    </> : <p className="text-sm text-muted-foreground">Create a project to configure its variables.</p>}
-  </section>;
+export function ProjectVariables(props: ProjectSettingsProps) {
+  return <ProjectSettings {...props} title="Variables and Secrets" empty="Create a project to configure its variables.">
+    {projectId => <Variables orgId={props.orgId} projectId={projectId} />}
+  </ProjectSettings>;
 }
 
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {

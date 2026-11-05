@@ -86,7 +86,6 @@ impl Observation {
         for (field, key) in [
             ("conversationId", "conversation.id"),
             ("sessionId", "agent.session.id"),
-            ("invocationId", "agent.invocation.id"),
             ("organizationId", "app.organization_id"),
         ] {
             if let Some(value) = scope[field].as_str() {

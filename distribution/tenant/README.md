@@ -143,8 +143,7 @@ restart. Therefore reconnect metadata persists the verified **initiating**
 identity as well as the exact sandbox UUID, template version and guest image.
 Reconnection and every later operation reauthorize that identity at the access
 proxy/Studio. A handle cannot switch initiating actors. External-agent grant IDs are retained
-and passed to the proxy for fresh revocation checks. Automation-grant sessions
-remain rejected until the access service implements their distinct authority. This is delegated-work
+and passed to the proxy for fresh revocation checks. This is delegated-work
 semantics, not a claim that a new human caller automatically replaces its actor.
 Revocation must fail subsequent calls and terminate streams at the proxy.
 

@@ -145,8 +145,6 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
         let Some(delivery)=delivery.parse::<Uuid>().ok() else{continue};
         let actor:Option<Uuid>=sqlx::query_scalar("SELECT (e.payload->>'actorId')::uuid FROM intelligence_events e WHERE e.id=$1 AND e.org_id=$2 AND e.direction='inbox' AND e.kind='channel.message' AND e.payload->>'conversationId'=$3").bind(delivery).bind(conversation.org).bind(conversation.id.to_string()).fetch_optional(&state.pool).await?;
         if let Some(actor)=actor {actors.insert(actor);}
-        let issuer:Option<Uuid>=sqlx::query_scalar("SELECT g.issuer_id FROM intelligence_invocations i JOIN intelligence_automation_grants g ON g.id=i.grant_id WHERE i.id=$1 AND i.org_id=$2 AND i.work_ref->>'conversationId'=$3 AND g.revoked_at IS NULL AND g.expires_at>now()").bind(delivery).bind(conversation.org).bind(conversation.id.to_string()).fetch_optional(&state.pool).await?;
-        if let Some(issuer)=issuer {actors.insert(issuer);}
     }
     if actors.len()!=1 {return Err(AppError::Unavailable("The native question's exact human responder is unavailable.".into()));}
     Ok(*actors.first().unwrap())
@@ -756,15 +754,12 @@ async fn dispatch_reply(
     let (responses, sent) = (batch.responses, batch.ids);
     let receipt = json_response(
         clients
-            .conversation_request_with_attributes(
+            .conversation_request(
                 reqwest::Method::POST,
                 &["eve", "v1", "session", session],
                 conversation,
                 execution_actor,
                 external_grant,
-                continuation
-                    .as_ref()
-                    .map(|identity| &identity.auth_attributes),
             )?
             .json(&json!({"deliveryId":delivery,"inputResponses":responses}))
             .send()

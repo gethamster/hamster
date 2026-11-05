@@ -16,10 +16,10 @@ private transport, allowed queries, denied sources, timeout behavior, and revoca
 before enabling a connection. Keep telemetry credentials out of application
 responses, model prompts, and committed examples.
 
-A finding-triggered routine must preserve the original finding, invocation, source,
-and release identities. Use the [native integration contract](../apps/agent/docs/contracts.md#finding-triggered-routines)
-for admission and recovery. Emitting an observation or passing a health check does
-not prove that the resulting repair was released or the finding resolved.
+Finding-triggered routines have been removed; findings may later trigger
+background agent runs the way dreaming is triggered. Emitting an observation or
+passing a health check does not prove that a repair was released or the finding
+resolved.
 
 Historical cluster canaries and local SDK probes do not certify the current
 installed artifacts. Qualification records must identify the exact source,

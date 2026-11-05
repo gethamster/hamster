@@ -98,7 +98,6 @@ struct Route {
     workspace_id: String,
     external_member_id: String,
     expires_at: DateTime<Utc>,
-    invocation_id: Option<Uuid>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -156,7 +155,8 @@ async fn record(
 async fn load(conn: &mut PgConnection, route: Uuid) -> AppResult<Route> {
     let payload:Value=sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE id=$1 AND producer=$2 AND direction='observe' AND kind='teammate.route'")
         .bind(route).bind(PRODUCER).fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
-    serde_json::from_value(payload).map_err(|_| AppError::Forbidden)
+    serde_json::from_value(super::without_retired_automation(payload)?)
+        .map_err(|_| AppError::Forbidden)
 }
 fn scope_matches(route: &Route, scope: &Value) -> AppResult<()> {
     if scope["organizationId"] != route.context.organization_id.to_string()
@@ -201,11 +201,12 @@ async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    let current:Option<(Option<String>,Option<Uuid>)>=sqlx::query_as("SELECT harness_session_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'")
+    let current:Option<Option<String>>=sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND application_id='system-agent'")
         .bind(ctx.conversation_id).bind(ctx.organization_id).fetch_optional(&mut *conn).await?;
-    if current.as_ref().is_none_or(|(session, grant)| {
-        session.as_deref() != Some(route.session_id.as_str()) || *grant != ctx.automation_grant_id
-    }) {
+    if current
+        .as_ref()
+        .is_none_or(|session| session.as_deref() != Some(route.session_id.as_str()))
+    {
         return Err(AppError::Forbidden);
     }
     let version: Option<i64> =
@@ -260,24 +261,6 @@ async fn authorized(
         if !valid {
             return Err(AppError::Forbidden);
         }
-    }
-    if let Some(grant) = ctx.automation_grant_id {
-        let work=sqlx::query("SELECT grant_id,target_id,action,deadline FROM intelligence_invocations WHERE id=$1 AND org_id=$2 AND state='running' AND work_ref->>'conversationId'=$3")
-            .bind(route.invocation_id).bind(ctx.organization_id).bind(ctx.conversation_id.map(|id|id.to_string())).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
-        if work.get::<Uuid, _>("grant_id") != grant
-            || work.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
-        {
-            return Err(AppError::Forbidden);
-        }
-        c::grant_authorized(
-            state,
-            conn,
-            ctx,
-            grant,
-            work.get("target_id"),
-            &work.get::<String, _>("action"),
-        )
-        .await?;
     }
     Ok(())
 }

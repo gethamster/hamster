@@ -246,35 +246,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(provenance, 1);
-    for automation in [true, false] {
-        let mut restricted = ctx.clone();
-        if automation {
-            restricted.automation_grant_id = Some(Uuid::new_v4());
-        } else {
-            restricted.external_grant_id = Some(Uuid::new_v4());
-        }
-        assert!(
-            revalidate(&state, &restricted).await.is_err(),
-            "nonordinary context remains strict"
-        );
-    }
-    // A browser context omits grant attributes: persisted owner identity must still be strict.
-    let persisted_grant = Uuid::new_v4();
-    sqlx::query("INSERT INTO intelligence_automation_grants(id,org_id,issuer_id,executor_id,target_id,action,audience,policy_revision,expires_at,max_invocations,token_budget,max_attempts,operation_id,request_hash) VALUES($1,$2,$3,$3,$2,'agent.invoke',ARRAY[$3],$4,now()+interval '1 hour',1,1000,1,'retained-owner-boundary','synthetic')")
-        .bind(persisted_grant).bind(org).bind(actor).bind(ctx.policy_revision).execute(&pool).await?;
-    sqlx::query("UPDATE agent_conversations SET automation_grant_id=$2 WHERE id=$1")
-        .bind(conversation)
-        .bind(persisted_grant)
-        .execute(&pool)
-        .await?;
+    let mut restricted = ctx.clone();
+    restricted.external_grant_id = Some(Uuid::new_v4());
     assert!(
-        revalidate(&state, &ctx).await.is_err(),
-        "stored grant prevents ordinary-browser freshness bypass"
+        revalidate(&state, &restricted).await.is_err(),
+        "nonordinary context remains strict"
     );
-    sqlx::query("UPDATE agent_conversations SET automation_grant_id=NULL WHERE id=$1")
-        .bind(conversation)
-        .execute(&pool)
-        .await?;
     sqlx::query("UPDATE intelligence_records SET source_version=3 WHERE resource_id=$1")
         .bind(goal_id)
         .execute(&pool)
