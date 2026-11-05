@@ -184,6 +184,40 @@ struct Placed {
     id: String,
 }
 
+/// A verify sandbox (`sv-`) placed on the target runtime and not yet deleted.
+/// It carries its authority because the runtime differs from the build's.
+#[derive(serde::Serialize, Deserialize)]
+struct PlacedVerify {
+    name: String,
+    id: String,
+    authority: Authority,
+}
+
+/// Where the owner records the verify sandbox of a project.
+fn verify_record(scratch: &std::path::Path, project: Uuid) -> PathBuf {
+    scratch.join(format!("{}.verify.json", project.simple()))
+}
+
+/// Deletes the verify sandbox the record at `path` names, then the record.
+/// `false` when there is no (readable) record. A failed delete keeps the
+/// record so the next sweep retries.
+async fn sweep_verify(placement: &dyn Placement, path: &std::path::Path) -> Result<bool> {
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return Ok(false);
+    };
+    let Ok(stale) = serde_json::from_slice::<PlacedVerify>(&bytes) else {
+        let _ = tokio::fs::remove_file(path).await;
+        return Ok(false);
+    };
+    placement
+        .delete(&stale.authority, &stale.name, &stale.id)
+        .await
+        .with_context(|| format!("deleting the stale verify sandbox {}", stale.name))?;
+    let _ = tokio::fs::remove_file(path).await;
+    journal(json!({"event": "stale_verify_deleted", "sandbox": stale.name}));
+    Ok(true)
+}
+
 /// Access's refusal body, `{"error":{"code","message"}}`, as one line.
 fn refusal(status: reqwest::StatusCode, body: &Value) -> String {
     let error = &body["error"];
@@ -288,7 +322,23 @@ impl Builder {
     }
 
     /// Claims and runs builds and trials until the process stops.
+    /// Deletes the verify sandboxes an earlier owner left (every record).
+    async fn sweep_all_verify(&self) {
+        let Ok(mut dir) = tokio::fs::read_dir(&self.scratch).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let path = entry.path();
+            if path.to_string_lossy().ends_with(".verify.json")
+                && let Err(error) = sweep_verify(self.placement.as_ref(), &path).await
+            {
+                journal(json!({"event": "stale_verify_failed", "error": format!("{error:#}")}));
+            }
+        }
+    }
+
     pub async fn run(self) {
+        self.sweep_all_verify().await;
         loop {
             match self.next().await {
                 Ok(true) => continue,
@@ -344,6 +394,17 @@ impl Builder {
             .clone();
         journal(json!({"event": "claimed", "project": job.project,
             "runtime": runtime_name(job.runtime), "work": format!("{:?}", job.work).split([' ', '{']).next()}));
+        if let Err(error) = sweep_verify(
+            self.placement.as_ref(),
+            &verify_record(&self.scratch, job.project),
+        )
+        .await
+        {
+            journal(
+                json!({"event": "stale_verify_failed", "project": job.project,
+                "error": format!("{error:#}")}),
+            );
+        }
         let mut sources = Sources::default();
         let outcome = match builder {
             Some(builder) => self.build(&job, &target, builder, &mut sources).await,
@@ -591,6 +652,22 @@ impl Builder {
             )
             .await
             .context("placing the check on the target runtime")?;
+        let record = verify_record(&self.scratch, job.project);
+        tokio::fs::create_dir_all(&self.scratch).await?;
+        let tracked = tokio::fs::write(
+            &record,
+            serde_json::to_vec(&PlacedVerify {
+                name: name.clone(),
+                id: sandbox.id.clone(),
+                authority: authority.clone(),
+            })?,
+        )
+        .await;
+        if let Err(error) = tracked {
+            // Never leave an untracked sandbox behind.
+            let _ = self.placement.delete(&authority, &name, &sandbox.id).await;
+            return Err(error).context("recording the verify sandbox");
+        }
         journal(json!({"event": "target_check", "project": job.project, "sandbox": name}));
         let session = Session {
             builder: self,
@@ -601,10 +678,13 @@ impl Builder {
             docker: false,
         };
         let result = session.target_check(job, dirs, commits).await;
-        if let Err(error) = self.placement.delete(&authority, &name, &sandbox.id).await {
-            journal(
+        match self.placement.delete(&authority, &name, &sandbox.id).await {
+            Ok(()) => {
+                let _ = tokio::fs::remove_file(&record).await;
+            }
+            Err(error) => journal(
                 json!({"event": "delete_failed", "sandbox": name, "error": format!("{error:#}")}),
-            );
+            ),
         }
         result
     }
@@ -967,6 +1047,20 @@ impl Session<'_> {
         if code == 0 {
             return Ok(thread.to_owned());
         }
+        if let Some(pin) = snapshot_base::pinned(thread) {
+            let (code, stdout, _) = self
+                .output(
+                    snapshot_base::CACHED,
+                    &[&snapshot_base::cache_repository(pin)],
+                )
+                .await?;
+            if code == 0
+                && let Some(cached) = snapshot_base::cached(&String::from_utf8_lossy(&stdout))
+            {
+                journal(json!({"event": "base_cached", "project": job.project, "image": cached}));
+                return Ok(cached);
+            }
+        }
         let started = Instant::now();
         let archive = self
             .builder
@@ -993,14 +1087,18 @@ impl Session<'_> {
             .thread_image(job.runtime, archive)
             .await
             .context("sandbox access did not provide the thread image")?;
-        let (path, thread) = (archive.to_path_buf(), thread.to_owned());
-        let base = tokio::task::spawn_blocking(move || snapshot_base::verify(&path, &thread))
-            .await?
-            .context("the thread image archive is refused")?;
+        let (path, pinned_thread) = (archive.to_path_buf(), thread.to_owned());
+        let base =
+            tokio::task::spawn_blocking(move || snapshot_base::verify(&path, &pinned_thread))
+                .await?
+                .context("the thread image archive is refused")?;
         self.upload_file(archive, "/sandbox/build/base.tar").await?;
         let manifest = base.manifest.as_deref().unwrap_or("-");
+        let repository = snapshot_base::cache_repository(
+            snapshot_base::pinned(&thread).context("the thread image is not pinned")?,
+        );
         let (code, stdout, stderr) = self
-            .output(snapshot_base::LOAD, &[&base.config, manifest])
+            .output(snapshot_base::LOAD, &[&base.config, manifest, &repository])
             .await?;
         ensure!(
             code == 0,
@@ -1248,6 +1346,86 @@ fn parse_claim(claim: &Value) -> Result<Job> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::minion_owner::placement::Sandbox;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Recorder {
+        deleted: Mutex<Vec<(String, String)>>,
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Placement for Recorder {
+        async fn sandbox(&self, _: &Authority, _: &str) -> Result<Option<Sandbox>> {
+            unimplemented!()
+        }
+        async fn create(&self, _: &Authority, _: &Create<'_>) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn start(&self, _: &Authority, _: &str, _: &str) -> Result<()> {
+            unimplemented!()
+        }
+        async fn stop(&self, _: &Authority, _: &str, _: &str) -> Result<Sandbox> {
+            unimplemented!()
+        }
+        async fn delete(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
+            anyhow::ensure!(!self.fail, "access is down");
+            self.deleted.lock().unwrap().push((name.into(), id.into()));
+            Ok(())
+        }
+        async fn exec(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: Vec<String>,
+            _: Vec<u8>,
+        ) -> Result<()> {
+            unimplemented!()
+        }
+        async fn forward(
+            &self,
+            _: &Authority,
+            _: &str,
+            _: &str,
+            _: u16,
+            _: adam::BoxStream<'static, bytes::Bytes>,
+        ) -> Result<crate::minion_owner::placement::Inbound> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_leftover_verify_sandbox_is_deleted_and_its_record_removed() {
+        let dir = std::env::temp_dir().join(format!("sv-sweep-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = verify_record(&dir, Uuid::nil());
+        assert!(path.to_string_lossy().ends_with(".verify.json"));
+        let recorder = Recorder::default();
+        // No record: nothing to do.
+        assert!(!sweep_verify(&recorder, &path).await.unwrap());
+        let record = PlacedVerify {
+            name: "sv-abc".into(),
+            id: "id-1".into(),
+            authority: Authority::default(),
+        };
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        // A failed delete keeps the record for the next sweep.
+        let down = Recorder {
+            fail: true,
+            ..Default::default()
+        };
+        assert!(sweep_verify(&down, &path).await.is_err());
+        assert!(path.exists());
+        assert!(sweep_verify(&recorder, &path).await.unwrap());
+        assert_eq!(
+            *recorder.deleted.lock().unwrap(),
+            [("sv-abc".to_string(), "id-1".to_string())]
+        );
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn claims_and_refusals_are_read() {

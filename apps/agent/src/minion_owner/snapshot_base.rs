@@ -42,21 +42,50 @@ cat >> "$1"
 /// Loads `/sandbox/build/base.tar` into the build daemon and prints the
 /// reference of the loaded image: `sha256:<config>` (the image ID of the
 /// classic image store) or `sha256:<manifest>` (the containerd image store's).
-/// Arguments: the config digest and the manifest digest or `-` (hex). Exit
-/// 13: the daemon has no image with either digest after the load.
+/// The loaded image is also tagged `<repository>:<its ID hex>` (third
+/// argument: [`cache_repository`]), so a later build finds it with [`CACHED`]
+/// and skips the transfer. Arguments: the config digest, the manifest digest
+/// or `-` (hex), and that repository. Exit 13: the daemon has no image with
+/// either digest after the load.
 pub const LOAD: &str = r#"set -u
 cd /sandbox/build
+repo=$3
 docker load --quiet --input base.tar >&2; status=$?
 rm -f base.tar
 [ "$status" -eq 0 ] || exit 10
 set -- "sha256:$1" "$2"
 [ "$2" = - ] && set -- "$1" || set -- "$1" "sha256:$2"
 for ref in "$@"; do
-  id=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) && [ "$id" = "$ref" ] && { echo "$ref"; exit 0; }
+  id=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) && [ "$id" = "$ref" ] && {
+    docker tag "$ref" "$repo:${ref#sha256:}" >&2 || exit 14
+    echo "$ref"; exit 0; }
 done
 echo "the build daemon has no image $* after loading the thread image" >&2
 exit 13
 "#;
+
+/// The local repository that holds a loaded thread image, named by the
+/// reference's pinned digest (hex), so two thread images never share it.
+pub fn cache_repository(pin: &str) -> String {
+    format!("system-thread-base/{pin}")
+}
+
+/// Lists the tag and full ID of each image in the repository in the first
+/// argument (see [`cached`]).
+pub const CACHED: &str =
+    r#"docker image ls --no-trunc --format '{{.Tag}} {{.ID}}' "$1" 2>/dev/null"#;
+
+/// The reference of a daemon image that is already the thread image: a tag of
+/// [`cache_repository`] is the image's ID hex, so it counts only when the
+/// image with that tag still has exactly that ID (a retagged or replaced image
+/// does not). `listing` is the [`CACHED`] output.
+pub fn cached(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
+        let (tag, id) = line.split_once(' ')?;
+        let id = id.trim();
+        (pinned(id) == Some(tag) && id.starts_with("sha256:")).then(|| id.to_owned())
+    })
+}
 
 /// The image an archive holds for a thread image reference.
 #[derive(Debug, Eq, PartialEq)]
@@ -314,6 +343,24 @@ pub fn verify(path: &Path, thread: &str) -> Result<Base> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_base_needs_a_tag_equal_to_the_image_id() {
+        let id = format!("sha256:{}", "a".repeat(64));
+        let listing = format!("{} {id}\n", "a".repeat(64));
+        assert_eq!(cached(&listing), Some(id.clone()));
+        // A tag that now points at a different image is not the thread image.
+        let other = format!("{} sha256:{}\n", "a".repeat(64), "b".repeat(64));
+        assert_eq!(cached(&other), None);
+        assert_eq!(cached(""), None);
+        assert_eq!(cached("latest <none>\n"), None);
+        assert_eq!(
+            cache_repository(&"c".repeat(64)),
+            format!("system-thread-base/{}", "c".repeat(64))
+        );
+        assert!(LOAD.contains(r#"docker tag "$ref" "$repo:"#));
+    }
+
     use serde_json::json;
 
     fn hex(bytes: &[u8]) -> String {
