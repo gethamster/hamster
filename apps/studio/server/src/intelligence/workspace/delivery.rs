@@ -54,37 +54,6 @@ async fn live_context(state: &AppState, context: &ExecutionContext) -> AppResult
     if policy != context.policy_revision || context.audience.is_empty() {
         return Err(AppError::Forbidden);
     }
-    if let Some(grant) = context.automation_grant_id {
-        let row = sqlx::query("SELECT target_id,action,issuer_id FROM intelligence_automation_grants WHERE id=$1 AND org_id=$2 AND executor_id=$3 AND audience=$4 AND revoked_at IS NULL AND expires_at>now()")
-            .bind(grant).bind(context.organization_id).bind(context.actor_id).bind(&context.audience)
-            .fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
-        let target: Uuid = row.get("target_id");
-        if context.resource_id != Some(target) {
-            return Err(AppError::Forbidden);
-        }
-        let permission =
-            crate::intelligence::coordination::permission(&row.get::<String, _>("action"))?;
-        state
-            .authz
-            .check(
-                context.actor_id,
-                context.organization_id,
-                target,
-                permission,
-            )
-            .await?;
-        let issued: bool =
-            sqlx::query_scalar("SELECT authz_permission_valid($1,$2,$3,$4,true,ARRAY[]::uuid[])")
-                .bind(context.organization_id)
-                .bind(row.get::<Uuid, _>("issuer_id"))
-                .bind(target)
-                .bind(permission)
-                .fetch_one(&state.pool)
-                .await?;
-        if !issued {
-            return Err(AppError::Forbidden);
-        }
-    }
     Ok(())
 }
 

@@ -160,18 +160,6 @@ fn recall_messages(memory: &Value, mut budget: usize) -> (Vec<MemoryRecallMessag
 
 pub struct StudioMemory;
 
-fn finish_only(context: &crate::contracts::ExecutionContext) -> bool {
-    context.automation_grant_id.is_some()
-        && context
-            .capabilities
-            .iter()
-            .any(|capability| capability == "invocation.finish")
-        && context
-            .capabilities
-            .iter()
-            .all(|capability| matches!(capability.as_str(), "invocation.finish" | "invocation.get"))
-}
-
 /// Formats `knowledge.search` hits (`{revision, results:[summary + score + snippet]}`)
 /// as citations within the remaining context budget.
 fn knowledge_messages(result: &Value, mut budget: usize) -> Vec<MemoryRecallMessage> {
@@ -258,23 +246,19 @@ async fn recall(
     let client = StudioClient::from_callback_session(session)?;
     // Only a fresh owning context can close recall. Revocation and admission errors propagate.
     let authority = client.context().await?;
-    if finish_only(&authority)
-        || !authority
-            .capabilities
-            .iter()
-            .any(|capability| capability == "memory.recall")
+    if !authority
+        .capabilities
+        .iter()
+        .any(|capability| capability == "memory.recall")
     {
         return Ok(None);
     }
-    // Automation receives explicitly scoped evidence in the invocation.
-    let search = authority.automation_grant_id.is_none()
-        && !query.trim().is_empty()
+    let search = !query.trim().is_empty()
         && authority
             .capabilities
             .iter()
             .any(|capability| capability == "knowledge.search");
-    let glossary = authority.automation_grant_id.is_none()
-        && !query.trim().is_empty()
+    let glossary = !query.trim().is_empty()
         && authority
             .capabilities
             .iter()
@@ -503,51 +487,5 @@ mod tests {
             serde_json::to_value(proposal).unwrap(),
             json!({"runId":"run","changes":[{"action":"create","title":"Tables","body":"Prefers tables","evidence":["e1"]}],"lessons":[]})
         );
-    }
-
-    #[test]
-    fn only_trusted_grant_bound_finish_phase_skips_recall() {
-        let original = json!({"organizationId":"org","actorId":"actor","initiatingActorId":"human",
-            "conversationId":"conversation","audience":["actor"],"projectId":null,
-            "resourceId":"work","policyRevision":7,"automationGrantId":"grant",
-            "externalGrantId":null,"capabilities":[]});
-        for (grant, capabilities, expected) in [
-            (None, vec!["invocation.finish"], false),
-            (Some("grant"), vec![], false),
-            (Some("grant"), vec!["invocation.get"], false),
-            (Some("grant"), vec!["invocation.finish"], true),
-            (
-                Some("grant"),
-                vec!["invocation.finish", "invocation.get"],
-                true,
-            ),
-            (
-                Some("grant"),
-                vec!["invocation.finish", "memory.recall"],
-                false,
-            ),
-            (
-                Some("grant"),
-                vec!["invocation.finish", "knowledge.search"],
-                false,
-            ),
-            (
-                Some("grant"),
-                vec!["invocation.finish", "workspace.command"],
-                false,
-            ),
-            (
-                Some("grant"),
-                vec!["invocation.finish", "execution.signal_finish_only"],
-                false,
-            ),
-        ] {
-            let context = crate::contracts::ExecutionContext {
-                automation_grant_id: grant.map(String::from),
-                capabilities: capabilities.into_iter().map(String::from).collect(),
-                ..serde_json::from_value(original.clone()).unwrap()
-            };
-            assert_eq!(finish_only(&context), expected);
-        }
     }
 }

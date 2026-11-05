@@ -284,7 +284,7 @@ identities or conflicting installation-owned hashes. It grants only Horde access
 Releases and Signals credentials are absent, and their derived scopes include only separately
 provisioned Releases connections. Enrollment does not change native model
 credentials, retained execution owners, account grants, Git policies, application
-release targets, automatic-delivery qualification or a routine's authorization.
+release targets or automatic-delivery qualification.
 
 The result reports `configured`, `reloadRequired: true` and
 `activationVerified: false`. It does not restart services or claim the running
@@ -297,5 +297,4 @@ After reload, create a distinct Studio project through the owning
 `repositoryId: "79d83c80-4c88-56b3-a722-4d8246d18b8c"`. The authenticated
 administration project-create API uses the same owner. Its returned Studio project
 ID is distinct from the backend project ID. Connecting an existing System project
-to a different repository is rejected. Any nightly grant and matching Horde
-maintenance policy must name the new project's actual repository scope.
+to a different repository is rejected.

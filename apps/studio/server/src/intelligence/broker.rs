@@ -1,5 +1,5 @@
 //! Private native transport broker. Its signed capabilities are never model tools.
-use super::{ExecutionContext, channels, coordination as c, events, routines};
+use super::{ExecutionContext, channels, coordination as c, events};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -11,18 +11,9 @@ use serde_json::{Value, json};
 use sha2::Digest;
 use sqlx::Row;
 use uuid::Uuid;
-#[path = "broker/completion.rs"]
-mod completion;
-#[path = "broker/invocations.rs"]
-mod invocations;
 #[path = "broker/observations.rs"]
 mod observations;
-#[path = "broker/routines.rs"]
-mod scheduled;
-#[path = "broker/signals.rs"]
-mod signals;
 const CAPABILITIES: &[&str] = &[
-    "conversation.work",
     "model.selection",
     "budget.policy",
     "budget.reserve",
@@ -47,23 +38,6 @@ const CAPABILITIES: &[&str] = &[
     "channel.reject",
     "channel.bind",
     "channel.deliveries",
-    "invocation.completions",
-    "invocation.claim",
-    "invocation.transport",
-    "invocation.bind",
-    "invocation.recover",
-    "invocation.dispatching",
-    "invocation.dispatched",
-    "invocation.execute",
-    "invocation.reconcile",
-    "invocation.observe",
-    "invocation.status",
-    "invocation.cancellations",
-    "invocation.cancelled",
-    "routine.claim",
-    "routine.bind",
-    "routine.complete",
-    "signals.ingest",
     "event.enqueue",
     "event.lease",
     "event.complete",
@@ -168,7 +142,7 @@ async fn session_context(state: &AppState, scope: &Value) -> AppResult<Execution
             std::sync::Arc::new(state.authz.within_project(org, grant.project_id, grant.id));
     }
     let state = &scoped;
-    let row=sqlx::query("SELECT thread_id,creator_id,automation_grant_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND harness_session_id=$3 AND application_id='system-agent'").bind(conversation).bind(org).bind(session).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let row=sqlx::query("SELECT thread_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND harness_session_id=$3 AND application_id='system-agent'").bind(conversation).bind(org).bind(session).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     let target: Option<Uuid> = row.get("thread_id");
     let mut context = super::browser_context(state, actor, org, target).await?;
     state
@@ -178,44 +152,8 @@ async fn session_context(state: &AppState, scope: &Value) -> AppResult<Execution
     context.external_grant_id = state.authz.external_grant_id();
     context.conversation_id = Some(conversation);
     context.initiating_actor_id = row.get("creator_id");
-    context.automation_grant_id = row.get("automation_grant_id");
-
-    if let Some(grant) = context.automation_grant_id {
-        let invocation=sqlx::query("SELECT * FROM intelligence_invocations WHERE org_id=$1 AND grant_id=$2 AND work_ref->>'conversationId'=$3 AND state='running' ORDER BY created_at DESC LIMIT 1").bind(org).bind(grant).bind(conversation.to_string()).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
-        context.audience = invocation.get("audience");
-        let mut tx = state.pool.begin().await?;
-        c::grant_authorized(
-            state,
-            &mut tx,
-            &context,
-            grant,
-            invocation.get("target_id"),
-            &invocation.get::<String, _>("action"),
-        )
-        .await?;
-        tx.commit().await?;
-    }
-    let mut effective = if context.automation_grant_id.is_some() {
-        AppState {
-            authz: std::sync::Arc::new(state.authz.within_resource(
-                context.organization_id,
-                context.resource_id.ok_or(AppError::Forbidden)?,
-            )),
-            ..state.clone()
-        }
-    } else {
-        state.clone()
-    };
-    if let Some(grant) = context.automation_grant_id {
-        let mut tx = effective.pool.begin().await?;
-        effective = super::guidance::with_automation_read_sources_in_tx(
-            &effective, &mut tx, &context, grant,
-        )
-        .await?;
-        tx.commit().await?;
-    }
-    channels::validate_native_context(&effective, &context).await?;
-    super::sources::revalidate(&effective, &context).await?;
+    channels::validate_native_context(state, &context).await?;
+    super::sources::revalidate(state, &context).await?;
     Ok(context)
 }
 async fn event_channel_context(
@@ -527,31 +465,19 @@ pub async fn execute(state: &AppState, operation: &str, args: Value) -> AppResul
     }
 }
 async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> AppResult<Value> {
-    let conversation_profile = if let Some(id) = args["conversationId"]
+    if let Some(id) = args["conversationId"]
         .as_str()
         .or(args["scope"]["conversationId"].as_str())
     {
-        Some(
-            super::runtime_affinity::require_conversation(
-                state,
-                &args,
-                id.parse().map_err(|_| AppError::Forbidden)?,
-            )
-            .await?,
+        super::runtime_affinity::require_conversation(
+            state,
+            &args,
+            id.parse().map_err(|_| AppError::Forbidden)?,
         )
-    } else {
-        None
-    };
-    if operation == "channel.context"
-        && matches!(args["provider"].as_str(), Some("invocation" | "routine"))
-    {
-        super::runtime_affinity::require_invocation(state, &args, c::id(&args, "invocationId")?)
-            .await?;
+        .await?;
     }
     // Runtime metadata is a transport assertion, never a semantic operation argument.
-    if !operation.starts_with("invocation.")
-        && !operation.starts_with("routine.")
-        && !operation.starts_with("notification.")
+    if !operation.starts_with("notification.")
         && !matches!(
             operation,
             "channel.admit"
@@ -560,7 +486,6 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
                 | "channel.reject"
                 | "channel.bind"
                 | "channel.reconcile"
-                | "signals.ingest"
                 | "channel.ingress"
                 | "channel.deliveries"
         )
@@ -570,25 +495,12 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         map.remove("_runtimeOwner");
     }
     match operation {
-        "invocation.transport" => invocations::transport(state, args).await,
-        "conversation.work" => {
-            let profile = conversation_profile.as_ref().ok_or(AppError::Forbidden)?;
-            let org: Uuid =
-                sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
-                    .bind(c::id(&args, "conversationId")?)
-                    .fetch_one(&state.pool)
-                    .await?;
-            let mut result = crate::integrations::conversations::work::broker(state, args).await?;
-            result["runtimeOwner"] = super::runtime_affinity::result(org, profile)?;
-            Ok(result)
-        }
         "notification.lookup"
         | "notification.bind"
         | "notification.claim"
         | "notification.authorize"
         | "notification.complete"
         | "notification.reply" => super::outreach::broker(state, operation, args).await,
-        "invocation.completions" => completion::pending(state, &args).await,
         "model.selection" => {
             let (scoped, context) = super::budgets::scoped(state, &args["scope"]).await?;
             crate::provider_models::native(
@@ -602,17 +514,6 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         "budget.policy" | "budget.reserve" | "budget.settle" => {
             crate::intelligence::budgets::execute(state, operation, args).await
         }
-        "invocation.claim"
-        | "invocation.bind"
-        | "invocation.recover"
-        | "invocation.dispatching"
-        | "invocation.dispatched"
-        | "invocation.execute"
-        | "invocation.reconcile"
-        | "invocation.observe"
-        | "invocation.status"
-        | "invocation.cancellations"
-        | "invocation.cancelled" => invocations::execute(state, operation, args).await,
         "channel.email.stage" | "channel.email.ready" => {
             super::runtime_affinity::require_channel_admission(state, &args).await?;
             if operation == "channel.email.stage" {
@@ -671,28 +572,10 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         "channel.cursor" => channels::cursor(state, &args).await,
         "channel.deliveries" => deliveries(state, &args).await,
         "channel.context" => {
-            let context = if args["provider"] == "invocation" {
-                invocations::context_for_dispatch(state, &args).await?
-            } else if args["provider"] == "routine" {
-                let (context, row) =
-                    scheduled::routine_context(state, c::id(&args, "invocationId")?).await?;
-                valid_lease(&row, context.actor_id, c::id(&args, "leaseId")?)?;
-                if c::id(&args, "actorId")? != context.actor_id
-                    || Some(c::id(&args, "conversationId")?) != context.conversation_id
-                {
-                    return Err(AppError::Forbidden);
-                }
-                context
-            } else {
-                channels::channel_context(state, &args).await?
-            };
+            let context = channels::channel_context(state, &args).await?;
             Ok(serde_json::to_value(context).map_err(anyhow::Error::from)?)
         }
         "channel.bind" => ingress_receipt(state, &args, true).await,
-        "routine.claim" => scheduled::routine_claim(state, &args).await,
-        "routine.bind" => scheduled::routine_receipt(state, &args, true).await,
-        "routine.complete" => scheduled::routine_receipt(state, &args, false).await,
-        "signals.ingest" => signals::ingest(state, args).await,
         "event.enqueue" => enqueue(state, args).await,
         "event.lease" | "event.complete" => {
             if args.get("scope").is_none() {
@@ -802,19 +685,3 @@ async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
 #[cfg(test)]
 #[path = "broker_smoke.rs"]
 mod smoke;
-
-/// Model-visible only through the authenticated native context, never through a broker claim.
-pub async fn finish(state: &AppState, context: &ExecutionContext, args: Value) -> AppResult<Value> {
-    completion::request(state, context, args).await
-}
-
-pub(super) async fn work_callback(
-    state: &AppState,
-    org: Uuid,
-    actor: Uuid,
-    conversation: Uuid,
-    session: &str,
-    args: Value,
-) -> AppResult<Value> {
-    invocations::callback(state, org, actor, conversation, session, args).await
-}

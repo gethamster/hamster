@@ -40,7 +40,7 @@ pub(super) async fn enqueue(
             .bind(org)
             .fetch_one(&mut *tx)
             .await?;
-    let row=sqlx::query("SELECT c.thread_id,c.automation_grant_id,c.creator_id FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND (c.harness_session_id=$3 OR EXISTS(SELECT 1 FROM intelligence_specialists sp WHERE sp.conversation_id=c.id AND sp.org_id=c.org_id AND sp.session_id=$3 AND sp.root_session_id=c.harness_session_id)) AND (c.creator_id=$4 OR EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.actor_id=$4 AND op.action='agent_message' AND op.request->>'sourceKind'='human' AND op.state IN('dispatching','complete','unknown')) OR EXISTS(SELECT 1 FROM intelligence_channel_threads t JOIN intelligence_channel_bindings b ON b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id WHERE t.conversation_id=c.id AND b.actor_id=$4) OR EXISTS(SELECT 1 FROM intelligence_invocations i WHERE i.org_id=c.org_id AND i.grant_id=c.automation_grant_id AND i.actor_id=$4 AND i.work_ref->>'conversationId'=c.id::text)) FOR SHARE")
+    let row=sqlx::query("SELECT c.thread_id,c.creator_id FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND (c.harness_session_id=$3 OR EXISTS(SELECT 1 FROM intelligence_specialists sp WHERE sp.conversation_id=c.id AND sp.org_id=c.org_id AND sp.session_id=$3 AND sp.root_session_id=c.harness_session_id)) AND (c.creator_id=$4 OR EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.actor_id=$4 AND op.action='agent_message' AND op.request->>'sourceKind'='human' AND op.state IN('dispatching','complete','unknown')) OR EXISTS(SELECT 1 FROM intelligence_channel_threads t JOIN intelligence_channel_bindings b ON b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id WHERE t.conversation_id=c.id AND b.actor_id=$4)) FOR SHARE")
         .bind(conversation).bind(org).bind(session).bind(actor).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     // Serialize the event identity before insert, including first creation of its immutable proof.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -56,13 +56,7 @@ pub(super) async fn enqueue(
             let target = row
                 .get::<Option<Uuid>, _>("thread_id")
                 .unwrap_or(conversation);
-            let grant: Option<Uuid> = row.get("automation_grant_id");
-            let respondent = if let Some(grant) = grant {
-                sqlx::query_scalar("SELECT g.issuer_id FROM intelligence_automation_grants g JOIN intelligence_invocations i ON i.grant_id=g.id AND i.org_id=g.org_id WHERE g.id=$1 AND g.org_id=$2 AND i.actor_id=$3 AND i.work_ref->>'conversationId'=$4 LIMIT 1")
-                .bind(grant).bind(org).bind(actor).bind(conversation.to_string()).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?
-            } else {
-                actor
-            };
+            let respondent = actor;
             let version: i64 = sqlx::query_scalar(
                 "SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE",
             )
@@ -74,7 +68,7 @@ pub(super) async fn enqueue(
             if audience.len() > 500 {
                 return Err(AppError::Forbidden);
             }
-            json!({"authority":"emitting-step","scope":scope,"eventId":input.operation_id,"inputRequestIds":input.payload["inputRequestIds"],"respondentId":respondent,"automationGrantId":grant,"targetId":target,"targetVersion":version,"policyRevision":revision,"audience":audience})
+            json!({"authority":"emitting-step","scope":scope,"eventId":input.operation_id,"inputRequestIds":input.payload["inputRequestIds"],"respondentId":respondent,"targetId":target,"targetVersion":version,"policyRevision":revision,"audience":audience})
         } else {
             json!({"authority":"emitting-step","scope":scope,"eventId":input.operation_id})
         };

@@ -1,12 +1,11 @@
 //! Direct native calls retain Studio selection, bounded admission and durable settlement.
 use super::super::permits;
 use super::*;
-use crate::intelligence::{budgets as native, coordination};
+use crate::intelligence::budgets as native;
 
 pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> AppResult<Value> {
     let (scoped, context) = native::scoped(state, scope).await?;
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let invocation = native::active(&scoped, &context).await?;
     let mut tx = state.pool.begin().await?;
     scoped
         .authz
@@ -19,24 +18,7 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
         )
         .await?;
     let connection = selected(&scoped, &mut tx, cfg, context.organization_id).await?;
-    let (invocation_id, budget, input, output, calls, deadline) = if let Some(row) = invocation {
-        coordination::signal_closure::lifecycle_authorized_in_tx(&scoped, &mut tx, &context, &row)
-            .await?;
-        if row.get::<String, _>("budget_kind") != "bounded_calls" {
-            return Err(AppError::Invalid(
-                "Vertex cannot enforce strict total-token counting.".into(),
-            ));
-        }
-        let id = row.get::<Uuid, _>("id");
-        (
-            Some(id),
-            id,
-            row.get::<i64, _>("max_input_bytes"),
-            row.get::<i64, _>("max_output_bytes"),
-            row.get::<i32, _>("max_model_calls"),
-            row.get::<DateTime<Utc>, _>("deadline"),
-        )
-    } else {
+    let (budget, input, output, calls, deadline) = {
         let row = permits::interactive_window(
             &mut tx,
             &cfg.admission,
@@ -46,28 +28,25 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
         )
         .await?;
         (
-            None,
-            row.get("id"),
-            row.get("max_input_bytes"),
-            row.get("max_output_bytes"),
-            row.get("max_calls"),
-            row.get("deadline"),
+            row.get::<Uuid, _>("id"),
+            row.get::<i64, _>("max_input_bytes"),
+            row.get::<i64, _>("max_output_bytes"),
+            row.get::<i32, _>("max_calls"),
+            row.get::<DateTime<Utc>, _>("deadline"),
         )
     };
     // Admission is charged to the current aggregate window; its end does not bound the
-    // invocation (see `permits::call_deadline`).
+    // call (see `permits::call_deadline`).
     permits::aggregate(&mut tx, &cfg.admission, context.organization_id).await?;
     if deadline <= Utc::now() {
         return Err(AppError::Forbidden);
     }
     tx.commit().await?;
-    Ok(
-        json!({"kind":"bounded_calls","invocationId":invocation_id,"budgetId":budget,
+    Ok(json!({"kind":"bounded_calls","budgetId":budget,
         "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
         "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(2_097_152),
         "maxOutputBytes":output.min(cfg.admission.policy.max_output_bytes),"maxTokens":cfg.admission.policy.max_output_tokens,
-        "deadlineUnixMs":deadline.timestamp_millis()}),
-    )
+        "deadlineUnixMs":deadline.timestamp_millis()}))
 }
 
 pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> AppResult<Value> {
@@ -145,10 +124,6 @@ pub(super) async fn settle(state: &AppState, cfg: &Config, args: &Value) -> AppR
         "outcome":if violation{"failed"}else{"completed"},"output_bytes":output,
         "input_tokens":tokens.map(|t|t.0),"output_tokens":tokens.map(|t|t.1)});
     permits::complete(state, &cfg.admission, &complete).await?;
-    if violation && let Some(invocation) = row.get::<Option<Uuid>, _>("invocation_id") {
-        sqlx::query("UPDATE intelligence_invocations SET state='failed',result=jsonb_build_object('error','provider_budget_violation'),updated_at=now() WHERE id=$1 AND state IN('queued','waiting','running','unknown')")
-            .bind(invocation).execute(&state.pool).await?;
-    }
     Ok(
         json!({"callId":call,"bytesSettled":!violation,"settled":!violation&&tokens.is_some(),"providerBudgetViolation":violation}),
     )

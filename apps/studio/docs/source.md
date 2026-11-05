@@ -3,6 +3,11 @@
 Studio owns repository connections and immutable thread repository bindings.
 Managed Releases remains optional and does not authorize source access.
 
+In Settings, **Organization → GitHub** manages shared GitHub App connections.
+Each project's settings group contains Source, Releases, and Variables and Secrets.
+Those pages apply directly to the project named by the group; their links retain
+that project when opened or reloaded.
+
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports the
 connection's revision and availability state, without credential values or

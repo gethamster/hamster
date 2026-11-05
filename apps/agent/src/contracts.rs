@@ -12,7 +12,6 @@ pub struct ExecutionContext {
     pub project_id: Option<String>,
     pub resource_id: Option<String>,
     pub policy_revision: i64,
-    pub automation_grant_id: Option<String>,
     pub external_grant_id: Option<String>,
     pub capabilities: Vec<String>,
 }
