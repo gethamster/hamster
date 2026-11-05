@@ -466,23 +466,10 @@ async fn policy_and_reservation_rejections(model: &SharedModel, peer: &SharedPee
     }
 }
 
-async fn root_and_specialist_receipts(
-    model: &SharedModel,
-    peer: &SharedPeer,
-) -> anyhow::Result<()> {
-    for node in [
-        None,
-        Some("__root__"),
-        Some("subagents/researcher"),
-        Some("subagents/product-author"),
-        Some("subagents/architect"),
-        Some("subagents/planner"),
-        Some("subagents/delivery-steward"),
-        Some("subagents/knowledge-curator"),
-    ] {
+async fn root_receipts(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result<()> {
+    for node in [None, Some("__root__")] {
         peer.lock().unwrap().reset(policy("bounded_calls"));
-        let child = node.is_some_and(|n| n.starts_with("subagents/"));
-        let parts = run(model, context(node, Some(auth()), child.then(parent))).await?;
+        let parts = run(model, context(node, Some(auth()), None)).await?;
         assert!(parts.iter().all(Result::is_ok));
         assert_eq!(peer.lock().unwrap().sends.len(), 1);
         let receipts = calls(peer, "budget.settle");
@@ -509,18 +496,8 @@ async fn root_and_specialist_receipts(
         assert_eq!(scope["organizationId"], ORGANIZATION);
         assert_eq!(scope["conversationId"], CONVERSATION);
         assert_eq!(scope["actorId"], ACTOR);
-        if child {
-            assert_eq!(scope["sessionId"], "child");
-            assert_eq!(scope["rootSessionId"], "root");
-            assert_eq!(scope["parentCallId"], "native-parent-call");
-            assert_eq!(
-                scope["specialist"],
-                node.unwrap().trim_start_matches("subagents/")
-            );
-        } else {
-            assert_eq!(scope["sessionId"], "root");
-            assert!(scope.get("specialist").is_none());
-        }
+        assert_eq!(scope["sessionId"], "root");
+        assert!(scope.get("specialist").is_none());
     }
     Ok(())
 }
@@ -534,18 +511,11 @@ async fn shared_invocation_cap(model: &SharedModel, peer: &SharedPeer) -> anyhow
             .iter()
             .all(Result::is_ok)
     );
-    assert!(
-        run(
-            model,
-            context(Some("subagents/researcher"), Some(auth()), Some(parent()))
-        )
-        .await
-        .is_err()
-    );
+    assert!(run(model, context(None, Some(auth()), None)).await.is_err());
     assert_eq!(
         peer.lock().unwrap().sends.len(),
         1,
-        "same invocation cap must cover root and specialist"
+        "the invocation cap must refuse a second call"
     );
     Ok(())
 }
@@ -785,7 +755,7 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     }
     policy_and_reservation_rejections(&model, &peer).await;
     oversized_standard_options_are_fenced_before_reservation(&model, &peer).await;
-    root_and_specialist_receipts(&model, &peer).await?;
+    root_receipts(&model, &peer).await?;
     shared_invocation_cap(&model, &peer).await?;
     terminal_reconciliation(&model, &peer).await?;
     authenticated_harness_preserves_owning_safety_identifier(&origin, &peer).await?;

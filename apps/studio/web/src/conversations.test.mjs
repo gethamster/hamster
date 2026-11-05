@@ -4,14 +4,7 @@ import {
   reconcileConversations,
   conversationRows,
   conversationForRecord,
-  createConversation,
-  appendConversationMessage,
-  sendConversationMessage,
-  encodeConversations,
   decodeConversations,
-  loadConversations,
-  saveConversations,
-  conversationsStorageKey,
 } from "./conversations.mjs";
 const item = {
   id: "work",
@@ -28,7 +21,7 @@ const item = {
 test("resource conversations stay stable across versions and retain separate messages", () => {
   let graph = reconcileConversations([], [item]);
   const before = conversationForRecord(graph, "work", "artifact", "brief1");
-  graph = appendConversationMessage(graph, before.id, "Check this");
+  graph = graph.map(node => node.id === before.id ? {...node, messages: [{author: "You", text: "Check this"}]} : node);
   graph = reconcileConversations(graph, [
     {
       ...item,
@@ -46,58 +39,13 @@ test("resource conversations stay stable across versions and retain separate mes
   assert.equal(after.messages.length, 1);
   assert.equal(graph[0].messages.length, 0);
 });
-test("deep children preserve parents and messages are explicit and idempotent", () => {
-  let graph = reconcileConversations([], [item]);
-  for (let n = 0; n < 4; n++)
-    graph = createConversation(graph, {
-      id: `child${n}`,
-      ownerId: "work",
-      parentId: n ? `child${n - 1}` : "work",
-      title: `Child ${n}`,
-      handoff: "Focus",
-    });
-  const original = graph;
-  graph = sendConversationMessage(graph, {
-    id: "delivery1",
-    sourceId: "child3",
-    destinationId: "work",
-    text: "Ready",
-  });
-  assert.equal(original.find((n) => n.id === "work").messages.length, 0);
-  assert.equal(graph.find((n) => n.id === "child2").messages.length, 0);
-  assert.equal(
-    graph.find((n) => n.id === "work").messages[0].sourceId,
-    "child3",
-  );
-  assert.deepEqual(
-    sendConversationMessage(graph, {
-      id: "delivery1",
-      sourceId: "child3",
-      destinationId: "work",
-      text: "Ready",
-    }),
-    graph,
-  );
-  assert.equal(
-    decodeConversations(encodeConversations(graph)).length,
-    graph.length,
-  );
-  assert.throws(() =>
-    createConversation(graph, {
-      id: "bad",
-      ownerId: "work",
-      parentId: "missing",
-      title: "Bad",
-    }),
-  );
-});
 test("new objects use selected parent without reparenting existing resources", () => {
-  let graph = createConversation(reconcileConversations([], [item]), {
+  let graph = [...reconcileConversations([], [item]), { object: null, messages: [], recordIds: [], handoff: "",
     id: "child",
     ownerId: "work",
     parentId: "work",
     title: "Child",
-  });
+  }];
   graph = reconcileConversations(
     graph,
     [
@@ -132,38 +80,6 @@ test("decoder rejects malformed, cyclic and duplicate graphs and strips unknown 
       JSON.stringify(graph.map((n) => ({ ...n, evil: "ignored" }))),
     )[0].evil,
     undefined,
-  );
-});
-test("storage refuses overwriting malformed data and preserves a backup", () => {
-  const map = new Map([[conversationsStorageKey, "broken"]]);
-  const storage = {
-    getItem: (k) => map.get(k) ?? null,
-    setItem: (k, v) => map.set(k, v),
-  };
-  assert.deepEqual(loadConversations(storage), []);
-  assert.equal(map.get(conversationsStorageKey), "broken");
-  assert.equal(
-    saveConversations(storage, reconcileConversations([], [item])),
-    false,
-  );
-  assert.equal(map.get(conversationsStorageKey + ":backup"), "broken");
-  assert.equal(map.get(conversationsStorageKey), "broken");
-  map.delete(conversationsStorageKey);
-  assert.equal(
-    saveConversations(storage, reconcileConversations([], [item])),
-    true,
-  );
-  assert.equal(loadConversations(storage)[0].id, "work");
-  assert.equal(
-    saveConversations(
-      {
-        getItem() {
-          throw Error("blocked");
-        },
-      },
-      [],
-    ),
-    false,
   );
 });
 test("prototype and release revisions share their contextual conversations", () => {
@@ -214,9 +130,7 @@ test("decoder rejects foreign ancestry and incomplete addressed messages", () =>
     ),
     null,
   );
-  assert.throws(() =>
-    appendConversationMessage(graph, "work", "x".repeat(20001)),
-  );
+  assert.equal(decodeConversations(graph.map(node => node.id === "work" ? {...node, messages: [{author: "You", text: "x".repeat(20001)}]} : node)), null);
 });
 test("reconciliation rejects invalid existing graph without discarding it", () => {
   assert.throws(
@@ -286,12 +200,12 @@ test("inbox rows derive resource states without changing owners", () => {
     },
   };
   let graph = reconcileConversations([], [owner]);
-  graph = createConversation(graph, {
+  graph = [...graph, { object: null, messages: [], recordIds: [], handoff: "",
     id: "child",
     ownerId: "work",
     parentId: "work",
     title: "Child",
-  });
+  }];
   const original = JSON.stringify(owner);
   let rows = conversationRows(graph, [owner]);
   assert.equal(rows.find((row) => row.id === "work").state, "Working");
@@ -304,12 +218,7 @@ test("inbox rows derive resource states without changing owners", () => {
     "Needs you",
   );
   assert.equal(rows.find((row) => row.id === "child").summary, owner.title);
-  graph = sendConversationMessage(graph, {
-    id: "inbound",
-    sourceId: "child",
-    destinationId: "work",
-    text: "Please review",
-  });
+  graph = graph.map(node => ["child", "work"].includes(node.id) ? {...node, messages: [...node.messages, {deliveryId: "inbound", sourceId: "child", destinationId: "work", author: "You", text: "Please review"}]} : node);
   rows = conversationRows(graph, [owner]);
   assert.equal(rows.find((row) => row.id === "work").state, "Needs you");
   assert.equal(JSON.stringify(owner), original);
@@ -338,18 +247,13 @@ test("inbox rows derive resource states without changing owners", () => {
 test("root transcript appends workflow and incoming messages chronologically without reload duplication", () => {
   const owner = { ...item, messages: [{ author: "You", text: "Start" }] };
   let graph = reconcileConversations([], [owner]);
-  graph = createConversation(graph, {
+  graph = [...graph, { object: null, messages: [], recordIds: [], handoff: "",
     id: "child",
     ownerId: "work",
     parentId: "work",
     title: "Child",
-  });
-  graph = sendConversationMessage(graph, {
-    id: "delivery",
-    sourceId: "child",
-    destinationId: "work",
-    text: "Question",
-  });
+  }];
+  graph = graph.map(node => ["child", "work"].includes(node.id) ? {...node, messages: [...node.messages, {deliveryId: "delivery", sourceId: "child", destinationId: "work", author: "You", text: "Question"}]} : node);
   const replied = {
     ...owner,
     messages: [...owner.messages, { author: "You", text: "Answer" }],
@@ -360,7 +264,7 @@ test("root transcript appends workflow and incoming messages chronologically wit
     ["Start", "Question", "Answer"],
   );
   const reloaded = reconcileConversations(
-    decodeConversations(encodeConversations(graph)),
+    decodeConversations(JSON.stringify(graph)),
     [replied],
   );
   assert.deepEqual(reloaded[0].messages, graph[0].messages);
@@ -371,18 +275,13 @@ test("root transcript appends workflow and incoming messages chronologically wit
 });
 test("legacy graph prepends workflow history once and retains addressed messages", () => {
   let graph = reconcileConversations([], [item]);
-  graph = createConversation(graph, {
+  graph = [...graph, { object: null, messages: [], recordIds: [], handoff: "",
     id: "child",
     ownerId: "work",
     parentId: "work",
     title: "Child",
-  });
-  graph = sendConversationMessage(graph, {
-    id: "delivery",
-    sourceId: "child",
-    destinationId: "work",
-    text: "Question",
-  });
+  }];
+  graph = graph.map(node => ["child", "work"].includes(node.id) ? {...node, messages: [...node.messages, {deliveryId: "delivery", sourceId: "child", destinationId: "work", author: "You", text: "Question"}]} : node);
   graph = graph.map(({ workflowMessageCount, ...node }) => node);
   const owner = { ...item, messages: [{ author: "You", text: "Start" }] };
   const migrated = reconcileConversations(graph, [owner]);
@@ -406,5 +305,5 @@ test("server messages keep their identity, author id, time and forwarding addres
   const messages = [message("m1"), message("m2", { sourceId: "other", destinationId: "work", deliveryId: "d1" })];
   const graph = reconcileConversations([], [{ ...item, messages }, { ...item, id: "other", title: "Other" }]);
   assert.deepEqual(graph[0].messages, messages);
-  assert.deepEqual(decodeConversations(encodeConversations(graph))[0].messages, messages);
+  assert.deepEqual(decodeConversations(JSON.stringify(graph))[0].messages, messages);
 });

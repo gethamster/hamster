@@ -25,81 +25,6 @@ export const jobsFor = (t) =>
     signoffs: [],
   };
 const withJobs = (t, patch) => ({ ...t, jobs: { ...jobsFor(t), ...patch } });
-export function addContext(t, label, url) {
-  const jobs = jobsFor(t);
-  if (!text(label, 120) || !text(url, 2000) || !web(url))
-    throw new Error("Add a valid http or https link.");
-  if (jobs.context.length >= 30)
-    throw new Error("This thread supports up to 30 links.");
-  return withJobs(t, {
-    context: [
-      ...jobs.context,
-      {
-        id: `link-${jobs.context.length + 1}`,
-        label: label.trim(),
-        url: url.trim(),
-      },
-    ],
-  });
-}
-export function configureBuild(t, mode, app, repository, kind) {
-  if (t.phase !== "discovery")
-    throw new Error("This prototype has already been started.");
-  if (
-    !["new", "existing"].includes(mode) ||
-    (mode === "existing" && !text(app, 120)) ||
-    typeof app !== "string" ||
-    app.length > 120 ||
-    typeof repository !== "string" ||
-    repository.length > 2000 ||
-    (repository && !web(repository)) ||
-    !["ideas", "notes", "estimate", "calculator"].includes(kind)
-  )
-    throw new Error("Choose an app and a valid repository link, if provided.");
-  return {
-    ...withJobs(t, {
-      build: { mode, app: app.trim(), repository: repository.trim() },
-    }),
-    previewKind: kind,
-  };
-}
-export function createDraftArtifact(t) {
-  const jobs = jobsFor(t);
-  if (jobs.artifacts.length >= 30) throw new Error("This thread supports up to 30 custom artifacts.");
-  return withJobs(t, { artifacts: [...jobs.artifacts, {
-    id: `${t.id}:custom:${jobs.artifacts.length + 1}`, title: "Untitled", body: "",
-    document: { type: "doc", content: [{ type: "paragraph" }] },
-    approverId: "owner", status: "draft", reviews: [], at: new Date().toISOString(),
-  }] });
-}
-export function createArtifact(t, title, body, approverId, document) {
-  const jobs = jobsFor(t);
-  if (
-    !text(title, 120) ||
-    !text(body, 100000) ||
-    (document !== undefined && !validArtifactDocument(document)) ||
-    !t.members.some((m) => m.id === approverId)
-  )
-    throw new Error("Add a title, content, and approver.");
-  if (jobs.artifacts.length >= 30)
-    throw new Error("This thread supports up to 30 custom artifacts.");
-  return withJobs(t, {
-    artifacts: [
-      ...jobs.artifacts,
-      {
-        id: `${t.id}:custom:${jobs.artifacts.length + 1}`,
-        title: title.trim(),
-        body: body.trim(),
-        ...(document === undefined
-          ? {}
-          : { document: structuredClone(document) }),
-        approverId,
-        status: "pending",
-        at: new Date().toISOString(),
-      },
-    ],
-  });
-}
 export function artifactReviews(artifact) {
   if (artifact.reviews !== undefined) return artifact.reviews;
   return [{ reviewerId: artifact.approverId, status: artifact.status, at: artifact.at,
@@ -136,26 +61,6 @@ function updateArtifactReviews(t, id, update) {
     ...(status === "approved" ? { approvedAt: new Date().toISOString() } : {}) };
   return withJobs(t, { artifacts: jobs.artifacts.map((a) => a.id === id ? next : a) });
 }
-export function requestArtifactReview(t, id, reviewerId) {
-  const artifact = jobsFor(t).artifacts.find(a => a.id === id);
-  if (artifact && !text(artifact.body, 100000)) throw new Error("Add content before requesting approval.");
-  if (reviewerId === "owner" || !t.members.some((m) => m.id === reviewerId))
-    throw new Error("Choose a teammate to review this artifact.");
-  return updateArtifactReviews(t, id, (reviews) => {
-    if (reviews.some((r) => r.reviewerId === reviewerId && r.status !== "cancelled"))
-      throw new Error("This person already has a review request.");
-    if (reviews.length >= 100) throw new Error("This artifact has reached its review request limit.");
-    return [...reviews, { reviewerId, version: artifact.version || 1, status: "pending", at: new Date().toISOString() }];
-  });
-}
-export function cancelArtifactReview(t, id, reviewerId) {
-  return updateArtifactReviews(t, id, (reviews) => {
-    if (!reviews.some((r) => r.reviewerId === reviewerId && r.status === "pending"))
-      throw new Error("Only a pending review can be cancelled.");
-    return reviews.map((r) => r.reviewerId === reviewerId && r.status === "pending"
-      ? { ...r, status: "cancelled", cancelledAt: new Date().toISOString() } : r);
-  });
-}
 export function setArtifactReview(t, id, actor, status, comment = "", expectedVersion) {
   const artifact = jobsFor(t).artifacts.find(a => a.id === id);
   if (expectedVersion !== undefined && expectedVersion !== (artifact?.version || 1))
@@ -182,16 +87,6 @@ export function approveArtifact(t, id, actor) {
   if (!artifact || !artifactReviews(artifact).some((r) => r.reviewerId === actor && r.status === "pending"))
     throw new Error("Only the requested approver can approve this artifact.");
   return setArtifactReview(t, id, actor, "approved");
-}
-export function setSecondApprover(t, id) {
-  const jobs = jobsFor(t);
-  if (jobs.signoffs.length || t.phase === "released")
-    throw new Error(
-      "Approval requirements are locked after the first approval.",
-    );
-  if (id && (id === "owner" || !t.members.some((m) => m.id === id)))
-    throw new Error("Choose a teammate as the second approver.");
-  return withJobs(t, { secondApprover: id });
 }
 export function collectSignoff(t, actor) {
   const jobs = jobsFor(t);

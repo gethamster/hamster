@@ -64,14 +64,23 @@ Rules:
   match the lockfiles threads clone.
 - Install every tool the project needs. The thread image has `node` but not `npm`;
   Hello Node installs the `npm` of that exact Node release.
-- Fill the dependency caches under `/sandbox` from the lockfiles, owned by
-  `1000:1000`. The snapshot is a warm cache: a thread builds from it without
+- Fill the dependency caches from the lockfiles, owned by `1000:1000`, at the path a
+  thread uses (`/sandbox/.cargo`, `/sandbox/.npm`), then move them into the seed
+  directory `/usr/local/share/system-minion/seed/` under the same name. Do not leave
+  them in `/sandbox`: on hosted Kata `/sandbox` is an empty persistent volume mounted
+  over the image, so nothing the image holds there is visible, and the sandbox
+  filesystem policy admits writes only to `/sandbox` and `/tmp`, so a cache anywhere
+  else in the image is unreadable. The thread entry copies each seed entry into
+  `/sandbox` on first boot, unless the thread environment already has it (new
+  downloads grow the copy on the volume, not the image's 1 GiB ephemeral root
+  filesystem). The snapshot is a warm cache: a thread builds from it without
   downloading, and a thread that adds or bumps a dependency downloads it, because
   the thread policy admits crates.io for `cargo` and `registry.npmjs.org` for
   `node`, read-only. Other registries are not reachable from a thread.
   - Rust: `CARGO_HOME=/sandbox/.cargo cargo fetch --locked` for each workspace,
-    and `CARGO_HOME=/sandbox/.cargo` in `/etc/system/sandbox.env`.
-  - npm: `npm ci --cache /sandbox/.npm`, then `cache=/sandbox/.npm` and
+    then move `/sandbox/.cargo` to the seed directory, and `CARGO_HOME=/sandbox/.cargo`
+    in `/etc/system/sandbox.env`.
+  - npm: `npm ci --cache /sandbox/.npm` and move the cache, then `cache=/sandbox/.npm` and
     `prefer-offline=true` in npm's global config (`npm config get globalconfig`),
     which applies whatever `HOME` is. Keep `audit=false`: audit posts to the
     registry, which the policy refuses.
