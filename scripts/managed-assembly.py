@@ -56,6 +56,14 @@ def prepare(inputs, source_inputs, identity, selection, output):
         for name, row in selection['components'].items():
             incoming = inputs / row['input']
             receipt = incoming / 'receipt.json'
+            if name == 'agent':
+                subprocess.run(['git', '-C', str(source), 'merge-base', '--is-ancestor',
+                                row['source_commit'], plan['systemCommit']], check=True)
+                subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach',
+                                row['source_commit']], check=True)
+            elif name == 'zitadel':
+                subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach',
+                                plan['systemCommit']], check=True)
             managed.import_component(plan, name, receipt, producer.sha(receipt), incoming / 'artifacts',
                                      row['artifact'], components / name, system_source=source,
                                      identity_version=row.get('identity_version'))
