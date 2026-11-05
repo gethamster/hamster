@@ -382,13 +382,13 @@ test("decideOutcome says what happened in the card's own words, retries what Stu
   assert.deepEqual(decideOutcome(conflict, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
   assert.deepEqual(decideOutcome(not_found, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
   assert.deepEqual(decideOutcome(unavailable, studio), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
-  assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Studio couldn't record that. Decide in Studio.", retry: false, refresh: false, studioUrl: studio });
+  assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Studio couldn’t record that. Decide in Studio.", retry: false, refresh: false, studioUrl: studio });
   for (const refused of [forbidden, conflict, not_found, unavailable, invalid_input]) assert.ok(!decideOutcome(refused, studio).message.includes("https://"), "the card shows no raw URL");
-  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This chat couldn't run that. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
+  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This chat couldn’t run that. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
 });
 
 test("a host error without Studio's JSON never reached Studio and can be retried", () => {
-  const transient = { done: false, message: "Couldn't reach Studio. Try again.", retry: true, refresh: false };
+  const transient = { done: false, message: "Couldn’t reach Studio. Try again.", retry: true, refresh: false };
   assert.deepEqual(decideOutcome({ isError: true, content: [{ type: "text", text: "Network error" }] }), transient);
   assert.deepEqual(decideOutcome({ isError: true }), transient);
 });
@@ -443,7 +443,7 @@ test("a host that rejects the call is no verdict: the re-read decides what the c
   assert.deepEqual(rereadOutcome(refused, reread("accepted", false)), { done: true, message: "", retry: false, refresh: false }, "it landed after all");
   assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "no longer decidable here: decide in Studio");
-  assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn't reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
+  assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn’t reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
   assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, cardModel("decision", hostRefused()))).id, "op", "the retry replays the same operation");
 });
 

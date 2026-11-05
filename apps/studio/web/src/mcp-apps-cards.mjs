@@ -187,7 +187,7 @@ export function shortDate(at, locale = undefined, now = new Date()) {
   return date.toLocaleDateString(locale, { month: "short", day: "numeric", year });
 }
 
-/** Every word the decision card adds, in one place, so its wording changes in one edit. Pill words come from Studio
+/** The decision card's status and refusal words, in one place, so their wording changes in one edit. Pill words come from Studio
  * (`standingLabel`), Activity lines from Studio's `receiptSentence`, and relation labels from RELATION_LABELS. */
 export const CARD_WORDS = {
   /** Who stands behind the document: the fact block's label, and the verb a screen reader says before the person. */
@@ -213,10 +213,10 @@ export const CARD_WORDS = {
   deciding: { accept: "Accepting…", reject: "Rejecting…" },
   decided: { accept: "Accepted", reject: "Rejected" },
   /** A decide refusal that carries no `recovery` of Studio's own. */
-  refused: "Studio couldn't record that. Decide in Studio.",
-  unreachable: "Couldn't reach Studio. Try again.",
-  unreachableOrStudio: "Couldn't reach Studio. Try again, or decide in Studio.",
-  chatCantRun: "This chat couldn't run that. Decide in Studio.",
+  refused: "Studio couldn’t record that. Decide in Studio.",
+  unreachable: "Couldn’t reach Studio. Try again.",
+  unreachableOrStudio: "Couldn’t reach Studio. Try again, or decide in Studio.",
+  chatCantRun: "This chat couldn’t run that. Decide in Studio.",
   nothingDecided: "Nothing was decided. Try again.",
   changed: "This proposal changed. Review it and decide again.",
 };
