@@ -108,12 +108,12 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
       </>}
     </>}
     {section === "history" && detail && <>
-      <h3>History</h3><ol className="signal-timeline">{observations.map((observation, index) => {
+      <h3>History</h3><ol role="list" className="signal-timeline">{observations.map((observation, index) => {
         const trace = inferenceReference(observation.source_ref);
         return <li key={`${observation.source_ref}:${index}`}><span className={`signal-event-dot${observation.failed ? " is-failure" : ""}`} aria-hidden="true" /><div><strong>{observation.failed ? "Inference failed" : "Successful observation"}</strong><SignalTime value={observation.observed_at} /></div>
           {trace && <Button variant="ghost" size="icon-sm" aria-label="Open inference trace" title="Open inference trace" onClick={() => onInference(trace)}><ArrowUpRight size={16} /></Button>}</li>;
       })}</ol>
-      {detail.incidents.length > 0 && <><h3>Incidents</h3><ul className="signal-timeline">{detail.incidents.map(incident => <li key={incident.id}><CircleAlert size={16} aria-hidden="true" /><div><strong>{signalLabel(incident.status)}</strong><SignalTime value={incident.opened_at} />{incident.recovered_at && <span>Recovered <SignalTime value={incident.recovered_at} /></span>}</div></li>)}</ul></>}
+      {detail.incidents.length > 0 && <><h3>Incidents</h3><ul role="list" className="signal-timeline">{detail.incidents.map(incident => <li key={incident.id}><CircleAlert size={16} aria-hidden="true" /><div><strong>{signalLabel(incident.status)}</strong><SignalTime value={incident.opened_at} />{incident.recovered_at && <span>Recovered <SignalTime value={incident.recovered_at} /></span>}</div></li>)}</ul></>}
     </>}
     {section === "investigations" && detail && <><h3>Investigations</h3>
       {detail.investigations.length === 0 ? <p className="text-sm text-muted-foreground">No investigations yet.</p> : detail.investigations.map(investigation => <article className="signal-investigation" key={investigation.id}>
