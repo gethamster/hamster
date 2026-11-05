@@ -85,7 +85,7 @@ def source_files(root, generated=False):
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
-                        or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json")
+                        or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
     require(all(path.is_file() for path in paths), "Required application source missing")
