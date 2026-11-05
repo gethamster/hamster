@@ -486,7 +486,9 @@ mod tests {
         assert!(!system_sandbox_recipe::binds_context(
             "RUN --mount=type=secret,id=github_token make"
         ));
-        assert!(system_sandbox_recipe::binds_context("RUN --mount=target=/s make"));
+        assert!(system_sandbox_recipe::binds_context(
+            "RUN --mount=target=/s make"
+        ));
     }
 
     #[test]

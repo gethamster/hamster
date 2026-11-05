@@ -264,8 +264,12 @@ fn context_paths_are_what_the_recipe_copies() {
 
 #[test]
 fn a_bind_mount_from_a_named_context_reads_nothing_of_the_repository() {
-    assert!(!crate::binds_context("--mount=type=bind,from=gitdeps,target=/gitdeps cargo fetch"));
-    assert!(!crate::binds_context("--mount=type=secret,id=github_token cargo fetch"));
+    assert!(!crate::binds_context(
+        "--mount=type=bind,from=gitdeps,target=/gitdeps cargo fetch"
+    ));
+    assert!(!crate::binds_context(
+        "--mount=type=secret,id=github_token cargo fetch"
+    ));
     assert!(crate::binds_context("--mount=type=bind,target=/s make"));
     assert!(crate::binds_context("--mount=target=/s make"));
     let recipe = "ARG BASE\nFROM ${BASE}\nCOPY Cargo.toml Cargo.lock /tmp/deps/\nRUN --mount=type=bind,from=gitdeps,target=/gitdeps cargo fetch\n";
