@@ -238,30 +238,37 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert!(message.contains("only its author"), "{message}");
     assert_eq!(threads(pool.clone()).await?, before);
 
-    // An approving author drafts unattended (left proposed), then asks in chat to
-    // deliver it: delegating records their acceptance and the thread binds it.
-    let mut unattended = Member {
-        context: approver.context.clone(),
-        grant: approver.grant.clone(),
-    };
-    unattended.context.automation_grant_id = Some(Uuid::new_v4());
-    let own = json!({
-        "operationId": "own-scope",
-        "title": "Document the release steps",
-        "message": "Write down how a release is cut.",
-    });
-    let drafted_own = delegate_as(&state, &unattended, own).await;
-    assert!(
-        matches!(drafted_own, Err(AppError::Conflict(_))),
-        "{drafted_own:?}"
-    );
-    let latest = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
-    let own_scope = latest
-        .files
-        .iter()
-        .find(|f| f.1.starts_with("scopes/document-the-release-steps-"))
-        .expect("own proposal published")
-        .0;
+    // An approving author publishes their own proposed scope (as Chief writes it, with
+    // `type: Scope`), then asks in chat to deliver it: delegating records their
+    // acceptance and the thread binds it.
+    let read = knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.read",
+        &json!({}),
+        &storage,
+    )
+    .await?;
+    let own_scope = Uuid::new_v4();
+    let mut files: Vec<Value> = read["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| json!({"id":f["id"],"path":f["path"],"content":f["content"]}))
+        .collect();
+    files.push(json!({
+        "id": own_scope,
+        "path": "scopes/document-the-release-steps.md",
+        "content": "---\ntype: Scope\ntitle: Document the release steps\nsupabuild:\n  status: proposed\n---\nWrite down how a release is cut.\n",
+    }));
+    knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.publish",
+        &json!({"operationId":"own-scope","expectedRevision":read["revision"],"files":files}),
+        &storage,
+    )
+    .await?;
     let deliver = json!({
         "operationId": "deliver-own-scope",
         "title": "Document the release steps",

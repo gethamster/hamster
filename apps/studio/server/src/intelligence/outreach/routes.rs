@@ -57,7 +57,7 @@ pub(super) async fn prepare(
     );
     let request_hash = c::digest(&args)?;
     if let Some(row)=sqlx::query("SELECT id,payload FROM intelligence_events WHERE org_id=$1 AND producer=$2 AND operation_id=$3 AND direction='observe' AND kind='teammate.route'").bind(ctx.organization_id).bind(PRODUCER).bind(&operation).fetch_optional(&mut *tx).await? {
-        let route:Route=serde_json::from_value(row.get("payload")).map_err(|_|AppError::Forbidden)?;
+        let route:Route=serde_json::from_value(super::super::without_retired_automation(row.get("payload"))?).map_err(|_|AppError::Forbidden)?;
         if route.request_hash!=request_hash || route.context.conversation_id!=Some(conversation) || route.target_id!=target || route.context.actor_id!=ctx.actor_id {return Err(AppError::Conflict("This outreach operation already identifies a different question route.".into()))}
         let id:Uuid=row.get("id");authorized(state,&mut tx,id,&route).await?;tx.commit().await?;return Ok(metadata(id,&route));
     }
@@ -114,24 +114,7 @@ pub(super) async fn prepare(
         ));
     }
     let (binding, config) = choices.remove(0);
-    let mut expires = Utc::now() + chrono::Duration::hours(24);
-    let invocation = if let Some(grant) = ctx.automation_grant_id {
-        let row=sqlx::query("SELECT id,target_id,action,deadline FROM intelligence_invocations WHERE org_id=$1 AND grant_id=$2 AND actor_id=$3 AND work_ref->>'conversationId'=$4 AND state='running' ORDER BY created_at DESC LIMIT 1")
-            .bind(ctx.organization_id).bind(grant).bind(ctx.actor_id).bind(conversation.to_string()).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
-        c::grant_authorized(
-            state,
-            &mut tx,
-            ctx,
-            grant,
-            row.get("target_id"),
-            &row.get::<String, _>("action"),
-        )
-        .await?;
-        expires = expires.min(row.get("deadline"));
-        Some(row.get("id"))
-    } else {
-        None
-    };
+    let expires = Utc::now() + chrono::Duration::hours(24);
     let route = Route {
         context: ctx.clone(),
         request_hash,
@@ -144,7 +127,6 @@ pub(super) async fn prepare(
         workspace_id: config.provider_workspace,
         external_member_id: binding.get("external_member_id"),
         expires_at: expires,
-        invocation_id: invocation,
     };
     let event = events::enqueue_in_tx(
         &mut tx,

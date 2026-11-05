@@ -1,6 +1,4 @@
 //! Studio owns hosted connection selection, finite admission and current authorization.
-#[cfg(test)]
-mod automation_smoke;
 pub use studio_core::model_access_config as config;
 mod connections;
 mod permits;

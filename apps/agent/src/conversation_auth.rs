@@ -19,12 +19,6 @@ struct Claims {
     external_grant_id: Option<String>,
     #[serde(default)]
     native_external_session: Option<String>,
-    #[serde(default)]
-    automation_grant_id: Option<String>,
-    #[serde(default)]
-    invocation_id: Option<String>,
-    #[serde(default)]
-    initiating_actor_id: Option<String>,
     /// The dreaming run this isolated conversation exists for (`memory`, `vocabulary`).
     #[serde(default)]
     dream_run: Option<String>,
@@ -88,23 +82,6 @@ fn verify_key(
     {
         return Err(denied());
     }
-    let continuation = [
-        claims.automation_grant_id.as_ref(),
-        claims.invocation_id.as_ref(),
-        claims.initiating_actor_id.as_ref(),
-    ];
-    if continuation.iter().any(|id| id.is_some())
-        && (claims.external_grant_id.is_some()
-            || claims.native_external_session.is_some()
-            || continuation.iter().any(|id| {
-                id.is_none_or(|value| {
-                    uuid::Uuid::parse_str(value).is_err()
-                        || uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() != *value)
-                })
-            }))
-    {
-        return Err(denied());
-    }
     if claims
         .dream_run
         .as_deref()
@@ -115,15 +92,6 @@ fn verify_key(
     let mut attributes = BTreeMap::new();
     if let Some(run) = claims.dream_run {
         attributes.insert("studio_dream_run".into(), AuthAttributeValue::One(run));
-    }
-    for (key, value) in [
-        ("studio_automation_grant_id", claims.automation_grant_id),
-        ("studio_invocation_id", claims.invocation_id),
-        ("studio_initiating_actor_id", claims.initiating_actor_id),
-    ] {
-        if let Some(value) = value {
-            attributes.insert(key.into(), AuthAttributeValue::One(value));
-        }
     }
     if let Some(root) = claims.native_external_session {
         attributes.insert(
@@ -158,20 +126,13 @@ fn verify_key(
     })
 }
 
-fn authenticate_signed_for(
-    request: &ChannelRequest,
-    work: bool,
-) -> Result<SessionAuthContext, AuthError> {
+/// Static callers may authenticate ordinary Studio sessions only.
+fn authenticate_signed(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
     if request.header("cookie").is_some()
         || request.header("authorization").is_some()
-        || !(work
-            && request
-                .path()
-                .starts_with("/internal/channels/work/session/")
-            || !work
-                && (request.path() == "/eve/v1/session"
-                    || request.path().starts_with("/eve/v1/session/")
-                    || request.path() == "/eve/v1/info"))
+        || !(request.path() == "/eve/v1/session"
+            || request.path().starts_with("/eve/v1/session/")
+            || request.path() == "/eve/v1/info")
     {
         return Err(denied());
     }
@@ -198,27 +159,6 @@ fn authenticate_signed_for(
         if request.header(header) != Some(scope.as_str()) {
             return Err(denied());
         }
-    }
-    Ok(auth)
-}
-
-/// Static callers may authenticate ordinary Studio sessions only.
-fn authenticate_signed(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
-    authenticate_signed_for(request, false)
-}
-
-/// Work continuation requires every server-issued automation identity component.
-pub fn authenticate_work(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
-    let auth = authenticate_signed_for(request, true)?;
-    for key in [
-        "studio_automation_grant_id",
-        "studio_invocation_id",
-        "studio_initiating_actor_id",
-    ] {
-        scope(&auth, key)?;
-    }
-    if auth.attributes.contains_key("studio_external_grant_id") {
-        return Err(denied());
     }
     Ok(auth)
 }
@@ -416,47 +356,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn signed_automation_continuation_preserves_executor_and_rejects_partial_authority() {
-        let (mut claims, grants, secret, now) = fixture();
-        claims.as_object_mut().unwrap().remove("external_grant_id");
-        let grant = uuid::Uuid::new_v4().to_string();
-        let invocation = uuid::Uuid::new_v4().to_string();
-        let initiating_actor = uuid::Uuid::new_v4().to_string();
-        claims["automation_grant_id"] = json!(grant);
-        claims["invocation_id"] = json!(invocation);
-        claims["initiating_actor_id"] = json!(initiating_actor);
-        let auth = verify(
-            &token(&claims, &secret),
-            &secret,
-            "adam-studio",
-            &grants,
-            now,
-        )
-        .unwrap();
-        assert_eq!(scope(&auth, "studio_actor_id").unwrap(), claims["actor_id"]);
-        assert_eq!(scope(&auth, "studio_automation_grant_id").unwrap(), grant);
-        assert_eq!(scope(&auth, "studio_invocation_id").unwrap(), invocation);
-        assert_eq!(
-            scope(&auth, "studio_initiating_actor_id").unwrap(),
-            initiating_actor
-        );
-        for invalid in ["partial", "invalid", "noncanonical", "external"] {
-            let mut bad = claims.clone();
-            match invalid {
-                "partial" => {
-                    bad.as_object_mut().unwrap().remove("invocation_id");
-                }
-                "invalid" => bad["automation_grant_id"] = json!("model-selected-authority"),
-                "noncanonical" => bad["invocation_id"] = json!(invocation.to_uppercase()),
-                _ => bad["external_grant_id"] = json!(uuid::Uuid::new_v4().to_string()),
-            }
-            assert!(
-                verify(&token(&bad, &secret), &secret, "adam-studio", &grants, now).is_err(),
-                "{invalid}"
-            );
-        }
-    }
     #[test]
     fn external_native_owner_requires_bound_grant_and_exact_root() {
         let (mut claims, grants, secret, now) = fixture();

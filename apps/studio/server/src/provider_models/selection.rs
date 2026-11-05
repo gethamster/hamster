@@ -43,8 +43,6 @@ pub(crate) async fn selected(
         }
     } else if private {
         "delivery"
-    } else if context.automation_grant_id.is_some() {
-        "discovery"
     } else {
         "system"
     };

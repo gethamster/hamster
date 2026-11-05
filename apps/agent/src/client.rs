@@ -94,10 +94,6 @@ impl RuntimeOwner {
         })
     }
 
-    pub(crate) fn require_self(&self) -> anyhow::Result<()> {
-        self.require_matches(&Self::configured()?)
-    }
-
     fn require_matches(&self, listener: &Self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self == listener,
@@ -107,8 +103,7 @@ impl RuntimeOwner {
     }
 
     fn require_broker_result(&self, capability: &str, result: &Value) -> anyhow::Result<()> {
-        let required = capability == "conversation.work"
-            || (capability == "channel.admit" && result["accepted"] == true);
+        let required = capability == "channel.admit" && result["accepted"] == true;
         match result.get("runtimeOwner") {
             Some(value) => serde_json::from_value::<Self>(value.clone())?.require_matches(self),
             None if required => anyhow::bail!("Native admission has no runtime owner"),
@@ -358,8 +353,7 @@ impl StudioClient {
         anyhow::ensure!(
             matches!(
                 capability,
-                "conversation.work"
-                    | "channel.admit"
+                "channel.admit"
                     | "channel.email.stage"
                     | "channel.email.ready"
                     | "channel.dispatching"
@@ -379,26 +373,9 @@ impl StudioClient {
                     | "notification.complete"
                     | "notification.lookup"
                     | "notification.reply"
-                    | "invocation.transport"
-                    | "invocation.claim"
-                    | "invocation.bind"
-                    | "invocation.recover"
-                    | "invocation.dispatching"
-                    | "invocation.execute"
-                    | "invocation.reconcile"
-                    | "invocation.observe"
-                    | "invocation.status"
-                    | "invocation.cancellations"
-                    | "invocation.cancelled"
-                    | "invocation.completions"
-                    | "invocation.dispatched"
                     | "budget.policy"
                     | "budget.reserve"
                     | "budget.settle"
-                    | "routine.claim"
-                    | "routine.bind"
-                    | "routine.complete"
-                    | "signals.ingest"
                     | "event.enqueue"
                     | "event.lease"
                     | "event.complete"
@@ -746,11 +723,7 @@ mod runtime_affinity_tests {
                 .is_err()
         );
         assert!(
-            new.require_broker_result("conversation.work", &accepted)
-                .is_err()
-        );
-        assert!(
-            new.require_broker_result("invocation.status", &accepted)
+            new.require_broker_result("channel.reply", &accepted)
                 .is_err()
         );
         assert!(
@@ -760,17 +733,15 @@ mod runtime_affinity_tests {
         );
         assert!(
             retained
-                .require_broker_result("conversation.work", &json!({"auth":{}}))
-                .is_err()
-        );
-        assert!(
-            retained
                 .require_broker_result("channel.admit", &json!({"accepted":false}))
                 .is_ok()
         );
         assert!(
-            new.require_broker_result("conversation.work", &json!({"runtimeOwner":new}))
-                .is_ok()
+            new.require_broker_result(
+                "channel.admit",
+                &json!({"accepted":true,"runtimeOwner":new})
+            )
+            .is_ok()
         );
     }
 
@@ -785,7 +756,7 @@ mod runtime_affinity_tests {
             .sign(
                 &principal,
                 "studio-broker",
-                owner.broker_claims("invocation.claim", 100),
+                owner.broker_claims("channel.admit", 100),
                 100,
             )
             .unwrap();
@@ -800,7 +771,7 @@ mod runtime_affinity_tests {
         assert_eq!(decoded["runtime_url"], "http://localhost:17511/");
         assert_eq!(decoded["application_id"], "system-agent");
         assert_eq!(decoded["application_revision"], "package-a");
-        assert_eq!(decoded["capability"], "invocation.claim");
+        assert_eq!(decoded["capability"], "channel.admit");
         assert!(decoded.get("arguments").is_none());
         assert!(
             RuntimeOwner::from_config(

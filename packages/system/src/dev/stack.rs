@@ -138,7 +138,6 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ),
         ("SYSTEM_AGENT_PROFILE", "local".into()),
         ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".into()),
-        ("SYSTEM_AGENT_WORKSPACE_WORK", "1".into()),
         ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.

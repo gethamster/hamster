@@ -57,44 +57,15 @@ async fn current(
     } else if configured.ownership != Ownership::Personal {
         return Err(AppError::Forbidden);
     }
-    let conversation=sqlx::query("SELECT c.harness_session_id,c.automation_grant_id,EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) AS external_native FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent'")
+    let conversation=sqlx::query("SELECT c.harness_session_id,EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) AS external_native FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent'")
         .bind(ctx.conversation_id).bind(ctx.organization_id).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
     if conversation
         .get::<Option<String>, _>("harness_session_id")
         .as_deref()
         != Some(row.get::<String, _>("session_id").as_str())
-        || conversation.get::<Option<Uuid>, _>("automation_grant_id") != ctx.automation_grant_id
         || conversation.get::<bool, _>("external_native")
     {
         return Err(AppError::Forbidden);
-    }
-    if let Some(grant) = ctx.automation_grant_id {
-        let invocation=sqlx::query("SELECT grant_id,target_id,action,deadline,state,work_ref FROM intelligence_invocations WHERE id=$1 AND org_id=$2 AND work_ref->>'conversationId'=$3 AND work_ref->>'sessionId'=$4")
-            .bind(row.get::<Option<Uuid>,_>("invocation_id")).bind(ctx.organization_id).bind(ctx.conversation_id.map(|id|id.to_string())).bind(row.get::<String,_>("session_id")).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
-        c::grant_authorized(
-            state,
-            conn,
-            &ctx,
-            grant,
-            invocation.get("target_id"),
-            &invocation.get::<String, _>("action"),
-        )
-        .await?;
-        let invocation=sqlx::query("SELECT grant_id,deadline,state,work_ref FROM intelligence_invocations WHERE id=$1 AND org_id=$2 AND work_ref->>'conversationId'=$3 AND work_ref->>'sessionId'=$4 FOR SHARE")
-            .bind(row.get::<Option<Uuid>,_>("invocation_id")).bind(ctx.organization_id).bind(ctx.conversation_id.map(|id|id.to_string())).bind(row.get::<String,_>("session_id")).fetch_optional(&mut *conn).await?.ok_or(AppError::Forbidden)?;
-        if invocation.get::<Uuid, _>("grant_id") != grant
-            || invocation.get::<String, _>("state") != "running"
-            || invocation.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
-        {
-            return Err(AppError::Forbidden);
-        }
-        let reference: Value = invocation.get("work_ref");
-        if reference["cancelConfirmed"] == true
-            || !reference["nativeRuntimeTerminal"].is_null()
-            || !reference["completionRequest"].is_null()
-        {
-            return Err(AppError::Forbidden);
-        }
     }
     let version: Option<i64> =
         sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR SHARE")

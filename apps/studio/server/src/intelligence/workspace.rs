@@ -47,7 +47,7 @@ pub async fn audience_read(
 }
 
 /// A shared organizational request may target its exact authorized descendant project.
-/// Thread-scoped and automation contexts retain their original parent and project ceiling.
+/// Thread-scoped contexts retain their original parent and project ceiling.
 pub(crate) async fn shared_creation_parent(
     state: &AppState,
     context: &ExecutionContext,
@@ -284,22 +284,15 @@ pub async fn execute(
                 )
                 .await?;
             }
-            let maintenance =
-                super::upstream_maintenance::for_command(state, context, action).await?;
             request
                 .as_object_mut()
                 .ok_or_else(|| AppError::Invalid("Invalid command.".into()))?
                 .remove("threadId");
             let command = serde_json::from_value(request)
                 .map_err(|_| AppError::Invalid("Invalid workspace command.".into()))?;
-            let _ = crate::workspace::commands::execute_agent_with_maintenance(
-                state,
-                context.actor_id,
-                thread,
-                command,
-                maintenance,
-            )
-            .await?;
+            let _ =
+                crate::workspace::commands::execute_agent(state, context.actor_id, thread, command)
+                    .await?;
             projected_thread(state, context, thread).await
         }
         "workspace.read_document" => {

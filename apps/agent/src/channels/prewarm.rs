@@ -15,31 +15,13 @@ use adam_protocol::{
     UserContent,
 };
 use anyhow::{Context, ensure};
-use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-#[path = "prewarm_observation.rs"]
-mod observation;
-use observation::observe_existing;
-#[path = "prewarm_cancel.rs"]
-mod cancellation;
-
 const HEADER: &str = "x-system-prewarm-assertion";
 const MAX_BODY: usize = 64 * 1024;
-static BUDGETED_WORK_ADMISSION: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Only the installed provider-boundary budget wrapper may enable native work.
-pub fn budgeted_work_admission_enabled() -> bool {
-    BUDGETED_WORK_ADMISSION.load(std::sync::atomic::Ordering::Acquire)
-}
-
-pub fn enable_budgeted_work_admission() {
-    BUDGETED_WORK_ADMISSION.store(true, std::sync::atomic::Ordering::Release);
-}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -190,21 +172,14 @@ fn verify_as(
     );
     let input: PrewarmRequest = serde_json::from_slice(body)?;
     ensure!(
-        input.action == action && matches!(action, "prewarm" | "dispatch" | "cancel" | "observe"),
+        input.action == action && matches!(action, "prewarm" | "dispatch"),
         "Native action mismatch"
     );
     ensure!(
-        if action == "observe" {
-            input.message.is_none()
-                && input.context.is_empty()
-                && input
-                    .session_id
-                    .as_ref()
-                    .is_none_or(|id| !id.is_empty() && id.len() <= 256)
-        } else if action == "prewarm" {
+        if action == "prewarm" {
             input.message.is_none() && input.session_id.is_none() && input.context.is_empty()
         } else {
-            (input.message.is_some() || action == "cancel")
+            input.message.is_some()
                 && input
                     .session_id
                     .as_ref()
@@ -217,7 +192,7 @@ fn verify_as(
         "Prewarm operation mismatch"
     );
     ensure!(
-        matches!(channel, "slack" | "email" | "work"),
+        matches!(channel, "slack" | "email"),
         "Unknown native channel"
     );
     ensure!(
@@ -227,19 +202,7 @@ fn verify_as(
         "Invalid operation identity"
     );
     ensure!(
-        if matches!(action, "cancel" | "observe") {
-            channel == "work"
-                && input.bind_capability.is_empty()
-                && input.binding.is_empty()
-                && input.message.is_none()
-                && input.context.is_empty()
-                && input.state.is_empty()
-        } else {
-            matches!(
-                (channel, input.bind_capability.as_str()),
-                ("work", "routine.bind" | "invocation.bind") | ("slack" | "email", "channel.bind")
-            )
-        },
+        input.bind_capability == "channel.bind",
         "Invalid binding capability"
     );
     ensure!(
@@ -249,15 +212,6 @@ fn verify_as(
     ensure!(
         !input.binding.contains_key("sessionId"),
         "Native session identity cannot be supplied"
-    );
-    // Work admission requires the host wrapper that reserves every model call.
-    // It enforces the approved bounded-call or qualified strict-token policy
-    // before either a first turn or an existing-session continuation.
-    ensure!(
-        channel != "work"
-            || matches!(action, "cancel" | "observe")
-            || budgeted_work_admission_enabled(),
-        "Work model admission requires the runtime budget wrapper"
     );
     Ok(input)
 }
@@ -281,12 +235,7 @@ fn verified_conversation(auth: &SessionAuthContext) -> anyhow::Result<String> {
 
 /// Extends a channel while preserving its native adapter, metadata and callbacks.
 pub fn attach_route(base: Channel, name: &'static str) -> Channel {
-    let actions: &[&'static str] = if name == "work" {
-        &["prewarm", "dispatch", "cancel", "observe"]
-    } else {
-        &["prewarm", "dispatch"]
-    };
-    let routes = actions.iter().copied().map(|action| post(
+    let routes = ["prewarm", "dispatch"].into_iter().map(|action| post(
         format!("/internal/channels/{name}/{action}"),
         move |request, args| async move {
             let result = handle(request, args, name, action).await;
@@ -308,26 +257,7 @@ pub fn attach_route(base: Channel, name: &'static str) -> Channel {
         ..base.adapter.clone()
     };
     let mut extended = CompiledChannel::new(
-        base.routes
-            .iter()
-            .cloned()
-            .chain(routes)
-            .chain((name == "work").then(|| {
-                post(
-                    "/internal/channels/work/session/transport",
-                    |request, _| async move {
-                        let result = managed_work(request).await;
-                        Ok(match result {
-                            Ok(value) => ChannelResponse::ok_json(&value),
-                            Err(_) => ChannelResponse::json(
-                                http::StatusCode::SERVICE_UNAVAILABLE,
-                                &json!({"error":"Managed work transport unavailable"}),
-                            ),
-                        })
-                    },
-                )
-            }))
-            .collect(),
+        base.routes.iter().cloned().chain(routes).collect(),
         adapter,
         base.cors.clone(),
         base.receive.clone(),
@@ -367,20 +297,6 @@ async fn handle(
         now()?,
         &principal,
     )?;
-    if action == "observe" {
-        return tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            observe_existing(&args, &input),
-        )
-        .await?;
-    }
-    if action == "cancel" {
-        return tokio::time::timeout(
-            std::time::Duration::from_secs(20),
-            cancellation::cancel_existing(&args, &input),
-        )
-        .await?;
-    }
     let session = if action == "prewarm" {
         resolve_empty_session(&args, &input).await?
     } else {
@@ -399,18 +315,8 @@ async fn handle(
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .chain([("sessionId".into(), Value::String(session.id.clone()))])
-        .chain(
-            (action == "prewarm"
-                && matches!(
-                    input.bind_capability.as_str(),
-                    "invocation.bind" | "routine.bind"
-                ))
-            .then(|| ("dispatchStage".into(), json!("prewarmed"))),
-        )
         .collect();
-    work_callback(
-        &input.auth,
-        &session.id,
+    crate::client::StudioClient::broker_execute(
         &input.bind_capability,
         Value::Object(binding.clone()),
     )
@@ -426,23 +332,6 @@ async fn handle(
                 Value::Object(binding),
             )
             .await;
-        }
-        if matches!(
-            input.bind_capability.as_str(),
-            "invocation.bind" | "routine.bind"
-        ) {
-            let fence = binding
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .chain([("operationId".into(), json!(input.operation_id))])
-                .collect();
-            work_callback(
-                &input.auth,
-                &session.id,
-                "invocation.dispatching",
-                Value::Object(fence),
-            )
-            .await?;
         }
         let result = session
             .send(
@@ -610,68 +499,7 @@ pub async fn dispatch_session(
     Ok(())
 }
 
-/// Cancels only the exact managed work session; expired authority never creates replacement work.
-pub async fn cancel_session(
-    address: &str,
-    session_id: &str,
-    operation_id: &str,
-    auth: &SessionAuthContext,
-) -> anyhow::Result<()> {
-    let returned = request_native(PrewarmRequest {
-        action: "cancel".into(),
-        channel: "work".into(),
-        address: address.into(),
-        operation_id: operation_id.into(),
-        auth: auth.clone(),
-        state: JsonObject::new(),
-        bind_capability: String::new(),
-        binding: JsonObject::new(),
-        session_id: Some(session_id.into()),
-        message: None,
-        context: Vec::new(),
-    })
-    .await?;
-    ensure!(
-        receipt_session(&returned)? == session_id,
-        "Native cancellation session mismatch"
-    );
-    Ok(())
-}
-
-/// Reads the original native address and its recorded events without admitting any input.
-pub async fn observe_session(
-    address: &str,
-    session_id: Option<&str>,
-    operation_id: &str,
-    auth: &SessionAuthContext,
-) -> anyhow::Result<Value> {
-    request_native(PrewarmRequest {
-        action: "observe".into(),
-        channel: "work".into(),
-        address: address.into(),
-        operation_id: operation_id.into(),
-        auth: auth.clone(),
-        state: JsonObject::new(),
-        bind_capability: String::new(),
-        binding: JsonObject::new(),
-        session_id: session_id.map(str::to_owned),
-        message: None,
-        context: Vec::new(),
-    })
-    .await
-}
-
 async fn request_native(input: PrewarmRequest) -> anyhow::Result<Value> {
-    if input.channel == "work"
-        && !crate::minion::active()
-        && std::env::var("SYSTEM_AGENT_WORKSPACE_WORK").as_deref() == Ok("1")
-    {
-        return crate::client::StudioClient::broker_execute(
-            "invocation.transport",
-            serde_json::to_value(input)?,
-        )
-        .await;
-    }
     let body = serde_json::to_vec(&input)?;
     ensure!(body.len() <= MAX_BODY, "Prewarm body exceeds bound");
     let key = secret()?;
@@ -802,54 +630,4 @@ fn verify(
         at,
         &system_identity::Principal::new("https://identity.example", "runtime")?,
     )
-}
-
-async fn managed_work(request: ChannelRequest) -> anyhow::Result<Value> {
-    ensure!(
-        crate::minion::active(),
-        "Managed work requires a bound workspace"
-    );
-    let auth = crate::conversation_auth::authenticate_work(&request)
-        .map_err(|_| anyhow::anyhow!("Managed work authentication failed"))?;
-    ensure!(
-        request.body.len() <= MAX_BODY,
-        "Managed work exceeds bounds"
-    );
-    let mut input: PrewarmRequest = serde_json::from_slice(&request.body)?;
-    let attribute = |key: &str| match auth.attributes.get(key) {
-        Some(adam_protocol::AuthAttributeValue::One(v)) => Some(v.as_str()),
-        _ => None,
-    };
-    let invocation = if input.action == "cancel" {
-        input.operation_id.strip_prefix("cancel:")
-    } else {
-        Some(input.operation_id.as_str())
-    };
-    ensure!(
-        input.channel == "work"
-            && Some(input.address.as_str()) == attribute("studio_conversation_id")
-            && invocation.is_some()
-            && invocation == attribute("studio_invocation_id"),
-        "Managed work identity changed"
-    );
-    input.auth = auth;
-    request_native(input).await
-}
-
-async fn work_callback(
-    auth: &SessionAuthContext,
-    session: &str,
-    operation: &str,
-    arguments: Value,
-) -> anyhow::Result<Value> {
-    if crate::minion::active() {
-        crate::client::StudioClient::from_session(auth, session)?
-            .execute(
-                "runtime.work",
-                json!({"operation":operation,"arguments":arguments}),
-            )
-            .await
-    } else {
-        crate::client::StudioClient::broker_execute(operation, arguments).await
-    }
 }

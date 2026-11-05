@@ -12,7 +12,6 @@ not qualify the current System/OpenShell execution design.
 | Tools and knowledge | Scoped sources, exact versions, provenance, and unchanged operation IDs after uncertain outcomes |
 | Human decisions | Authenticated reviewer, exact checkpoint and preview, stale-version denial |
 | Release | Owning successful receipt bound to accepted source/artifact; no rebuild or duplicate effect during retry |
-| Findings and routines | Scoped event/occurrence identity, current grant, bounded execution, and verified completion |
 
 Use the existing focused tests, isolated database/browser fixtures, and
 [OpenShell live gate](../../../docs/deployment-profiles.md). The

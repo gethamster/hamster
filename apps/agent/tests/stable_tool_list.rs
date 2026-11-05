@@ -46,7 +46,7 @@ async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
     Json(json!({
         "organizationId":ORG, "actorId":ACTOR, "initiatingActorId":ACTOR,
         "conversationId":CONVERSATION, "audience":[ACTOR], "projectId":null,
-        "resourceId":null, "policyRevision":1, "automationGrantId":null,
+        "resourceId":null, "policyRevision":1,
         "externalGrantId":null, "capabilities":peer.capabilities,
     }))
 }
