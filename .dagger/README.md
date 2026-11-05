@@ -18,3 +18,15 @@ The output contains `native-components.tar.gz` and `assembly-inputs.json` with
 the measured component payloads and provenance. Full catalog assembly, signing,
 and track qualification follow this step and use these retained outputs.
 Publication credentials are not inputs to this recipe.
+
+`native-catalog.json` composes the prepared Mac payloads with the unchanged
+dependencies from a signed native baseline. Its `components` artifact input
+selects the preceding assembly's `native-components.tar.gz` and
+`assembly-inputs.json`. `CATALOG_SPEC` contains the baseline's immutable R2
+`uri`, `sha256`, and `bytes`, plus the new `release_id` and `version`. The recipe
+verifies the baseline signature and every reused archive before preserving the
+complete service catalog. Its source inputs include `source.bundle` for System
+and `releases.bundle`, `signals.bundle`, and `zitadel.bundle` for the selected
+component revisions. The native worker uses `.dagger/native-catalog-worker.json`.
+The output remains unqualified and unsigned until the existing release-track
+qualification and publication steps complete.
