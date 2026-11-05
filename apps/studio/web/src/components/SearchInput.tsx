@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes } from "react";
+import { useRef, type InputHTMLAttributes } from "react";
 import { Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FieldShell } from "./FieldShell";
@@ -22,10 +22,12 @@ export function SearchInput({
   inputProps?: InputHTMLAttributes<HTMLInputElement>;
   renderInput?: (props: ComponentProps<"input">) => ReactNode;
 }) {
+  // Clearing unmounts the clear button, so hand focus back to the input it was clearing.
+  const input = useRef<HTMLInputElement>(null);
   return (
     <FieldShell compact className="search-input">
       <Search className="search-input-icon" size={15} aria-hidden="true" />
-      {renderInput({ ...inputProps, "aria-label": label, placeholder, autoFocus, value,
+      {renderInput({ ...inputProps, "aria-label": label, placeholder, autoFocus, value, ref: input,
         onChange: event => onChange(event.target.value) })}
       {value && (
         <Button
@@ -33,7 +35,7 @@ export function SearchInput({
           size="icon"
           className="search-input-clear"
           aria-label="Clear search"
-          onClick={() => onChange("")}
+          onClick={() => { onChange(""); input.current?.focus(); }}
         >
           <X size={13} aria-hidden="true" />
         </Button>

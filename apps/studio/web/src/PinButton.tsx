@@ -18,7 +18,7 @@ export function PinButton({
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label={pinned ? "Unpin from menu" : "Pin to menu"}
+      aria-label="Pin to menu"
       title={pinned ? "Unpin from menu" : "Pin to menu"}
       aria-pressed={pinned}
       onClick={onClick}

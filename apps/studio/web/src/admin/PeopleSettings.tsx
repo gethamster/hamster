@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { useAuth } from '@/auth/AuthBoundary';
@@ -23,6 +23,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
+  const recoveryId = useId();
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
@@ -101,7 +102,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
           <Field label="Initial password"><Input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></Field>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" control={<input type="checkbox" name="recovery" aria-label="Designated recovery account" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}

@@ -304,7 +304,7 @@ export function ReleaseReview({
       <PanelContentHeader title={`Version ${lifecycle.versions.find((v: any) => v.id === lifecycle.currentVersionId)?.number || thread.revision}`} />
       {toolbar && createPortal(
         <div className="release-header-actions">
-        <div className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
+        <div role="group" className="release-approval-pills" aria-label="Release approvals">{approvers.map((member: {id:string;name:string}) => {
           const review = lifecycle.reviews.find((r: any) => r.versionId === lifecycle.currentVersionId && r.actorId === member.id);
           return <ArtifactReviewPill key={member.id} name={member.name} own={member.id === actor}
             draftIdentity={[thread.id,"release",lifecycle.currentVersionId,member.id,"review"]}

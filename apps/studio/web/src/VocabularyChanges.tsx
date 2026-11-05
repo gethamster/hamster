@@ -65,7 +65,7 @@ function CorrectForm({ change, pending, onSave, onCancel }: { change: Change; pe
   const [avoid, setAvoid] = useState("");
   const [definition, setDefinition] = useState(change.summary.definition || "");
   return <form className="vocabulary-correct" onSubmit={event => { event.preventDefault(); onSave({ preferred, aliases: names(aliases), avoid: names(avoid).map(name => ({ name, reason: "Corrected by a person." })), definition }); }}>
-    <label>Use<input value={preferred} onChange={event => setPreferred(event.target.value)} required maxLength={64} /></label>
+    <label>Use<input autoFocus value={preferred} onChange={event => setPreferred(event.target.value)} required maxLength={64} /></label>
     <label>Also called<input value={aliases} onChange={event => setAliases(event.target.value)} placeholder="comma separated" /></label>
     <label>Never say<input value={avoid} onChange={event => setAvoid(event.target.value)} placeholder="comma separated" /></label>
     <label>Means<textarea value={definition} onChange={event => setDefinition(event.target.value)} required maxLength={600} /></label>

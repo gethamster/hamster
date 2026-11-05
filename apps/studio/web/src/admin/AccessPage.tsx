@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   const [moving, setMoving] = useState(false);
   const generation = useRef(0);
   const alive = useRef(true);
+  const delegableId = useId();
   const resources = data.resources || [];
   const selected = resources.some(resource => resource.id === projectId && resource.kind === 'project') ? projectId : '';
   const current = access?.resource.id === selected ? access : null;
@@ -114,7 +115,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
           <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
           {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
-          <SettingsRow label="Allow further sharing of these permissions" control={<input name="delegable" type="checkbox" aria-label="Allow further sharing of these permissions" />} />
+          <SettingsRow label="Allow further sharing of these permissions" htmlFor={delegableId} control={<input id={delegableId} name="delegable" type="checkbox" />} />
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
           <FormActions busy={busy} label="Save access" />
         </fieldset>

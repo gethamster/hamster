@@ -89,7 +89,7 @@ export function Providers() {
       <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
       {data && !data.library.length && <SettingsStatus label="No providers available" />}
       {data && data.library.length > 0 && !data.library.some(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())) && <SettingsStatus label="No matching providers" />}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
+      <div role="group" className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
         {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
           {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>
         </Button>)}
