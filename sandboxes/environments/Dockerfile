@@ -276,6 +276,15 @@ COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c
      /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d \
      /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+# Cargo defaults for every project's thread builds: cargo reads .cargo/config.toml
+# in each directory from the working directory up to /, the nearest winning, so a
+# repository's own config (or CARGO_* variables) overrides this. Incremental data and
+# full debug info are most of a debug target/ (measured: 1.9 GB to 0.7 GB for one
+# workspace), and threads keep target/ on the /sandbox volume. Line tables keep
+# panic backtraces readable. Config profile settings also override Cargo.toml's.
+RUN mkdir -p /.cargo \
+ && printf '%s\n' '[build]' 'incremental = false' '' '[profile.dev]' 'debug = "line-tables-only"' \
+      '' '[profile.dev.package."*"]' 'debug = false' > /.cargo/config.toml
 COPY --from=shared / /
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
