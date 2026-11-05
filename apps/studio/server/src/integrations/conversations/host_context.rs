@@ -143,22 +143,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const CHIEF_INSTRUCTIONS: &str = include_str!("../../../../../agent/agent/instructions.md");
-    const SHARED_FENCE: &str =
-        include_str!("../../../../../agent/extensions/system-shared/src/lib.rs");
-
     #[test]
-    fn chief_is_told_that_only_tagged_text_is_from_studio() {
-        assert!(CHIEF_INSTRUCTIONS.contains(&format!("`{PREFIX}`")));
-    }
-
-    #[test]
-    fn the_fence_matches_the_agents_fence() {
-        assert!(SHARED_FENCE.contains(&format!("const FENCE_OPEN: &str = \"{FENCE_OPEN}\";")));
-        assert!(SHARED_FENCE.contains(&format!("const FENCE_CLOSE: &str = \"{FENCE_CLOSE}\";")));
-        assert!(SHARED_FENCE.contains(&format!(
-            "const MAX_LABEL_CHARS: usize = {MAX_LABEL_CHARS};"
-        )));
+    fn the_fence_preserves_golden_vectors() {
         // The agent's own golden vectors (system-shared tests) give the same bytes here.
         assert_eq!(
             fence_as_data("web research", "Rain tomorrow."),

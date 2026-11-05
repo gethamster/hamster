@@ -83,7 +83,7 @@ def main():
             continue
         result = event['data']['result']
         output = result.get('output')
-        if not isinstance(output, dict) or result.get('toolName') != 'system_knowledge_files':
+        if not isinstance(output, dict) or result.get('toolName') != 'knowledge_files':
             continue
         observations.append({'turn': event['data']['turnId'], 'sandbox': output.get('sandboxId'),
                              'base_revision': output.get('baseRevision'), 'draft': output.get('draft', False),

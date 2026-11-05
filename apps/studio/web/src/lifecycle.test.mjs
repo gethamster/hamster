@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lifecycleFor, updateLifecycle, validateLifecycle, advanceLocalLifecycle, calculatorLifecycleScenario } from './lifecycle.mjs';
+import { lifecycleFor, updateLifecycle, validateLifecycle } from './lifecycle.mjs';
 const thread = {id:'example',revision:1,brief:'Calculate',members:[{id:'owner',name:'You',role:'owner'},{id:'sam',name:'Sam',role:'reviewer'}]};
 const act = (t,type,rest={}) => updateLifecycle(t,{type,...(['release/deployed','release/verify'].includes(type) ? {versionId:lifecycleFor(t).currentVersionId} : {}),...rest});
 function approved(policy='auto') {
@@ -54,12 +54,6 @@ test('calculator fixture preserves failure and fix while current version is read
  assert.equal(l.versions[1].preview.status,'ready'); assert.equal(l.findings[0].status,'resolved');
 });
 
-test('local calculator receipts advance deployment separately and are idempotent',()=>{
- let t={...approved(),id:'DEMO-CALCULATOR'};
- t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'verifying');
- t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'verified');
- assert.deepEqual(advanceLocalLifecycle(t),t);
-});
 test('scoped remediation creates a new reviewable version; scope changes cannot auto fix',()=>{
  let t=act(thread,'finding/add',{id:'f',title:'Decimals',stage:'preview'});
  t=act(t,'finding/fix',{id:'f'}); assert.equal(t.lifecycle.currentVersionId,'v2');
@@ -74,23 +68,7 @@ test('new failing finding blocks successful verification',()=>{
  assert.throws(()=>act(t,'release/verify',{passed:true}));
  assert.throws(()=>act(t,'review/remove',{actorId:'owner'}));
 });
-test('calculator scoped fix obtains preview receipts but needs fresh reviews',()=>{
- let t={...thread,id:'DEMO-CALCULATOR'};
- t=calculatorLifecycleScenario(t,'preview-failure');
- t=act(t,'finding/fix',{id:'calculator-fixture-decimal'}); t=advanceLocalLifecycle(t);
- assert.equal(t.lifecycle.versions.at(-1).preview.status,'ready');
- assert.equal(t.lifecycle.findings.find(item=>item.id==='calculator-fixture-decimal').status,'resolved');
- assert.equal(t.lifecycle.release.status,'awaiting-approval');
- assert.equal(validateLifecycle(t.lifecycle),true);
-});
-test('alternate local scenarios are valid and do not add approvals',()=>{
- const t={...thread,id:'DEMO-CALCULATOR'};
- for(const scenario of ['question','held','recovery']) {
-  const next=calculatorLifecycleScenario(t,scenario);
-  assert.equal(validateLifecycle(next.lifecycle),true);
-  assert.equal(next.lifecycle.reviews.length,0);
- }
-});
+
 
 test('new versions inherit unresolved gates without rewriting original attribution',()=>{
  let t=act(thread,'question/add',{id:'q',text:'Scope decision?'});
@@ -105,13 +83,6 @@ test('new versions inherit unresolved gates without rewriting original attributi
  assert.equal(t.lifecycle.release.status,'awaiting-approval');
  t=act(t,'question/answer',{id:'q',actorId:'owner',answer:'Approved scope'});
  assert.equal(t.lifecycle.release.status,'deploying');
-});
-test('arbitrary calculator revisions and findings do not fabricate implementation receipts',()=>{
- const t=act({...thread,id:'DEMO-CALCULATOR'},'version/create',{description:'Add scientific functions'});
- assert.deepEqual(advanceLocalLifecycle(t),t);
- let fix=act({...thread,id:'DEMO-CALCULATOR'},'finding/add',{id:'f',title:'Missing sine button',stage:'preview'});
- fix=act(fix,'finding/fix',{id:'f'});
- assert.deepEqual(advanceLocalLifecycle(fix),fix);
 });
 
 test('legacy non-calculator prototypes remain viewable without invented calculator checks',()=>{
@@ -131,16 +102,6 @@ test('receipts require exact version and answer events retain original question 
  assert.throws(()=>updateLifecycle(deploying,{type:'release/deployed',versionId:'v999'}));
 });
 
-test('failed release can retry without colliding with prior receipt ids',()=>{
- let t={...approved(),id:'DEMO-CALCULATOR'};
- t=advanceLocalLifecycle(t);
- t=act(t,'finding/add',{id:'failure',title:'Smoke',stage:'release'});
- t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'recovery-required');
- t=act(t,'finding/resolve',{id:'failure',resolution:'Transient failure cleared'});
- t=act(t,'release/start');
- t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'verifying');
- t=advanceLocalLifecycle(t); assert.equal(t.lifecycle.release.status,'verified');
-});
 test('lifecycle workspace survives reload and malformed lifecycle cannot replace saved work', async () => {
  const {createThread,transition,encode,decode}=await import('./workflow.mjs');
  const t=updateLifecycle(createThread('Test lifecycle','roundtrip'),{type:'question/add',text:'Confirm outcome?'});
@@ -153,7 +114,7 @@ test('verified lifecycle observations stay attached across another revision', as
  const {addReleaseSignal,validReleaseSignals}=await import('./release-signals.mjs');
  let t=transition(transition(createThread('Calculator','DEMO-CALCULATOR'),'build','owner'),'complete','owner');
  t=updateLifecycle(t,{type:'review/record',actorId:'owner',decision:'approved'});
- t=advanceLocalLifecycle(t); t=advanceLocalLifecycle(t);
+ t=act(t,'release/deployed'); t=act(t,'release/verify',{passed:true});
  assert.equal(t.lifecycle.release.status,'verified');
  t=addReleaseSignal(t,'Keyboard input worked.');
  const original=t.records.signals[0];

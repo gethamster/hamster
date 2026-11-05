@@ -138,8 +138,8 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
         .get_mut("properties")
         .and_then(Value::as_object_mut)
         .expect("Native question properties");
-    properties.insert("teammateRouteId".into(),json!({"type":"string","format":"uuid","description":"Optional verified route returned by system_teammate_prepare. The same native question waits for that authorized teammate; do not invent or reuse a route from another work/session."}));
-    tool.description.push_str(" For an existing teammate, first use system_teammate_prepare, then include its verified teammateRouteId. The original session waits for the exact question; approvals stay on authenticated Studio surfaces.");
+    properties.insert("teammateRouteId".into(),json!({"type":"string","format":"uuid","description":"Optional verified route returned by teammate_prepare. The same native question waits for that authorized teammate; do not invent or reuse a route from another work/session."}));
+    tool.description.push_str(" For an existing teammate, first use teammate_prepare, then include its verified teammateRouteId. The original session waits for the exact question; approvals stay on authenticated Studio surfaces.");
     tool
 }
 

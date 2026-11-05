@@ -1,5 +1,4 @@
 export const draftKey = identity => `studio:draft:${JSON.stringify(identity)}`;
-export const readDraft = (storage, key, fallback = '') => storage.getItem(key) ?? fallback;
 export const writeDraft = (storage, key, value) => storage.setItem(key, value);
 export const clearDraft = (storage, key) => storage.removeItem(key);
 export const draftValue = (draft, fallback = '') => draft ?? fallback;

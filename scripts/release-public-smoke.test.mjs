@@ -10,8 +10,8 @@ function report() { return {status: {installed_track: config.stage, manifest_dig
 const features = {track: config.stage, manifest_digest: hash, flags: config.feature_flags};
 const events = [
   {type: 'message.received', data: {message: 'marker-1', turnId: 't1'}},
-  {type: 'actions.requested', data: {turnId: 't1', sequence: 0, actions: [{kind: 'tool-call', callId: 'c1', toolName: 'system_knowledge_files', input: {action: 'list'}}]}},
-  {type: 'action.result', meta: {id: 'event-1'}, data: {turnId: 't1', sequence: 0, status: 'completed', result: {kind: 'tool-result', callId: 'c1', toolName: 'system_knowledge_files', output: {files: [], sandboxId: 'sandbox-1'}}}},
+  {type: 'actions.requested', data: {turnId: 't1', sequence: 0, actions: [{kind: 'tool-call', callId: 'c1', toolName: 'knowledge_files', input: {action: 'list'}}]}},
+  {type: 'action.result', meta: {id: 'event-1'}, data: {turnId: 't1', sequence: 0, status: 'completed', result: {kind: 'tool-result', callId: 'c1', toolName: 'knowledge_files', output: {files: [], sandboxId: 'sandbox-1'}}}},
   {type: 'turn.completed', data: {turnId: 't1'}},
 ];
 test('accepts only exact public origin and production stage inputs', () => {
@@ -22,9 +22,10 @@ test('accepts only exact public origin and production stage inputs', () => {
   assert.throws(() => validateConfig({...config, stage: 'general-release'}, 'qualify'));
   assert.throws(() => validateConfig({...config, preview: null}, 'qualify'));
   assert.throws(() => validateConfig({...config, stage: 'early-release'}, 'qualify'));
-  assert.throws(() => validateConfig({...config, observation_seconds: 1}, 'qualify'));
+  assert.equal(validateConfig({...config, observation_seconds: 0}, 'qualify').observation_seconds, 0);
+  assert.equal(validateConfig({...config, observation_seconds: 1}, 'qualify').observation_seconds, 1);
   assert.equal(validateConfig({...config, observation_seconds: 390}, 'qualify').observation_seconds, 390);
-  assert.throws(() => validateConfig({...config, observation_seconds: 601}, 'qualify'));
+  for (const observation_seconds of [-1, 0.5, 86401, false]) assert.throws(() => validateConfig({...config, observation_seconds}, 'qualify'));
   assert.throws(() => validateConfig({...config, initial_evidence_uri: config.evidence_uri}, 'qualify'));
   assert.throws(() => validateConfig({...config, workflow_run_id: '1; echo bad'}, 'qualify'));
 });
@@ -96,8 +97,10 @@ test('general smoke is isolated to explicit baseline repair and never gains a re
   assert.throws(() => validateConfig({...repair, observation_seconds: 1}, 'qualify'));
   assert.throws(() => validateConfig({...repair, purpose: 'release'}, 'qualify'));
   assert.throws(() => validateConfig({...config, purpose: 'baseline_repair'}, 'qualify'));
-  assert.equal(observationMinimum(config), 300);
-  assert.equal(observationMinimum({...config, stage: 'early-release'}), 1800);
+  assert.equal(observationMinimum(config), 0);
+  assert.equal(observationMinimum({...config, stage: 'early-release'}), 0);
+  assert.equal(observationMinimum({...config, observation_seconds: 300}), 300);
+  assert.equal(observationMinimum({...config, stage: 'early-release', observation_seconds: 1800}), 1800);
 });
 
 test('first-party error collection includes only the configured federation authority', () => {

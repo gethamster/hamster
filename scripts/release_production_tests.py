@@ -730,7 +730,8 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
             value.update(evidence_uri=prefix + '/' + context['identity']['tenant_id'] + '/' + attempt + '/final.json',
                          initial_evidence_uri=prefix + '/' + context['identity']['tenant_id'] + '/' + attempt + '/initial.json',
                          observation_seconds=0 if stage == 'general-release' else
-                                             (300 if stage == 'developer-preview' else 1800) + 90)
+                                             record.get('early_seconds' if stage == 'early-release'
+                                                        else 'required_seconds', 0))
             if context.get('peer'):
                 value['peer'] = context['peer']
             write_private(path, value)

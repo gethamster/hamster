@@ -2,18 +2,17 @@
 
 System owns the engineering guidance used by its native agent and external-agent
 plugin. Edit `agent/operating-principles.md` for standing behavior and
-`agent/skills/*/SKILL.md` for task-specific procedures. The existing instruction
-modules include the same baseline in Chief and every specialist. Specialist
-skill modules read their descriptions and bodies from the canonical Markdown;
-they do not maintain separate copies of the text.
+`agent/skills/*/SKILL.md` for task-specific procedures. The instruction modules
+include the same baseline in Chief and the delivery minion. Skill modules read their
+descriptions and bodies from the canonical Markdown; they do not maintain separate
+copies of the text.
 
 Skills are selected for the work, not run as compulsory workflow stages.
-`product-ui` is available to Chief, product author, architect, planner, and
-delivery steward. Organization guidance remains separately scoped and resolved
+Organization guidance remains separately scoped and resolved
 by the native runtime. `upstream-maintenance` remains an Adam-specific procedure.
 
-Native checkpoint commands are in `agent/native-workflow.md`, included only in
-Chief and delivery steward instructions. Portable skill bodies describe the
+Native delivery evidence guidance is in `agent/native-workflow.md`, included only
+in Chief's instructions. Portable skill bodies describe the
 behavior without naming native-only tools. The external plugin retains its own
 `system-delivery` entrypoint and workflow protocol for the external API.
 
@@ -28,7 +27,7 @@ upstream-maintenance routine belongs in the portable pack.
 
 `cargo test --locked --bin system-agent guidance_tests` checks the actual linked
 native instruction and skill exports. Every agent must receive the baseline once
-as system instructions, and specialist descriptions and bodies must match their
+as system instructions, and skill descriptions and bodies must match their
 canonical source. Run `scripts/check.sh` for the application's remaining gates.
 The plugin's tests exercise both portable and Claude Code exports using committed
 Git fixtures, including stale/dirty source, invalid references, and exclusions.

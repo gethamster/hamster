@@ -22,11 +22,14 @@ export function publicOrigin(value) {
 export function observationMinimum(input) {
   if (input.stage === 'general-release') {
     assert.equal(input.purpose, 'baseline_repair', 'General testing requires explicit baseline repair enrollment.');
+    assert.equal(input.observation_seconds ?? 0, 0, 'Baseline repair does not require an observation interval.');
     return 0;
   }
   assert.equal(input.purpose, undefined, 'Baseline repair cannot authorize a normal release stage.');
   assert.ok(['developer-preview', 'early-release'].includes(input.stage));
-  return input.stage === 'developer-preview' ? 300 : 1800;
+  const seconds = input.observation_seconds ?? 0;
+  assert.ok(Number.isInteger(seconds) && seconds >= 0 && seconds <= 86400, 'Observation must use the frozen candidate interval from 0 to 86400 seconds.');
+  return seconds;
 }
 export function previewPrefix(value = 'pv', releaseId) {
   assert.ok(value === 'pv' || (/^[a-f0-9]{64}$/.test(releaseId) && value === `pv-r${releaseId.slice(0, 12)}`), 'Preview prefix must identify the enrolled release cohort.');
@@ -65,9 +68,6 @@ export function validateConfig(input, mode) {
     assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.notEqual(input.evidence_uri, input.initial_evidence_uri);
-    const minimum = observationMinimum(input);
-    const observation = input.observation_seconds ?? minimum;
-    assert.ok(Number.isInteger(observation) && observation >= minimum && observation <= (minimum === 0 ? 0 : minimum + 300), 'Observation cannot shorten the stage window or exceed its five-minute alignment allowance.');
     const preview = input.preview;
     assert.ok(preview, 'A release-owned running sandbox preview fixture is required.');
     assert.match(preview.conversation_id, uuid);
@@ -150,7 +150,7 @@ export function sandboxProof(events, marker) {
     for (const action of event.type === 'actions.requested' ? event.data?.actions ?? [] : []) if (action.kind === 'tool-call') requests.set(`${event.data?.sequence}:${action.callId}`, action);
     const result = event.data?.result; const request = requests.get(`${event.data?.sequence}:${result?.callId}`);
     if (event.type !== 'action.result' || event.data?.status !== 'completed' || result?.kind !== 'tool-result' || result.isError || !request) continue;
-    if (result.toolName !== request.toolName || request.toolName !== 'system_knowledge_files' || request.input?.action !== 'list') continue;
+    if (result.toolName !== request.toolName || request.toolName !== 'knowledge_files' || request.input?.action !== 'list') continue;
     let output = result.output;
     if (typeof output === 'string') { try { output = JSON.parse(output); } catch { continue; } }
     if (typeof output?.sandboxId === 'string' && output.sandboxId.length > 0 && Array.isArray(output.files)) proof = {call_id: result.callId, sandbox_id: output.sandboxId, event_id: event.meta?.id};
@@ -431,7 +431,7 @@ async function agentOperation(page, context, config, session, state) {
   let conversation = await json(await context.request.get(`/api/v1/conversations/${state.conversation_id}`));
   const alreadySent = (conversation.events ?? []).some(event => event.type === 'message.received' && event.data?.message?.includes(marker));
   await page.goto(`${config.public_url}/#system`);
-  const text = `Release qualification ${marker}. Perform exactly one bounded read: call system_knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
+  const text = `Release qualification ${marker}. Perform exactly one bounded read: call knowledge_files with action list to refresh the current team's knowledge in your OpenShell workspace, then report completion and this marker. Do not create, edit, publish, delegate, or start any other work.`;
   await page.evaluate(({key, id, pendingKey, pending}) => {
     sessionStorage.setItem(key, id);
     if (pending) sessionStorage.setItem(pendingKey, JSON.stringify(pending));

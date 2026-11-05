@@ -9,7 +9,6 @@ adam::dynamic!(tools {
         system_agent::capabilities::native_tools(auth, &ctx.session.id,
             Capabilities::new([ToolGroup::Collaboration, ToolGroup::Artifacts])
                 .restrict(ToolGroup::Collaboration, [Effect::Read, Effect::Write])
-                .restrict(ToolGroup::Artifacts, [Effect::Read]),
-            None).await
+                .restrict(ToolGroup::Artifacts, [Effect::Read])).await
     },
 });

@@ -496,7 +496,7 @@ async fn live_read(
             &emitting,
             json!({"type":"step.started","meta":{"id":"evt-step"}}),
         );
-        agent.emit(&emitting, json!({"type":"action.input.appended","data":{"toolName":"system_orient"},"meta":{"id":"evt-tool"}}));
+        agent.emit(&emitting, json!({"type":"action.input.appended","data":{"toolName":"orient"},"meta":{"id":"evt-tool"}}));
         tokio::time::sleep(LEASE + Duration::from_millis(200)).await;
         agent.emit(&emitting, json!({"type":"message.completed","data":{"message":"Ship on Friday."},"meta":{"id":"evt-answer"}}));
         agent.emit(&emitting, json!({"type":"session.waiting","data":{"wait":"next-user-message"},"meta":{"id":"evt-wait"}}));
