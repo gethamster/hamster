@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_RECIPE_BYTES, decodeUpload, defaultRepository, delegatedThread, findingsOf, fixAdvice, recipeRequest, repositoryRecipes, trialMessage, trialPending, uploadProblem,
+  MAX_RECIPE_BYTES, decodeUpload, defaultRepository, findingsOf, fixAdvice, recipeThreadMessage, repositoryRecipes, threadLabel, trialMessage, trialPending, uploadProblem,
 } from "./recipe-state.mjs";
 
 const repositories = [
@@ -53,20 +53,14 @@ test("trial states and refusals", () => {
   assert.match(trialMessage({ status: 404 }), /not available/);
 });
 
-test("asks Chief for one recipe scope per repository, with the Dockerfile attached", () => {
-  const create = recipeRequest("create", { fullName: "acme/api" });
-  assert.equal(create.title, "Add a sandbox recipe for acme/api");
-  assert.match(create.text, /delegate one scope titled "Add a sandbox recipe for acme\/api"/);
-  assert.match(create.text, /system_snapshot_trial/);
-  const convert = recipeRequest("convert", { fullName: "acme/api" }, "FROM node\nRUN echo ```\n");
-  assert.match(convert.text, /````dockerfile\nFROM node\nRUN echo ```\n````/);
-  assert.match(recipeRequest("add", { fullName: "acme/api" }, "ARG BASE\n", "t-1").text, /trial build t-1/);
-  assert.match(recipeRequest("convert", { fullName: "acme/api" }, "#".repeat(33000)).error, /too long/);
-});
-
-test("finds the thread Chief's delegation started", () => {
-  const id = "0f0e0d0c-0b0a-4908-8706-050403020100";
-  assert.equal(delegatedThread({ events: [{ type: "tool_result", output: JSON.stringify({ threadId: id, state: "running" }) }] }), id);
-  assert.equal(delegatedThread({ events: [{ text: "no thread yet" }] }), null);
-  assert.equal(delegatedThread(null), null);
+test("names who started a repository's recipe thread, for everyone in the project", () => {
+  const now = Date.parse("2026-11-05T12:00:00Z");
+  const thread = { id: "t-1", startedBy: { id: "u-1", name: "Ada" }, startedAt: "2026-11-05T09:00:00Z", state: "running" };
+  assert.equal(threadLabel(thread, now), "Recipe thread started by Ada 3 hours ago");
+  assert.equal(threadLabel({ id: "t-2" }, now), "Recipe thread started by a project member");
+  assert.equal(threadLabel(null, now), "");
+  const shown = repositoryRecipes([{ repositoryId: "1", fullName: "acme/web", thread }], []);
+  assert.equal(shown[0].thread, thread);
+  assert.match(recipeThreadMessage({ status: 403 }), /permission/);
+  assert.match(recipeThreadMessage({ status: 409, message: "Delegated work runs under your connected agent." }), /connected agent/);
 });

@@ -1,12 +1,13 @@
 // The sandbox recipe entry points on the Sandbox snapshot page: which linked
-// repositories have a recipe, the limits and checks of an uploaded or pasted
-// Dockerfile, trial build states, and the request Chief receives to deliver a
-// recipe through a thread. Studio never stores a recipe: it reaches the
-// repository through a thread whose pull request a member merges.
+// repositories have a recipe and the project thread working on one, the limits
+// and checks of an uploaded or pasted Dockerfile, and trial build states. Studio
+// never stores a recipe: it reaches the repository through a project thread whose
+// pull request a member merges.
+import { relativeTime } from "./snapshot-state.mjs";
 
 export const MAX_RECIPE_BYTES = 64 * 1024;
-/** Chief's message limit (SystemConversation's CHIEF_MESSAGE_LIMIT_BYTES). */
-export const MAX_REQUEST_BYTES = 32000;
+/** The longest Dockerfile a recipe thread request can carry. */
+export const MAX_ATTACHED_BYTES = 10 * 1024;
 export const TRIAL_POLL_MS = 5000;
 export const RECIPE_PATH = ".system/sandbox.Dockerfile";
 export const GUIDE_URL = "https://github.com/gethamster/oss-system/blob/main/apps/agent/delivery/recipe-guide.md";
@@ -15,7 +16,8 @@ const bytes = (text) => new TextEncoder().encode(text).length;
 
 /**
  * Each linked repository with whether its default branch has a recipe and the
- * commit it contributed to the current snapshot (from the records' `sources`).
+ * commit it contributed to the current snapshot (from the records' `sources`);
+ * the repository's latest recipe thread (`thread`) comes from Studio as is.
  */
 export function repositoryRecipes(repositories, records) {
   const sources = new Map();
@@ -88,36 +90,16 @@ export function trialMessage(error) {
   return error?.message || "Could not start a trial build. Try again.";
 }
 
-const fence = (text) => {
-  const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
-  const ticks = "`".repeat(longest + 1);
-  return `${ticks}dockerfile\n${text.replace(/\n?$/, "\n")}${ticks}`;
-};
-
-/**
- * The request Chief receives for a recipe thread. `kind`: "create" (write one),
- * "convert" (rewrite an attached Dockerfile) or "add" (commit an attached recipe
- * that passed a trial). Chief scopes and delegates it like any request; the
- * scope is accepted only with the member's approve authority.
- */
-export function recipeRequest(kind, repository, recipe = "", trialId = "") {
-  const name = repository.fullName;
-  const title = `Add a sandbox recipe for ${name}`;
-  const deliver = `Delivery follows \`system-agent recipe guide\`, checks the recipe with \`system-agent recipe check\`, proves it with a passing trial build (system_snapshot_trial) and opens a pull request that adds ${RECIPE_PATH} to ${name}.`;
-  const lines = [`Please delegate one scope titled "${title}" for the repository ${name}. ${deliver}`];
-  if (kind === "create") lines.push(`Write the recipe from the repository's own manifests, lockfiles and version pins.`);
-  if (kind === "convert") lines.push(`Start from the Dockerfile below. It is not a sandbox recipe yet (Studio's recipe check refused it): keep its toolchain and dependency steps and rewrite them to the recipe contract. Put the Dockerfile in the scope.`, fence(recipe));
-  if (kind === "add") lines.push(`Commit the recipe below unchanged; it passed Studio's recipe check${trialId ? ` and trial build ${trialId}` : ""}. Put it in the scope.`, fence(recipe));
-  const text = lines.join("\n\n");
-  return bytes(text) > MAX_REQUEST_BYTES
-    ? { error: "The Dockerfile is too long to attach to a request. Shorten it, or ask Chief to write a recipe from scratch." }
-    : { text, title };
+/** Why a recipe thread could not start, in plain words. */
+export function recipeThreadMessage(error) {
+  if (error?.status === 403) return "You don't have permission to start work on this project's recipe.";
+  return error?.message || "Could not start the recipe thread. Try again.";
 }
 
-/** The thread Chief's delegation started, read from the conversation's events. */
-export function delegatedThread(conversation) {
-  // ponytail: reads the team.delegate receipt from the conversation record by shape.
-  const text = JSON.stringify(conversation?.events ?? []);
-  const match = text.match(/\\?"threadId\\?"\s*:\s*\\?"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/);
-  return match ? match[1] : null;
+/** "Recipe thread started by Ada 3 hours ago" for a repository's latest recipe thread. */
+export function threadLabel(thread, now = Date.now()) {
+  if (!thread?.id) return "";
+  const who = thread.startedBy?.name || "a project member";
+  const when = relativeTime(thread.startedAt, now);
+  return `Recipe thread started by ${who}${when ? ` ${when}` : ""}`;
 }

@@ -4,7 +4,8 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
 // The sandbox recipe entry points on the Sandbox snapshot page, against a mocked Studio:
-// per-repository recipe status, Create recipe (Chief request, then the thread link),
+// per-repository recipe status and the project's recipe thread (who started it, shown to
+// every member), Create recipe (a project recipe thread),
 // upload/paste with client limits, check failures with Convert, trial running/passed/failed,
 // Add to repository, unavailable trials, and no actions without approve.
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
@@ -19,16 +20,15 @@ const sha=(c)=>c.repeat(64);
 const current={image:`registry.example/snapshots/t/p@sha256:${sha('a')}`,baseImage:`registry.example/thread-minion@sha256:${sha('b')}`,fingerprint:'fp',sourceCommit:'995be55'.padEnd(40,'0'),readyAt:new Date(Date.now()-3*3600e3).toISOString(),
   sources:[{repositoryId:'11',fullName:'acme/web',provider:'github',commit:'abc1234'.padEnd(40,'0'),recipe:true,recipeSha256:sha('c')}]};
 const build=(status,extra={})=>({status,trigger:'source',requestedBy:null,requestedAt:new Date(Date.now()-120e3).toISOString(),fingerprint:null,sourceCommit:null,startedAt:null,finishedAt:null,logTail:null,...extra});
-const repositories=[{provider:'github',repositoryId:'11',fullName:'acme/web',defaultBranch:'main'},{provider:'github',repositoryId:'12',fullName:'acme/api',defaultBranch:'main'}];
+const repositoryList=()=>[{provider:'github',repositoryId:'11',fullName:'acme/web',defaultBranch:'main'},{provider:'github',repositoryId:'12',fullName:'acme/api',defaultBranch:'main'}];
 const fixtures={
   'p-none':{records:[],rebuild:true,trials:true},
   'p-failed':{records:[{runtime:'standard',current,build:build('failed',{logTail:'error: go.sum is missing'})}],rebuild:true,trials:true},
   'p-unavailable':{records:[],rebuild:true,trials:false},
-  'p-guest':{records:[],rebuild:false,trials:true},
+  'p-guest':{records:[],rebuild:false,trials:true,threads:{'12':{id:'5a5a5a5a-1111-4222-8333-944455556666',startedBy:{id:'user-2',name:'Ada Lovelace'},startedAt:new Date(Date.now()-2*3600e3).toISOString(),state:'running'}}},
 };
 const names={'p-none':'None','p-failed':'Failed','p-unavailable':'Unavailable','p-guest':'Guest'};
-const checks=[];const trialPosts=[];const messages=[];const trials={};let trialReads=0;let conversationReads=0;
-const thread='7d3c1b2a-1111-4222-8333-944455556666';
+const checks=[];const trialPosts=[];const starts=[];const trials={};let trialReads=0;
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
   projects:Object.keys(fixtures).map(id=>({id,orgId:'org-1',name:names[id]})),
@@ -39,7 +39,14 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
   const rest=parts.slice(parts.indexOf('snapshots')+1).join('/');
   const method=route.request().method();
   if(method==='GET'&&rest==='')return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),permissions:{rebuild:fixture.rebuild}});
-  if(method==='GET'&&rest==='repositories')return reply(route,{repositories});
+  if(method==='GET'&&rest==='repositories')return reply(route,{repositories:repositoryList().map(r=>({...r,thread:fixture.threads?.[r.repositoryId]??null}))});
+  if(method==='POST'&&rest==='recipe-threads'){
+    const input=route.request().postDataJSON();starts.push({project,...input});
+    if(fixture.noAgent)return reply(route,{error:'Delegated work runs under your connected agent. Connect one for this project in Settings, Agents, then try again.'},409);
+    const id=`7d3c1b2a-1111-4222-8333-94445555${String(starts.length).padStart(4,'0')}`;
+    fixture.threads={...(fixture.threads??{}),[input.repositoryId]:{id,startedBy:{id:'user-1',name:'Owner'},startedAt:new Date().toISOString(),state:'queued'}};
+    return reply(route,{threadId:id,state:'queued',replayed:false});
+  }
   if(method==='POST'&&rest==='recipe-check'){
     const {recipe}=route.request().postDataJSON();checks.push(recipe);
     if(recipe.includes('COPY . .'))return reply(route,{report:{ok:false,productionLike:true,treeChecked:false,copied:[],ecosystems:[],findings:[
@@ -63,13 +70,6 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
   }
   return reply(route,{error:'unexpected'},500);
 });
-await page.route('**/api/v1/conversations**',route=>{
-  const path=new URL(route.request().url()).pathname;const method=route.request().method();
-  if(method==='POST'&&path==='/api/v1/conversations')return reply(route,{id:`conv-${messages.length+1}`,scope:'personal'});
-  if(method==='POST'&&path.endsWith('/messages')){messages.push({conversation:path.split('/')[4],...route.request().postDataJSON()});return reply(route,{accepted:true});}
-  if(method==='GET'){conversationReads++;return reply(route,{id:path.split('/')[4],events:conversationReads>1?[{type:'tool_result',output:JSON.stringify({threadId:thread,state:'running'})}]:[]});}
-  return reply(route,{error:'unexpected'},500);
-});
 const shot=async(name)=>{if(process.env.SNAPSHOT_SHOTS){await page.waitForTimeout(400);await page.screenshot({path:`${process.env.SNAPSHOT_SHOTS}/recipes-${name}.png`,fullPage:true});}};
 const choose=async(name)=>{await page.getByRole('combobox',{name:'Project',exact:true}).click();await page.getByRole('option',{name,exact:true}).click();};
 const recipes=()=>page.getByRole('region',{name:'Recipes'});
@@ -86,14 +86,13 @@ try{
   assert.equal(await recipes().getByText('No recipe').count(),2);
   assert.ok((await recipes().getByRole('link',{name:/recipe guide/}).getAttribute('href')).endsWith('recipe-guide.md'));
   await shot('none');
-  // Create recipe: Chief receives the fixed request; the thread link appears once delegated.
+  // Create recipe: a project recipe thread; the page shows who started it, from Studio.
   await page.getByRole('button',{name:'Create recipe for acme/api'}).click();
-  await page.getByText(/Chief is scoping a recipe for acme\/api/).waitFor();
-  assert.match(messages.at(-1).text,/delegate one scope titled "Add a sandbox recipe for acme\/api"/);
-  assert.match(messages.at(-1).text,/system_snapshot_trial/);
-  assert.equal(await page.evaluate(()=>sessionStorage.getItem('studio:user-1:org-1:p-none:chief')),'conv-1');
-  await page.getByRole('link',{name:'Open the thread'}).waitFor();
-  assert.equal(await page.getByRole('link',{name:'Open the thread'}).getAttribute('href'),`#thread=${thread}`);
+  await recipes().getByText(/Recipe thread started by Owner just now/).waitFor();
+  assert.deepEqual(starts.at(-1),{project:'p-none',operationId:starts.at(-1).operationId,kind:'create',repositoryId:'12'});
+  const link=page.getByRole('link',{name:'Open the recipe thread for acme/api'});
+  assert.match(await link.getAttribute('href'),/^#thread=7d3c1b2a-/);
+  assert.equal(await page.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.includes('chief')).length),0,'nothing is kept in the browser');
   await shot('create-requested');
   // Upload limits are enforced before anything is sent.
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).click();
@@ -117,9 +116,8 @@ try{
   assert.equal(trialPosts.length,0,'no trial for a refused recipe');
   await shot('check-failed');
   await panel().getByRole('button',{name:'Convert this for me'}).click();
-  await page.getByText(/Chief is scoping a recipe for acme\/web/).waitFor();
-  assert.match(messages.at(-1).text,/It is not a sandbox recipe yet/);
-  assert.ok(messages.at(-1).text.includes('```dockerfile\n'+production+'```'));
+  await recipes().getByRole('link',{name:'Open the recipe thread for acme/web'}).waitFor();
+  assert.deepEqual({kind:starts.at(-1).kind,repositoryId:starts.at(-1).repositoryId,recipe:starts.at(-1).recipe},{kind:'convert',repositoryId:'11',recipe:production});
   assert.equal(await panel().count(),0);
   // A good recipe: trial running, then passed, then Add to repository.
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).click();
@@ -132,10 +130,11 @@ try{
   await panel().getByText('Passed',{exact:true}).waitFor();
   assert.match(await panel().getByRole('region',{name:'Trial log, last lines'}).innerText(),/sandbox.verify/);
   await shot('trial-passed');
-  const sent=messages.length;
+  const sent=starts.length;
   await panel().getByRole('button',{name:'Add to repository'}).click();
-  await until(()=>messages.length>sent);
-  assert.match(messages.at(-1).text,/Commit the recipe below unchanged; it passed Studio's recipe check and trial build trial-1/);
+  await until(()=>starts.length>sent);
+  assert.deepEqual({kind:starts.at(-1).kind,recipe:starts.at(-1).recipe,trialId:starts.at(-1).trialId},{kind:'add',recipe:good,trialId:'trial-1'});
+  await panel().waitFor({state:'detached'});
   // A failing trial shows its log and offers Delivery's fix; the repository picker targets acme/api.
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/api'}).click();
   await panel().getByRole('combobox',{name:'Repository'}).waitFor();
@@ -158,10 +157,17 @@ try{
   await page.getByRole('button',{name:'Upload or paste a Dockerfile for acme/web'}).click();
   await paste(good);
   await panel().getByText(/Trial builds are not available in this installation yet/).waitFor();
-  // Without approve: status only.
+  // A member without a connected agent gets the plain reason, in place.
+  fixtures['p-unavailable'].noAgent=true;
+  await page.getByRole('button',{name:'Create recipe for acme/api'}).click();
+  await recipes().getByRole('alert').getByText(/connected agent/).waitFor();
+  await shot('no-agent');
+  // Without approve: status only, and the project's recipe thread with who started it.
   await choose('Guest');
-  await recipes().getByText('acme/web').waitFor();
+  await recipes().getByText(/Recipe thread started by Ada Lovelace 2 hours ago/).waitFor();
   assert.equal(await recipes().getByRole('button').count(),0);
+  await recipes().getByRole('link',{name:'Open the recipe thread for acme/api'}).waitFor();
+  await shot('guest-sees-thread');
   // Dark and narrow.
   await choose('None');
   await page.evaluate(()=>document.documentElement.classList.add('dark'));
@@ -173,5 +179,5 @@ try{
   assert.equal(await hasHorizontalScroll(),false);
   await shot('check-failed-narrow');
   assert.deepEqual(errors,[]);
-  console.log('Recipe entry points: status per repository, create, upload limits, check failure and convert, trial running/passed/failed, add to repository, unavailable trials and permissions passed.');
+  console.log('Recipe entry points: status and project recipe thread per repository, create, upload limits, check failure and convert, trial running/passed/failed, add to repository, unavailable trials and permissions passed.');
 }finally{await browser.close();await server.close();}
