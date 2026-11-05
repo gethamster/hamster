@@ -81,8 +81,7 @@ try{
   await page.getByRole('button',{name:'Delete',exact:true}).click();
   await page.getByText('Variable deleted.',{exact:true}).waitFor();
   assert.equal(records['project-1'].length,0);
-  await page.getByRole('combobox',{name:'Project',exact:true}).click();
-  await page.getByRole('option',{name:'Second project',exact:true}).click();
+  await page.getByRole('region',{name:'Project: Second project',exact:true}).getByRole('button',{name:'Variables and Secrets',exact:true}).click();
   await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
   assert.equal(await page.getByLabel('Delivery environment',{exact:true}).inputValue(),'');
