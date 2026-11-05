@@ -29,6 +29,13 @@ export function relativeTime(iso, now = Date.now()) {
   return formatter.format(-1, "minute");
 }
 
+/** When the state's build began waiting (requested) or running (building); undefined otherwise. */
+export function pendingSince(state) {
+  if (state?.kind === "requested") return state.build?.requestedAt ?? undefined;
+  if (state?.kind === "building") return state.build?.startedAt ?? undefined;
+  return undefined;
+}
+
 export const TRIGGER_LABEL = {
   manual: "Rebuild requested by a member",
   source: "Recipe or its files changed",

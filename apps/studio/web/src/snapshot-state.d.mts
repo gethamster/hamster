@@ -18,6 +18,7 @@ export function describeSources(state?: SnapshotState): SourceRow[];
 export function shortCommit(commit?: string | null): string;
 export function shortDigest(reference?: string | null): string;
 export function relativeTime(iso?: string | null, now?: number): string;
+export function pendingSince(state?: SnapshotState): string | undefined;
 export function describeSnapshot(record?: SnapshotRecord): SnapshotState;
 export function shownRuntimes(records: SnapshotRecord[] | null, reported?: SnapshotRuntime[] | null): SnapshotRuntime[];
 export function runtimeDescription(runtime: SnapshotRuntime, shown: SnapshotRuntime[]): string;

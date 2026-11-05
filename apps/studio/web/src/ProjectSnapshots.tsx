@@ -9,7 +9,7 @@ import { PillPicker } from "./components/PillPicker";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import {
-  PROVIDER_LABEL, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, describeSources, nextPollDelay, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested,
+  PROVIDER_LABEL, RUNTIME_LABEL, TRIGGER_LABEL, canRebuild, describeSnapshot, describeSources, nextPollDelay, pendingSince, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested,
   type SnapshotRecord, type SnapshotRuntime, type SnapshotState, type SourceContribution,
 } from "./snapshot-state.mjs";
 import "./project-snapshots.css";
@@ -42,10 +42,15 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [notice, setNotice] = useState("");
   const [asking, setAsking] = useState<SnapshotRuntime | null>(null);
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  const [tick, setTick] = useState(0);
+  const [stale, setStale] = useState(false);
   const mounted = useRef(true);
+  // Bumped by each rebuild click: a refresh that began before it must not overwrite the optimistic state.
+  const epoch = useRef(0);
   const refresh = useCallback(async (signal?: AbortSignal) => {
+    const started = epoch.current;
     const listing = await request<Listing>(base(orgId, projectId), { signal });
-    if (!mounted.current || signal?.aborted) return;
+    if (!mounted.current || signal?.aborted || started !== epoch.current) return;
     setRecords(listing.snapshots);
     setReported(listing.runtimes ?? null);
     setPermitted(listing.permissions?.rebuild === true);
@@ -67,14 +72,21 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
   useEffect(() => {
     if (delay === null) return;
     const controller = new AbortController();
-    const timer = setTimeout(() => { refresh(controller.signal).catch(() => {}); }, delay);
+    // Reschedule whatever the outcome: a failed refresh must not end polling.
+    const timer = setTimeout(() => {
+      refresh(controller.signal)
+        .then(() => { if (!controller.signal.aborted) setStale(false); })
+        .catch(() => { if (!controller.signal.aborted) setStale(true); })
+        .finally(() => { if (!controller.signal.aborted) setTick(count => count + 1); });
+    }, delay);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [delay, records, refresh]);
+  }, [delay, records, refresh, tick]);
   // Coming back to the tab shows the latest state at once.
   useEffect(() => { if (visible && records) refresh().catch(() => {}); }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function rebuild(runtime: SnapshotRuntime) {
     if (asking || !records) return;
+    epoch.current += 1;
     setAsking(runtime); setError(""); setNotice("");
     const before = records;
     setRecords(withRequested(before, runtime, projectId, session.user.id));
@@ -94,6 +106,7 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
   return <div className="grid gap-5" aria-busy={asking !== null}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
+    {stale && <p role="status" className="text-sm text-muted-foreground">Couldn't refresh, retrying.</p>}
     {shown.map(runtime => <RuntimeSnapshot key={runtime} runtime={runtime} record={records.find(record => record.runtime === runtime)}
       description={runtimeDescription(runtime, shown)} canAsk={permitted} busy={asking !== null} onRebuild={() => void rebuild(runtime)} />)}
   </div>;
@@ -116,8 +129,8 @@ function RuntimeSnapshot({ runtime, record, description, canAsk, busy, onRebuild
   const rebuildOffered = canAsk;
   return <SettingsSection label={`${label} threads`} description={description}>
     <DividedList as="div" card>
-      <SettingsRow label={<Badge variant={badge.variant} className="snapshot-badge" data-state={state.kind}>
-          <Icon aria-hidden="true" className={state.pending ? "snapshot-spin" : undefined} />{badge.label}</Badge>}
+      <SettingsRow label={<span aria-live="polite"><Badge variant={badge.variant} className="snapshot-badge" data-state={state.kind}>
+          <Icon aria-hidden="true" className={state.pending ? "snapshot-spin" : undefined} />{badge.label}</Badge></span>}
         description={<Summary state={state} />}
         control={rebuildOffered ? <Button variant="outline" size="sm" disabled={!canRebuild(canAsk, state) || busy} onClick={onRebuild}
           aria-label={`Rebuild ${label.toLowerCase()} snapshot`} title={state.pending ? "A build is already in progress" : undefined}>
@@ -133,7 +146,7 @@ function RuntimeSnapshot({ runtime, record, description, canAsk, busy, onRebuild
 }
 
 function Summary({ state }: { state: SnapshotState }) {
-  const when = relativeTime(state.build?.requestedAt ?? state.build?.startedAt);
+  const when = relativeTime(pendingSince(state));
   switch (state.kind) {
     case "ready": return <>New threads start with this project's toolchain and dependencies already downloaded.</>;
     case "building": return <>{state.current ? "Threads keep using the previous snapshot and download anything missing." : "Threads start on the plain thread image until the first snapshot is ready."} Building{when && ` since ${when}`}.</>;
@@ -166,12 +179,13 @@ const contributed = (source: SourceContribution) => `${shortCommit(source.commit
 
 /** What each linked repository contributes to the snapshot: its commit and whether it has a recipe. */
 function Sources({ state }: { state: SnapshotState }) {
+  const labelId = useId();
   const rows = describeSources(state);
   if (rows.length === 0) return null;
   const latestLabel = state.build?.status === "failed" ? "Failed build" : "Next build";
   return <div className="snapshot-sources">
-    <p className="snapshot-sources-label" id={`snapshot-sources-${state.kind}`}>Repositories</p>
-    <ul aria-labelledby={`snapshot-sources-${state.kind}`}>
+    <p className="snapshot-sources-label" id={labelId}>Repositories</p>
+    <ul aria-labelledby={labelId}>
       {rows.map(row => <li key={row.repositoryId} aria-label={row.fullName}>
         <span className="snapshot-source-name">{row.fullName}<span className="snapshot-source-provider">{PROVIDER_LABEL[row.provider] ?? row.provider}</span></span>
         <dl className="snapshot-details">
