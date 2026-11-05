@@ -145,7 +145,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         inputs.append({'path': str(path.resolve()), 'sha256': row['sha256'], 'bytes': row['size']})
         return path
 
-    producer.require(not output.exists() and not output.with_suffix('.provenance.json').exists(),
+    producer.require(not output.exists() and not output.with_suffix('.provenance.json').exists()
+                     and not output.with_suffix('.cli-evidence.json').exists(),
                      'Assembly input already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.managed-component-', dir=output.parent) as temporary:
@@ -165,8 +166,22 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
         producer.require((root / 'LICENSE').is_file(), 'Component license is missing')
         provenance = Path(temporary) / 'provenance.json'
         record_payload(plan, name, root, provenance, inputs)
+        if name == 'system-helper':
+            inventory = producer.inventory(root)
+            producer.require(set(inventory) == {'bin/system', 'LICENSE'},
+                             'CLI assembly requires exactly the helper and its license')
+            row = artifacts[artifact_name]
+            cli = {'sourceCommit': source['commit_sha'], 'sourceTree': source['tree_sha'],
+                   'managedReceiptSha256': receipt_sha256,
+                   'artifacts': {'system-helper': {
+                       'sourceCommit': source['commit_sha'], 'platform': platform,
+                       'archive': str(artifact.resolve()), 'sha256': row['sha256'], 'bytes': row['size'],
+                       'members': {key: {field: value[field] for field in ('sha256', 'bytes')}
+                                   for key, value in inventory.items()}}}}
         root.rename(output)
         provenance.rename(output.with_suffix('.provenance.json'))
+        if name == 'system-helper':
+            producer.put(output.with_suffix('.cli-evidence.json'), cli)
     return output
 
 
