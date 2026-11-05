@@ -23,7 +23,7 @@ routine, grants, work threads, and completion records; System runs native delive
    merged PR across branches and default-branch commits without PRs, following
    every page and partitioning searches beyond GitHub's result limit. Preserve
    independent collection, behavioral review, and verified-release progress.
-3. Have the declared specialists review complete source diffs and regressions.
+3. Review complete source diffs and regressions.
    Implement every applicable behavior in native Rust, including new capabilities
    outside Eve's original usage. An absent provider or adapter is unfinished work.
    Every exclusion, adaptation, duplicate, or superseded change needs source and

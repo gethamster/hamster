@@ -43,19 +43,12 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
     if session.auth.current.is_none() {
         return Ok(());
     }
-    let specialist = match ctx.agent.node_id.as_deref() {
-        None | Some("__root__") => None,
-        Some("subagents/researcher") => Some("researcher"),
-        Some("subagents/signals-investigator") => Some("signals-investigator"),
-        Some("subagents/product-author") => Some("product-author"),
-        Some("subagents/architect") => Some("architect"),
-        Some("subagents/planner") => Some("planner"),
-        Some("subagents/delivery-steward") => Some("delivery-steward"),
-        Some("subagents/knowledge-curator") => Some("knowledge-curator"),
-        _ => anyhow::bail!("Unknown committed observation node"),
-    };
+    anyhow::ensure!(
+        matches!(ctx.agent.node_id.as_deref(), None | Some("__root__")),
+        "Unknown committed observation node"
+    );
     // HookContext owns this immutable admitted-step snapshot; it is not the original turn author.
-    let client = crate::client::StudioClient::from_callback_session(session, specialist)?;
+    let client = crate::client::StudioClient::from_callback_session(session)?;
     if event.event_type() == "turn.started" {
         client.context().await?;
         crate::guidance::register_client(&session.id, client.clone());

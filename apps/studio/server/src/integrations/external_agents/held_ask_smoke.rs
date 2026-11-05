@@ -140,7 +140,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         agent.emit(&session, json!({"type":"step.started"}));
         agent.emit(
             &session,
-            json!({"type":"action.input.appended","data":{"toolName":"system_orient"}}),
+            json!({"type":"action.input.appended","data":{"toolName":"orient"}}),
         );
         agent.emit(&session, json!({"type":"step.completed"}));
         tokio::time::sleep(LEASE + Duration::from_millis(200)).await;
@@ -166,9 +166,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "answered as the turn settled: {elapsed:?}"
     );
     assert!(
-        reports.contains(&Some(
-            "The Discovery agent is running system_orient.".into()
-        )),
+        reports.contains(&Some("The Discovery agent is running orient.".into())),
         "{reports:?}"
     );
     let catch_up = harness
