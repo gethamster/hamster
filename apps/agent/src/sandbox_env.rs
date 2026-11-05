@@ -12,46 +12,11 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// Written by a project's `.system/sandbox.Dockerfile`; absent in older snapshots.
-pub const FILE: &str = "/etc/system/sandbox.env";
-const MAX_BYTES: u64 = 64 * 1024;
-const MAX_ENTRIES: usize = 128;
-const MAX_VALUE: usize = 4096;
+use system_sandbox_recipe::env as shared;
 
-/// Keys the agent sets itself or that change how commands load, connect or
-/// authenticate. Applies to the exact key and, for prefixes, any key it starts.
-const RESERVED: &[&str] = &[
-    "PATH",
-    "HOME",
-    "CI",
-    "IS_SANDBOX",
-    "DISABLE_AUTOUPDATER",
-    "SHELL",
-    "ENV",
-    "BASH_ENV",
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "NODE_EXTRA_CA_CERTS",
-    "REQUESTS_CA_BUNDLE",
-    "CURL_CA_BUNDLE",
-];
-const RESERVED_PREFIXES: &[&str] = &[
-    "LD_",
-    "DYLD_",
-    "SSL_CERT_",
-    "GIT_",
-    "GITHUB_",
-    "GH_",
-    "CLAUDE_",
-    "CODEX_",
-    "CURSOR_",
-    "ANTHROPIC_",
-    "OPENAI_",
-    "OPENSHELL_",
-    "SYSTEM_",
-];
+/// Written by a repository's `.system/sandbox.Dockerfile`; absent in older snapshots.
+pub const FILE: &str = shared::FILE;
+const MAX_BYTES: u64 = shared::MAX_BYTES;
 
 /// Variables naming the sandbox's egress proxy and the CA its TLS inspection uses.
 /// Commands that start with a cleared environment keep these from the agent's own,
@@ -104,59 +69,19 @@ pub fn load(path: &Path) -> Vec<(String, String)> {
     }
 }
 
-/// Valid entries in file order (a repeated key keeps its last value). A whole-file
+/// Valid entries in file order (a repeated key keeps its last value), parsed by
+/// the same rules `system-agent recipe check` applies to a recipe. A whole-file
 /// problem is an error; a bad line is skipped with a warning.
 pub fn parse(bytes: &[u8]) -> Result<Vec<(String, String)>, &'static str> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("larger than 64 KiB");
+    let parsed = shared::parse(bytes)?;
+    for skipped in &parsed.skipped {
+        tracing::warn!(
+            line = skipped.line,
+            reason = skipped.reason,
+            "snapshot environment entry skipped"
+        );
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8")?;
-    let mut vars: Vec<(String, String)> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let entry = line
-            .split_once('=')
-            .ok_or("expected KEY=VALUE")
-            .and_then(|(key, value)| check(key, value).map(|()| (key, value)));
-        match entry {
-            Ok((key, value)) => {
-                vars.retain(|(existing, _)| existing != key);
-                vars.push((key.to_owned(), value.to_owned()));
-                if vars.len() > MAX_ENTRIES {
-                    return Err("more than 128 entries");
-                }
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    line = index + 1,
-                    reason,
-                    "snapshot environment entry skipped"
-                );
-            }
-        }
-    }
-    Ok(vars)
-}
-
-fn check(key: &str, value: &str) -> Result<(), &'static str> {
-    let mut bytes = key.bytes();
-    let valid = bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
-        && bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    if !valid {
-        return Err("key must match [A-Z_][A-Z0-9_]*");
-    }
-    if RESERVED.contains(&key) || RESERVED_PREFIXES.iter().any(|p| key.starts_with(p)) {
-        return Err("key is reserved for the agent");
-    }
-    if value.len() > MAX_VALUE || value.contains(['\0', '\r', '\n']) {
-        return Err("value is too long or contains a control character");
-    }
-    Ok(())
+    Ok(parsed.vars)
 }
 
 #[cfg(test)]
@@ -168,72 +93,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_literal_entries_comments_and_blank_lines() {
-        let vars = keys(
-            "# cache\n\nCARGO_HOME=/sandbox/.cargo\r\n  RUSTUP_HOME=/usr/local/rustup  \n\
-             EMPTY=\nQUOTED=\"$HOME/x\"\nEQ=a=b\nCARGO_HOME=/other\n",
-        );
+    fn applies_valid_entries_and_skips_refused_ones() {
+        // The rules themselves are tested in system-sandbox-recipe.
         assert_eq!(
-            vars,
-            [
-                ("RUSTUP_HOME", "/usr/local/rustup"),
-                ("EMPTY", ""),
-                ("QUOTED", "\"$HOME/x\""),
-                ("EQ", "a=b"),
-                ("CARGO_HOME", "/other"),
-            ]
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            keys("PATH=/evil\nGOMODCACHE=/sandbox/go\n"),
+            [("GOMODCACHE".to_owned(), "/sandbox/go".to_owned())]
         );
-    }
-
-    #[test]
-    fn skips_invalid_and_reserved_keys() {
-        for line in [
-            "PATH=/evil",
-            "HOME=/x",
-            "CODEX_HOME=/x",
-            "IS_SANDBOX=0",
-            "CI=0",
-            "LD_PRELOAD=/x.so",
-            "DYLD_INSERT_LIBRARIES=/x",
-            "HTTPS_PROXY=http://x",
-            "NO_PROXY=*",
-            "SSL_CERT_FILE=/x",
-            "NODE_EXTRA_CA_CERTS=/x",
-            "GITHUB_INSTALLATION_TOKEN=x",
-            "GIT_CONFIG_GLOBAL=/x",
-            "GIT_SSH_COMMAND=x",
-            "GH_TOKEN=x",
-            "CLAUDE_CODE_OAUTH_TOKEN=x",
-            "ANTHROPIC_BASE_URL=http://x",
-            "BASH_ENV=/x",
-            "https_proxy=http://x",
-            "lower=x",
-            "1ABC=x",
-            "A-B=x",
-            " =x",
-            "=x",
-            "NOEQUALS",
-            "export CARGO_HOME=/x",
-            "A B=x",
-        ] {
-            assert!(keys(line).is_empty(), "{line}");
-        }
-        assert_eq!(keys("PATH=/evil\nGOMODCACHE=/sandbox/go\n").len(), 1);
-    }
-
-    #[test]
-    fn rejects_bad_values_and_whole_bad_files() {
-        assert!(keys("A=a\0b").is_empty());
-        assert!(keys(&format!("A={}", "x".repeat(MAX_VALUE + 1))).is_empty());
-        assert_eq!(keys(&format!("A={}", "x".repeat(MAX_VALUE))).len(), 1);
         assert!(parse(&[0xff, b'A', b'=', b'1']).is_err());
-        let many: String = (0..=MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert!(parse(many.as_bytes()).is_err());
-        let enough: String = (0..MAX_ENTRIES).map(|i| format!("K{i}=v\n")).collect();
-        assert_eq!(keys(&enough).len(), MAX_ENTRIES);
-        let large = format!("# {}\n", "x".repeat(MAX_BYTES as usize));
-        assert!(parse(large.as_bytes()).is_err());
     }
 
     #[test]

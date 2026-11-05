@@ -147,6 +147,16 @@ pub trait Placement: Send + Sync {
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>>;
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
+    /// [`Placement::create`], with the image the provider reports the new
+    /// environment started from, when its template is a project's. The report
+    /// is the provider's decision, never inferred by the owner.
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
+        Ok((self.create(authority, spec).await?, None))
+    }
     /// Starts the exact recorded environment if stopped and waits until it serves.
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()>;
     async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox>;

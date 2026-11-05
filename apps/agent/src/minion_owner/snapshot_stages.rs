@@ -24,73 +24,9 @@ pub const EXIT_BUILD: i32 = 10;
 pub const EXIT_CHECK: i32 = 11;
 pub const EXIT_USER: i32 = 12;
 
-/// The build-context paths the recipe reads, as `system snapshot build`
-/// computes them (`packages/system/src/snapshot.rs`, `context_paths`); `None`
-/// means the whole repository.
-pub fn context_paths(recipe: &str) -> Option<Vec<String>> {
-    let joined = recipe.replace("\\\n", " ");
-    let mut paths = Vec::new();
-    for line in joined.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let Some((instruction, args)) = words.split_first() else {
-            continue;
-        };
-        if binds_context(line) {
-            return None;
-        }
-        if !matches!(instruction.to_ascii_uppercase().as_str(), "COPY" | "ADD") {
-            continue;
-        }
-        if args.iter().any(|arg| arg.starts_with("--from")) {
-            continue;
-        }
-        let args: Vec<&str> = args
-            .iter()
-            .copied()
-            .filter(|a| !a.starts_with("--"))
-            .collect();
-        let args: Vec<String> = match args.first() {
-            Some(first) if first.starts_with('[') => serde_json::from_str(&args.join(" ")).ok()?,
-            _ => args.iter().map(|a| a.to_string()).collect(),
-        };
-        let Some((_, sources)) = args.split_last() else {
-            continue;
-        };
-        for source in sources {
-            if source.starts_with("<<") || source.contains("://") {
-                continue;
-            }
-            let path = source.trim_start_matches("./").trim_end_matches('/');
-            if path.is_empty()
-                || path == "."
-                || path.starts_with('/')
-                || path.split('/').any(|part| part == "..")
-                || path.contains(['*', '?', '['])
-            {
-                return None;
-            }
-            paths.push(path.to_owned());
-        }
-    }
-    paths.sort_unstable();
-    paths.dedup();
-    Some(paths)
-}
-
-/// Whether a `RUN` line bind-mounts the build context. A bind mount `from=` a
-/// stage or a named context (the builder's `gitdeps`) reads no repository file.
-fn binds_context(line: &str) -> bool {
-    line.split_whitespace()
-        .filter_map(|word| word.strip_prefix("--mount="))
-        .any(|mount| {
-            let options: Vec<&str> = mount.split(',').collect();
-            let kind = options
-                .iter()
-                .find_map(|option| option.strip_prefix("type="))
-                .unwrap_or("bind");
-            kind == "bind" && !options.iter().any(|option| option.starts_with("from="))
-        })
-}
+/// The build-context paths the recipe reads, from the shared recipe crate that
+/// `system snapshot build` also uses; `None` means the whole repository.
+pub use system_sandbox_recipe::context_paths;
 
 /// One stage's fingerprint on `base`: the base, the recipe and the git objects
 /// of the files it copies, each length-prefixed (as `system snapshot build`).
@@ -544,13 +480,13 @@ mod tests {
                 },
             ]
         );
-        assert!(!binds_context(
+        assert!(!system_sandbox_recipe::binds_context(
             "RUN --mount=type=bind,from=gitdeps,target=/gitdeps make"
         ));
-        assert!(!binds_context(
+        assert!(!system_sandbox_recipe::binds_context(
             "RUN --mount=type=secret,id=github_token make"
         ));
-        assert!(binds_context("RUN --mount=target=/s make"));
+        assert!(system_sandbox_recipe::binds_context("RUN --mount=target=/s make"));
     }
 
     #[test]

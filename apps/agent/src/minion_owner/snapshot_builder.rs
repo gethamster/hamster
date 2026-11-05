@@ -774,6 +774,18 @@ impl Session<'_> {
             if matches!(&job.work, Work::Trial { repository: id, .. } if *id == repository.repository_id)
             {
                 sources.trial_recipe = recipe_sha.clone();
+                // The trial's recipe meets the same check `system-agent recipe check`
+                // and Studio apply, before anything is built from it.
+                if let Some(recipe) = &cloned.recipe {
+                    let report = system_sandbox_recipe::check(recipe, None);
+                    if !report.ok {
+                        return Ok(Outcome::Failed(format!(
+                            "The recipe check refused the recipe of {}:\n{}",
+                            repository.full_name,
+                            system_sandbox_recipe::human(&report)
+                        )));
+                    }
+                }
             }
             sources.records.push(json!({
                 "repositoryId": repository.repository_id, "fullName": repository.full_name,

@@ -202,6 +202,25 @@ impl SandboxAccess {
     }
 }
 
+/// The response header in which sandbox access reports a project-template
+/// sandbox's start image.
+const START_IMAGE_HEADER: &str = "x-system-start-image";
+/// The longest start image report the owner forwards.
+const MAX_START_IMAGE: usize = 2048;
+
+/// Access's start image report, forwarded to Studio as is: a bounded JSON
+/// object naming its source. Studio validates the variants; anything else is
+/// dropped rather than guessed.
+fn start_image(metadata: &tonic::metadata::MetadataMap) -> Option<serde_json::Value> {
+    let value = metadata.get(START_IMAGE_HEADER)?.to_str().ok()?;
+    if value.len() > MAX_START_IMAGE {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(value)
+        .ok()
+        .filter(|report| report["source"].is_string())
+}
+
 fn provider_installed(state: i32, attached: bool) -> Result<bool> {
     if state == if attached { 3 } else { 5 } {
         return Ok(true);
@@ -211,6 +230,33 @@ fn provider_installed(state: i32, attached: bool) -> Result<bool> {
         "provider installation did not become ready"
     );
     Ok(false)
+}
+
+#[cfg(test)]
+mod start_image_tests {
+    use super::start_image;
+    use tonic::metadata::MetadataMap;
+
+    fn with(value: &str) -> MetadataMap {
+        let mut metadata = MetadataMap::new();
+        metadata.insert(super::START_IMAGE_HEADER, value.parse().unwrap());
+        metadata
+    }
+
+    #[test]
+    fn the_access_report_is_forwarded_as_is_and_anything_else_dropped() {
+        let report = r#"{"source":"thread-image","image":"registry.example/thread-minion@sha256:cc","reason":"stale-base"}"#;
+        assert_eq!(
+            start_image(&with(report)),
+            Some(serde_json::from_str(report).unwrap())
+        );
+        assert_eq!(start_image(&MetadataMap::new()), None);
+        for broken in ["not json", "{}", r#"{"source":1}"#, "[]"] {
+            assert_eq!(start_image(&with(broken)), None, "{broken}");
+        }
+        let long = format!(r#"{{"source":"snapshot","image":"{}"}}"#, "a".repeat(2048));
+        assert_eq!(start_image(&with(&long)), None);
+    }
 }
 
 #[cfg(test)]
@@ -458,6 +504,16 @@ impl Placement for SandboxAccess {
     }
 
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
+        self.create_with_start_image(authority, spec)
+            .await
+            .map(|(sandbox, _)| sandbox)
+    }
+
+    async fn create_with_start_image(
+        &self,
+        authority: &Authority,
+        spec: &Create<'_>,
+    ) -> Result<(Sandbox, Option<serde_json::Value>)> {
         ensure!(
             super::placement::valid_name(spec.name) && !spec.command.is_empty(),
             "invalid placement {}",
@@ -467,9 +523,11 @@ impl Placement for SandboxAccess {
             .request_id
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let created: PlacedResponse = self
+        // Keep the gateway status so the owner can tell a refused replay apart,
+        // and the response headers, which carry the start image.
+        let created: tonic::Response<PlacedResponse> = self
             .rpc(authority, None)
-            .unary(
+            .unary_response(
                 "/openshell.v1.OpenShell/CreateSandbox",
                 PlacementCreate {
                     spec: Some(PlacementSpec {
@@ -484,18 +542,30 @@ impl Placement for SandboxAccess {
                 },
                 &operation,
             )
-            .await?;
+            .await?
+            .map_err(|status| {
+                let message = format!(
+                    "OpenShell access returned {}",
+                    crate::openshell::rpc::describe(&status)
+                );
+                anyhow::Error::new(status).context(message)
+            })?;
+        let start_image = start_image(created.metadata());
         let id = created
+            .into_inner()
             .sandbox
             .and_then(|sandbox| sandbox.metadata)
             .map(|meta| meta.id)
             .filter(|id| !id.is_empty())
             .context("OpenShell create omitted the sandbox identity")?;
         self.wait_ready(authority, spec.name, &id).await?;
-        Ok(Sandbox {
-            id,
-            phase: Phase::Ready,
-        })
+        Ok((
+            Sandbox {
+                id,
+                phase: Phase::Ready,
+            },
+            start_image,
+        ))
     }
 
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {

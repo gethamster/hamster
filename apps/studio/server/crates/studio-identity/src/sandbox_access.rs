@@ -318,23 +318,70 @@ impl SandboxAccess {
         organization: Uuid,
     ) -> Result<(), Error> {
         if self.dual && self.runtime.is_none() {
-            self.for_runtime("docker")
+            let primary = self
+                .for_runtime("docker")
                 .save_one(provider, profile, credential, token, member, organization)
-                .await?;
-            return self
-                .for_runtime("standard")
-                .save_one(
-                    provider,
-                    profile,
-                    credential,
-                    "openshell:shared-credential",
-                    member,
-                    organization,
-                )
                 .await;
+            // A credential the primary already refreshes refuses an overwrite; the normal
+            // gateway still needs its reference. Callers see the primary's own result.
+            if matches!(
+                primary,
+                Ok(()) | Err(Error::Status(tonic::Code::FailedPrecondition))
+            ) {
+                self.mirror_shared(provider, profile, credential, member, organization)
+                    .await?;
+            }
+            return primary;
         }
         self.save_one(provider, profile, credential, token, member, organization)
             .await
+    }
+
+    /// Give the normal gateway a fixed-profile provider that resolves through the
+    /// credential relay from the primary gateway, which alone holds the secret. Its
+    /// profile is copied from the primary when the normal gateway lacks it.
+    pub async fn mirror_shared(
+        &self,
+        provider: &str,
+        profile: &str,
+        credential: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        if !self.dual {
+            return Ok(());
+        }
+        let standard = self.for_runtime("standard");
+        standard
+            .mirror_profile(&self.for_runtime("docker"), profile, member, organization)
+            .await?;
+        standard
+            .save_one(
+                provider,
+                profile,
+                credential,
+                "openshell:shared-credential",
+                member,
+                organization,
+            )
+            .await
+    }
+
+    /// A member's Claude subscription provider from before the unified registry.
+    pub async fn mirror_claude(
+        &self,
+        provider: &str,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        self.mirror_shared(
+            provider,
+            CLAUDE_TYPE,
+            CLAUDE_CREDENTIAL,
+            member,
+            organization,
+        )
+        .await
     }
 
     async fn save_one(

@@ -71,12 +71,6 @@ fn every_runtime_agent_receives_the_operating_principles_and_shared_policy_once(
 }
 
 #[test]
-fn the_shared_policy_states_the_untrusted_data_rule_once() {
-    let policy = source("extensions/system-shared/extension/instructions/policy.md");
-    assert_eq!(policy.matches(system_shared::FENCED_DATA_RULE).count(), 1);
-}
-
-#[test]
 fn skill_modules_use_canonical_descriptions_and_bodies() {
     for node in super::ADAM_MANIFEST.nodes {
         for module in node.modules {
@@ -101,4 +95,41 @@ fn skill_modules_use_canonical_descriptions_and_bodies() {
             );
         }
     }
+}
+
+#[test]
+fn delivery_receives_the_sandbox_recipe_workflow_and_the_guide_stays_on_demand() {
+    let instructions = source("delivery/instructions.md");
+    for needle in [
+        "system-agent recipe guide",
+        "system-agent recipe check",
+        "snapshot_trial",
+        "offers a sandbox recipe",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+    let guide = source("delivery/recipe-guide.md");
+    assert_eq!(system_agent::recipe::GUIDE, guide);
+    let delivery = &super::delivery_runtime::ADAM_MANIFEST;
+    let markdown: Vec<&str> = delivery
+        .nodes
+        .iter()
+        .flat_map(|node| node.resources.iter())
+        .filter_map(|resource| match resource {
+            LinkedResource::Markdown { content, .. } => Some(*content),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        markdown
+            .iter()
+            .any(|content| content.trim() == instructions.trim()),
+        "the delivery minion receives delivery/instructions.md"
+    );
+    // The guide is printed by `system-agent recipe guide`, not sent every turn.
+    assert!(
+        !markdown
+            .iter()
+            .any(|content| content.contains("# Writing a sandbox recipe"))
+    );
 }

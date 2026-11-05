@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod runtime;
 mod snapshot;
 pub mod snapshot_push;
+pub mod start_image;
 pub mod store;
 mod templates;
 mod thread_image;

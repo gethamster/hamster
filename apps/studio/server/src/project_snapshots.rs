@@ -807,6 +807,16 @@ async fn list(
         .check(user.user_id, org, project, "read")
         .await?;
     require_project(&state.pool, org, project).await?;
+    // Lets the page offer Rebuild only to members the rebuild route would accept.
+    let can_rebuild = match state
+        .authz
+        .check(user.user_id, org, project, "approve")
+        .await
+    {
+        Ok(()) => true,
+        Err(AppError::Forbidden) => false,
+        Err(error) => return Err(error),
+    };
     // The runtimes this installation builds for; null until the owner reports them.
     let runtimes = runtimes::reported().map(|runtimes| {
         runtimes
@@ -817,6 +827,7 @@ async fn list(
     Ok(Json(json!({
         "snapshots": snapshots(&state.pool, project).await?,
         "runtimes": runtimes,
+        "permissions": {"rebuild": can_rebuild},
     })))
 }
 

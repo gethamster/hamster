@@ -2,5 +2,6 @@
 .lifecycle-section { margin-top: var(--space-8); }
 .recovery-notice { padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--muted); color: var(--text-secondary); }
 .recovery-notice-quiet { border-color: transparent; background: none; padding-inline: 0; }
-.recovery-divider { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) 0; color: var(--text-secondary); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
-.recovery-divider::before, .recovery-divider::after { content: ""; flex: 1; border-top: 1px dashed var(--border); }
+.recovery-divider, .start-image-line { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) 0; color: var(--text-secondary); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.recovery-divider::before, .recovery-divider::after, .start-image-line::before, .start-image-line::after { content: ""; flex: 1; min-width: var(--space-4); border-top: 1px dashed var(--border); }
+.start-image-line { text-align: center; overflow-wrap: anywhere; }

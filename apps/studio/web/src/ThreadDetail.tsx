@@ -1,5 +1,7 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
+import { startImagePlacements } from "./start-image.mjs";
+import { StartImageLine } from "./StartImageLine";
 import { useAgentConversation } from "./useAgentConversation";
 import type { ThreadCommand, Session } from "./api";
 import type { ThreadHierarchyControl } from "./components/ThreadNavigation";
@@ -142,6 +144,12 @@ export function Detail({
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
   const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
   const recoveryDivider = timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork?.recovery) : -1;
+  // Each sandbox's start image sits at its time in the thread's own timeline; untimed timelines list them first.
+  const startImages = conversation.id === thread.id
+    ? startImagePlacements(timed ? displayedConversation.messages : [], thread.teamWork?.startImages)
+    : [];
+  const startImagesAt = (index: number) => startImages.filter(placed => placed.index === index)
+    .map(placed => <StartImageLine key={placed.start.sandboxId} line={placed.line} start={placed.start} />);
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -368,6 +376,7 @@ export function Detail({
               {displayedConversation.messages.map(
                 (m, index) => (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
+                  {startImagesAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText}</p>}
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
@@ -445,6 +454,7 @@ export function Detail({
                   </Fragment>
                 ),
               )}
+              {startImagesAt(displayedConversation.messages.length)}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>

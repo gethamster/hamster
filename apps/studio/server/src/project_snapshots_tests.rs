@@ -197,6 +197,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let listed = body(get(&app, &base, &cookie).await).await;
     assert_eq!(listed["snapshots"][0]["runtime"], "docker");
     assert_eq!(listed["snapshots"][0]["current"]["image"], first["image"]);
+    assert!(listed["permissions"]["rebuild"].is_boolean());
     let (outsider_cookie, outsider_csrf) = outsider(&app, &pool).await?;
     assert_eq!(
         get(&app, &base, &outsider_cookie).await.status(),

@@ -155,6 +155,8 @@ where
                             .await
                         })
                         .await
+                    } else if name == "snapshot_trial" {
+                        crate::snapshot_trial::execute(client, serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -410,6 +412,13 @@ pub async fn native_tools(
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
         );
         tool!(
+            crate::snapshot_trial::Input,
+            "snapshot_trial",
+            "team.snapshot_trial",
+            Collaboration,
+            "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
+        );
+        tool!(
             crate::vocabulary::TerminologyCheck,
             "terminology_check",
             "terminology.check",
@@ -429,7 +438,7 @@ pub async fn native_tools(
         "teammate_prepare",
         "outreach.prepare",
         Collaboration,
-        "Prepare a verified Slack route for an existing authorized teammate in this shared work. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; protected approvals remain in Studio."
+        "Prepare a verified route to ask an existing project teammate one question over their own bot (their agent connection, such as Grok). They see only that question, never this conversation. Use it when a teammate's input matters, such as someone working on similar threads or someone who owns the architecture. Use a stable operation ID. Only after verification, call native ask_question with the returned teammateRouteId; you can ask several teammates, one route each. Write each question for its teammate only: never one shared question that names several people. If it fails because the teammate has no bot connected, or returns tellPerson, tell the person that message in your next reply; do not retry. Protected approvals remain in Studio."
     );
     tool!(
         Empty,

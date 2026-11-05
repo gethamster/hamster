@@ -198,6 +198,56 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         first["projectVariables"]["values"]["DELIVERY_REGION"],
         "first"
     );
+    // The image access reported for the sandbox is recorded once on the thread,
+    // only when it is this project's snapshot, and never fails the activation.
+    let snapshot_image = format!(
+        "registry.example/snapshots/contract/{project}@sha256:{}",
+        "1".repeat(64)
+    );
+    sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at) VALUES($1,'standard','ready','source',$2,$3,'fixture',$4,now())")
+        .bind(project).bind(&snapshot_image).bind(format!("sha256:{}", "c".repeat(64))).bind("a".repeat(40)).execute(pool).await?;
+    let reported = |report: Value| {
+        let mut replay = activate(1, "sandbox-a", 18810);
+        replay["startImage"] = json!({"report": report, "promoted": false});
+        replay
+    };
+    let foreign = format!(
+        "registry.example/snapshots/contract/{}@sha256:{}",
+        Uuid::new_v4(),
+        "1".repeat(64)
+    );
+    for ignored in [
+        json!({"source": "snapshot", "image": foreign}),
+        json!({"source": "thread-image", "image": "x", "reason": "a-guess"}),
+    ] {
+        lifecycle_action(&state, &reported(ignored)).await?;
+    }
+    let starts = super::super::start_image::list(&state, org, thread).await?;
+    assert!(starts.is_empty(), "{starts:?}");
+    for _ in 0..2 {
+        lifecycle_action(
+            &state,
+            &reported(json!({"source": "snapshot", "image": snapshot_image})),
+        )
+        .await?;
+    }
+    let starts = super::super::start_image::list(&state, org, thread).await?;
+    assert_eq!(starts.len(), 1, "one line per sandbox: {starts:?}");
+    assert_eq!(
+        (
+            &starts[0]["source"],
+            &starts[0]["sandboxId"],
+            &starts[0]["sourceCommit"],
+            &starts[0]["projectName"]
+        ),
+        (
+            &json!("snapshot"),
+            &json!("sandbox-a"),
+            &json!("a".repeat(40)),
+            &json!("Minion")
+        )
+    );
+    assert!(starts[0]["at"].is_string());
     sqlx::query("UPDATE project_variables SET value='second',revision=revision+1 WHERE project_id=$1 AND name='DELIVERY_REGION'")
         .bind(project).execute(pool).await?;
     sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'preview','DELIVERY_REGION','variable','preview-second',ARRAY['delivery'])")

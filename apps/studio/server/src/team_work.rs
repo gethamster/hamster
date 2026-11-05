@@ -15,6 +15,7 @@ mod attention;
 mod code_checkpoint;
 mod completion;
 mod recovery;
+mod start_image;
 mod validation;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
@@ -124,7 +125,7 @@ pub(crate) async fn status(
     attention["stage"] = json!(stage);
     attention["state"] = json!(shown);
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -701,6 +702,27 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    delegate_in(state, context, args, Visibility::Audience).await
+}
+
+/// Who can read a delegated thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    /// Chief's rule: shared when the conversation has teammates, otherwise private.
+    Audience,
+    /// Every member who can read the project (work about the project itself, such
+    /// as its sandbox recipe).
+    Project,
+}
+
+/// [`delegate`] with an explicit thread visibility; the same grant, scope
+/// acceptance and binding rules apply.
+pub(crate) async fn delegate_in(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    visibility: Visibility,
+) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -817,7 +839,9 @@ pub(crate) async fn delegate(
     // A shared Discovery conversation must be able to read the delivery result
     // with the same audience. Use the owning creation path's validated parent
     // instead of creating a private thread that its teammates cannot read.
-    let parent = if context
+    let parent = if visibility == Visibility::Project {
+        Some(grant.project_id)
+    } else if context
         .audience
         .iter()
         .any(|actor| *actor != context.actor_id)

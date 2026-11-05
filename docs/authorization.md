@@ -93,7 +93,10 @@ System origin, acquire host credentials or call the token-issuance endpoint.
 System returns results through the same bounded path. Delivery validates with
 `validation_run`: the runtime in the thread environment executes the
 command and records its argv, exit code, git revisions, toolchain and output tail
-through `team.validation`; a missing toolchain is recorded without running. A
+through `team.validation`; a missing toolchain is recorded without running.
+`snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
+the thread's repositories at a commit the runtime resolved (committed, pushed and
+passing `system-agent recipe check`); it never changes the served snapshot. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
 failed or missing-toolchain runs, and publishes

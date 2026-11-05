@@ -65,6 +65,7 @@ COPY apps/agent/Cargo.toml apps/agent/Cargo.lock /tmp/deps/apps/agent/
 COPY apps/agent/extensions/model-federation/Cargo.toml apps/agent/extensions/model-federation/Cargo.lock /tmp/deps/apps/agent/extensions/model-federation/
 COPY apps/agent/extensions/sandbox-network-profile/Cargo.toml /tmp/deps/apps/agent/extensions/sandbox-network-profile/
 COPY apps/agent/extensions/sandbox-placement-policy/Cargo.toml /tmp/deps/apps/agent/extensions/sandbox-placement-policy/
+COPY apps/agent/extensions/sandbox-recipe/Cargo.toml /tmp/deps/apps/agent/extensions/sandbox-recipe/
 COPY apps/agent/extensions/system-shared/Cargo.toml /tmp/deps/apps/agent/extensions/system-shared/
 COPY apps/agent/vendor/object_store/Cargo.toml /tmp/deps/apps/agent/vendor/object_store/
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock /tmp/deps/apps/studio/server/

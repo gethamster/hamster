@@ -269,7 +269,12 @@ pub fn guide(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (Str
         let ask = data["invocationId"].as_str().unwrap_or_default();
         return match change {
             "input_required" => (
-                "The Discovery agent needs your input to continue.".into(),
+                if data["teammateAsk"] == true {
+                    "A teammate's Discovery agent asked you a question that needs your answer."
+                } else {
+                    "The Discovery agent needs your input to continue."
+                }
+                .into(),
                 match first_key("inputRequests") {
                     Some(request) => format!(
                         "update discovery/{ask}/requests/{request} with the person's answer as body"
