@@ -37,7 +37,7 @@ fn secret() -> String {
     format!("whsec_{}", STANDARD.encode([5u8; 32]))
 }
 
-fn some_grant() -> Grant {
+pub(super) fn some_grant() -> Grant {
     Grant {
         id: Uuid::new_v4(),
         actor_id: Uuid::new_v4(),
@@ -51,13 +51,14 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
     json!({"name": event, "arguments": arguments, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
 }
 
-/// A subscriber callback: echoes verification challenges (unless told not to), records
-/// every event and answers it with the next scripted status (200 once the script ends).
+/// A subscriber callback: echoes verification challenges (unless told not to), counting them,
+/// records every event and answers it with the next scripted status (200 once the script ends).
 #[derive(Clone, Default)]
 pub(super) struct Callback {
     echo: bool,
     statuses: Arc<Mutex<Vec<u16>>>,
     seen: Seen,
+    pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn callback(
@@ -67,6 +68,9 @@ async fn callback(
 ) -> (StatusCode, Json<Value>) {
     let body: Value = serde_json::from_slice(&raw).unwrap_or_default();
     if body["type"] == "verification" {
+        callback
+            .challenges
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let challenge = if callback.echo {
             body["challenge"].clone()
         } else {
@@ -100,6 +104,41 @@ pub(super) async fn listen(echo: bool) -> (String, Callback) {
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (format!("http://{address}/hook"), state)
+}
+
+/// A failed proposer read still sends the waiting proposal, without `proposedBy`.
+#[test]
+fn a_failed_proposer_read_still_sends_the_proposal() {
+    let id = Uuid::new_v4();
+    let listed = json!({"revision":"r","document":{"id":id,"standing":"proposed","title":"T"},"decider":true});
+    let mut status = listed.clone();
+    super::sweep::read_in_full(
+        &mut status,
+        Err(AppError::Conflict("storage unavailable".into())),
+        true,
+        id,
+    );
+    assert_eq!(status, listed, "the listed status is kept");
+    let key = observe::DecisionKey::of(&status);
+    assert_eq!(observe::DecisionKey::changes(None, &key), vec!["requested"]);
+    let data = observe::decision_payload("requested", &status);
+    assert!(data.get("proposedBy").is_none(), "{data}");
+    assert_eq!(data["canDecide"], true);
+    assert_eq!(data["untrusted"], json!(["title"]));
+    let mut read = listed;
+    super::sweep::read_in_full(
+        &mut read,
+        Ok(
+            json!({"document":{"id":id,"standing":"proposed","title":"T"},"proposedBy":{"actor":"Person B","at":"2026-11-05T10:00:00Z"}}),
+        ),
+        true,
+        id,
+    );
+    assert_eq!(read["decider"], true);
+    assert_eq!(
+        observe::decision_payload("requested", &read)["proposedBy"]["actor"],
+        "Person B"
+    );
 }
 
 #[test]
@@ -758,6 +797,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // The routine names which decision is waiting, and who proposed it.
+    assert!(
+        help["suggestion"]["onYes"][1]
+            .as_str()
+            .is_some_and(|step| step.contains(
+                "give data.title, data.proposedBy.actor and data.studioUrl when they are present"
+            )),
+        "{help}"
+    );
     // Grok Bot registers as Cursor with Cursor's web and loopback callbacks: Cursor's help, as
     // before the host lookup. A registration that is gone reads as other, not its raw id.
     let mut grok_bot = owner.clone();
@@ -879,7 +927,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
     assert_eq!(
         view.last_delivery_error.as_deref(),
-        Some("Not delivered after retries: callback answered 401.")
+        Some("Not delivered after retries. The webhook answered with a client error status.")
     );
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
@@ -1136,6 +1184,12 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         help["steps"][1], "Until then this connection hears no events.",
         "{help}"
     );
+    let first_step = help["steps"][0].as_str().unwrap_or_default();
+    assert!(
+        first_step.contains("in a ChatGPT Work chat or a dot"),
+        "{help}"
+    );
+    assert!(!first_step.contains("Codex"), "{help}");
     assert!(
         help["suggestion"]["onYes"][0]
             .as_str()

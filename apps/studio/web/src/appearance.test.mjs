@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
 import { APPEARANCE_KEY, APPEARANCE_EVENT, readAppearance, setAppearance, initializeAppearance } from './appearance.mjs'
 
 function environment(saved, dark = false) {
@@ -92,4 +94,23 @@ test('theme-color tags follow the applied theme, including a forced one', () => 
   env.query.matches = true
   setAppearance('system', env.window, env.document)
   assert.deepEqual(metas.map(meta => meta.content), ['#141414', '#141414'])
+})
+
+test('the first-paint boot script applies the same key, modes and theme colors as appearance.mjs', () => {
+  const boot = readFileSync(new URL('../public/appearance-boot.js', import.meta.url), 'utf8')
+  const paint = (saved, dark, storage, run) => {
+    const env = environment(saved, dark)
+    if (!storage) Object.defineProperty(env.window, 'localStorage', { get() { throw new Error('unavailable') } })
+    const metas = [{ content: '#fafaf9' }, { content: '#141414' }]
+    env.document.querySelectorAll = selector => selector === 'meta[name="theme-color"]' ? metas : []
+    run(env)
+    return { dark: env.classes.has('dark'), colorScheme: env.document.documentElement.style.colorScheme, metas: metas.map(meta => meta.content) }
+  }
+  for (const saved of [undefined, 'system', 'light', 'dark', 'invalid']) for (const dark of [false, true]) for (const storage of [true, false]) {
+    const runtime = paint(saved, dark, storage, env => initializeAppearance(env.window, env.document))
+    const booted = paint(saved, dark, storage, env => vm.runInNewContext(boot, Object.defineProperties({ document: env.document }, {
+      localStorage: { get: () => env.window.localStorage }, matchMedia: { value: env.window.matchMedia },
+    })))
+    assert.deepEqual(booted, runtime, `saved ${saved}, OS dark ${dark}, storage ${storage}`)
+  }
 })

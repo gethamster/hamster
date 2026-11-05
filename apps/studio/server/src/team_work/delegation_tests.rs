@@ -294,5 +294,73 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         knowledge_files::acceptance::Channel::Studio.as_str(),
         "{receipts}"
     );
+
+    // Who wrote a scope's current text comes from the project's latest 100 publications.
+    // When the author's publication is older than that window, the author is unknown, so
+    // delegating declines to accept it: it stays proposed for review in Studio or on its card.
+    let publish = |operation: String, extra: Option<Value>| {
+        let (state, grant, storage) = (&state, &approver.grant, &storage);
+        async move {
+            let read = knowledge_files::execute_with_storage(
+                state,
+                grant,
+                "knowledge.read",
+                &json!({}),
+                storage,
+            )
+            .await?;
+            let mut files: Vec<Value> = read["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["path"] != "notes/window-padding.md")
+                .map(|f| json!({"id":f["id"],"path":f["path"],"content":f["content"]}))
+                .collect();
+            files.extend(extra);
+            knowledge_files::execute_with_storage(
+                state,
+                grant,
+                "knowledge.publish",
+                &json!({"operationId":operation,"expectedRevision":read["revision"],"files":files}),
+                storage,
+            )
+            .await
+        }
+    };
+    let old_scope = Uuid::new_v4();
+    publish(
+        "old-scope".into(),
+        Some(json!({
+            "id": old_scope,
+            "path": "scopes/archive-old-releases.md",
+            "content": "---\ntype: Scope\ntitle: Archive old releases\nsupabuild:\n  status: proposed\n---\nMove releases older than a year to cold storage.\n",
+        })),
+    )
+    .await?;
+    let padding = Uuid::new_v4();
+    for n in 0..100 {
+        publish(
+            format!("window-padding-{n}"),
+            Some(json!({"id":padding,"path":"notes/window-padding.md","content":format!("---\ntype: Note\ntitle: Window padding\n---\nPadding {n}.\n")})),
+        )
+        .await?;
+    }
+    let deliver_old = json!({
+        "operationId": "deliver-old-scope",
+        "title": "Archive old releases",
+        "message": "Deliver the scope.",
+        "scopeId": old_scope,
+    });
+    let declined = delegate_as(&state, &approver, deliver_old).await;
+    let Err(AppError::Conflict(message)) = declined else {
+        anyhow::bail!("expected the window-edge scope to stay proposed, got {declined:?}");
+    };
+    assert!(message.contains("only its author"), "{message}");
+    assert!(
+        knowledge_files::acceptance::receipts(&state, project, old_scope)
+            .await?
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     Ok(())
 }

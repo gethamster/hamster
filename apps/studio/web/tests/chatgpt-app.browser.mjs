@@ -29,7 +29,8 @@ const password = process.env.STUDIO_LOGIN_PASSWORD;
 assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
-// `--only=decision,thread` runs just those card variants of the grid; `accept` runs the accept-from-card steps and
+// `--only=decision,thread` runs just those card variants of the grid; `accept` runs the card-action steps (decide, stale,
+// host refusal, outage and scroll-back re-read) and
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
@@ -203,7 +204,6 @@ const callTool = (token, name, args) => rpc(token, 'tools/call', { name, argumen
 const tesseraRoot = fileURLToPath(new URL('./tessera/', import.meta.url));
 const TESSERA = JSON.parse(await readFile(join(tesseraRoot, 'plan.json'), 'utf8'));
 const doc = key => TESSERA.files[key].id;
-const okf = (type, title, extension, body) => `---\ntype: ${type}\ntitle: ${JSON.stringify(title)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`;
 
 /** One agent knowledge operation (`read`, `publish`) with the connection's bearer, as an agent publishes. */
 async function agentKnowledge(token, operation, args) {
@@ -217,17 +217,16 @@ async function agentKnowledge(token, operation, args) {
 }
 
 async function seed(context, project, token) {
-  const knowledge = (operation, args) => agentKnowledge(token, operation, args);
   const { csrfToken, projects } = await session(context);
   const scope = projects.find(item => item.id === project.id);
   for (const [index, step] of TESSERA.steps.entries()) {
-    const head = await knowledge('read', {});
+    const head = await agentKnowledge(token, 'read', {});
     if (step.op === 'publish') {
       const missing = step.add.filter(key => !head.files.some(existing => existing.id === doc(key)));
       if (!missing.length) continue;
       const added = await Promise.all(missing.map(async key => ({ id: doc(key), path: TESSERA.files[key].path, content: await readFile(join(tesseraRoot, TESSERA.files[key].path), 'utf8') })));
       const files = [...head.files.map(({ id, path, content }) => ({ id, path, content })), ...added];
-      await knowledge('publish', { operationId: `tessera-seed-${index}`, expectedRevision: head.revision, files });
+      await agentKnowledge(token, 'publish', { operationId: `tessera-seed-${index}`, expectedRevision: head.revision, files });
       continue;
     }
     // A decision applies once: accept and reject decide a proposal, retire an accepted record.
@@ -321,11 +320,9 @@ async function startHost(tokens, project) {
       if (!file) return void res.writeHead(404).end();
       const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
       // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
-      // The text item is the same JSON (a Desktop-shaped host reads it instead), so it changes with it.
-      if (result.structuredContent?.status === 'working') {
-        result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
-        result.content[0].text = JSON.stringify(result.structuredContent);
-      }
+      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+      // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift.
+      result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
     await sendFile(res, hostDist, path === '/' ? '/index.html' : path);
@@ -725,7 +722,11 @@ async function runCell(browser, cell) {
       const context = await page.locator('#model-context').textContent();
       check(cell.modelContext.test(context), `model context ${JSON.stringify(context)} doesn't match ${cell.modelContext}`);
     }
-    await frame.evaluate(() => window.scrollTo(0, 0));
+    // The measure step scrolled the page and a fullscreen record's own column to their ends; shoot from the top.
+    await frame.evaluate(() => {
+      window.scrollTo(0, 0);
+      for (const column of document.querySelectorAll('.mcp-apps-detail-body')) column.scrollTop = 0;
+    });
     if (mode === 'inline') await page.locator('#app-frame').screenshot({ path: join(shots, `${name}.png`) });
     else await page.screenshot({ path: join(shots, `${name}.png`) });
     // Links open only on Studio's origin, through the host.
@@ -844,7 +845,7 @@ async function createProposal(token, title, { extension = '  rationale: People d
   const run = randomUUID();
   const created = await callTool(token, 'create', {
     path: `knowledge/decisions/card-accept-${run}.md?key=card-accept-${run}`,
-    body: okf('Decision', `${title} (${run.slice(0, 8)})`, extension, body),
+    body: `---\ntype: Decision\ntitle: ${JSON.stringify(`${title} (${run.slice(0, 8)})`)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`,
   });
   assert.ok(!created.isError, `create the proposal: ${JSON.stringify(created.structuredContent)}`);
   return created.structuredContent.documentId;
@@ -1228,7 +1229,7 @@ async function auditGrid(browser, context, token, scratch) {
     { state: 'permission', fresh: 'Refused for want of approve', act: async ({ page, frame, shoot }) => {
       await refuseDecide(page);
       await acceptButton(frame).click({ timeout: 10_000 });
-      await frame.getByText(CARD_WORDS.refusals.forbidden, { exact: true }).waitFor({ timeout: 30_000 });
+      await frame.getByText('You need approve permission to decide.', { exact: true }).waitFor({ timeout: 30_000 });
       await shoot('permission');
     } },
     { state: 'transient', fresh: 'A brief outage, then a retry', extra: { rejectOnce: 'decide_proposal,show_decision' }, act: async ({ frame, shoot }) => {

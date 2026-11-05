@@ -64,6 +64,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
   const observations = [...(detail?.occurrences || [])].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
   const lastFailure = observations.find(observation => observation.failed);
   const summary = detail?.finding.summary;
+  const context = [signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ");
   return <section className="signal-detail" aria-label={`${title} details`}>
     <DocumentToolbar documentLabel="Overview" documentIcon={inference ? Activity : CircleAlert} documentActive={section === "overview"}
       onDocument={() => setSection("overview")} onClose={onClose} closeLabel="Close signal"
@@ -74,7 +75,8 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
       ]}
       trailing={[{ label: copied ? "ID copied" : inference ? "Copy trace ID" : "Copy signal ID", icon: copied ? Check : Copy, active: copied, onClick: () => void copyId() }]} />
     <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || item.status} />} />
-    <p className="signal-context">{[signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ")}</p>
+    <span role="status" className="sr-only">{copied ? "ID copied" : ""}</span>
+    {context && <p className="signal-context">{context}</p>}
     {error && <div role="alert" className="grid justify-items-start gap-2"><p className="text-sm text-destructive">{error}</p>{!inference && !detail && <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry</Button>}</div>}
     {!inference && !detail && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {section === "overview" && <>
@@ -99,19 +101,19 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
         </dl>
         {view === "incidents" && item.status === "open" && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
         {closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
-          <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = crypto.randomUUID(); }} />
+          <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = crypto.randomUUID(); }} />
           <p className="text-sm text-muted-foreground">Record an operator closure without marking the service as recovered.</p>
-          <div className="flex gap-2"><Button disabled={busy} type="submit">Close incident</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
+          <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
         </form>}
       </>}
     </>}
     {section === "history" && detail && <>
-      <h3>History</h3><ol className="signal-timeline">{observations.map((observation, index) => {
+      <h3>History</h3><ol role="list" className="signal-timeline">{observations.map((observation, index) => {
         const trace = inferenceReference(observation.source_ref);
         return <li key={`${observation.source_ref}:${index}`}><span className={`signal-event-dot${observation.failed ? " is-failure" : ""}`} aria-hidden="true" /><div><strong>{observation.failed ? "Inference failed" : "Successful observation"}</strong><SignalTime value={observation.observed_at} /></div>
           {trace && <Button variant="ghost" size="icon-sm" aria-label="Open inference trace" title="Open inference trace" onClick={() => onInference(trace)}><ArrowUpRight size={16} /></Button>}</li>;
       })}</ol>
-      {detail.incidents.length > 0 && <><h3>Incidents</h3><ul className="signal-timeline">{detail.incidents.map(incident => <li key={incident.id}><CircleAlert size={16} aria-hidden="true" /><div><strong>{signalLabel(incident.status)}</strong><SignalTime value={incident.opened_at} />{incident.recovered_at && <span>Recovered <SignalTime value={incident.recovered_at} /></span>}</div></li>)}</ul></>}
+      {detail.incidents.length > 0 && <><h3>Incidents</h3><ul role="list" className="signal-timeline">{detail.incidents.map(incident => <li key={incident.id}><CircleAlert size={16} aria-hidden="true" /><div><strong>{signalLabel(incident.status)}</strong><SignalTime value={incident.opened_at} />{incident.recovered_at && <span>Recovered <SignalTime value={incident.recovered_at} /></span>}</div></li>)}</ul></>}
     </>}
     {section === "investigations" && detail && <><h3>Investigations</h3>
       {detail.investigations.length === 0 ? <p className="text-sm text-muted-foreground">No investigations yet.</p> : detail.investigations.map(investigation => <article className="signal-investigation" key={investigation.id}>

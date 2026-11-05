@@ -135,7 +135,7 @@ pub async fn verification(pool: &PgPool, grant_id: Uuid, url: &str) -> AppResult
 }
 
 /// Record that the callback answered a challenge signed with this secret.
-pub async fn verified(
+pub async fn record_verification(
     pool: &PgPool,
     grant_id: Uuid,
     url: &str,
@@ -150,8 +150,8 @@ pub async fn verified(
     Ok(())
 }
 
-/// Drop expired subscriptions and verifications and return the live subscriptions with the
-/// sweep's start time.
+/// Drop expired subscriptions and verifications, and every replaced secret past its rotation
+/// window, then return the live subscriptions with the sweep's start time.
 pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)> {
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE expires_at<=now()")
         .execute(pool)
@@ -162,9 +162,13 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
     .bind(minutes(super::VERIFIED_FOR))
     .execute(pool)
     .await?;
-    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,CASE WHEN rotated_at>now()-make_interval(mins=>$1) THEN previous_secret END AS previous_secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    // A secret that no longer signs is not kept.
+    sqlx::query("UPDATE mcp_event_subscriptions SET previous_secret=NULL,rotated_at=NULL WHERE rotated_at<=now()-make_interval(mins=>$1)")
         .bind(minutes(super::ROTATION))
+        .execute(pool)
+        .await?;
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows

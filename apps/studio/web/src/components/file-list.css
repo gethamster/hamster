@@ -15,8 +15,6 @@
 /* Hover stays on the row; keyboard focus keeps the ghost Button's own fill (no ring). */
 .file-table-title.file-table-title:hover { background: transparent; }
 
-.file-browser-empty { color: var(--text-muted); font-size: var(--text-body); line-height: var(--text-body--line-height); padding: var(--space-6) 0; }
-
 .file-list-cloud { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .file-list-cloud > li { max-width: 100%; min-width: 0; }
 .file-list-cloud .list-row { max-width: 100%; width: auto; min-height: var(--height-control); height: auto; padding: var(--space-1_5) var(--space-3); gap: var(--space-2); border-radius: var(--radius-pill); background: var(--surface-subtle); }

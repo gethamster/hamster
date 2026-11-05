@@ -122,6 +122,9 @@ def release_plan(catalog, payload, signature, public_key, install_script):
                 continue
             releases[key] = identity
     objects.update(releases)
+    for key, object_plan in objects.items():
+        if key.endswith(".json"):
+            object_plan["content_type"] = "application/json"
     return objects
 
 

@@ -156,6 +156,34 @@ async fn serve(statuses: Vec<u16>) -> (String, Receiver) {
     (format!("http://{address}/hook"), receiver)
 }
 
+/// A 2xx answer whose body stalls past the request timeout is a timeout, not a bad answer.
+#[tokio::test]
+async fn a_stalled_2xx_body_is_a_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = [0u8; 4096];
+        let _ = socket.read(&mut request).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{")
+            .await
+            .unwrap();
+        tokio::time::sleep(TIMEOUT * 2).await;
+    });
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([4u8; 32]))).unwrap();
+    let error = Sender::loopback()
+        .post(&format!("http://{address}/hook"), "m", &secret, &[], b"{}")
+        .await
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::Timeout, "{error}");
+    assert_eq!(
+        error.failure.describe(),
+        "The webhook did not answer in time."
+    );
+}
+
 #[tokio::test]
 async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
     let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([9u8; 32]))).unwrap();
@@ -186,7 +214,7 @@ async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
     let (url, receiver) = serve(vec![500, 500, 500, 500, 200]).await;
     assert_eq!(
         sender.deliver(&url, "evt_2", &secret, &[], b"{}").await,
-        Delivery::Failed("callback answered 500".into())
+        Delivery::Failed(Failure::Status(500))
     );
     assert_eq!(receiver.seen.lock().unwrap().len(), 4);
 

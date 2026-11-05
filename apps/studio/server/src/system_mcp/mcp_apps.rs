@@ -1,6 +1,6 @@
 //! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees six card tools beside the
-//! six path tools, and the MCP Apps view that renders them; ChatGPT also gets the routing
-//! paragraph. Each card tool translates its arguments to one path call and runs it through the
+//! six path tools, and the MCP Apps view that renders them; a pinned card host also gets the
+//! routing paragraph. Each card tool translates its arguments to one path call and runs it through the
 //! same route, schema, grant, links and untrusted marking as the path tools, then shapes the
 //! successful result for its card. The cards reach nothing the path tools don't; which tools a
 //! connection sees is presentation, not access.
@@ -9,11 +9,7 @@
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
 //! title. A refusal is `isError` with `{error}`, as for the path tools.
 use super::{links, tools, tools::Verb};
-use crate::{
-    AppState, agent_access,
-    agent_access::Grant,
-    knowledge_files::acceptance::{Channel, Decide, RATIONALE_MAX_BYTES},
-};
+use crate::{AppState, agent_access, agent_access::Grant, knowledge_files::acceptance::Decide};
 use axum::{
     Router,
     http::{HeaderValue, header},
@@ -149,10 +145,9 @@ pub fn decide_definition() -> Tool {
                 "properties": {
                     "documentId": string(), "action": string(), "reviewedRevision": string(),
                     "revision": {"type":["string","null"]}, "replayed": {"type":"boolean"},
-                    "channel": {"type":"string","const": Channel::McpApp.as_str()},
                     "studioUrl": string(),
                 },
-                "required": ["documentId", "action", "reviewedRevision", "revision", "replayed", "channel", "studioUrl"],
+                "required": ["documentId", "action", "reviewedRevision", "revision", "replayed", "studioUrl"],
             },
             refusal_schema(),
         ],
@@ -175,8 +170,7 @@ pub fn decide_definition() -> Tool {
     .with_meta(MetaObject(object(meta)))
 }
 
-/// `decide_proposal`'s input. The rationale limit counts UTF-8 bytes, as `decide_tx` does for
-/// Studio's own decisions, so the schema states it rather than `maxLength` (characters).
+/// `decide_proposal`'s input: the card's click carries no rationale.
 fn decide_input_schema() -> Value {
     let uuid =
         |description: &str| json!({"type":"string","format":"uuid","description":description});
@@ -186,7 +180,6 @@ fn decide_input_schema() -> Value {
             "document_id": uuid("The proposed document's id"),
             "revision": uuid("The knowledge revision the person reviewed"),
             "action": {"type":"string","enum":["accept","reject"]},
-            "rationale": {"type":"string","description":format!("Why, in the person's words; at most {RATIONALE_MAX_BYTES} bytes of UTF-8")},
             "operation_id": uuid("A new id for each click; the same id records one decision"),
         },
         "required": ["document_id", "revision", "action", "operation_id"],
@@ -204,7 +197,7 @@ fn refusal_schema() -> Value {
 }
 
 /// A tool's compiled input schema, formats included; `None` when it failed to compile.
-fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
+pub(super) fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
     let validator = jsonschema::options()
         .should_validate_formats(true)
         .build(schema);
@@ -215,7 +208,7 @@ fn compile(tool: &str, schema: &Value) -> Option<jsonschema::Validator> {
 }
 
 /// A tool's typed arguments, once they fit its compiled input schema.
-fn checked<T: DeserializeOwned>(
+pub(super) fn checked<T: DeserializeOwned>(
     tool: &str,
     validator: Option<&jsonschema::Validator>,
     arguments: &Value,
@@ -247,7 +240,6 @@ struct DecideInput {
     document_id: Uuid,
     revision: Uuid,
     action: String,
-    rationale: Option<String>,
     operation_id: Uuid,
 }
 
@@ -263,7 +255,7 @@ pub fn decide_request(arguments: &Value) -> Result<(Uuid, Decide), Value> {
             file_id: input.document_id,
             revision: input.revision,
             action: input.action,
-            rationale: input.rationale.unwrap_or_default(),
+            rationale: String::new(),
         },
     ))
 }
@@ -278,7 +270,7 @@ fn refusal(mut result: Value) -> Value {
 }
 
 /// A decision's receipt, or its refusal with the codes, statuses and masking the path tools
-/// use. The card shows a refusal's recovery to the person, so each one links to Studio. The
+/// use. Its `recovery` is the card's wording for the person; the card links Studio itself. The
 /// view re-reads the card with `show_decision`, so the receipt carries no card `_meta`.
 pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Value {
     let error = match outcome {
@@ -290,7 +282,6 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
                     "reviewedRevision": receipt["reviewedRevision"],
                     "revision": receipt["revision"],
                     "replayed": receipt["replayed"],
-                    "channel": Channel::McpApp.as_str(),
                     "studioUrl": studio_url,
                 }),
                 false,
@@ -301,21 +292,13 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
     let (status, message) = tools::failure(error);
     let code = tools::code(status);
     let recovery = match code {
-        "forbidden" => {
-            format!(
-                "You need approve permission on this project to decide. Open it in Studio: {studio_url}"
-            )
-        }
-        "not_found" | "conflict" => {
-            format!("It was already decided or changed. Open it in Studio: {studio_url}")
-        }
-        "unavailable" | "internal" => {
-            format!("Nothing was decided. Try again, or decide in Studio: {studio_url}")
-        }
-        _ => format!("Decide it in Studio: {studio_url}"),
+        "forbidden" => "You need approve permission to decide.",
+        "not_found" | "conflict" => "Already decided or changed.",
+        "unavailable" | "internal" => "Nothing was decided. Try again.",
+        _ => "Studio couldn't record that. Decide in Studio.",
     };
     refusal(tools::result(
-        tools::error(code, status, &message, &recovery),
+        tools::error(code, status, &message, recovery),
         true,
     ))
 }
@@ -563,7 +546,7 @@ struct GuidanceInput {
 }
 
 /// The refusal for arguments that don't fit the tool's input schema.
-fn invalid(tool: &str, issues: &str) -> Value {
+pub(super) fn invalid(tool: &str, issues: &str) -> Value {
     tools::result(
         tools::error(
             "invalid_input",

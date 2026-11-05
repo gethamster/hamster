@@ -104,7 +104,23 @@ pub enum Failure {
     Response,
 }
 
-/// A failed request: its category, and the detail that is only for Studio's logs and settings.
+impl Failure {
+    /// A fixed sentence for whoever set up the webhook: the category, never the receiver's
+    /// status line or Studio's connection detail.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Failure::Timeout => "The webhook did not answer in time.",
+            Failure::Refused | Failure::Connect => "Studio could not connect to the webhook.",
+            Failure::Tls => "The TLS handshake with the webhook failed.",
+            Failure::Status(400..=499) => "The webhook answered with a client error status.",
+            Failure::Status(500..=599) => "The webhook answered with a server error status.",
+            Failure::Status(_) => "The webhook did not answer with a success status.",
+            Failure::Response => "The webhook's answer could not be read.",
+        }
+    }
+}
+
+/// A failed request: its category, and the detail that is only for Studio's logs.
 #[derive(Debug)]
 pub struct PostError {
     pub failure: Failure,
@@ -168,8 +184,8 @@ pub enum Delivery {
     Gone,
     /// 413: drop this event only.
     TooLarge,
-    /// Every attempt failed or the request could not be sent safely; the last attempt's error.
-    Failed(String),
+    /// Every attempt failed or the request could not be sent safely; the last attempt's category.
+    Failed(Failure),
 }
 
 /// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
@@ -332,7 +348,7 @@ impl Sender {
             return Delivery::TooLarge;
         }
         let waits = std::iter::once(Duration::ZERO).chain(self.retry_waits);
-        let mut last = String::from("no attempt was made");
+        let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
             match self.post(url, id, secret, headers, body).await {
@@ -341,7 +357,7 @@ impl Sender {
                 Ok(Outcome::Rejected(_)) => return Delivery::TooLarge,
                 Err(error) => {
                     tracing::warn!(id, attempt, %error, "webhook delivery failed");
-                    last = error.to_string();
+                    last = error.failure;
                 }
             }
         }

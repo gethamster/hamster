@@ -203,14 +203,7 @@ export const CARD_WORDS = {
   /** Accept and Reject while they run (the button and the screen reader say it), and once they landed. */
   deciding: { accept: "Accepting…", reject: "Rejecting…" },
   decided: { accept: "Accepted", reject: "Rejected" },
-  /** Decide refusals Studio confirmed, by its error code. */
-  refusals: {
-    forbidden: "You need approve permission to decide.",
-    conflict: "Already decided or changed.",
-    not_found: "Already decided or changed.",
-    unavailable: "Nothing was decided. Try again.",
-    internal: "Nothing was decided. Try again.",
-  },
+  /** A decide refusal that carries no `recovery` of Studio's own. */
   refused: "Studio couldn't record that. Decide in Studio.",
   unreachable: "Couldn't reach Studio. Try again.",
   unreachableOrStudio: "Couldn't reach Studio. Try again, or decide in Studio.",
@@ -558,10 +551,9 @@ function cancelledCard(result) {
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
 }
 
-/** What the card says for each of Studio's decide refusals. The server's `recovery` names the Studio URL for a
- * reader without the card; the card links Studio itself, so it says only what happened. */
-/** A decision's result. Studio returns a refusal as an outcome (`structuredContent.error`) and only a server fault as
- * an error. A changed, missing or host-refused decision re-reads the card (`refresh`), which shows what is true now;
+/** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
+ * Studio itself) and returns it as an outcome (`structuredContent.error`); only a server fault is an error. A changed,
+ * missing or host-refused decision re-reads the card (`refresh`), which shows what is true now;
  * a host may turn any result into a rejection, so a host refusal is no verdict until the re-read says so. A refusal
  * that retrying can't help links `studioUrl`, the decision's Studio page, and the card offers that instead. A host
  * error that carries none of Studio's JSON never reached Studio, so it can be retried. */
@@ -571,7 +563,10 @@ export function decideOutcome(result, studioUrl = "") {
   if (code === HOST_REFUSED) return { done: false, message: CARD_WORDS.chatCantRun, retry: false, refresh: true, studioUrl, host: true };
   if (!code) return result.isError ? { done: false, message: CARD_WORDS.unreachable, retry: true, refresh: false } : { done: true, message: "", retry: false, refresh: false };
   const retry = error.retryable === true;
-  const outcome = { done: false, message: CARD_WORDS.refusals[code] ?? CARD_WORDS.refused, retry, refresh: stale(code) };
+  // A schema refusal (`invalid_input`) is the input check every tool shares, worded for a model; every other refusal's
+  // `recovery` is Studio's sentence for the card.
+  const worded = code !== "invalid_input" && typeof error.recovery === "string" && error.recovery;
+  const outcome = { done: false, message: worded || CARD_WORDS.refused, retry, refresh: stale(code) };
   return retry ? outcome : { ...outcome, studioUrl };
 }
 

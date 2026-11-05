@@ -30,7 +30,10 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
     try {
       if (!/\.(md|markdown|txt)$/i.test(selected.name)) throw new Error("Choose a Markdown or text document.");
       if (selected.size > maxBytes) throw new Error("Choose a document smaller than 256 KB.");
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(await selected.arrayBuffer());
+      const bytes = await selected.arrayBuffer();
+      let text: string;
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw new Error("Save the file as UTF-8 and try again."); }
       if (!alive.current) return;
       setTitle(selected.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, 200));
       const normalized = text.replace(/\r\n/g, "\n");

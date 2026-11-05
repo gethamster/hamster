@@ -6,6 +6,8 @@ Your team's System for one project. You have six tools: `create`, `read`, `updat
 is the whole contract: every path that exists, what each verb does on it, and what comes
 back. The tools name operations, not kinds of documents: your team's knowledge types are its
 own. `read` with path `/` returns this file again at any time.
+A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
+tools errors, misleads you or lacks what the task needs.
 
 - `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
@@ -172,8 +174,9 @@ proposal is waiting for the person to decide.
 
 For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
 both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that
-supports MCP Events, such as ChatGPT, subscribes itself (`events/subscribe`) to what the
-person asks it to watch. Any other client, such as a Grok routine or a Cursor automation,
+supports MCP Events, such as ChatGPT in a Work chat or a dot, subscribes itself
+(`events/subscribe`) to what the person asks it to watch. Any other client, such as a Grok
+routine or a Cursor automation,
 gets events through a webhook: set it with `update webhook`, or the person adds it in Studio
 settings.
 
@@ -200,5 +203,6 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `invalid_input` | A missing body or key, a malformed ID, or an unknown query name | Fix what `message` names. |
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
+| `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |

@@ -673,11 +673,12 @@ Users can install the exact bootstrap for the selected track with:
 
 ```sh
 curl -fsSL https://tryhamster.dev/install.sh | sh
-SUPABUILD_TRACK=early-release curl -fsSL https://tryhamster.dev/install.sh | sh
+curl -fsSL https://tryhamster.dev/install.sh | SYSTEM_TRACK=early-release sh
 ```
 
-`distribution/install.sh` defaults to `general-release`, also accepts
-`--track`, verifies the catalog signature with the embedded public key, and
+`distribution/install.sh` defaults to `general-release` (override with
+`SYSTEM_TRACK` or `--track`) and installs under `~/.local` (override with
+`SYSTEM_PREFIX` or `--prefix`), verifies the catalog signature with the embedded public key, and
 downloads only the signed bootstrap for the detected `darwin-arm64`,
 `linux-amd64`, or `linux-arm64` platform. A missing build fails rather than
 substituting another platform.

@@ -64,16 +64,16 @@ test("an accepted message waits for its own turn, while repeated text remains di
 
 test("progress follows actual events and disappears when visible text starts",()=>{
   const waiting=pendingMessage([],"Hello");
-  assert.equal(agentResponseStage([],waiting),"Working on it...");
+  assert.equal(agentResponseStage([],waiting),"Working on it…");
   const received={type:"message.received",meta:{id:"user"},data:{turnId:"turn_1",message:"Hello"}};
   const started={type:"step.started",data:{turnId:"turn_1"}};
   const reasoning={type:"reasoning.appended",data:{turnId:"turn_1",reasoningDelta:"private provider reasoning"}};
-  assert.equal(agentResponseStage([received,started],waiting),"Working on it...");
+  assert.equal(agentResponseStage([received,started],waiting),"Working on it…");
   assert.equal(agentResponseStage([received,started,reasoning],waiting),"Thinking…");
   assert.equal(agentMessages([received,started,reasoning]).length,1);
   const reply={type:"message.appended",data:{turnId:"turn_1",messageDelta:"Hi"}};
   assert.equal(agentResponseStage([received,started,reasoning,reply],waiting),"");
-  assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Working on it...");
+  assert.equal(agentResponseStage([received,started,reasoning,reply],pendingMessage([received,started,reasoning,reply],"Next")),"Working on it…");
 });
 
 test('stream cursors resume loaded history and reset for a replaced session', async () => {

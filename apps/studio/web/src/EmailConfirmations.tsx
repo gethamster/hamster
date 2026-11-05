@@ -16,7 +16,7 @@ export function EmailConfirmations() {
   const { session } = useAuth();
   const [emails, setEmails] = useState<Email[]>([]);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<{ id: string; decision: 'confirm' | 'decline' } | null>(null);
   const [error, setError] = useState('');
   const generation = useRef(0);
   const [refresh, setRefresh] = useState(0);
@@ -33,7 +33,7 @@ export function EmailConfirmations() {
   async function respond(email: Email, decision: 'confirm' | 'decline') {
     if (busy) return;
     const current = generation.current;
-    setBusy(email.id); setError('');
+    setBusy({ id: email.id, decision }); setError('');
     try {
       await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
       if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
@@ -47,8 +47,8 @@ export function EmailConfirmations() {
     {/* A failed load shows its error in place of the empty state, never both. */}
     {loading ? <p role="status">Loading email requests…</p> : !emails.length ? error ? <EmptyList role="alert" message={error} action={{ label: 'Refresh', disabled: !!busy, onClick: () => setRefresh(value => value + 1) }} /> : <EmptyList message="No email requests need confirmation." /> : <DividedList aria-label="Email requests">
       {emails.map(email => <DetailRow key={email.id} icon={<Mail size={18} />} title={email.subject || 'No subject'} meta={`From ${email.sender} · ${email.targetTitle}`} actions={<div className="flex gap-2">
-        <Button variant="outline" disabled={!!busy} onClick={() => void respond(email, 'decline')}>Decline</Button>
-        <Button disabled={!!busy || Date.parse(email.expiresAt) <= Date.now()} onClick={() => void respond(email, 'confirm')}>{busy === email.id ? 'Saving…' : 'Send to my agent'}</Button>
+        <Button variant="outline" disabled={!!busy} onClick={() => void respond(email, 'decline')}>{busy?.id === email.id && busy.decision === 'decline' ? 'Declining…' : 'Decline'}</Button>
+        <Button disabled={!!busy || Date.parse(email.expiresAt) <= Date.now()} onClick={() => void respond(email, 'confirm')}>{busy?.id === email.id && busy.decision === 'confirm' ? 'Sending…' : 'Send to my agent'}</Button>
       </div>}><div className="whitespace-pre-wrap break-words">{email.text}</div><p className="text-sm text-muted-foreground">Expires {new Date(email.expiresAt).toLocaleString()}</p></DetailRow>)}
     </DividedList>}
   </PageContent></PageShell></div>;

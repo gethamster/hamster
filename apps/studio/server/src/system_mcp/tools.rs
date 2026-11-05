@@ -588,6 +588,7 @@ pub(super) fn code(status: u16) -> &'static str {
         404 => "not_found",
         409 => "conflict",
         410 => "gone",
+        429 => "rate_limited",
         503 => "unavailable",
         _ if status >= 500 => "internal",
         _ => "refused",

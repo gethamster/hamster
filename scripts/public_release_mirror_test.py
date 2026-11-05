@@ -320,6 +320,23 @@ class MirrorPlanTests(unittest.TestCase):
                               content_type=plan["install.sh"]["content_type"])
         self.assertEqual(captured["content_type"], "text/x-shellscript")
 
+    def test_json_objects_are_uploaded_as_json(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, install = root / "key.pem", root / "install.sh"
+            key.write_text("key")
+            install.write_text("#!/bin/sh\n")
+            plan = mirror.release_plan({"tracks": {"general-release": {
+                "release_id": "v1", "components": {}, "targets": {"linux-amd64": {"manifest": {
+                    "uri": "https://example.test/target.json", "sha256": "0" * 64, "bytes": 1}}}}}},
+                b"catalog", b"sig", key, install)
+        json_keys = [name for name in plan if name.endswith(".json")]
+        self.assertEqual(sorted(json_keys), ["channels/tracks.json", "releases/v1/target.json"])
+        for name in json_keys:
+            self.assertEqual(plan[name]["content_type"], "application/json", name)
+        self.assertNotIn("content_type", plan["channels/tracks.json.sig"])
+        self.assertNotIn("content_type", plan["keys/release-public-key.pem"])
+
     def test_channel_pointer_is_uploaded_after_every_release_object(self):
         plan = {key: {"body": b"x"} for key in (
             "channels/tracks.json", "channels/tracks.json.sig", "keys/key.pem", "install.sh",
@@ -397,8 +414,9 @@ esac
         path.write_text(body)
         path.chmod(0o755)
 
-    def run_install(self, *args, system="Linux", machine="x86_64"):
+    def run_install(self, *args, system="Linux", machine="x86_64", **extra):
         environment = {
+            **extra,
             "PATH": str(self.bin) + os.pathsep + os.defpath,
             "SUPABUILD_TEST_UNAME_S": system,
             "SUPABUILD_TEST_UNAME_M": machine,
@@ -416,6 +434,16 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
+
+    def test_environment_selects_track_and_prefix_and_names_the_product(self):
+        prefix = self.root / "prefix"
+        result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
+        self.assertTrue((prefix / "bin/system").is_file())
+        self.assertEqual(result.stdout.strip(),
+                         f"Installed the Hamster OSS `system` CLI for linux-amd64 at {prefix}/bin/system")
+        self.assertNotIn("supabuild", (ROOT / "distribution/install.sh").read_text().lower())
 
     def test_envelope_uses_signed_public_artifact_location(self):
         value = json.loads(self.catalog.read_bytes())

@@ -118,7 +118,6 @@ export const CARD_WORDS: {
   loading: string;
   deciding: ByAction<string>;
   decided: ByAction<string>;
-  refusals: Record<string, string>;
   refused: string;
   unreachable: string;
   unreachableOrStudio: string;
