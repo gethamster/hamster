@@ -434,6 +434,31 @@ fn stable_discovery_rejects_bad_eligible_identity_and_is_bounded() -> Result<()>
 }
 
 #[test]
+fn public_release_discovery_accepts_immutable_r2_and_github_assets() -> Result<()> {
+    for prefix in [
+        "https://dl.tryhamster.dev/releases/",
+        "https://github.com/gethamster/oss-system/releases/download/",
+        "https://github.com/gethamster/system/releases/download/",
+    ] {
+        assert_eq!(
+            public_release_tag(&format!("{prefix}v1/system-update-local-darwin-arm64.json"))?,
+            "v1"
+        );
+    }
+    for uri in [
+        "https://dl.tryhamster.dev/channels/tracks.json",
+        "https://dl.tryhamster.dev/releases/v1",
+        "https://dl.tryhamster.dev/releases/v1/nested/manifest.json",
+        "https://dl.tryhamster.dev/releases/../manifest.json",
+        "https://dl.tryhamster.dev/releases/v1/manifest.json?token=private",
+        "https://dl.tryhamster.dev.example.test/releases/v1/manifest.json",
+    ] {
+        assert!(public_release_tag(uri).is_err(), "accepted {uri}");
+    }
+    Ok(())
+}
+
+#[test]
 fn legacy_fallback_validates_one_immutable_tag() -> Result<()> {
     assert_eq!(legacy_tag(b"v0.1.11\n")?, "v0.1.11");
     for invalid in [

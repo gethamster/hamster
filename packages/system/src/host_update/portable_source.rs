@@ -151,9 +151,24 @@ impl GithubStorage {
         else {
             return Ok(None);
         };
-        let (tag, _) = github_asset(uri)?;
+        let tag = public_release_tag(uri)?;
         Ok(Some(tag.to_owned()))
     }
+}
+
+fn public_release_tag(uri: &str) -> Result<&str> {
+    if let Ok(key) = super::model::public_object(uri) {
+        let (tag, asset) = key
+            .strip_prefix("releases/")
+            .and_then(|path| path.split_once('/'))
+            .context("track target must name an immutable release asset")?;
+        ensure!(
+            identifier(tag) && identifier(asset),
+            "invalid immutable release asset identity"
+        );
+        return Ok(tag);
+    }
+    Ok(github_asset(uri)?.0)
 }
 
 /// Relocate an immutable GitHub release asset to its public-origin copy.
