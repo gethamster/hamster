@@ -45,7 +45,7 @@ pub(super) async fn page(
             let here = uri.path_and_query().map(|p| p.as_str()).unwrap_or_default();
             // The dedicated identity service returns here after sign-in. Other sign-in modes
             // land on Studio's home page, so they sign in beside this page instead.
-            let body = match consent_return(here) {
+            let body = match crate::auth::consent_return(here) {
                 Some(path) if crate::auth::identity::IdentityConfig::from_env()?.is_some() => {
                     let next: String =
                         url::form_urlencoded::byte_serialize(path.as_bytes()).collect();

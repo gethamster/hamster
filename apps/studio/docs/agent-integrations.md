@@ -40,7 +40,7 @@ The authorization server publishes `/.well-known/oauth-authorization-server`, `/
 - A connection still needs a signed-in member to choose a project on Studio's consent page. That page marks the client unverified, since it chose its own name, and shows the host it will return the member to.
 - An unused registration lapses after one day, and a used one 90 days after its last token exchange. Unused registrations are capped at 1,000, and registration has its own rate limit (10 a minute per caller, 60 overall), separate from sign-in.
 
-A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts only its own `/oauth/authorize?…` path as the return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
+A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts its own `/oauth/authorize?…` path as a return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
 
 For a signed-in member, `GET /oauth/authorize` validates the request and opens
 `/agent-consent`, which uses the shared product picker and buttons. The original

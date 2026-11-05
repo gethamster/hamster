@@ -219,6 +219,27 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+/// The only pages a sign-in may return to on this origin, checked when the sign-in starts
+/// and again when it completes.
+pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
+    consent_return(path).or_else(|| preview_return(path))
+}
+/// An agent's pending consent on this origin.
+pub(crate) fn consent_return(path: &str) -> Option<&str> {
+    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
+}
+/// A thread preview's open page, `/sandbox-previews/open/<thread>/<port>`, in canonical form.
+fn preview_return(path: &str) -> Option<&str> {
+    let (thread, port) = path
+        .strip_prefix("/sandbox-previews/open/")?
+        .split_once('/')?;
+    (Uuid::try_parse(thread).is_ok_and(|id| id.to_string() == thread)
+        && port
+            .parse::<std::num::NonZeroU16>()
+            .is_ok_and(|p| p.to_string() == port))
+    .then_some(path)
+}
 async fn login(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -235,7 +256,7 @@ async fn login(
         }
         let next = match query.next.as_deref() {
             Some(path) => Some(
-                crate::agent_access::consent_return(path)
+                sign_in_return(path)
                     .ok_or_else(|| AppError::Invalid("Invalid sign-in return path.".into()))?,
             ),
             None => None,
@@ -686,3 +707,65 @@ async fn bootstrap_once(state: &AppState, user_id: Uuid) -> AppResult<()> {
 
 #[cfg(test)]
 pub(crate) mod identity_tests;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn consent_returns_only_to_authorize_on_this_origin() {
+        let ok = |path: &str| super::consent_return(path).is_some();
+        assert!(ok("/oauth/authorize?client_id=dcr_x&state=a%20b"));
+        assert!(!ok("/"));
+        assert!(!ok("//evil.example/oauth/authorize?x"));
+        assert!(!ok("https://evil.example/oauth/authorize?x"));
+        assert!(!ok("/oauth/authorize"));
+        assert!(!ok("/oauth/authorize?x\r\nSet-Cookie: a=b"));
+        assert!(!ok("/oauth/authorize?a b"));
+        assert!(!ok("/oauth/authorize?\\evil"));
+        assert!(!ok(&format!("/oauth/authorize?{}", "a".repeat(5000))));
+        let thread = "0193c1a2-7b4e-7c3d-9f00-1234567890ab";
+        assert!(!ok(&format!("/sandbox-previews/open/{thread}/5173")));
+    }
+
+    #[test]
+    fn preview_returns_only_to_a_canonical_open_page_on_this_origin() {
+        let ok = |path: &str| super::preview_return(path).is_some();
+        let thread = "0193c1a2-7b4e-7c3d-9f00-1234567890ab";
+        let open = format!("/sandbox-previews/open/{thread}");
+        for port in ["1", "5173", "65535"] {
+            assert!(ok(&format!("{open}/{port}")), "{port}");
+        }
+        for rejected in [
+            "/sandbox-previews/".to_owned(),
+            format!("/sandbox-previews/open?thread={thread}"),
+            format!("/sandbox-previews/open?thread={thread}&port=5173"),
+            format!("{open}/5173/"),
+            format!("{open}/5173/extra"),
+            format!("{open}/5173?"),
+            format!("{open}/5173?x=1"),
+            format!("{open}/5173#x"),
+            format!("{open}/"),
+            open.clone(),
+            format!("{open}/0"),
+            format!("{open}/05173"),
+            format!("{open}/65536"),
+            format!("{open}/99999999999999999999"),
+            format!("{open}/+5173"),
+            format!("{open}/-1"),
+            format!("{open}/web"),
+            format!("{open}/5173a"),
+            format!("/sandbox-previews/open/{}/5173", thread.to_uppercase()),
+            format!("/sandbox-previews/open/{}/5173", thread.replace('-', "")),
+            format!("/sandbox-previews/open/{{{thread}}}/5173"),
+            format!("/sandbox-previews/open/urn:uuid:{thread}/5173"),
+            "/sandbox-previews/open/x/5173".to_owned(),
+            format!("/sandbox-previews/open//{thread}/5173"),
+            format!("/sandbox-previews/open/{thread}\\/5173"),
+            format!("/sandbox-previews/{thread}/5173"),
+            format!("//evil.example/sandbox-previews/open/{thread}/5173"),
+            format!("https://evil.example/sandbox-previews/open/{thread}/5173"),
+            "/oauth/authorize?client_id=dcr_x".to_owned(),
+        ] {
+            assert!(!ok(&rejected), "{rejected}");
+        }
+    }
+}

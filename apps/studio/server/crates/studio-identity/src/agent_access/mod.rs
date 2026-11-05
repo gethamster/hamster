@@ -75,11 +75,6 @@ pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
     }
     Ok(())
 }
-/// The only page a sign-in may return to: an agent's pending consent on this origin.
-pub(crate) fn consent_return(path: &str) -> Option<&str> {
-    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
-    (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
-}
 fn safe_url(url: &url::Url) -> bool {
     let loopback = match url.host() {
         Some(url::Host::Domain(host)) => host == "localhost",
@@ -443,21 +438,4 @@ pub async fn audit_operation(
         .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":key,"succeeded":succeeded}))
         .execute(&state.pool).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn sign_in_returns_only_to_consent_on_this_origin() {
-        let ok = |path: &str| super::consent_return(path).is_some();
-        assert!(ok("/oauth/authorize?client_id=dcr_x&state=a%20b"));
-        assert!(!ok("/"));
-        assert!(!ok("//evil.example/oauth/authorize?x"));
-        assert!(!ok("https://evil.example/oauth/authorize?x"));
-        assert!(!ok("/oauth/authorize"));
-        assert!(!ok("/oauth/authorize?x\r\nSet-Cookie: a=b"));
-        assert!(!ok("/oauth/authorize?a b"));
-        assert!(!ok("/oauth/authorize?\\evil"));
-        assert!(!ok(&format!("/oauth/authorize?{}", "a".repeat(5000))));
-    }
 }
