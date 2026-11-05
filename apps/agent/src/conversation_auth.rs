@@ -128,12 +128,33 @@ fn verify_key(
 
 /// Static callers may authenticate ordinary Studio sessions only.
 fn authenticate_signed(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
-    if request.header("cookie").is_some()
-        || request.header("authorization").is_some()
-        || !(request.path() == "/eve/v1/session"
-            || request.path().starts_with("/eve/v1/session/")
-            || request.path() == "/eve/v1/info")
+    if !(request.path() == "/eve/v1/session"
+        || request.path().starts_with("/eve/v1/session/")
+        || request.path() == "/eve/v1/info")
     {
+        return Err(denied());
+    }
+    verify_signed(request)
+}
+
+/// Studio's relay of a member's thread preview request: the same signed proof for
+/// this binding, accepted only on the preview route and never for external sessions.
+pub fn authenticate_preview(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
+    if !request.path().starts_with(crate::preview::ROUTE_PREFIX) {
+        return Err(denied());
+    }
+    let auth = verify_signed(request)?;
+    if auth
+        .attributes
+        .contains_key("studio_native_external_session")
+    {
+        return Err(denied());
+    }
+    Ok(auth)
+}
+
+fn verify_signed(request: &ChannelRequest) -> Result<SessionAuthContext, AuthError> {
+    if request.header("cookie").is_some() || request.header("authorization").is_some() {
         return Err(denied());
     }
     let token = request
@@ -306,6 +327,23 @@ mod tests {
             )
             .unwrap()
     }
+    #[test]
+    fn studio_proof_admits_previews_only_on_the_preview_route() {
+        let request = |path: &str| {
+            ChannelRequest::new(
+                http::Method::GET,
+                url::Url::parse(&format!("http://127.0.0.1:18785{path}")).unwrap(),
+            )
+        };
+        assert!(authenticate_preview(&request("/eve/v1/session")).is_err());
+        assert!(authenticate_preview(&request("/system/v1/previewer")).is_err());
+        assert!(authenticate(&request("/system/v1/preview/3000")).is_err());
+        let with_cookie = request("/system/v1/preview/3000").with_header("cookie", "studio=1");
+        assert!(authenticate_preview(&with_cookie).is_err());
+        let unsigned = request("/system/v1/preview/3000");
+        assert!(authenticate_preview(&unsigned).is_err());
+    }
+
     #[test]
     fn legacy_wire_assertions_are_rejected() {
         let (claims, grants, secret, now) = fixture();

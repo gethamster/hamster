@@ -35,6 +35,8 @@ use std::{
 pub const CAPABILITY: &str = "team.preview";
 /// The in-sandbox route Studio relays a member's preview request to.
 pub const ROUTE: &str = "/system/v1/preview/:port";
+/// Every preview relay path starts with this; Studio's proof is accepted nowhere else.
+pub const ROUTE_PREFIX: &str = "/system/v1/preview/";
 /// The app path (and query) Studio asks for; the route path names only the port.
 pub const TARGET_HEADER: &str = "x-system-preview-target";
 /// Ports this agent itself serves inside the sandbox (agent and System relay).
@@ -216,7 +218,7 @@ fn http() -> &'static reqwest::Client {
 }
 
 async fn relay(request: ChannelRequest, args: RouteHandlerArgs) -> ChannelResponse {
-    if crate::conversation_auth::authenticate(&request).is_err() {
+    if crate::conversation_auth::authenticate_preview(&request).is_err() {
         return refuse(StatusCode::UNAUTHORIZED);
     }
     if !crate::minion::thread_minion() {
