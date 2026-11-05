@@ -411,6 +411,8 @@ async fn upstream(
     .contains(&method.as_str())
         || (method == "DeleteSandbox" && authenticated.0);
     let no_bearer = !request.headers().contains_key("authorization");
+    // Access looks up an abandoned create with its operator identity, without a bearer.
+    let admin = admin || (method == "GetSandbox" && authenticated.0 && no_bearer);
     let claims = if admin {
         serde_json::Value::Null
     } else {
@@ -668,6 +670,33 @@ async fn upstream(
                     .encode_to_vec(),
                     0,
                 )
+            }
+            "GetSandbox" => {
+                let request = GetSandboxRequest::decode(&body[5..]).expect("get sandbox");
+                let found = state
+                    .sandboxes
+                    .lock()
+                    .await
+                    .get(&selected_workspace(request.workspace_scope))
+                    .and_then(|sandboxes| {
+                        sandboxes
+                            .iter()
+                            .find(|sandbox| {
+                                sandbox.metadata.as_ref().expect("metadata").name == request.name
+                            })
+                            .cloned()
+                    });
+                match found {
+                    Some(sandbox) => grpc(
+                        SandboxResponse {
+                            sandbox: Some(sandbox),
+                            ..Default::default()
+                        }
+                        .encode_to_vec(),
+                        0,
+                    ),
+                    None => grpc(Vec::new(), 5),
+                }
             }
             "DeleteSandbox" => {
                 let request = v::DeleteSandboxRequest::decode(&body[5..]).expect("delete sandbox");
