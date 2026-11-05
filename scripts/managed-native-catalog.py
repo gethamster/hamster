@@ -79,6 +79,13 @@ def assemble(scripts, inputs, sources, selection, output):
                 continue
             expected = plan['components'][name]['sourceCommit']
             receipt = native.load(payloads / (name + '.provenance.json'))
+            if name == 'openshell':
+                for acquisition in receipt['inputs']:
+                    if acquisition.get('role') in ('cli', 'gateway'):
+                        filename = 'openshell-' + acquisition['role'] + '.source.tar.gz'
+                        require(acquisition['path'] == filename, 'Unexpected retained OpenShell archive')
+                        acquisition['path'] = str(payloads / filename)
+                (payloads / (name + '.provenance.json')).write_text(json.dumps(receipt, sort_keys=True) + '\n')
             binding = candidate['components'][name]
             binding['source_commit'] = expected
             binding['version'] = expected

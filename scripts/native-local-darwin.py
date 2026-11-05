@@ -232,14 +232,20 @@ def owning_payload(name, row, root, receipt, repository, catalog):
     if name == "openshell":
         require(receipt.get("version") == row["version"], "owning OpenShell release version differs")
         inputs = receipt.get("inputs", [])
-        require(isinstance(inputs, list) and len(inputs) == 2 and all(isinstance(item, dict) for item in inputs),
+        require(isinstance(inputs, list) and all(isinstance(item, dict) for item in inputs),
                 "owning OpenShell CLI and gateway provenance required")
-        acquisitions = {item.get("role"):item for item in inputs}
-        require(set(acquisitions) == {"cli", "gateway"}, "owning OpenShell CLI and gateway provenance required")
-        require(all(relative(item.get("asset")) for item in inputs)
-                and len({item["asset"] for item in inputs}) == 2, "distinct owning OpenShell assets required")
-        for role, executable in (("cli", "openshell"), ("gateway", "openshell-gateway")):
-            acquisition = acquisitions[role]
+        acquisitions = [item for item in inputs if item.get("role") in {"cli", "gateway"}]
+        owners = [item for item in inputs if hexadecimal(item.get("buildId"), 64)]
+        require(len(acquisitions) == 2 and {item["role"] for item in acquisitions} == {"cli", "gateway"}
+                and len(owners) <= 1 and len(inputs) == 2 + len(owners),
+                "owning OpenShell CLI and gateway provenance required")
+        for owner in owners:
+            require(owner.get("sourceCommit") == row["source_commit"], "owning OpenShell source differs")
+            source_identity(repository, row["source_commit"], owner.get("sourceTree"))
+        require(all(relative(item.get("asset")) for item in acquisitions)
+                and len({item["asset"] for item in acquisitions}) == 2, "distinct owning OpenShell assets required")
+        for acquisition in acquisitions:
+            executable = "openshell" if acquisition['role'] == 'cli' else "openshell-gateway"
             source = Path(acquisition.get("path", ""))
             check_file(source, acquisition.get("sha256"), acquisition.get("bytes"))
             with tarfile.open(source) as bundle:

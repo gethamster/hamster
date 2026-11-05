@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import subprocess
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,32 @@ spec.loader.exec_module(managed)
 
 
 class ManagedComponentTests(unittest.TestCase):
+    def test_openshell_combines_both_archives_and_preserves_licenses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli = root / 'cli'
+            gateway = root / 'gateway'
+            for directory, name in ((cli, 'openshell'), (gateway, 'openshell-gateway')):
+                (directory / 'bin').mkdir(parents=True)
+                (directory / 'bin' / name).write_bytes(name.encode())
+                (directory / 'LICENSE').write_text('license')
+                (directory / 'LICENSE-UPSTREAM').write_text('upstream license')
+            archive = root / 'gateway.tar.gz'
+            def pack_gateway():
+                with tarfile.open(archive, 'w:gz') as bundle:
+                    for path in sorted(gateway.rglob('*')):
+                        if path.is_file():
+                            bundle.add(path, arcname=path.relative_to(gateway))
+            pack_gateway()
+            managed.normalize_openshell(cli, archive)
+            self.assertEqual((cli / 'bin/openshell-gateway').read_bytes(), b'openshell-gateway')
+            self.assertEqual((cli / 'LICENSE-UPSTREAM').read_text(), 'upstream license')
+            (cli / 'bin/openshell-gateway').unlink()
+            (gateway / 'LICENSE').write_text('different license')
+            pack_gateway()
+            with self.assertRaisesRegex(ValueError, 'licenses differ'):
+                managed.normalize_openshell(cli, archive)
+
     def test_assembly_reuses_earlier_agent_and_current_identity_helpers(self):
         spec = importlib.util.spec_from_file_location('managed_assembly', Path(__file__).with_name('managed-assembly.py'))
         assembly = importlib.util.module_from_spec(spec)
