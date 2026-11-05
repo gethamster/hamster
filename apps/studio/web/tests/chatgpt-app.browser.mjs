@@ -417,7 +417,7 @@ async function checkClaudeSurface(token) {
 // content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport.
 const VIEWPORTS = {
   inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 } },
-  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 } },
+  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 } },
 };
 
 function viewFrame(page) {
@@ -466,6 +466,24 @@ function measure({ clearance }) {
   window.scrollTo(0, root.scrollHeight);
   for (const column of document.querySelectorAll('.mcp-apps-detail-body')) column.scrollTop = column.scrollHeight;
   const footer = document.querySelector('.mcp-apps-full .mcp-apps-footer');
+  // A record shorter than its column keeps its natural rhythm: no row grows into the free space.
+  const column = document.querySelector('.mcp-apps-detail-body');
+  const rowGap = column ? parseFloat(getComputedStyle(column).rowGap) : 0;
+  const stretchedRows = column ? [...column.children].filter(visible).flatMap((row, index, rows) => {
+    const next = rows[index + 1];
+    // Stretched rows stretch their own boxes too, so measure where their text and controls end.
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const ends = [row.getBoundingClientRect().top];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      ends.push(range.getBoundingClientRect().bottom);
+    }
+    const contentBottom = Math.max(...ends);
+    const slack = (next ? next.getBoundingClientRect().top - rowGap : row.getBoundingClientRect().bottom) - contentBottom;
+    return slack > 24 ? [label(row)] : [];
+  }) : [];
   const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
     .map(element => element.getBoundingClientRect().bottom));
   return {
@@ -478,6 +496,7 @@ function measure({ clearance }) {
     contentBottom,
     // The fullscreen footer paints what the view behind it paints, so no band shows in any host.
     footerBackground: footer && getComputedStyle(footer).backgroundColor,
+    stretchedRows,
     viewBackground: getComputedStyle(document.querySelector('.mcp-apps-full') ?? document.body).backgroundColor,
     text: document.body.innerText,
   };
@@ -522,6 +541,7 @@ async function runCell(browser, cell) {
       check(Math.abs(frameHeight - 2 - facts.docHeight) <= 4, `frame height ${frameHeight} isn't content-driven (${facts.docHeight})`);
     } else {
       check(facts.clearanceOk, `content ends at ${Math.round(facts.contentBottom)} of ${facts.viewHeight}: under ${FULLSCREEN_CLEARANCE}px composer clearance`);
+      check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
     }
     // A live successful result names its card kind and its tool's title for the view.
@@ -593,6 +613,8 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'scope', kind: 'decision', tool: 'show_decision', args: { document_id: doc('10') }, states: [
       { state: 'inline', expectText: /Send anomaly insights to a customer's Slack alert channel/, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Acceptance criteria/ },
+      // A panel taller than the record: the rows keep their spacing, and the free space stays below them.
+      { state: 'fullscreen-tall', mode: 'fullscreen', widths: ['tall'], expectText: /Acceptance criteria/ },
     ] },
     // A decision the per-tier cap superseded: its pill says so (its "Superseded by" chip doesn't count).
     { variant: 'superseded', kind: 'decision', tool: 'show_decision', args: { document_id: doc('15') }, states: [
@@ -627,7 +649,7 @@ function cells({ threadId, haveWorking, live }) {
   // results reach the card, so one theme and width per state covers it.
   const shapes = { chatgpt: [['light', 'dark'], ['desktop', 'phone', 'narrow']], claude: [['light', 'dark'], ['desktop', 'phone', 'narrow']], desktop: [['light'], ['desktop']] };
   return variants.flatMap(({ states, ...variant }) => states.flatMap(state => Object.entries(shapes).flatMap(([host, [themes, widths]]) =>
-    themes.flatMap(theme => widths.map(width => ({ ...variant, ...state, host, theme, width, mcp: state.mcp ?? (host === 'chatgpt' ? 'seeded' : 'claude') }))))));
+    themes.flatMap(theme => (state.widths ?? widths).map(width => ({ ...variant, ...state, host, theme, width, mcp: state.mcp ?? (host === 'chatgpt' ? 'seeded' : 'claude') }))))));
 }
 
 /** Publishes a new proposed decision as an agent and returns its id. */

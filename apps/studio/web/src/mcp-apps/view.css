@@ -215,6 +215,7 @@ html:has(.mcp-apps-card) {
 }
 .mcp-apps-detail-body {
   flex: 1;
+  align-content: start;
   min-height: 0;
   overflow-y: auto;
 }
