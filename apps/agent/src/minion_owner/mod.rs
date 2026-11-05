@@ -678,6 +678,25 @@ impl Owner {
         Ok(())
     }
 
+    /// Every provider a thread or workspace environment keeps attached. Creation,
+    /// promotion and a provider refresh use the same set, so a refresh never detaches
+    /// the member's subscription or the thread's source (GitHub, Our Git) providers.
+    fn environment_providers(&self, work: &Value, workspace: bool, actor: &str) -> Vec<String> {
+        let installation = self.installation_model_provider(work);
+        let selected = self.selected_model_providers(work);
+        if workspace {
+            return installation.into_iter().chain(selected).collect();
+        }
+        let member = format!("claude-sub-{}", compact(actor));
+        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
+        thread_providers(
+            installation,
+            selected,
+            subscribed.then_some(member.as_str()),
+            work,
+        )
+    }
+
     fn selected_model_providers(&self, work: &Value) -> Vec<String> {
         work["modelProviders"]
             .as_array()
@@ -720,12 +739,7 @@ impl Owner {
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = thread_providers(
-            self.installation_model_provider(work),
-            self.selected_model_providers(work),
-            subscribed.then_some(member.as_str()),
-            work,
-        );
+        let providers = self.environment_providers(work, false, &authority.actor);
         let template = thread_template(self.config.project_templates, work);
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
