@@ -83,6 +83,60 @@ struct Owner {
     unanswered: HashMap<String, u32>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
+    /// Booted generations whose agent has not answered yet, by record key. Their
+    /// readiness wait runs off the convergence loop, so one environment that never
+    /// serves does not delay every other thread and workspace behind it.
+    booting: HashMap<String, Booting>,
+}
+
+/// The readiness probes only read the agent's health route; their outcome is applied
+/// on the owner's loop. Ending the owner ends them, and System still holds each such
+/// generation as starting, which the next owner observes and settles.
+impl Drop for Owner {
+    fn drop(&mut self) {
+        for booting in self.booting.values() {
+            booting.probe.abort();
+        }
+    }
+}
+
+/// A generation that is booted and activated, waiting for its agent to answer.
+struct Booting {
+    probe: JoinHandle<Result<()>>,
+    ready: Ready,
+}
+
+/// What reports a booted generation ready once its agent answers.
+enum Ready {
+    Thread {
+        thread: String,
+        sandbox: String,
+        generation: i64,
+        binding: String,
+        started: Instant,
+    },
+    Workspace {
+        project: String,
+        sandbox: String,
+        generation: i64,
+        binding: String,
+        started: Instant,
+    },
+}
+
+impl Ready {
+    fn subject(&self) -> &str {
+        match self {
+            Self::Thread { thread, .. } => thread,
+            Self::Workspace { project, .. } => project,
+        }
+    }
+
+    fn generation(&self) -> i64 {
+        match self {
+            Self::Thread { generation, .. } | Self::Workspace { generation, .. } => *generation,
+        }
+    }
 }
 
 /// The gateway's answer to a replayed create whose first admission never succeeded.
@@ -281,6 +335,7 @@ impl Owner {
             starting_since: HashMap::new(),
             unanswered: HashMap::new(),
             backoff: backoff::Backoff::default(),
+            booting: HashMap::new(),
             config,
         })
     }
@@ -361,6 +416,7 @@ impl Owner {
                 }
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
+            self.settle_boots().await;
             match self.api(json!({"action": "desired"})).await {
                 Ok(desired) => {
                     for env in desired["environments"]
@@ -380,24 +436,17 @@ impl Owner {
                         {
                             continue;
                         }
-                        match self.converge(&env).await {
-                            Ok(()) => self.backoff.succeeded(&subject),
-                            Err(error) => {
-                                let permanent = backoff::permanent(&error);
-                                let retry = if permanent {
-                                    self.backoff.park(&subject, &state);
-                                    Duration::ZERO
-                                } else {
-                                    self.backoff.failed(&subject, Instant::now())
-                                };
-                                // The desired state is unchanged; the next attempt retries.
-                                self.store.record(json!({"event": "failed",
-                                    "want": env["want"], "phase": env["phase"], "subject": subject,
-                                    "retryAfterMs": retry.as_millis() as u64,
-                                    "permanent": permanent,
-                                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
-                            }
+                        if self.awaiting_boot(&env, &subject) {
+                            continue;
                         }
+                        let result = self.converge(&env).await;
+                        self.settled(
+                            &subject,
+                            &env["want"],
+                            &env["phase"],
+                            &env["generation"],
+                            result,
+                        );
                     }
                 }
                 Err(error) => {
@@ -409,6 +458,142 @@ impl Owner {
             }
             tokio::time::sleep(Duration::from_millis(self.config.interval_ms)).await;
         }
+    }
+
+    /// Records one convergence outcome for the subject's retry pacing. A permanent
+    /// failure parks the subject until its phase or generation changes.
+    fn settled(
+        &mut self,
+        subject: &str,
+        want: &Value,
+        phase: &Value,
+        generation: &Value,
+        result: Result<()>,
+    ) {
+        match result {
+            Ok(()) => self.backoff.succeeded(subject),
+            Err(error) => {
+                let permanent = backoff::permanent(&error);
+                let retry = if permanent {
+                    self.backoff.park(subject, &format!("{phase}:{generation}"));
+                    Duration::ZERO
+                } else {
+                    self.backoff.failed(subject, Instant::now())
+                };
+                // The desired state is unchanged; the next attempt retries.
+                self.store.record(json!({"event": "failed",
+                    "want": want, "phase": phase, "subject": subject,
+                    "retryAfterMs": retry.as_millis() as u64,
+                    "permanent": permanent,
+                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+            }
+        }
+    }
+
+    /// Whether the environment's booted generation is still waiting for its agent.
+    /// A changed desired state ends the wait and is converged at once.
+    fn awaiting_boot(&mut self, env: &Value, subject: &str) -> bool {
+        let key = if env["kind"] == "workspace" {
+            workspace_key(subject)
+        } else {
+            subject.to_owned()
+        };
+        if !self.booting.contains_key(&key) {
+            return false;
+        }
+        if env["want"] == "run" && env["phase"] == "starting" {
+            return true;
+        }
+        if let Some(booting) = self.booting.remove(&key) {
+            booting.probe.abort();
+        }
+        false
+    }
+
+    /// Waits for a booted generation's agent off the convergence loop.
+    fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
+        let http = self.http.clone();
+        let probe =
+            tokio::spawn(async move { boot::healthy(&http, port, boot::READY_WITHIN).await });
+        if let Some(previous) = self
+            .booting
+            .insert(key.to_owned(), Booting { probe, ready })
+        {
+            previous.probe.abort();
+        }
+    }
+
+    /// Reports each booted generation whose readiness wait has ended.
+    async fn settle_boots(&mut self) {
+        let finished: Vec<String> = self
+            .booting
+            .iter()
+            .filter(|(_, booting)| booting.probe.is_finished())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in finished {
+            let Some(Booting { probe, ready }) = self.booting.remove(&key) else {
+                continue;
+            };
+            let subject = ready.subject().to_owned();
+            let generation = json!(ready.generation());
+            let result = match probe.await {
+                Ok(Ok(())) => self.report_ready(ready).await,
+                Ok(Err(error)) => Err(error),
+                Err(error) => Err(error.into()),
+            };
+            self.settled(
+                &subject,
+                &json!("run"),
+                &json!("starting"),
+                &generation,
+                result,
+            );
+        }
+    }
+
+    /// Publishes a generation whose agent answers and tells System it is ready.
+    async fn report_ready(&mut self, ready: Ready) -> Result<()> {
+        match ready {
+            Ready::Thread {
+                thread,
+                sandbox,
+                generation,
+                binding,
+                started,
+            } => {
+                let name = self.store.get(&thread)?.name.clone();
+                self.publish_route(&thread)?;
+                self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
+                    .await?;
+                self.store.record(
+                    json!({"event": "ready", "threadId": thread, "sandboxName": name,
+                    "sandboxId": sandbox, "generation": generation, "bindingId": binding,
+                    "seconds": started.elapsed().as_secs_f64()}),
+                );
+            }
+            Ready::Workspace {
+                project,
+                sandbox,
+                generation,
+                binding,
+                started,
+            } => {
+                let key = workspace_key(&project);
+                let name = self.store.get(&key)?.name.clone();
+                self.publish_route(&key)?;
+                self.api(json!({"action": "workspace_ready", "projectId": project,
+                    "generation": generation}))
+                    .await?;
+                self.store
+                    .record(json!({"event": "workspace_ready", "projectId": project,
+                    "sandboxName": name, "sandboxId": sandbox, "generation": generation,
+                    "bindingId": binding, "seconds": started.elapsed().as_secs_f64()}));
+                // On every serving boot, including an in-place retry after a failed one.
+                self.delete_replaced(&key).await;
+            }
+        }
+        Ok(())
     }
 
     /// Moves one environment toward System's desired state (ADR 0010). A phase
@@ -848,14 +1033,16 @@ impl Owner {
         })?;
         self.boot(thread, &binding, &activation).await?;
         self.start_relay(thread, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
-        self.publish_route(thread)?;
-        self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
-            .await?;
-        self.store.record(
-            json!({"event": "ready", "threadId": thread, "sandboxName": record.name,
-            "sandboxId": sandbox, "generation": generation, "bindingId": binding.binding_id,
-            "seconds": started.elapsed().as_secs_f64()}),
+        self.await_ready(
+            thread,
+            record.port,
+            Ready::Thread {
+                thread: thread.to_owned(),
+                sandbox: sandbox.to_owned(),
+                generation,
+                binding: binding.binding_id,
+                started,
+            },
         );
         Ok(())
     }
@@ -1423,18 +1610,17 @@ impl Owner {
         })?;
         self.boot(&key, &binding, &activation).await?;
         self.start_relay(&key, &binding.binding_id, generation)?;
-        boot::healthy(&self.http, record.port, boot::READY_WITHIN).await?;
-        self.publish_route(&key)?;
-        self.api(
-            json!({"action": "workspace_ready", "projectId": project, "generation": generation}),
-        )
-        .await?;
-        self.store
-            .record(json!({"event": "workspace_ready", "projectId": project,
-            "sandboxName": record.name, "sandboxId": sandbox, "generation": generation,
-            "bindingId": binding.binding_id, "seconds": started.elapsed().as_secs_f64()}));
-        // On every serving boot, including an in-place retry after a failed one.
-        self.delete_replaced(&key).await;
+        self.await_ready(
+            &key,
+            record.port,
+            Ready::Workspace {
+                project: project.to_owned(),
+                sandbox: sandbox.to_owned(),
+                generation,
+                binding: binding.binding_id,
+                started,
+            },
+        );
         Ok(())
     }
 
@@ -1703,6 +1889,9 @@ impl Owner {
     }
 
     async fn unforward(&mut self, key: &str) {
+        if let Some(booting) = self.booting.remove(key) {
+            booting.probe.abort();
+        }
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
