@@ -300,6 +300,7 @@ test("a re-read lets the person decide again, or shows the decision someone alre
   const reread = (standing, canDecide) => cardModel("decision", ok({ document: summary(DOC, "Retry once", standing), revision: "r2", canDecide }));
   const refused = decideOutcome(conflict);
   assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "This changed since the card loaded. Review it and decide again.", retry: true, refresh: false, calm: true });
+  assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, reread("proposed", true))), null, "deciding again at the new revision is a new operation");
   for (const standing of ["accepted", "rejected", "historical"]) assert.deepEqual(rereadOutcome(refused, reread(standing, false)), { done: true, message: "", retry: false, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "a proposal this person can no longer decide keeps the refusal");
   const missing = decideOutcome(not_found);
@@ -323,7 +324,8 @@ test("a host that rejects the call is no verdict: the re-read decides what the c
   assert.deepEqual(rereadOutcome(refused, reread("accepted", false)), { done: true, message: "", retry: false, refresh: false }, "it landed after all");
   assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Couldn't complete that. Try again.", retry: true, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "no longer decidable here: decide in Studio");
-  assert.equal(rereadOutcome(refused, cardModel("decision", hostRefused())), refused, "the re-read failed too: decide in Studio");
+  assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn't reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
+  assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, cardModel("decision", hostRefused()))).id, "op", "the retry replays the same operation");
 });
 
 test("one operation_id per Accept or Reject intent, kept until the outcome is definitive", () => {

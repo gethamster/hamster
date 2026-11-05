@@ -411,10 +411,11 @@ export function decideOutcome(result, studioUrl = "") {
 /** A refused decision after the card re-read it. Studio refuses a click made at an earlier project revision, so a
  * proposal that still awaits a decision says it changed and offers Accept and Reject again at the new revision; after
  * a host refusal it offers the same click again. One that is decided now (by an earlier attempt of this click, or by
- * someone else) shows its new standing alone. A re-read that fails, or a proposal this person can no longer decide,
- * keeps the refusal. */
+ * someone else) shows its new standing alone. A proposal this person can no longer decide keeps the refusal. A re-read
+ * that fails after a host refusal is a fault on the way to Studio, not a verdict: the same click may be retried (it
+ * replays), and Studio is linked. After a refusal Studio confirmed, a failed re-read keeps it. */
 export function rereadOutcome(outcome, card) {
-  if (card.kind !== "decision") return outcome;
+  if (card.kind !== "decision") return outcome.host ? { done: false, message: "Couldn't reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: outcome.studioUrl } : outcome;
   if (card.document.standing !== "proposed") return { done: true, message: "", retry: false, refresh: false };
   if (!card.canDecide) return outcome;
   return outcome.host
@@ -428,9 +429,10 @@ export function operationFor(pending, action, mint) {
   return pending?.action === action ? pending : { action, id: mint() };
 }
 
-/** The operation to keep after decide_proposal's outcome: only one a retry may still complete. */
+/** The operation to keep after decide_proposal's outcome: only one a retry may still complete. A proposal that changed
+ * under the card (the calm re-read) is decided again at its new revision, a new operation. */
 export function pendingOperation(operation, outcome) {
-  return outcome.retry ? operation : null;
+  return outcome.retry && !outcome.calm ? operation : null;
 }
 
 /** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */

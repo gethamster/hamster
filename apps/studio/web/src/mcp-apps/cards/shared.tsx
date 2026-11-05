@@ -35,8 +35,8 @@ export function studioLabel(standing: string, decidable = false) {
 }
 
 /** One card action at a time, such as answering a question or deciding a proposal. `run(key, send)` marks the action
- * `key` busy and locks the others; a failure says why on its own row (`notice`), and when retrying can't help the
- * actions stay locked and `exit` is the Studio page to act on instead. A calm outcome is a notice, not an error. */
+ * `key` busy and locks the others; a failure says why on its own row (`notice`), linking Studio when it may be retried
+ * and names it; when retrying can't help the actions stay locked and `exit` is the Studio page to act on instead. A calm outcome is a notice, not an error. */
 export function useCardAction(progress: string) {
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<ActionOutcome | null>(null);
@@ -51,7 +51,9 @@ export function useCardAction(progress: string) {
   const locked = busy !== null || (failure !== null && !failure.retry);
   const exit = failure && !failure.retry ? failure.studioUrl ?? "" : "";
   const notice = <>
-    {failure && <p className="mcp-apps-prose" role={failure.calm ? "status" : "alert"}>{failure.message}</p>}
+    {failure && <p className="mcp-apps-prose" role={failure.calm ? "status" : "alert"}>
+      {failure.retry && failure.studioUrl ? <a href={failure.studioUrl} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(failure.studioUrl!); }}>{failure.message}</a> : failure.message}
+    </p>}
     <p className="sr-only" role="status">{busy ? progress : ""}</p>
   </>;
   return { run, busy, locked, exit, notice };

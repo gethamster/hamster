@@ -424,8 +424,8 @@ async function openView(page, query) {
   return frame;
 }
 
-/** Layout facts measured inside the view document. `expand` names the host's fullscreen control, which isn't a primary action. */
-function measure({ clearance, expand }) {
+/** Layout facts measured inside the view document. The host's fullscreen control sits in the heading, apart from the actions. */
+function measure({ clearance }) {
   const visible = element => {
     const style = getComputedStyle(element);
     return element.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none';
@@ -442,8 +442,7 @@ function measure({ clearance, expand }) {
       && (element.scrollHeight > element.clientHeight + 1 || element.scrollWidth > element.clientWidth + 1);
   }).map(label);
   const actions = document.querySelector('[data-actions]');
-  const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible)
-    .filter(element => (element.getAttribute('aria-label') ?? element.textContent ?? '').trim() !== expand).length : 0;
+  const actionCount = actions ? [...actions.querySelectorAll('button, a[href], [role="button"]')].filter(visible).length : 0;
   const root = document.documentElement;
   window.scrollTo(0, root.scrollHeight);
   const contentBottom = Math.max(0, ...all.filter(element => !element.children.length || element.matches('button, a[href]'))
@@ -481,7 +480,7 @@ async function runCell(browser, cell) {
     const frame = await openView(page, query);
     if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
     await page.waitForTimeout(400);
-    const facts = await frame.evaluate(measure, { clearance: FULLSCREEN_CLEARANCE, expand: cell.expand ?? '' });
+    const facts = await frame.evaluate(measure, { clearance: FULLSCREEN_CLEARANCE });
     check(!facts.overflowX, 'horizontal overflow');
     check(!facts.smallText.length, `text under 12px: ${facts.smallText.join(', ')}`);
     check(!facts.smallTargets.length, `tap targets under 24px: ${facts.smallTargets.join(', ')}`);
@@ -520,7 +519,9 @@ async function runCell(browser, cell) {
       for (const link of links) check(link.startsWith(`${origin}/`), `link off Studio's origin: ${link}`);
     }
     if (cell.expand) {
-      await frame.locator('[data-actions]').getByRole('button', { name: cell.expand }).click();
+      // Expand is the heading's icon, apart from the action row.
+      check(await frame.locator('[data-actions]').getByRole('button', { name: cell.expand, exact: true }).count() === 0, `${cell.expand} sits in the action row`);
+      await frame.locator('.mcp-apps-heading-end').getByRole('button', { name: cell.expand, exact: true }).click();
       await page.waitForFunction(() => document.body.dataset.displayMode === 'fullscreen', null, { timeout: 5_000 })
         .catch(() => problems.push(`${cell.expand} didn't request fullscreen`));
     }
@@ -644,8 +645,8 @@ async function acceptStaleCard(browser, token) {
     await accept.click({ timeout: 10_000 });
     await frames[1].getByRole('status').filter({ hasText: CHANGED }).waitFor({ timeout: 30_000 });
     assert.equal(await frames[1].getByRole('alert').count(), 0, 'A stale card is a notice, not an error.');
-    assert.ok(await accept.isEnabled(), 'Accept stays usable after the card re-reads the proposal.');
-    assert.ok(await frames[1].locator('[data-actions]').getByRole('button', { name: 'Reject', exact: true }).isEnabled(), 'Reject stays usable too.');
+    assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after the card re-reads the proposal.');
+    assert.equal(await frames[1].locator('[data-actions]').getByRole('button', { name: 'Reject', exact: true }).getAttribute('aria-disabled'), null, 'Reject stays usable too.');
     await accept.click({ timeout: 10_000 });
     await frames[1].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
   });
@@ -662,11 +663,28 @@ async function hostRejectsDecide(browser, token) {
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
     await frame.getByText("Couldn't complete that. Try again.", { exact: true }).waitFor({ timeout: 30_000 });
-    assert.ok(await accept.isEnabled(), 'Accept stays usable: the host refusal was no verdict.');
+    assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable: the host refusal was no verdict.');
     assert.equal(await frame.getByText('Decide in Studio', { exact: false }).count(), 0, 'A retryable host refusal does not send the person to Studio.');
   });
   const read = await callTool(token, 'read', { path: `knowledge/${id}` });
   assert.equal(read.structuredContent?.document?.standing, 'proposed', 'The rejected call never reached Studio.');
+  return id;
+}
+
+/** A brief outage: the host rejects the decide call and the card's re-read too. The card says Studio couldn't be
+ * reached, keeps Accept usable and links Studio; the retry replays the same operation and accepts. */
+async function outageThenRetry(browser, token) {
+  const id = await createProposal(token, 'Outage, then retry');
+  await withPages(browser, 1, 'outage-then-retry', async page => {
+    const frame = await openDecision(page, id, { rejectOnce: 'decide_proposal,show_decision' });
+    const accept = acceptButton(frame);
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText("Couldn't reach Studio. Try again, or decide in Studio.", { exact: true }).waitFor({ timeout: 30_000 });
+    assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after a transient fault.');
+    await accept.click({ timeout: 10_000 });
+    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+  });
+  await assertAccepted(token, id);
   return id;
 }
 
@@ -743,6 +761,7 @@ try {
       const stale = await acceptStaleCard(browser, token);
       console.log(JSON.stringify({ step: 'accept a second card after the first moved the revision', documentIds: stale }));
       console.log(JSON.stringify({ step: 'the host rejects the decide call; the card re-reads and offers it again', documentId: await hostRejectsDecide(browser, token) }));
+      console.log(JSON.stringify({ step: 'the decide call and the re-read both fail; the retry accepts', documentId: await outageThenRetry(browser, token) }));
     }
   }
 } finally {
