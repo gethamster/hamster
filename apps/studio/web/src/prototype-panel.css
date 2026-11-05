@@ -57,6 +57,7 @@
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
   margin: 0 0 var(--space-4);
+  overflow-wrap: anywhere;
 }
 .prototype-request {
   margin: 0 0 var(--space-6);

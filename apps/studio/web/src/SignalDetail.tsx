@@ -64,6 +64,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
   const observations = [...(detail?.occurrences || [])].sort((a, b) => b.observed_at.localeCompare(a.observed_at));
   const lastFailure = observations.find(observation => observation.failed);
   const summary = detail?.finding.summary;
+  const context = [signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ");
   return <section className="signal-detail" aria-label={`${title} details`}>
     <DocumentToolbar documentLabel="Overview" documentIcon={inference ? Activity : CircleAlert} documentActive={section === "overview"}
       onDocument={() => setSection("overview")} onClose={onClose} closeLabel="Close signal"
@@ -75,7 +76,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
       trailing={[{ label: copied ? "ID copied" : inference ? "Copy trace ID" : "Copy signal ID", icon: copied ? Check : Copy, active: copied, onClick: () => void copyId() }]} />
     <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || item.status} />} />
     <span role="status" className="sr-only">{copied ? "ID copied" : ""}</span>
-    <p className="signal-context">{[signalLabel(item.provider), item.service, item.environment].filter(Boolean).join(" · ")}</p>
+    {context && <p className="signal-context">{context}</p>}
     {error && <div role="alert" className="grid justify-items-start gap-2"><p className="text-sm text-destructive">{error}</p>{!inference && !detail && <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry</Button>}</div>}
     {!inference && !detail && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {section === "overview" && <>
@@ -102,7 +103,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
         {closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
           <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = crypto.randomUUID(); }} />
           <p className="text-sm text-muted-foreground">Record an operator closure without marking the service as recovered.</p>
-          <div className="flex gap-2"><Button disabled={busy} type="submit">Close incident</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
+          <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
         </form>}
       </>}
     </>}
