@@ -2,6 +2,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const PUBLIC_RELEASE_ORIGIN: &str = "https://dl.tryhamster.dev";
+
 pub const MAX_MANIFEST_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -109,6 +111,11 @@ pub fn bucket_name(value: &str) -> bool {
 
 /// Resolve an immutable object in the configured release bucket.
 pub fn release_object(configured: &str, relative: &str) -> Result<String> {
+    if public_object(configured).is_ok() {
+        let value = format!("{PUBLIC_RELEASE_ORIGIN}/releases/{relative}");
+        public_object(&value)?;
+        return Ok(value);
+    }
     let (bucket, _) = object_uri(configured)?;
     let value = format!("gs://{bucket}/releases/{relative}");
     object_uri(&value)?;
@@ -118,6 +125,9 @@ pub fn release_object(configured: &str, relative: &str) -> Result<String> {
 /// Resolve a channel in the configured release bucket.
 pub fn channel_object(configured: &str, channel: &str) -> Result<String> {
     ensure!(identifier(channel), "invalid channel name");
+    if public_object(configured).is_ok() {
+        return Ok(format!("{PUBLIC_RELEASE_ORIGIN}/channels/{channel}.json"));
+    }
     let (bucket, _) = object_uri(configured)?;
     Ok(format!("gs://{bucket}/channels/{channel}.json"))
 }
@@ -142,11 +152,33 @@ pub fn object_uri(uri: &str) -> Result<(&str, &str)> {
     );
     Ok((bucket, key))
 }
+/// Public release objects stay on the published download origin.
+pub fn public_object(uri: &str) -> Result<&str> {
+    let key = uri
+        .strip_prefix(PUBLIC_RELEASE_ORIGIN)
+        .and_then(|s| s.strip_prefix('/'))
+        .ok_or_else(|| anyhow::anyhow!("artifact URI is outside the public release origin"))?;
+    ensure!(
+        key.len() <= 2048
+            && ["releases/", "components/", "channels/", "keys/"]
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+            && key
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..")
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b)),
+        "invalid public release object"
+    );
+    Ok(key)
+}
+
 /// Validate a release artifact location without granting a transport new hosts.
 pub fn artifact_uri(uri: &str) -> Result<()> {
     if uri.starts_with("gs://") {
         object_uri(uri)?;
-    } else {
+    } else if public_object(uri).is_err() {
         github_asset(uri)?;
     }
     Ok(())

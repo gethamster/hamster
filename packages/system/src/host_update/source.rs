@@ -12,6 +12,13 @@ use url::Url;
 pub trait Storage {
     /// Signed private track selection; false means no bridge publication yet.
     fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if super::model::public_object(configured).is_ok() {
+            return self.fetch_uri(
+                &super::model::channel_object(configured, "tracks")?,
+                limit,
+                output,
+            );
+        }
         let (bucket, _) = super::model::object_uri(configured)?;
         self.fetch(bucket, "channels/tracks.json", limit, output)
     }
@@ -178,6 +185,14 @@ fn object_url(bucket: &str, key: &str, upload: bool) -> Result<Url> {
 }
 impl Storage for MetadataStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if super::model::public_object(uri).is_ok() {
+            return download_public_at(
+                &self.client,
+                self.endpoint(Url::parse(uri)?)?,
+                limit,
+                output,
+            );
+        }
         if uri.starts_with("https://") {
             super::model::github_asset(uri)?;
             return super::portable_source::authenticated_asset(uri, limit, output);
@@ -345,3 +360,44 @@ pub fn json_object<T: serde::de::DeserializeOwned>(
 }
 #[cfg(test)]
 mod tests;
+
+/// Public artifacts never receive metadata, GitHub, or publication credentials.
+pub(super) fn public_download(uri: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+    super::model::public_object(uri)?;
+    let client = Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .build()?;
+    download_public_at(&client, Url::parse(uri)?, limit, output)
+}
+
+fn download_public_at(
+    client: &Client,
+    uri: Url,
+    limit: u64,
+    output: &mut dyn Write,
+) -> Result<bool> {
+    let timeout = Duration::from_secs(300u64.saturating_add(limit.div_ceil(1024 * 1024)).min(3600));
+    let response = client
+        .get(uri)
+        .timeout(timeout)
+        .send()
+        .context("public release download unavailable")?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    ensure!(
+        response.status().is_success(),
+        "public release download rejected ({})",
+        response.status().as_u16()
+    );
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|length| length <= limit),
+        "public release object exceeds its limit"
+    );
+    let count = std::io::copy(&mut response.take(limit.saturating_add(1)), output)?;
+    ensure!(count <= limit, "public release object exceeds its limit");
+    Ok(true)
+}
