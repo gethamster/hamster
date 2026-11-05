@@ -36,7 +36,7 @@ const OVERLAP: chrono::Duration = chrono::Duration::seconds(30);
 const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 
 /// How one event's observed state is compared and delivered.
-trait Observed: Serialize + DeserializeOwned {
+pub(super) trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
     fn payload(change: &str, status: &Value) -> Value;
@@ -79,7 +79,7 @@ impl Observed for DecisionKey {
 }
 
 /// One signed event waiting to be sent.
-struct Outgoing {
+pub(super) struct Outgoing {
     subscription: Subscription,
     id: String,
     body: String,
@@ -182,7 +182,7 @@ async fn sweep_grant(
 
 /// Whether the grant's member may decide proposals, on their own policy: asked at most once
 /// per sweep, and only when a decision subscription needs it.
-enum Approval {
+pub(super) enum Approval {
     Unknown,
     Known(bool),
     /// The check failed this sweep: decision subscriptions wait for the next one.
@@ -208,7 +208,7 @@ impl Approval {
 }
 
 /// `approval` is asked only for `decision.requested`.
-async fn observe<K: Observed>(
+pub(super) async fn observe<K: Observed>(
     state: &AppState,
     grant: &Grant,
     subscription: &Subscription,
@@ -352,13 +352,18 @@ async fn decision_statuses(
     let Some(decider) = approval.decider(state, grant).await else {
         return Ok(None);
     };
-    let recorded: BTreeSet<Uuid> = store::observations(&state.pool, &subscription.id)
+    // Every key this subscription recorded, read once: unchanged proposals are skipped here,
+    // so only a change costs a swap.
+    let keys: BTreeMap<Uuid, String> = store::observations(&state.pool, &subscription.id)
         .await?
         .into_iter()
+        .collect();
+    let recorded: BTreeSet<Uuid> = keys
+        .iter()
         .filter(|(_, key)| {
             serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.standing == "proposed")
         })
-        .map(|(resource, _)| resource)
+        .map(|(resource, _)| *resource)
         .collect();
     if !decider && recorded.is_empty() {
         return Ok(Some(BTreeMap::new()));
@@ -372,6 +377,10 @@ async fn decision_statuses(
     for status in statuses.values_mut() {
         status["decider"] = json!(decider);
     }
+    statuses.retain(|resource, status| {
+        let key = serde_json::to_string(&DecisionKey::of(status)).ok();
+        key.as_ref() != keys.get(resource)
+    });
     Ok(Some(statuses))
 }
 

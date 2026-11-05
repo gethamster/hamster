@@ -1181,6 +1181,29 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{data}"
     );
     assert!(data.get("content").is_none(), "the body stays in the read");
+    // Exactly these fields: no actor IDs and nothing of the body beyond the title.
+    let mut fields: Vec<&str> = data
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(
+        fields,
+        [
+            "canDecide",
+            "change",
+            "documentId",
+            "next",
+            "standing",
+            "studioUrl",
+            "summary",
+            "title",
+            "untrusted"
+        ],
+        "{data}"
+    );
     assert_eq!(headers["webhook-id"], body["eventId"].as_str().unwrap());
     assert_eq!(
         headers[SUBSCRIPTION_HEADER],
@@ -1369,6 +1392,38 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert!(
         editor_callback.seen.lock().unwrap().is_empty(),
         "only members who decide"
+    );
+
+    // A failed approval check sends nothing and records nothing: the next sweep asks again.
+    let before = callback.seen.lock().unwrap().len();
+    let held = propose(&state, &editor, "held", "Held proposal").await?;
+    let (now, live) = store::live(&state.pool).await?;
+    let mine = live
+        .iter()
+        .find(|s| s.id == subscribed["id"].as_str().unwrap())
+        .expect("the decider's subscription");
+    let mut outgoing = Vec::new();
+    sweep::observe::<observe::DecisionKey>(
+        &scoped(&state, &decider),
+        &decider,
+        mine,
+        &mut sweep::Approval::Failed,
+        now,
+        &mut outgoing,
+    )
+    .await?;
+    assert!(outgoing.is_empty(), "fails closed");
+    assert!(
+        store::previous(&state.pool, &mine.id, held)
+            .await?
+            .is_none()
+    );
+    sweep_and_settle(&state).await?;
+    let after = received(&callback, before + 1).await;
+    assert_eq!(
+        after[before].1["data"]["documentId"],
+        held.to_string(),
+        "asked once the check succeeds"
     );
     Ok(())
 }
