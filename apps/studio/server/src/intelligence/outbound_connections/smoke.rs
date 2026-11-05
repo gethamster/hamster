@@ -35,7 +35,6 @@ fn synthetic_only_loopback_transport_and_exact_executor_audience() {
         project_id: None,
         resource_id: None,
         policy_revision: 1,
-        automation_grant_id: None,
         external_grant_id: None,
         capabilities: vec![],
     };

@@ -282,6 +282,5 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         execute(&state, &cfg, "budget.settle", &finish).await?["settled"],
         true
     );
-    super::automation_smoke::exercise(&state, &cfg).await?;
     Ok(())
 }

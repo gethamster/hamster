@@ -38,7 +38,6 @@ async fn eligible(
 ) -> AppResult<bool> {
     if conversation.application_id != "system-agent"
         || conversation.native_external_grant.is_some()
-        || context.automation_grant_id.is_some()
         || context.external_grant_id.is_some()
         || state.authz.external_grant_id().is_some()
         || context.organization_id != conversation.org
@@ -50,7 +49,7 @@ async fn eligible(
     {
         return Ok(false);
     }
-    let ordinary: bool = sqlx::query_scalar("SELECT c.automation_grant_id IS NULL AND c.application_id='system-agent' AND c.harness_session_id=$3 AND c.application_revision IS NOT DISTINCT FROM $4 AND c.thread_id IS NOT DISTINCT FROM $5 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 FOR SHARE OF c")
+    let ordinary: bool = sqlx::query_scalar("SELECT c.application_id='system-agent' AND c.harness_session_id=$3 AND c.application_revision IS NOT DISTINCT FROM $4 AND c.thread_id IS NOT DISTINCT FROM $5 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id) FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 FOR SHARE OF c")
         .bind(conversation.id).bind(conversation.org).bind(&conversation.session).bind(&conversation.application_revision).bind(conversation.thread)
         .fetch_optional(&mut *conn).await?.unwrap_or(false);
     Ok(ordinary)

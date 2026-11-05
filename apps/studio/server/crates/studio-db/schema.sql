@@ -261,28 +261,6 @@ BEGIN
 END $$;
 
 --
--- Name: intelligence_decision_immutable(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.intelligence_decision_immutable() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
- IF (NEW.id,NEW.org_id,NEW.invocation_id,NEW.requester_id,NEW.respondent_id,NEW.kind,
-     NEW.question,NEW.target_id,NEW.target_version,NEW.action,NEW.audience,
-     NEW.action_operation_id,NEW.policy_revision,NEW.request_hash,NEW.operation_id,
-     NEW.expires_at,NEW.source_snapshot,NEW.created_at)
- IS DISTINCT FROM
-    (OLD.id,OLD.org_id,OLD.invocation_id,OLD.requester_id,OLD.respondent_id,OLD.kind,
-     OLD.question,OLD.target_id,OLD.target_version,OLD.action,OLD.audience,
-     OLD.action_operation_id,OLD.policy_revision,OLD.request_hash,OLD.operation_id,
-     OLD.expires_at,OLD.source_snapshot,OLD.created_at) THEN
-  RAISE EXCEPTION 'Decision authority and source snapshot are immutable';
- END IF;
- RETURN NEW;
-END $$;
-
---
 -- Name: intelligence_native_input_immutable(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -380,25 +358,6 @@ BEGIN
 END $$;
 
 --
--- Name: preserve_native_budget(); Type: FUNCTION; Schema: public; Owner: -
---
-
-CREATE FUNCTION public.preserve_native_budget() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
- IF NEW.budget_kind<>OLD.budget_kind OR NEW.max_model_calls<>OLD.max_model_calls OR
-    NEW.max_input_bytes<>OLD.max_input_bytes OR NEW.max_output_bytes<>OLD.max_output_bytes OR
-    (to_jsonb(NEW)->'max_tokens') IS DISTINCT FROM (to_jsonb(OLD)->'max_tokens') OR
-    (to_jsonb(NEW)->'deadline') IS DISTINCT FROM (to_jsonb(OLD)->'deadline') OR
-    (to_jsonb(NEW)->'token_budget') IS DISTINCT FROM (to_jsonb(OLD)->'token_budget') OR
-    (to_jsonb(NEW)->'expires_at') IS DISTINCT FROM (to_jsonb(OLD)->'expires_at') THEN
-  RAISE EXCEPTION 'Native model budgets are immutable';
- END IF;
- RETURN NEW;
-END $$;
-
---
 -- Name: studio_security_parent_guard(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -478,7 +437,6 @@ CREATE TABLE public.agent_conversations (
     application_revision text,
     execution_tenant text,
     execution_project text,
-    automation_grant_id uuid,
     isolated boolean DEFAULT false NOT NULL
 );
 
@@ -1152,82 +1110,6 @@ CREATE TABLE public.identity_providers (
 );
 
 --
--- Name: intelligence_automation_grants; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_automation_grants (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    issuer_id uuid NOT NULL,
-    executor_id uuid NOT NULL,
-    target_id uuid NOT NULL,
-    action text NOT NULL,
-    audience uuid[] NOT NULL,
-    policy_revision bigint NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    revoked_at timestamp with time zone,
-    max_invocations integer NOT NULL,
-    invocations_reserved integer DEFAULT 0 NOT NULL,
-    token_budget bigint NOT NULL,
-    tokens_reserved bigint DEFAULT 0 NOT NULL,
-    max_attempts integer NOT NULL,
-    operation_id text NOT NULL,
-    request_hash text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    budget_kind text DEFAULT 'strict_tokens'::text NOT NULL,
-    max_model_calls integer DEFAULT 8 NOT NULL,
-    max_input_bytes bigint DEFAULT 262144 NOT NULL,
-    max_output_bytes bigint DEFAULT 65536 NOT NULL,
-    CONSTRAINT intelligence_automation_grants_budget_kind_check CHECK ((budget_kind = ANY (ARRAY['strict_tokens'::text, 'bounded_calls'::text]))),
-    CONSTRAINT intelligence_automation_grants_check CHECK ((invocations_reserved <= max_invocations)),
-    CONSTRAINT intelligence_automation_grants_check1 CHECK ((tokens_reserved <= token_budget)),
-    CONSTRAINT intelligence_automation_grants_invocations_reserved_check CHECK ((invocations_reserved >= 0)),
-    CONSTRAINT intelligence_automation_grants_max_attempts_check CHECK (((max_attempts >= 1) AND (max_attempts <= 5))),
-    CONSTRAINT intelligence_automation_grants_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 1048576))),
-    CONSTRAINT intelligence_automation_grants_max_invocations_check CHECK (((max_invocations >= 1) AND (max_invocations <= 1000))),
-    CONSTRAINT intelligence_automation_grants_max_model_calls_check CHECK (((max_model_calls >= 1) AND (max_model_calls <= 100))),
-    CONSTRAINT intelligence_automation_grants_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 1048576))),
-    CONSTRAINT intelligence_automation_grants_token_budget_check CHECK (((token_budget >= 1) AND (token_budget <= 10000000))),
-    CONSTRAINT intelligence_automation_grants_tokens_reserved_check CHECK ((tokens_reserved >= 0))
-);
-
---
--- Name: intelligence_automation_requests; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_automation_requests (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    actor_id uuid NOT NULL,
-    assigned_to uuid NOT NULL,
-    conversation_id uuid,
-    project_id uuid,
-    external_grant_id uuid,
-    target_id uuid NOT NULL,
-    target_version bigint NOT NULL,
-    audience uuid[] NOT NULL,
-    policy_revision bigint NOT NULL,
-    proposal jsonb NOT NULL,
-    source_refs jsonb DEFAULT '[]'::jsonb NOT NULL,
-    operation_id text NOT NULL,
-    request_hash text NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    grant_id uuid,
-    work_ref jsonb,
-    authorized_by uuid,
-    resolved_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT intelligence_automation_requests_check CHECK ((((state = 'pending'::text) AND (authorized_by IS NULL) AND (grant_id IS NULL) AND (work_ref IS NULL)) OR ((state = 'denied'::text) AND (authorized_by IS NOT NULL) AND (grant_id IS NULL) AND (work_ref IS NULL)) OR ((state = 'authorized'::text) AND (authorized_by IS NOT NULL) AND (grant_id IS NOT NULL) AND (work_ref IS NOT NULL)))),
-    CONSTRAINT intelligence_automation_requests_operation_id_check CHECK (((length(operation_id) >= 1) AND (length(operation_id) <= 128))),
-    CONSTRAINT intelligence_automation_requests_proposal_check CHECK ((jsonb_typeof(proposal) = 'object'::text)),
-    CONSTRAINT intelligence_automation_requests_request_hash_check CHECK ((length(request_hash) = 64)),
-    CONSTRAINT intelligence_automation_requests_source_refs_check CHECK ((jsonb_typeof(source_refs) = 'array'::text)),
-    CONSTRAINT intelligence_automation_requests_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'authorized'::text, 'denied'::text]))),
-    CONSTRAINT intelligence_automation_requests_target_version_check CHECK ((target_version > 0))
-);
-
---
 -- Name: intelligence_channel_bindings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1286,8 +1168,6 @@ CREATE TABLE public.intelligence_connection_requests (
     project_id uuid NOT NULL,
     ownership text NOT NULL,
     provider text NOT NULL,
-    invocation_id uuid,
-    decision_id uuid,
     audience uuid[] NOT NULL,
     policy_revision bigint NOT NULL,
     operation_id text NOT NULL,
@@ -1314,40 +1194,6 @@ CREATE TABLE public.intelligence_context_sources (
     actor_id uuid NOT NULL,
     policy_revision bigint NOT NULL,
     observed_at timestamp with time zone DEFAULT now() NOT NULL
-);
-
---
--- Name: intelligence_decisions; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_decisions (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    invocation_id uuid NOT NULL,
-    requester_id uuid NOT NULL,
-    respondent_id uuid NOT NULL,
-    kind text NOT NULL,
-    question text NOT NULL,
-    target_id uuid NOT NULL,
-    target_version bigint NOT NULL,
-    action text NOT NULL,
-    audience uuid[] NOT NULL,
-    action_operation_id text NOT NULL,
-    policy_revision bigint NOT NULL,
-    request_hash text NOT NULL,
-    operation_id text NOT NULL,
-    expires_at timestamp with time zone NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    answer text,
-    reply_operation_id text,
-    replied_by uuid,
-    replied_at timestamp with time zone,
-    consumed_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    source_snapshot jsonb DEFAULT '[]'::jsonb NOT NULL,
-    CONSTRAINT intelligence_decisions_kind_check CHECK ((kind = ANY (ARRAY['approval'::text, 'clarification'::text, 'connection'::text, 'scope'::text, 'budget'::text]))),
-    CONSTRAINT intelligence_decisions_source_snapshot_check CHECK ((jsonb_typeof(source_snapshot) = 'array'::text)),
-    CONSTRAINT intelligence_decisions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'answered'::text, 'denied'::text, 'consumed'::text, 'expired'::text, 'cancelled'::text])))
 );
 
 --
@@ -1464,95 +1310,6 @@ CREATE TABLE public.intelligence_guidance_pins (
 );
 
 --
--- Name: intelligence_invocations; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_invocations (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    actor_id uuid NOT NULL,
-    grant_id uuid NOT NULL,
-    target_id uuid NOT NULL,
-    target_version bigint NOT NULL,
-    action text NOT NULL,
-    audience uuid[] NOT NULL,
-    policy_revision bigint NOT NULL,
-    operation_id text NOT NULL,
-    request_hash text NOT NULL,
-    arguments jsonb NOT NULL,
-    work_ref jsonb DEFAULT '{}'::jsonb NOT NULL,
-    state text DEFAULT 'queued'::text NOT NULL,
-    dependency_id uuid,
-    max_tokens bigint NOT NULL,
-    token_reservation bigint NOT NULL,
-    max_attempts integer NOT NULL,
-    attempts integer DEFAULT 0 NOT NULL,
-    lease_id uuid,
-    lease_owner uuid,
-    lease_until timestamp with time zone,
-    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
-    deadline timestamp with time zone NOT NULL,
-    result jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    budget_kind text DEFAULT 'strict_tokens'::text NOT NULL,
-    max_model_calls integer DEFAULT 8 NOT NULL,
-    max_input_bytes bigint DEFAULT 262144 NOT NULL,
-    max_output_bytes bigint DEFAULT 65536 NOT NULL,
-    runtime_owner jsonb,
-    CONSTRAINT intelligence_invocations_budget_kind_check CHECK ((budget_kind = ANY (ARRAY['strict_tokens'::text, 'bounded_calls'::text]))),
-    CONSTRAINT intelligence_invocations_check CHECK (((attempts >= 0) AND (attempts <= max_attempts))),
-    CONSTRAINT intelligence_invocations_max_attempts_check CHECK (((max_attempts >= 1) AND (max_attempts <= 5))),
-    CONSTRAINT intelligence_invocations_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 1048576))),
-    CONSTRAINT intelligence_invocations_max_model_calls_check CHECK (((max_model_calls >= 1) AND (max_model_calls <= 100))),
-    CONSTRAINT intelligence_invocations_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 1048576))),
-    CONSTRAINT intelligence_invocations_max_tokens_check CHECK (((max_tokens >= 1) AND (max_tokens <= 1000000))),
-    CONSTRAINT intelligence_invocations_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'waiting'::text, 'running'::text, 'complete'::text, 'failed'::text, 'cancelled'::text, 'unknown'::text]))),
-    CONSTRAINT invocation_runtime_owner_shape CHECK ((((runtime_owner IS NULL) OR ((jsonb_typeof(runtime_owner) = 'object'::text) AND (runtime_owner ?& ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) AND ((runtime_owner - ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) = '{}'::jsonb) AND (jsonb_typeof((runtime_owner -> 'runtimeUrl'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'runtimeUrl'::text)) >= 1) AND (length((runtime_owner ->> 'runtimeUrl'::text)) <= 2048)) AND (jsonb_typeof((runtime_owner -> 'applicationId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationId'::text)) >= 1) AND (length((runtime_owner ->> 'applicationId'::text)) <= 128)) AND (jsonb_typeof((runtime_owner -> 'applicationRevision'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationRevision'::text)) >= 1) AND (length((runtime_owner ->> 'applicationRevision'::text)) <= 512)) AND (jsonb_typeof((runtime_owner -> 'tenantId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'tenantId'::text)) >= 1) AND (length((runtime_owner ->> 'tenantId'::text)) <= 256)) AND (jsonb_typeof((runtime_owner -> 'projectId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'projectId'::text)) >= 1) AND (length((runtime_owner ->> 'projectId'::text)) <= 256)))) IS TRUE))
-);
-
---
--- Name: intelligence_model_calls; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_model_calls (
-    id uuid NOT NULL,
-    invocation_id uuid NOT NULL,
-    session_id text NOT NULL,
-    request_hash text NOT NULL,
-    provider text NOT NULL,
-    model_id text NOT NULL,
-    input_bytes bigint NOT NULL,
-    input_reserved bigint NOT NULL,
-    output_reserved bigint NOT NULL,
-    state text DEFAULT 'reserved'::text NOT NULL,
-    input_actual bigint,
-    output_actual bigint,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    settled_at timestamp with time zone,
-    output_bytes_reserved bigint,
-    output_bytes_actual bigint,
-    bytes_settled_at timestamp with time zone,
-    hosted_broker boolean DEFAULT false NOT NULL,
-    cache_read_actual bigint DEFAULT 0 NOT NULL,
-    cache_write_actual bigint DEFAULT 0 NOT NULL,
-    CONSTRAINT intelligence_model_calls_check CHECK ((((state = 'reserved'::text) AND (input_actual IS NULL) AND (output_actual IS NULL)) OR ((state = 'settled'::text) AND (input_actual IS NOT NULL) AND (output_actual IS NOT NULL)))),
-    CONSTRAINT intelligence_model_calls_input_actual_check CHECK ((input_actual >= 0)),
-    CONSTRAINT intelligence_model_calls_input_bytes_check CHECK ((input_bytes >= 0)),
-    CONSTRAINT intelligence_model_calls_input_reserved_check CHECK ((input_reserved >= 0)),
-    CONSTRAINT intelligence_model_calls_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
-    CONSTRAINT intelligence_model_calls_output_actual_check CHECK ((output_actual >= 0)),
-    CONSTRAINT intelligence_model_calls_output_bytes_actual_check CHECK ((output_bytes_actual >= 0)),
-    CONSTRAINT intelligence_model_calls_output_bytes_reserved_check CHECK ((output_bytes_reserved > 0)),
-    CONSTRAINT intelligence_model_calls_output_reserved_check CHECK ((output_reserved >= 0)),
-    CONSTRAINT intelligence_model_calls_provider_check CHECK (((length(provider) >= 1) AND (length(provider) <= 128))),
-    CONSTRAINT intelligence_model_calls_request_hash_check CHECK ((length(request_hash) = 64)),
-    CONSTRAINT intelligence_model_calls_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256))),
-    CONSTRAINT intelligence_model_calls_state_check CHECK ((state = ANY (ARRAY['reserved'::text, 'settled'::text]))),
-    CONSTRAINT native_model_byte_receipt CHECK ((((output_bytes_actual IS NULL) AND (bytes_settled_at IS NULL)) OR ((output_bytes_reserved IS NOT NULL) AND (output_bytes_actual IS NOT NULL) AND (bytes_settled_at IS NOT NULL))))
-);
-
---
 -- Name: intelligence_native_inputs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1645,7 +1402,6 @@ CREATE TABLE public.intelligence_outbound_connections (
     provider_hash text NOT NULL,
     operation_id text NOT NULL,
     request_hash text NOT NULL,
-    invocation_id uuid,
     state text DEFAULT 'pending'::text NOT NULL,
     attempt_id text,
     authorization_url text,
@@ -1702,63 +1458,6 @@ CREATE TABLE public.intelligence_records (
     CONSTRAINT intelligence_records_body_check CHECK ((length(body) <= 32000)),
     CONSTRAINT intelligence_records_check CHECK (((source_resource_id IS NULL) = (source_version IS NULL))),
     CONSTRAINT intelligence_records_title_check CHECK (((length(title) >= 1) AND (length(title) <= 240)))
-);
-
---
--- Name: intelligence_routine_occurrences; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_routine_occurrences (
-    routine_id uuid NOT NULL,
-    occurrence_key text NOT NULL,
-    claim_operation_id text NOT NULL,
-    due_at timestamp with time zone NOT NULL,
-    invocation_id uuid,
-    lease_id uuid,
-    lease_owner uuid,
-    lease_until timestamp with time zone,
-    state text DEFAULT 'claimed'::text NOT NULL,
-    result jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    conversation_id uuid,
-    session_id text,
-    source_event_id uuid,
-    source_event_hash character varying(64),
-    source_ref jsonb,
-    CONSTRAINT intelligence_routine_occurrences_state_check CHECK ((state = ANY (ARRAY['claimed'::text, 'complete'::text, 'cancelled'::text, 'failed'::text]))),
-    CONSTRAINT routine_source_event_shape CHECK ((((source_event_id IS NULL) AND (source_event_hash IS NULL) AND (source_ref IS NULL)) OR ((source_event_id IS NOT NULL) AND (source_event_hash IS NOT NULL) AND ((source_event_hash)::text ~ '^[0-9a-f]{64}$'::text) AND (source_ref IS NOT NULL) AND (jsonb_typeof(source_ref) = 'object'::text))))
-);
-
---
--- Name: intelligence_routines; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.intelligence_routines (
-    id uuid NOT NULL,
-    org_id uuid NOT NULL,
-    actor_id uuid NOT NULL,
-    grant_id uuid NOT NULL,
-    target_id uuid NOT NULL,
-    action text NOT NULL,
-    timezone text,
-    local_time text,
-    weekdays integer[],
-    arguments jsonb NOT NULL,
-    audience uuid[] NOT NULL,
-    max_tokens bigint NOT NULL,
-    max_attempts integer NOT NULL,
-    policy_revision bigint NOT NULL,
-    operation_id text NOT NULL,
-    request_hash text NOT NULL,
-    paused boolean DEFAULT false NOT NULL,
-    next_due_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    trigger jsonb DEFAULT '{"kind": "calendar"}'::jsonb NOT NULL,
-    source_cursor character varying(128),
-    source_polled_at timestamp with time zone,
-    runtime_owner jsonb,
-    CONSTRAINT routine_runtime_owner_shape CHECK ((((runtime_owner IS NULL) OR ((jsonb_typeof(runtime_owner) = 'object'::text) AND (runtime_owner ?& ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) AND ((runtime_owner - ARRAY['runtimeUrl'::text, 'applicationId'::text, 'applicationRevision'::text, 'tenantId'::text, 'projectId'::text]) = '{}'::jsonb) AND (jsonb_typeof((runtime_owner -> 'runtimeUrl'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'runtimeUrl'::text)) >= 1) AND (length((runtime_owner ->> 'runtimeUrl'::text)) <= 2048)) AND (jsonb_typeof((runtime_owner -> 'applicationId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationId'::text)) >= 1) AND (length((runtime_owner ->> 'applicationId'::text)) <= 128)) AND (jsonb_typeof((runtime_owner -> 'applicationRevision'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'applicationRevision'::text)) >= 1) AND (length((runtime_owner ->> 'applicationRevision'::text)) <= 512)) AND (jsonb_typeof((runtime_owner -> 'tenantId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'tenantId'::text)) >= 1) AND (length((runtime_owner ->> 'tenantId'::text)) <= 256)) AND (jsonb_typeof((runtime_owner -> 'projectId'::text)) = 'string'::text) AND ((length((runtime_owner ->> 'projectId'::text)) >= 1) AND (length((runtime_owner ->> 'projectId'::text)) <= 256)))) IS TRUE)),
-    CONSTRAINT routine_trigger_shape CHECK ((((jsonb_typeof(trigger) = 'object'::text) AND (trigger ? 'kind'::text) AND ((((trigger ->> 'kind'::text) = 'calendar'::text) AND (timezone IS NOT NULL) AND (local_time IS NOT NULL) AND (weekdays IS NOT NULL) AND (next_due_at IS NOT NULL) AND (source_cursor IS NULL) AND (source_polled_at IS NULL)) OR (((trigger ->> 'kind'::text) = 'signals.finding.created.v1'::text) AND (action = 'agent.invoke'::text) AND (timezone IS NULL) AND (local_time IS NULL) AND (weekdays IS NULL) AND (next_due_at IS NULL)))) IS TRUE))
 );
 
 --
@@ -2190,7 +1889,6 @@ CREATE TABLE public.model_call_permits (
     conversation_id uuid NOT NULL,
     session_id text NOT NULL,
     scope jsonb NOT NULL,
-    invocation_id uuid,
     interactive_budget_id uuid,
     connection_id uuid NOT NULL,
     connection_revision bigint NOT NULL,
@@ -2210,7 +1908,6 @@ CREATE TABLE public.model_call_permits (
     completion jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     native_call boolean DEFAULT false NOT NULL,
-    CONSTRAINT model_call_permits_check CHECK (((invocation_id IS NULL) <> (interactive_budget_id IS NULL))),
     CONSTRAINT model_call_permits_check1 CHECK ((((lease_id IS NULL) AND (wire_sha256 IS NULL) AND (claimed_at IS NULL) AND (wire_input_bytes IS NULL)) OR ((lease_id IS NOT NULL) AND (wire_sha256 IS NOT NULL) AND (claimed_at IS NOT NULL) AND (wire_input_bytes IS NOT NULL)))),
     CONSTRAINT model_call_permits_connection_revision_check CHECK ((connection_revision > 0)),
     CONSTRAINT model_call_permits_input_reserved_check CHECK ((input_reserved > 0)),
@@ -3724,34 +3421,6 @@ ALTER TABLE ONLY public.identity_providers
     ADD CONSTRAINT identity_providers_pkey PRIMARY KEY (id);
 
 --
--- Name: intelligence_automation_grants intelligence_automation_grant_org_id_issuer_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grant_org_id_issuer_id_operation_id_key UNIQUE (org_id, issuer_id, operation_id);
-
---
--- Name: intelligence_automation_grants intelligence_automation_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grants_pkey PRIMARY KEY (id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_reques_org_id_actor_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_reques_org_id_actor_id_operation_id_key UNIQUE (org_id, actor_id, operation_id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_pkey PRIMARY KEY (id);
-
---
 -- Name: intelligence_channel_bindings intelligence_channel_bindings_org_id_connection_id_provider_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3799,27 +3468,6 @@ ALTER TABLE ONLY public.intelligence_connection_requests
 
 ALTER TABLE ONLY public.intelligence_context_sources
     ADD CONSTRAINT intelligence_context_sources_pkey PRIMARY KEY (conversation_id, source_id);
-
---
--- Name: intelligence_decisions intelligence_decisions_invocation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_invocation_id_key UNIQUE (invocation_id);
-
---
--- Name: intelligence_decisions intelligence_decisions_org_id_requester_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_org_id_requester_id_operation_id_key UNIQUE (org_id, requester_id, operation_id);
-
---
--- Name: intelligence_decisions intelligence_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_pkey PRIMARY KEY (id);
 
 --
 -- Name: intelligence_edges intelligence_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3885,34 +3533,6 @@ ALTER TABLE ONLY public.intelligence_guidance_pins
     ADD CONSTRAINT intelligence_guidance_pins_pkey PRIMARY KEY (conversation_id, execution_id, skill_id, revision);
 
 --
--- Name: intelligence_invocations intelligence_invocations_org_id_actor_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_org_id_actor_id_operation_id_key UNIQUE (org_id, actor_id, operation_id);
-
---
--- Name: intelligence_invocations intelligence_invocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_pkey PRIMARY KEY (id);
-
---
--- Name: intelligence_model_calls intelligence_model_calls_cache_actual_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE public.intelligence_model_calls
-    ADD CONSTRAINT intelligence_model_calls_cache_actual_check CHECK (((cache_read_actual >= 0) AND (cache_write_actual >= 0))) NOT VALID;
-
---
--- Name: intelligence_model_calls intelligence_model_calls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_model_calls
-    ADD CONSTRAINT intelligence_model_calls_pkey PRIMARY KEY (id);
-
---
 -- Name: intelligence_native_inputs intelligence_native_inputs_conversation_id_session_id_input_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3960,34 +3580,6 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
 
 ALTER TABLE ONLY public.intelligence_records
     ADD CONSTRAINT intelligence_records_pkey PRIMARY KEY (resource_id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurren_routine_id_claim_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurren_routine_id_claim_operation_id_key UNIQUE (routine_id, claim_operation_id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_pkey PRIMARY KEY (routine_id, occurrence_key);
-
---
--- Name: intelligence_routines intelligence_routines_org_id_actor_id_operation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_org_id_actor_id_operation_id_key UNIQUE (org_id, actor_id, operation_id);
-
---
--- Name: intelligence_routines intelligence_routines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_pkey PRIMARY KEY (id);
 
 --
 -- Name: intelligence_skill_revisions intelligence_skill_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4268,6 +3860,13 @@ ALTER TABLE ONLY public.model_aggregate_budgets
 
 ALTER TABLE ONLY public.model_aggregate_budgets
     ADD CONSTRAINT model_aggregate_budgets_tenant_id_window_start_key UNIQUE (tenant_id, window_start);
+
+--
+-- Name: model_call_permits model_call_permits_interactive_budget; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_call_permits
+    ADD CONSTRAINT model_call_permits_interactive_budget CHECK ((interactive_budget_id IS NOT NULL)) NOT VALID;
 
 --
 -- Name: model_call_permits model_call_permits_lease_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4969,18 +4568,6 @@ CREATE INDEX external_decision_challenges_respondent ON public.external_decision
 CREATE INDEX federation_handoffs_expiry ON public.federation_handoffs USING btree (expires_at);
 
 --
--- Name: intelligence_automation_requests_conversation; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX intelligence_automation_requests_conversation ON public.intelligence_automation_requests USING btree (conversation_id, created_at DESC);
-
---
--- Name: intelligence_automation_requests_inbox; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX intelligence_automation_requests_inbox ON public.intelligence_automation_requests USING btree (org_id, assigned_to, created_at DESC);
-
---
 -- Name: intelligence_edge_target; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4999,18 +4586,6 @@ CREATE INDEX intelligence_events_queue ON public.intelligence_events USING btree
 CREATE INDEX intelligence_events_resource_cursor ON public.intelligence_events USING btree (org_id, resource_id, cursor);
 
 --
--- Name: intelligence_invocations_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX intelligence_invocations_due ON public.intelligence_invocations USING btree (org_id, state, next_attempt_at);
-
---
--- Name: intelligence_model_calls_invocation; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX intelligence_model_calls_invocation ON public.intelligence_model_calls USING btree (invocation_id);
-
---
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5027,12 +4602,6 @@ CREATE INDEX intelligence_outbound_owner ON public.intelligence_outbound_connect
 --
 
 CREATE UNIQUE INDEX intelligence_provider_message_dedup ON public.intelligence_events USING btree (org_id, producer, connection_id, provider_message_id) WHERE (provider_message_id IS NOT NULL);
-
---
--- Name: intelligence_routines_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX intelligence_routines_due ON public.intelligence_routines USING btree (org_id, next_due_at) WHERE (NOT paused);
 
 --
 -- Name: intelligence_search; Type: INDEX; Schema: public; Owner: -
@@ -5203,12 +4772,6 @@ CREATE INDEX resources_parent ON public.resources USING btree (org_id, parent_id
 CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, project_id, kind, id);
 
 --
--- Name: routine_source_event_identity; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX routine_source_event_identity ON public.intelligence_routine_occurrences USING btree (routine_id, source_event_id) WHERE (source_event_id IS NOT NULL);
-
---
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5353,12 +4916,6 @@ CREATE TRIGGER email_confirmation_immutable BEFORE UPDATE ON public.email_confir
 CREATE TRIGGER external_decision_challenge_immutable BEFORE INSERT OR UPDATE ON public.external_decision_challenges FOR EACH ROW EXECUTE FUNCTION public.external_decision_challenge_immutable();
 
 --
--- Name: intelligence_decisions intelligence_decision_immutable; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER intelligence_decision_immutable BEFORE UPDATE ON public.intelligence_decisions FOR EACH ROW EXECUTE FUNCTION public.intelligence_decision_immutable();
-
---
 -- Name: intelligence_native_inputs intelligence_native_input_immutable; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -5377,12 +4934,6 @@ CREATE TRIGGER intelligence_organization_outbound_immutable BEFORE UPDATE ON pub
 CREATE TRIGGER intelligence_outbound_immutable BEFORE UPDATE ON public.intelligence_outbound_connections FOR EACH ROW EXECUTE FUNCTION public.intelligence_outbound_immutable();
 
 --
--- Name: intelligence_automation_grants preserve_grant_native_budget; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER preserve_grant_native_budget BEFORE UPDATE ON public.intelligence_automation_grants FOR EACH ROW EXECUTE FUNCTION public.preserve_native_budget();
-
---
 -- Name: model_aggregate_budgets preserve_hosted_aggregate_budget; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -5393,12 +4944,6 @@ CREATE TRIGGER preserve_hosted_aggregate_budget BEFORE UPDATE ON public.model_ag
 --
 
 CREATE TRIGGER preserve_hosted_interactive_budget BEFORE UPDATE ON public.model_interactive_budgets FOR EACH ROW EXECUTE FUNCTION public.preserve_hosted_budget();
-
---
--- Name: intelligence_invocations preserve_invocation_native_budget; Type: TRIGGER; Schema: public; Owner: -
---
-
-CREATE TRIGGER preserve_invocation_native_budget BEFORE UPDATE ON public.intelligence_invocations FOR EACH ROW EXECUTE FUNCTION public.preserve_native_budget();
 
 --
 -- Name: resources resources_security_parent_guard; Type: TRIGGER; Schema: public; Owner: -
@@ -5433,13 +4978,6 @@ ALTER TABLE ONLY public.agent_connections
 
 ALTER TABLE ONLY public.agent_connections
     ADD CONSTRAINT agent_connections_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id);
-
---
--- Name: agent_conversations agent_conversations_automation_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.agent_conversations
-    ADD CONSTRAINT agent_conversations_automation_grant_id_fkey FOREIGN KEY (automation_grant_id) REFERENCES public.intelligence_automation_grants(id);
 
 --
 -- Name: agent_conversations agent_conversations_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6009,90 +5547,6 @@ ALTER TABLE ONLY public.identity_providers
     ADD CONSTRAINT identity_providers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 --
--- Name: intelligence_automation_grants intelligence_automation_grants_executor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grants_executor_id_fkey FOREIGN KEY (executor_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_automation_grants intelligence_automation_grants_issuer_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grants_issuer_id_fkey FOREIGN KEY (issuer_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_automation_grants intelligence_automation_grants_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_automation_grants intelligence_automation_grants_org_id_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_grants
-    ADD CONSTRAINT intelligence_automation_grants_org_id_target_id_fkey FOREIGN KEY (org_id, target_id) REFERENCES public.resources(org_id, id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_assigned_to_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_assigned_to_fkey FOREIGN KEY (assigned_to) REFERENCES public.users(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_authorized_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_authorized_by_fkey FOREIGN KEY (authorized_by) REFERENCES public.users(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.intelligence_automation_grants(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_org_id_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_org_id_target_id_fkey FOREIGN KEY (org_id, target_id) REFERENCES public.resources(org_id, id);
-
---
--- Name: intelligence_automation_requests intelligence_automation_requests_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_automation_requests
-    ADD CONSTRAINT intelligence_automation_requests_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
-
---
 -- Name: intelligence_channel_bindings intelligence_channel_bindings_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6170,20 +5624,6 @@ ALTER TABLE ONLY public.intelligence_connection_requests
     ADD CONSTRAINT intelligence_connection_requests_authorized_by_fkey FOREIGN KEY (authorized_by) REFERENCES public.users(id);
 
 --
--- Name: intelligence_connection_requests intelligence_connection_requests_decision_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_connection_requests
-    ADD CONSTRAINT intelligence_connection_requests_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.intelligence_decisions(id);
-
---
--- Name: intelligence_connection_requests intelligence_connection_requests_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_connection_requests
-    ADD CONSTRAINT intelligence_connection_requests_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
-
---
 -- Name: intelligence_connection_requests intelligence_connection_requests_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6217,48 +5657,6 @@ ALTER TABLE ONLY public.intelligence_context_sources
 
 ALTER TABLE ONLY public.intelligence_context_sources
     ADD CONSTRAINT intelligence_context_sources_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_decisions intelligence_decisions_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
-
---
--- Name: intelligence_decisions intelligence_decisions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_decisions intelligence_decisions_org_id_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_org_id_target_id_fkey FOREIGN KEY (org_id, target_id) REFERENCES public.resources(org_id, id);
-
---
--- Name: intelligence_decisions intelligence_decisions_replied_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_replied_by_fkey FOREIGN KEY (replied_by) REFERENCES public.users(id);
-
---
--- Name: intelligence_decisions intelligence_decisions_requester_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_requester_id_fkey FOREIGN KEY (requester_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_decisions intelligence_decisions_respondent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_decisions
-    ADD CONSTRAINT intelligence_decisions_respondent_id_fkey FOREIGN KEY (respondent_id) REFERENCES public.users(id);
 
 --
 -- Name: intelligence_edges intelligence_edges_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6387,55 +5785,6 @@ ALTER TABLE ONLY public.intelligence_guidance_pins
     ADD CONSTRAINT intelligence_guidance_pins_skill_id_revision_fkey FOREIGN KEY (skill_id, revision) REFERENCES public.intelligence_skill_revisions(skill_id, revision);
 
 --
--- Name: intelligence_invocations intelligence_invocation_dependency; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocation_dependency FOREIGN KEY (dependency_id) REFERENCES public.intelligence_decisions(id);
-
---
--- Name: intelligence_invocations intelligence_invocations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_invocations intelligence_invocations_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.intelligence_automation_grants(id);
-
---
--- Name: intelligence_invocations intelligence_invocations_lease_owner_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_lease_owner_fkey FOREIGN KEY (lease_owner) REFERENCES public.users(id);
-
---
--- Name: intelligence_invocations intelligence_invocations_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_invocations intelligence_invocations_org_id_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_invocations
-    ADD CONSTRAINT intelligence_invocations_org_id_target_id_fkey FOREIGN KEY (org_id, target_id) REFERENCES public.resources(org_id, id);
-
---
--- Name: intelligence_model_calls intelligence_model_calls_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_model_calls
-    ADD CONSTRAINT intelligence_model_calls_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
-
---
 -- Name: intelligence_native_inputs intelligence_native_inputs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6520,13 +5869,6 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT intelligence_outbound_connections_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
 
 --
--- Name: intelligence_outbound_connections intelligence_outbound_connections_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_outbound_connections
-    ADD CONSTRAINT intelligence_outbound_connections_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
-
---
 -- Name: intelligence_outbound_connections intelligence_outbound_connections_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6567,69 +5909,6 @@ ALTER TABLE ONLY public.intelligence_records
 
 ALTER TABLE ONLY public.intelligence_records
     ADD CONSTRAINT intelligence_records_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES public.intelligence_records(resource_id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_lease_owner_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_lease_owner_fkey FOREIGN KEY (lease_owner) REFERENCES public.users(id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_routine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_routine_id_fkey FOREIGN KEY (routine_id) REFERENCES public.intelligence_routines(id);
-
---
--- Name: intelligence_routine_occurrences intelligence_routine_occurrences_source_event_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routine_occurrences
-    ADD CONSTRAINT intelligence_routine_occurrences_source_event_id_fkey FOREIGN KEY (source_event_id) REFERENCES public.intelligence_events(id);
-
---
--- Name: intelligence_routines intelligence_routines_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
-
---
--- Name: intelligence_routines intelligence_routines_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.intelligence_automation_grants(id);
-
---
--- Name: intelligence_routines intelligence_routines_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
-
---
--- Name: intelligence_routines intelligence_routines_org_id_target_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.intelligence_routines
-    ADD CONSTRAINT intelligence_routines_org_id_target_id_fkey FOREIGN KEY (org_id, target_id) REFERENCES public.resources(org_id, id);
 
 --
 -- Name: intelligence_skill_revisions intelligence_skill_revisions_authored_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6966,13 +6245,6 @@ ALTER TABLE ONLY public.model_call_permits
 
 ALTER TABLE ONLY public.model_call_permits
     ADD CONSTRAINT model_call_permits_interactive_budget_id_fkey FOREIGN KEY (interactive_budget_id) REFERENCES public.model_interactive_budgets(id);
-
---
--- Name: model_call_permits model_call_permits_invocation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.model_call_permits
-    ADD CONSTRAINT model_call_permits_invocation_id_fkey FOREIGN KEY (invocation_id) REFERENCES public.intelligence_invocations(id);
 
 --
 -- Name: model_call_permits model_call_permits_org_id_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

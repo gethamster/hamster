@@ -87,7 +87,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
             .as_array()
             .unwrap()
             .iter()
-            .any(|v| v == "automation.get"),
+            .any(|v| v == "connection.request"),
         "Ordinary Chief retains its own human-request workflow"
     );
     assert!(
@@ -104,7 +104,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
             .iter()
             .any(|v| v == "workspace.action.build")
     );
-    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_model_calls")
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM model_call_permits")
         .fetch_one(&state.pool)
         .await?;
     let org_goal = json!({"idea":"A shared organization outcome before any repository is selected","threadKind":"goal","operationId":"shared-organization-goal"});
@@ -339,7 +339,7 @@ pub(super) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM intelligence_model_calls")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM model_call_permits")
             .fetch_one(&state.pool)
             .await?,
         calls

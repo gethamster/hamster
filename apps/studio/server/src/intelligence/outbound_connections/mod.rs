@@ -116,7 +116,10 @@ fn provider_digest(provider: &Provider) -> AppResult<String> {
     c::digest(&serde_json::to_value(provider).map_err(|e| AppError::Internal(e.into()))?)
 }
 fn context(row: &PgRow) -> AppResult<ExecutionContext> {
-    serde_json::from_value(row.get("execution_context")).map_err(|_| AppError::Forbidden)
+    serde_json::from_value(crate::intelligence::without_retired_automation(
+        row.get("execution_context"),
+    )?)
+    .map_err(|_| AppError::Forbidden)
 }
 async fn load(conn: &mut PgConnection, id: Uuid) -> AppResult<PgRow> {
     sqlx::query("SELECT * FROM intelligence_outbound_connections WHERE id=$1 FOR UPDATE")
@@ -131,7 +134,6 @@ fn same_execution(stored: &ExecutionContext, current: &ExecutionContext) -> AppR
         || stored.conversation_id != current.conversation_id
         || stored.audience != current.audience
         || stored.policy_revision != current.policy_revision
-        || stored.automation_grant_id != current.automation_grant_id
         || stored.external_grant_id != current.external_grant_id
     {
         return Err(AppError::Forbidden);
