@@ -89,7 +89,8 @@ html:has(.mcp-apps-card) {
 .mcp-apps-topbar > button {
   margin-inline-start: auto;
 }
-.mcp-apps-topbar-title {
+/* Studio's section heading, semibold: scoped under .mcp-apps-full so it outranks the fullscreen heading weight above. */
+.mcp-apps-full .mcp-apps-topbar-title {
   margin: 0;
   font: var(--font-section-heading);
   overflow-wrap: anywhere;

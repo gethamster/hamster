@@ -5,7 +5,7 @@ import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
-  CARD_WORDS, decisionNote, inlineChips, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
+  CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -57,6 +57,14 @@ test("without toolInfo, the card comes from the result's declared kind, and an e
 test("a decision row's snippet is one line, from the snippet or else the rationale", () => {
   const card = cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted", { rationale: "First line.\nSecond line." }), summary(OTHER, "B", "proposed")] }));
   assert.deepEqual(card.decisions.map(item => item.snippet), ["First line.", ""]);
+});
+
+test("a rationale reads as the text Studio renders, without inline Markdown marks", () => {
+  assert.equal(inlineText("the freeze rules out a new column on `events`."), "the freeze rules out a new column on events.");
+  assert.equal(inlineText("**Hold** at _25%_ per [the bar](cutover-rollback-bar.md)"), "Hold at 25% per the bar");
+  assert.equal(inlineText("snake_case_name and 2 * 3 * 4 stay"), "snake_case_name and 2 * 3 * 4 stay");
+  const card = cardModel("decisions", ok({ decisions: [summary(DOC, "A", "accepted", { rationale: "No column on `events`." })] }));
+  assert.equal(card.decisions[0].snippet, "No column on events.");
 });
 
 test("a row that isn't a decision names its type", () => {

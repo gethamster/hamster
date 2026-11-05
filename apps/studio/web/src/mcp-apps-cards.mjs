@@ -56,6 +56,16 @@ export function typeLabel(type) {
   return /^decision$/i.test(text(type)) ? "" : capitalize(text(type));
 }
 
+/** Inline Markdown as the plain text Studio's renderer shows for it: code spans, emphasis and links lose their marks
+ * (`events` → events, **x** → x, [label](url) → label). The card shows a rationale as one line of text, not Markdown. */
+export function inlineText(value) {
+  return text(value)
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+    .replace(/(^|[^\w*])([*_])(?=\S)(.+?)(?<=\S)\2(?![\w*])/g, "$1$3");
+}
+
 /** Who published a proposal's current content: a name and a time, never an actor id; null when the server can't tell. */
 function person(value) {
   const data = object(value);
@@ -70,7 +80,7 @@ function decisionRow(item) {
     typeLabel: typeLabel(data.type),
     standing: text(data.standing) || "reference",
     // Why it holds reads better than the body's first line ("Owner: …"), so the row leads with the rationale.
-    snippet: (text(data.rationale) || text(data.snippet)).split("\n")[0].trim(),
+    snippet: inlineText((text(data.rationale) || text(data.snippet)).split("\n")[0].trim()),
     proposedBy: person(data.proposedBy),
     studioUrl: text(data.studioUrl),
   };
@@ -151,7 +161,7 @@ export function decisionCard(data) {
       title: displayTitle(doc, "Untitled decision"),
       typeLabel: typeLabel(doc.type),
       standing: text(doc.standing) || "reference",
-      rationale: text(doc.rationale),
+      rationale: inlineText(doc.rationale),
       appliesTo: list(doc.appliesTo).map(text).filter(Boolean),
       body: body.trim(),
       status: text(meta.find(([key]) => key === "supabuild.status")?.[1]),

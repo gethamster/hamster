@@ -81,6 +81,7 @@ export function distinctStage(state: string, stage: string): string;
 export function threadCard(data: unknown): ThreadCard;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
+export function inlineText(value: unknown): string;
 export function guidanceCard(data: unknown): GuidanceCard;
 export function cardKind(result: ToolResultLike | null | undefined, tool: string): string;
 export function isFullLayout(hostContext: unknown, entrypoint: boolean, chatgpt: boolean): boolean;
