@@ -116,8 +116,11 @@ body -q .body`) plus a short `## Before / After` section with `![Before](./befor
 and `![After](./after.png)` (only the images you sent) to /sandbox/.shots/pr-body.md,
 then run `gh pr edit <number> --body-file /sandbox/.shots/pr-body.md --attach
 /sandbox/.shots/before.png --attach /sandbox/.shots/after.png` (one --attach per
-image sent). gh uploads each image and points the references at it; when one
-upload fails it still updates the body with the others and exits non-zero. A
+image sent). gh uploads the images in order and points each reference at its
+upload; it stops at the first failed upload, still writes the body when an
+earlier image uploaded, and exits non-zero. After it runs, re-read the body with
+`gh pr view` and, if a `./before.png` or `./after.png` link is left, remove it
+and write the body back with `gh pr edit <number> --body-file` (no --attach). A
 failure here never blocks completion: record the error in progress and continue.
 
 When the accepted scope is a sandbox recipe for a repository (adding one,
