@@ -1,0 +1,393 @@
+{
+  "source": "Copied verbatim from gethamster/media scene-engine/supabuild/seed (corpus and plan.json) at 15bdbc39.",
+  "files": {
+    "01": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000101",
+      "path": "decisions/ingest-schema-freeze.md"
+    },
+    "02": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000102",
+      "path": "decisions/cutover-rollback-bar.md"
+    },
+    "03": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000103",
+      "path": "decisions/cohort-queries-read-replica.md"
+    },
+    "04": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000104",
+      "path": "decisions/android-sdk-metric-flush.md"
+    },
+    "05": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000105",
+      "path": "decisions/anomaly-rollout-gates.md"
+    },
+    "06": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000106",
+      "path": "methods/tessera-delivery.md"
+    },
+    "07": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000107",
+      "path": "features/nl-cohort-builder.md"
+    },
+    "08": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000108",
+      "path": "features/anomaly-detection.md"
+    },
+    "09": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000109",
+      "path": "notes/resolve-2026.md"
+    },
+    "10": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000110",
+      "path": "scopes/anomaly-alerts-slack.md"
+    },
+    "11": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000111",
+      "path": "lessons/android-flush-repro-throttled-lte.md"
+    },
+    "12": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000112",
+      "path": "decisions/storyteller-reads-saved-cohorts.md"
+    },
+    "13": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000113",
+      "path": "decisions/ingest-rate-limits-per-customer.md",
+      "draft": true
+    },
+    "14": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000114",
+      "path": "decisions/cohort-fallback-to-ingest-shards.md"
+    },
+    "15": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000115",
+      "path": "decisions/anomaly-explainer-cost-ceiling.md"
+    },
+    "16": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000116",
+      "path": "decisions/anomaly-explainer-cost-ceiling-by-tier.md"
+    },
+    "17": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000117",
+      "path": "decisions/proguard-mapping-upload-in-ci.md"
+    },
+    "18": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000118",
+      "path": "decisions/billing-meter-own-table.md"
+    },
+    "19": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000119",
+      "path": "decisions/otlp-maps-to-existing-fields.md"
+    },
+    "20": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000120",
+      "path": "decisions/semantic-tokens-for-insight-cards.md"
+    },
+    "21": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000121",
+      "path": "decisions/frankfurt-hold-at-25-through-resolve.md"
+    },
+    "22": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000122",
+      "path": "methods/cutover-step-checklist.md"
+    },
+    "23": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000123",
+      "path": "methods/anomaly-step-review.md"
+    },
+    "24": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000124",
+      "path": "methods/sdk-release-smoke-on-office-devices.md"
+    },
+    "25": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000125",
+      "path": "scopes/cohort-grounding-failure-state.md"
+    },
+    "26": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000126",
+      "path": "scopes/storyteller-weekly-recap.md"
+    },
+    "27": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000127",
+      "path": "scopes/enterprise-usage-invoices.md"
+    },
+    "28": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000128",
+      "path": "features/retention-storyteller.md"
+    },
+    "29": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000129",
+      "path": "features/api-v2-otlp-ingest.md"
+    },
+    "30": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000130",
+      "path": "lessons/name-rollback-before-the-step.md"
+    },
+    "31": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000131",
+      "path": "lessons/proguard-mappings-before-crash-triage.md"
+    },
+    "32": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000132",
+      "path": "lessons/ground-against-a-real-taxonomy.md"
+    },
+    "33": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000133",
+      "path": "notes/frankfurt-cutover-log.md",
+      "draft": true
+    },
+    "34": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000134",
+      "path": "notes/cohort-builder-beta-feedback.md"
+    },
+    "35": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000135",
+      "path": "notes/resolve-keynote-run-of-show.md"
+    },
+    "36": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000136",
+      "path": "notes/android-crash-breakdown.md"
+    }
+  },
+  "steps": [
+    {
+      "op": "publish",
+      "add": [
+        "01",
+        "03",
+        "05",
+        "08"
+      ]
+    },
+    {
+      "op": "publish",
+      "add": [
+        "02",
+        "04"
+      ]
+    },
+    {
+      "op": "publish",
+      "add": [
+        "06",
+        "07",
+        "09"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "01",
+      "operationId": "tessera-accept-01",
+      "rationale": "Agreed with Jordan on the platform sync. Holds until Frankfurt signs off."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "03",
+      "operationId": "tessera-accept-03",
+      "rationale": "Replica has been stable for two weeks, moving cohort reads over."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "05",
+      "operationId": "tessera-accept-05",
+      "rationale": "Same gates we used for the dashboard overhaul."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "02",
+      "operationId": "tessera-accept-02",
+      "rationale": "Rollback has to be on the thread before the step, not after."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "04",
+      "operationId": "tessera-accept-04",
+      "rationale": "Covers the AsyncStorage race and the LTE ANR. ProGuard is separate."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "06",
+      "operationId": "tessera-accept-06",
+      "rationale": "Starting point. We'll tune it as lessons come in."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "10",
+        "11"
+      ]
+    },
+    {
+      "op": "publish",
+      "add": [
+        "15",
+        "18",
+        "23",
+        "33",
+        "13"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "15",
+      "operationId": "tessera-accept-15",
+      "rationale": "Checked it against August explainer spend, $400 clears the $180 average and I'm ok with a few accounts hitting it at the 5% step, we'll need a per tier version once Enterprise pricing settles."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "18",
+      "operationId": "tessera-accept-18",
+      "rationale": "The freeze rules out a new column on events, so the meter gets its own table, I'll own the backfill from the September events this week."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "23",
+      "operationId": "tessera-accept-23",
+      "rationale": "This is the review we've been doing by hand since the August 5% step, writing it down so whoever runs the 25% hold uses the same false-positive bar and rollback."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "17",
+        "19",
+        "22",
+        "24",
+        "30",
+        "31",
+        "36"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "17",
+      "operationId": "tessera-accept-17",
+      "rationale": "Mapping upload has run in CI on every release build since September and the traces are readable again, I want it written down so nobody turns it off to save build time."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "19",
+      "operationId": "tessera-accept-19",
+      "rationale": "Jordan tried service.name into app_id on two test projects and it lined up, that keeps OTLP inside the freeze so it's fine by me, a separate table can wait until Frankfurt is at 100%."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "22",
+      "operationId": "tessera-accept-22",
+      "rationale": "This is the list I ran for the Sep 22 step with the rollback command written first, so Marcus and I run the same steps from here."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "24",
+      "operationId": "tessera-accept-24",
+      "rationale": "Matches how we've been checking SDK releases so far, accepting it for now, it may need a pass on mobile networks later."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "30",
+      "operationId": "tessera-accept-30",
+      "rationale": "The June 14 rollback took 40 minutes because nobody had the command written down, so I'd like this on every step from now on."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "31",
+      "operationId": "tessera-accept-31",
+      "rationale": "We lost most of June triaging traces nobody could read, so I think checking the mappings first is worth writing down, accepting."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "12",
+        "14",
+        "26",
+        "28",
+        "34",
+        "35"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "12",
+      "operationId": "tessera-accept-12",
+      "rationale": "Saved cohorts only keeps the storyteller off ad hoc queries and on the replica Marcus already watches, that trade-off seems fine for the keynote and we can look at live cohorts after Resolve."
+    },
+    {
+      "op": "decide",
+      "action": "reject",
+      "file": "14",
+      "operationId": "tessera-reject-14",
+      "rationale": "Shard reads are what caused the July timeouts and the replica decision moved cohort reads off the shards for that reason, so I'm rejecting this, I'll set a replica lag alert at 10 minutes instead and we can look at the numbers after the keynote."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "20",
+        "25",
+        "32"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "25",
+      "operationId": "tessera-accept-25",
+      "rationale": "Priya's Figma pass and the notes from Dana's team both point at showing the unmatched words, accepting so it ships at Resolve, I'd still like to see it in Thursday's run-through."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "16",
+        "27"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "13",
+      "operationId": "tessera-accept-13",
+      "rationale": "I went through the tiers against Ravi's October bursts and 3x for 60 seconds would have covered them, so the revised version looks good to me, the one case I'd still watch is a client that bursts again right after the 60 seconds."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "16",
+      "operationId": "tessera-accept-16",
+      "rationale": "The flat $400 cap doesn't fit teams like Elena's that run the explainer on every cohort, so per tier with Enterprise set by contract replaces it."
+    },
+    {
+      "op": "decide",
+      "action": "accept",
+      "file": "27",
+      "operationId": "tessera-accept-27",
+      "rationale": "Finance asked for invoices off the billing meter after the September slip, so this is good to go, I'd like to see one real invoice from staging before the first Enterprise run though."
+    },
+    {
+      "op": "publish",
+      "add": [
+        "21",
+        "29"
+      ]
+    },
+    {
+      "op": "decide",
+      "action": "retire",
+      "file": "24",
+      "operationId": "tessera-retire-24",
+      "rationale": "Retiring this one, office Wi-Fi hid the flush ANR, and the release smoke moves to the LTE emulator profile after a cold start once the flush thread closes."
+    }
+  ]
+}

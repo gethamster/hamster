@@ -1,6 +1,8 @@
-// The MCP Apps card surface against a real Studio: the ChatGPT-shaped OAuth flow (DCR, PKCE,
-// consent, RFC 9207 `iss`), real seed data, the gated tool list, and every card rendered in a
-// ChatGPT-shaped MCP Apps host across states, themes and widths. Never mock auth or the server.
+// The MCP Apps card surface against a real Studio: the ChatGPT- and Claude-shaped OAuth flows (DCR,
+// PKCE, consent, RFC 9207 `iss`), real seed data (the Tessera demo team's knowledge), the gated tool
+// list, and every card rendered in an MCP Apps host across states, themes, widths and host shapes
+// (ChatGPT's, claude.ai's with its style variables, and Claude Desktop's results without
+// structuredContent). Never mock auth or the server.
 // The only non-live tool results are the files in chatgpt-host/fixtures (`*.shaped.json`, written
 // to the server's exact result shapes for states a live run can't produce on demand) and the
 // capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
@@ -27,8 +29,12 @@ assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
 // `--only=decision,thread` runs just those card variants of the grid; `accept` runs the accept-from-card steps and
-// `touch` the touch-target check.
+// `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
+const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
+// `--capture=fixtures` skips recording a live capture (it needs the stack's model access): capture's completed state is
+// left out, and its other states draw from fixtures and a refused call.
+const liveCapture = !process.argv.includes('--capture=fixtures');
 const work = join(tmpdir(), 'supabuild-chatgpt');
 const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
 const recorded = join(work, 'recorded');
@@ -37,6 +43,8 @@ const fixtures = join(hostRoot, 'fixtures');
 const hostDist = join(work, 'harness-host');
 
 const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
+// The callback Claude's web, Desktop and mobile clients share, so Studio pins the connection as Claude's.
+const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 // One version names both the ui:// resource and the asset path; Studio and the view build read the same file.
 const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.meta.url), 'utf8')).trim();
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
@@ -44,13 +52,13 @@ const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 const DECIDE_TOOL = 'decide_proposal';
 const CARD_META = 'supabuild/card';
-const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174 };
+const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175 };
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
-const DEMO_PROJECT = 'Decisions demo';
-const EMPTY_PROJECT = 'Decisions demo (empty)';
+const DEMO_PROJECT = 'Tessera cards';
+const EMPTY_PROJECT = 'Tessera cards (empty)';
 const FULLSCREEN_CLEARANCE = 184;
 
-// ---------- Studio session, projects and the ChatGPT-shaped OAuth connection ----------
+// ---------- Studio session, projects and the ChatGPT- and Claude-shaped OAuth connections ----------
 
 async function signIn(browser) {
   const context = await browser.newContext({ baseURL: origin });
@@ -99,8 +107,9 @@ async function revokeOwnConnections(context) {
   }
 }
 
-/** Connects the way ChatGPT does and returns the access token. This is the auth integration test. */
-async function connectLikeChatGPT(context, project) {
+/** Connects the way ChatGPT (or, with Claude's name and callback, Claude) does and returns the access token. This
+ * is the auth integration test. */
+async function connectAs(context, project, { name = 'ChatGPT', callback = CHATGPT_CALLBACK } = {}) {
   const prm = await (await fetch(`${origin}/.well-known/oauth-protected-resource/mcp`)).json();
   assert.equal(prm.resource, `${origin}/mcp`);
   assert.deepEqual(prm.authorization_servers, [origin]);
@@ -111,15 +120,15 @@ async function connectLikeChatGPT(context, project) {
 
   const registered = await fetch(metadata.registration_endpoint, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: 'ChatGPT', redirect_uris: [CHATGPT_CALLBACK], token_endpoint_auth_method: 'none' }),
+    body: JSON.stringify({ client_name: name, redirect_uris: [callback], token_endpoint_auth_method: 'none' }),
   });
-  assert.equal(registered.status, 201, 'Dynamic client registration must accept ChatGPT\'s callback.');
+  assert.equal(registered.status, 201, `Dynamic client registration must accept ${name}'s callback.`);
   const { client_id: clientId } = await registered.json();
   ownClients.add(clientId);
 
   const verifier = base64url(randomBytes(32));
   const request = {
-    response_type: 'code', client_id: clientId, redirect_uri: CHATGPT_CALLBACK,
+    response_type: 'code', client_id: clientId, redirect_uri: callback,
     code_challenge: base64url(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
     state: base64url(randomBytes(12)), scope: 'system:access', resource: prm.resource,
   };
@@ -136,12 +145,12 @@ async function connectLikeChatGPT(context, project) {
     return new URL((await response.json()).redirectUrl);
   };
   const denied = await consent(false);
-  assert.equal(`${denied.origin}${denied.pathname}`, CHATGPT_CALLBACK);
+  assert.equal(`${denied.origin}${denied.pathname}`, callback);
   assert.equal(denied.searchParams.get('error'), 'access_denied');
   assert.equal(denied.searchParams.get('state'), request.state);
   assert.equal(denied.searchParams.get('iss'), origin, 'A denied authorization must carry iss.');
   const approved = await consent(true);
-  assert.equal(`${approved.origin}${approved.pathname}`, CHATGPT_CALLBACK);
+  assert.equal(`${approved.origin}${approved.pathname}`, callback);
   assert.equal(approved.searchParams.get('state'), request.state);
   assert.equal(approved.searchParams.get('iss'), origin, 'An approved authorization must carry iss.');
   const code = approved.searchParams.get('code');
@@ -149,7 +158,7 @@ async function connectLikeChatGPT(context, project) {
 
   const token = await fetch(metadata.token_endpoint, {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: CHATGPT_CALLBACK, code, code_verifier: verifier, resource: prm.resource }),
+    body: new URLSearchParams({ grant_type: 'authorization_code', client_id: clientId, redirect_uri: callback, code, code_verifier: verifier, resource: prm.resource }),
   });
   assert.equal(token.status, 200);
   const issued = await token.json();
@@ -177,38 +186,17 @@ async function rpc(token, method, params = {}) {
 }
 const callTool = (token, name, args) => rpc(token, 'tools/call', { name, arguments: args });
 
-// ---------- Seed: agent publish of proposed records, a person's acceptance, a native thread ----------
+// ---------- Seed: the Tessera team's knowledge, as published by its agents and decided by a person ----------
 
-const SEED = {
-  retry: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a01',
-  orgChecks: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a02',
-  csvFirst: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a03',
-  bom: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a04',
-  optionalChecks: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a05',
-  billingMethod: '3f0c8a52-7d41-4b6e-9a1f-2c5d8e7b4a06',
-};
+// The media repo's Tessera corpus and plan, copied verbatim into tessera/ (the plan gains a `source` pin): 36 documents
+// (decisions, scopes, methods, lessons, features, notes) with their own titles, links and lengths, published step by
+// step, then accepted, rejected, superseded and retired by a person in plan order with each decision's own note. Ids
+// come from the plan, so cells name documents by their plan key. Two files the plan marks `draft` are published at
+// their final content, without the draft revision; re-copy both directories when the media corpus changes.
+const tesseraRoot = fileURLToPath(new URL('./tessera/', import.meta.url));
+const TESSERA = JSON.parse(await readFile(join(tesseraRoot, 'plan.json'), 'utf8'));
+const doc = key => TESSERA.files[key].id;
 const okf = (type, title, extension, body) => `---\ntype: ${type}\ntitle: ${JSON.stringify(title)}\nsupabuild:\n  status: proposed\n${extension}---\n${body}\n`;
-const SEED_FILES = [
-  { id: SEED.retry, path: 'decisions/retry-failed-checkouts.md', content: okf('Decision', 'Retry failed checkouts once',
-    '  applies_to: [checkout, billing]\n  rationale: Double charges cost more than a lost sale.\n',
-    'When a checkout payment fails with a retryable error, retry it once after two seconds, then show the failure to the customer.') },
-  { id: SEED.orgChecks, path: 'decisions/org-checks-mandatory.md', content: okf('Decision', 'Keep org checks mandatory on reviewer settings',
-    '  applies_to: [reviewer-settings]\n  rationale: Org checks protect every repository.\n',
-    'Repository reviewer settings cannot turn off the organization\'s mandatory checks.') },
-  { id: SEED.csvFirst, path: 'decisions/csv-before-parquet.md', content: okf('Decision', 'Ship CSV export before Parquet',
-    '  applies_to: [reports, export]\n  rationale: Most customers open exports in a spreadsheet.\n',
-    'Reports export to CSV first. Parquet follows once CSV export is stable.') },
-  { id: SEED.bom, path: 'decisions/export-utf8-bom.md', content: okf('Decision', 'Export uses UTF-8 with BOM',
-    '  applies_to: [reports, export]\n  rationale: Spreadsheet apps misread UTF-8 without a byte order mark.\n',
-    'CSV exports are UTF-8 with a byte order mark, so spreadsheet apps detect the encoding.') },
-  { id: SEED.optionalChecks, path: 'decisions/optional-checks-per-repository.md', content: okf('Decision', 'Allow optional checks per repository',
-    `  applies_to: [reviewer-settings]\n  supersedes: ${SEED.orgChecks}\n  rationale: Large monorepos need to turn off checks that don't apply to them.\n`,
-    'Repository admins may turn individual org checks off for their own repository.') },
-  { id: SEED.billingMethod, path: 'method/billing-pricing-copy.md', content: okf('Method', 'Billing pages follow the pricing copy guide',
-    '  applies_to: [billing]\n',
-    'Every billing page uses the pricing copy guide for plan names, prices and tax wording.') },
-];
-const ACCEPT = [SEED.retry, SEED.orgChecks, SEED.csvFirst, SEED.billingMethod];
 
 async function seed(context, project, token) {
   const knowledge = async (operation, args) => {
@@ -220,27 +208,31 @@ async function seed(context, project, token) {
     if (response.status !== 200) assert.fail(`knowledge.${operation}: ${response.status} ${await response.text()}`);
     return response.json();
   };
-  let head = await knowledge('read', {});
-  const missing = SEED_FILES.filter(file => !head.files.some(existing => existing.id === file.id));
-  if (missing.length) {
-    const files = [...head.files.map(({ id, path, content }) => ({ id, path, content })), ...missing];
-    await knowledge('publish', { operationId: `chatgpt-seed-${head.revision ?? 'empty'}`, expectedRevision: head.revision, files });
-  }
   const { csrfToken, projects } = await session(context);
   const scope = projects.find(item => item.id === project.id);
-  for (const fileId of ACCEPT) {
-    head = await knowledge('read', {});
-    const file = head.files.find(item => item.id === fileId);
-    if (!/^\s+status:\s*proposed\s*$/m.test(file.content)) continue;
-    const accepted = await context.request.post(`/api/v1/projects/${project.id}/knowledge/decisions`, {
+  for (const [index, step] of TESSERA.steps.entries()) {
+    const head = await knowledge('read', {});
+    if (step.op === 'publish') {
+      const missing = step.add.filter(key => !head.files.some(existing => existing.id === doc(key)));
+      if (!missing.length) continue;
+      const added = await Promise.all(missing.map(async key => ({ id: doc(key), path: TESSERA.files[key].path, content: await readFile(join(tesseraRoot, TESSERA.files[key].path), 'utf8') })));
+      const files = [...head.files.map(({ id, path, content }) => ({ id, path, content })), ...added];
+      await knowledge('publish', { operationId: `tessera-seed-${index}`, expectedRevision: head.revision, files });
+      continue;
+    }
+    // A decision applies once: accept and reject decide a proposal, retire an accepted record.
+    const file = head.files.find(item => item.id === doc(step.file));
+    const status = file.content.match(/^\s+status:\s*(\w+)\s*$/m)?.[1];
+    if (status !== (step.action === 'retire' ? 'accepted' : 'proposed')) continue;
+    const decided = await context.request.post(`/api/v1/projects/${project.id}/knowledge/decisions`, {
       headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
-      data: { operationId: `chatgpt-seed-accept-${fileId}`, fileId, revision: head.revision, action: 'accept', rationale: 'Agreed in review.' },
+      data: { operationId: step.operationId, fileId: file.id, revision: head.revision, action: step.action, rationale: step.rationale },
     });
-    assert.equal(accepted.status(), 200, `Accept ${file.path}: ${await accepted.text()}`);
+    assert.equal(decided.status(), 200, `${step.action} ${file.path}: ${await decided.text()}`);
   }
   const thread = await context.request.post('/api/v1/threads', {
     headers: { 'X-Studio-CSRF': csrfToken, Origin: origin },
-    data: { orgId: scope.orgId, projectId: project.id, idea: 'CSV export for reports', operationId: 'chatgpt-seed-thread-1' },
+    data: { orgId: scope.orgId, projectId: project.id, idea: 'Frankfurt cutover: 100% step and rollback', operationId: 'tessera-seed-thread-1' },
   });
   assert.equal(thread.status(), 200, `Create the seed thread: ${await thread.text()}`);
   return { threadId: (await thread.json()).id };
@@ -308,7 +300,7 @@ async function startHost(tokens, project) {
     define: { __HARNESS_ORIGINS__: JSON.stringify(ORIGINS) },
     build: { outDir: hostDist, emptyOutDir: true, rolldownOptions: { input: { index: join(hostRoot, 'index.html'), sandbox: join(hostRoot, 'sandbox.html') } } },
   });
-  const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty)];
+  const servers = [mcpProxy(PORTS.seeded, tokens.seeded), mcpProxy(PORTS.empty, tokens.empty), mcpProxy(PORTS.claude, tokens.claude)];
   servers.push(createServer(async (req, res) => {
     const path = new URL(req.url, ORIGINS.host).pathname;
     if (path === '/sandbox.html') return void res.writeHead(404).end('The sandbox has its own origin.');
@@ -318,7 +310,11 @@ async function startHost(tokens, project) {
       if (!file) return void res.writeHead(404).end();
       const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
       // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
-      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+      // The text item is the same JSON (a Desktop-shaped host reads it instead), so it changes with it.
+      if (result.structuredContent?.status === 'working') {
+        result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+        result.content[0].text = JSON.stringify(result.structuredContent);
+      }
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
     await sendFile(res, hostDist, path === '/' ? '/index.html' : path);
@@ -380,10 +376,10 @@ async function checkSurface(token) {
 async function recordCapture(token) {
   await mkdir(recorded, { recursive: true });
   const args = {
-    kind: 'intent', title: 'Exports open cleanly in spreadsheets',
-    statement: 'A report export should open in Excel or Google Sheets with no import steps.',
-    rationale: 'Most customers open exports in a spreadsheet and give up when the encoding or columns are wrong.',
-    context: 'Discussed while planning the reports export, after support tickets about garbled characters.',
+    kind: 'intent', title: 'Ground cohort prompts in each customer\'s own event names',
+    statement: 'The cohort builder should test every prompt against the customer\'s real event taxonomy before the keynote.',
+    rationale: 'Demo prompts written against our sample taxonomy failed on Dana\'s team\'s event names in the beta.',
+    context: 'Raised in the cohort builder thread after the beta feedback notes; Priya and Sarah agreed to try it on two customers first.',
   };
   const workingFile = join(recorded, 'capture-working.json');
   const deadline = Date.now() + 5 * 60_000;
@@ -401,11 +397,26 @@ async function recordCapture(token) {
   return { args, haveWorking: existsSync(workingFile) };
 }
 
+/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only decide tool, and the
+ * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
+async function checkClaudeSurface(token) {
+  const { tools } = await rpc(token, 'tools/list');
+  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI && tool.name !== DECIDE_TOOL);
+  assert.equal(cards.length, 6, 'A Claude connection adds six card tools.');
+  assert.deepEqual(tools.find(tool => tool.name === DECIDE_TOOL)?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only for Claude.`);
+  const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
+  // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
+  if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');
+  return { cards: cards.map(tool => tool.name) };
+}
+
 // ---------- The grid ----------
 
+// `narrow` is the 320 px floor Claude asks cards to work at: inline, the host page's 16 px margins leave the frame's
+// content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport.
 const VIEWPORTS = {
-  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 } },
-  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 } },
+  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 } },
+  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 } },
 };
 
 function viewFrame(page) {
@@ -434,7 +445,14 @@ function measure({ clearance }) {
   const all = [...document.body.querySelectorAll('*')].filter(visible);
   const smallText = all.filter(element => [...element.childNodes].some(node => node.nodeType === 3 && node.textContent.trim())
     && parseFloat(getComputedStyle(element).fontSize) < 12).map(label);
-  const smallTargets = all.filter(element => element.matches('button, a[href], [role="button"], input, select, textarea'))
+  // A link inside a sentence is exempt, as in WCAG 2.5.8: its size is set by the line height of the text around it.
+  // A link alone in its paragraph or list item is no sentence, so it stays checked.
+  const inSentence = element => {
+    const block = element.closest('p, li, td, blockquote');
+    return element.matches('a[href]') && getComputedStyle(element).display === 'inline' && block !== null
+      && block.textContent.trim().length > element.textContent.trim().length;
+  };
+  const smallTargets = all.filter(element => element.matches('button, a[href], [role="button"], input, select, textarea') && !inSentence(element))
     .filter(element => { const box = element.getBoundingClientRect(); return box.width < 24 || box.height < 24; }).map(label);
   const nestedScroll = all.filter(element => {
     const style = getComputedStyle(element);
@@ -460,7 +478,7 @@ function measure({ clearance }) {
 }
 
 async function runCell(browser, cell) {
-  const name = `${cell.variant}-${cell.state}-${cell.theme}-${cell.width}`;
+  const name = `${cell.variant}-${cell.state}-${cell.host}-${cell.theme}-${cell.width}`;
   const mode = cell.mode ?? 'inline';
   const page = await browser.newPage({ viewport: VIEWPORTS[mode][cell.width], deviceScaleFactor: 2, colorScheme: cell.theme });
   const consoleErrors = [];
@@ -475,7 +493,7 @@ async function runCell(browser, cell) {
   const problems = [];
   const check = (ok, message) => { if (!ok) problems.push(message); };
   try {
-    const query = new URLSearchParams({ tool: cell.tool, args: JSON.stringify(cell.args ?? {}), theme: cell.theme, mode, mcp: cell.mcp ?? 'seeded' });
+    const query = new URLSearchParams({ tool: cell.tool, args: JSON.stringify(cell.args ?? {}), theme: cell.theme, mode, mcp: cell.mcp, host: cell.host });
     if (cell.result) query.set('result', cell.result);
     const frame = await openView(page, query);
     if (cell.waitFor) await frame.getByText(cell.waitFor, { exact: false }).first().waitFor({ timeout: 120_000 });
@@ -535,52 +553,71 @@ async function runCell(browser, cell) {
   return { name, ok: !problems.length, problems };
 }
 
-function cells({ threadId, haveWorking }) {
+function cells({ threadId, haveWorking, live }) {
   const random = randomUUID();
   const variants = [
+    // Proposals first: Tessera has six awaiting a decision, so the inline card shows only proposals.
     { variant: 'decisions', kind: 'decisions', tool: 'open_decisions', args: {}, states: [
-      { state: 'inline', expectText: /Retry failed checkouts once|Export uses UTF-8 with BOM/ },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /Retry failed checkouts once/ },
+      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step through Resolve week/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off/ },
       { state: 'empty', mcp: 'empty', expectText: /No decisions yet/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
-    { variant: 'search', kind: 'decisions', tool: 'find_decisions', args: { query: 'checkout retries' }, states: [
-      { state: 'inline', expectText: /Retry failed checkouts once/ },
-      { state: 'empty', args: { query: 'pricing tiers' }, expectText: /No decisions mention/ },
+    { variant: 'search', kind: 'decisions', tool: 'find_decisions', args: { query: 'rollback' }, states: [
+      { state: 'inline', expectText: /Every cutover step names its rollback before it runs/ },
+      { state: 'empty', args: { query: 'kubernetes autoscaling' }, expectText: /No decisions mention/ },
       { state: 'error', args: { query: '' } },
     ] },
-    { variant: 'decision', kind: 'decision', tool: 'show_decision', args: { document_id: SEED.optionalChecks }, states: [
-      // ≤ 2 primary actions: a decidable proposal spends them on Accept and Reject; Expand is apart.
-      { state: 'inline', expectText: /Allow optional checks per repository/, expand: 'Expand' },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /Repository admins may turn/ },
+    // The longest title, an accepted decision four documents are constrained by.
+    { variant: 'decision', kind: 'decision', tool: 'show_decision', args: { document_id: doc('01') }, states: [
+      { state: 'inline', expectText: /Freeze ClickHouse events table DDL/, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Owner: Marcus Rodriguez/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
+    ] },
+    // ≤ 2 primary actions: a decidable proposal spends them on Accept and Reject; Expand is apart.
+    { variant: 'proposal', kind: 'decision', tool: 'show_decision', args: { document_id: doc('21') }, states: [
+      { state: 'inline', expectText: /Hold EU-Frankfurt at the 25% step/, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /What it costs/ },
+    ] },
+    // A proposed scope through the decision card's layout.
+    { variant: 'scope', kind: 'decision', tool: 'show_decision', args: { document_id: doc('10') }, states: [
+      { state: 'inline', expectText: /Send anomaly insights to a customer's Slack alert channel/, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Acceptance criteria/ },
+    ] },
+    // A decision the per-tier cap superseded: its pill says so (its "Superseded by" chip doesn't count).
+    { variant: 'superseded', kind: 'decision', tool: 'show_decision', args: { document_id: doc('15') }, states: [
+      { state: 'inline', expectText: /Superseded(?! by)/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /drafting/i }] : []),
-      { state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ },
+      ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
       { state: 'failed', result: 'capture-failed.shaped', expectText: /Change the wording to capture again/ },
       { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
-      { state: 'inline', expectText: /CSV export/i, expand: 'Expand' },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /CSV export/i },
+      { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
       { state: 'error', args: { thread_id: random } },
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [
-      { state: 'inline', expectText: /CSV export/i },
+      { state: 'inline', expectText: /Frankfurt cutover/i },
       { state: 'empty', mcp: 'empty', expectText: /No delivery threads yet/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
-    { variant: 'guidance', kind: 'guidance', tool: 'get_guidance', args: { request: 'A new billing page for plan upgrades' }, states: [
-      { state: 'inline', expectText: /Must follow|pricing copy guide/i },
-      { state: 'fullscreen', mode: 'fullscreen', expectText: /pricing copy guide|Retry failed checkouts once/i },
+    { variant: 'guidance', kind: 'guidance', tool: 'get_guidance', args: { request: 'Run the Frankfurt cutover 100% step' }, states: [
+      { state: 'inline', expectText: /names its rollback|Freeze ClickHouse|Cutover step checklist/ },
+      { state: 'fullscreen', mode: 'fullscreen', expectText: /names its rollback|Freeze ClickHouse|Cutover step checklist/ },
       { state: 'empty', mcp: 'empty', expectText: /No accepted decisions apply yet/ },
       { state: 'error', args: { request: '' } },
     ] },
   ];
-  return variants.flatMap(({ states, ...variant }) => states.flatMap(state => ['light', 'dark'].flatMap(theme =>
-    ['desktop', 'phone'].map(width => ({ ...variant, ...state, theme, width })))));
+  // Each host shape reads the same project: ChatGPT and Claude through their own pinned connection (the empty project
+  // keeps the ChatGPT one), Desktop through Claude's. Desktop draws with claude.ai's styles and differs only in how
+  // results reach the card, so one theme and width per state covers it.
+  const shapes = { chatgpt: [['light', 'dark'], ['desktop', 'phone', 'narrow']], claude: [['light', 'dark'], ['desktop', 'phone', 'narrow']], desktop: [['light'], ['desktop']] };
+  return variants.flatMap(({ states, ...variant }) => states.flatMap(state => Object.entries(shapes).flatMap(([host, [themes, widths]]) =>
+    themes.flatMap(theme => widths.map(width => ({ ...variant, ...state, host, theme, width, mcp: state.mcp ?? (host === 'chatgpt' ? 'seeded' : 'claude') }))))));
 }
 
 /** Publishes a new proposed decision as an agent and returns its id. */
@@ -694,7 +731,7 @@ async function touchTargets(browser) {
   const measureCard = async options => {
     let facts;
     await withPages(browser, 1, `touch-${options.hasTouch ? 'coarse' : 'fine'}`, async page => {
-      const frame = await openDecision(page, SEED.optionalChecks);
+      const frame = await openDecision(page, doc('21'));
       await acceptButton(frame).waitFor({ timeout: 10_000 });
       facts = await frame.evaluate(() => ({
         coarse: matchMedia('(pointer: coarse)').matches,
@@ -726,20 +763,22 @@ let context;
 try {
   context = await signIn(browser);
   const project = await ensureProject(context, DEMO_PROJECT);
-  const token = await connectLikeChatGPT(context, project);
+  const token = await connectAs(context, project);
   const seeded = await seed(context, project, token);
   console.log(JSON.stringify({ step: 'seed', project: { id: project.id, name: project.name }, ...seeded }));
   if (!seedOnly) {
     const emptyProject = await ensureProject(context, EMPTY_PROJECT);
-    const emptyToken = await connectLikeChatGPT(context, emptyProject);
+    const emptyToken = await connectAs(context, emptyProject);
+    const claudeToken = await connectAs(context, project, { name: 'Claude', callback: CLAUDE_CALLBACK });
+    console.log(JSON.stringify({ step: 'claude surface', ...await checkClaudeSurface(claudeToken) }));
     const titles = await checkSurface(token);
     console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
-    const capture = !only || only.includes('capture') ? await recordCapture(token) : { haveWorking: false };
+    const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
     console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
     await mkdir(shots, { recursive: true });
-    stopHost = await startHost({ seeded: token, empty: emptyToken }, project);
-    const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking })
-      .filter(cell => !only || only.includes(cell.variant))
+    stopHost = await startHost({ seeded: token, empty: emptyToken, claude: claudeToken }, project);
+    const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
+      .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
       .map(cell => ({ ...cell, title: titles[cell.tool] }))
       .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
     const results = [];
