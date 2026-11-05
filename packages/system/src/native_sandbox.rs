@@ -87,7 +87,9 @@ pub fn run(args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
         Some("prepare") => prepare(&options(&args[1..])?),
         Some("enroll") => enroll(&options(&args[1..])?),
-        _ => bail!("usage: system sandbox <prepare|enroll> --state DIR --gateway-port N --access-port N --studio-port N"),
+        _ => bail!(
+            "usage: system sandbox <prepare|enroll> --state DIR --gateway-port N --access-port N --studio-port N"
+        ),
     }
 }
 
@@ -154,7 +156,12 @@ pub fn docker_socket() -> Result<(PathBuf, PathBuf)> {
     )?;
     let host = docker(
         &cli,
-        &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+        &[
+            "context",
+            "inspect",
+            "--format",
+            "{{.Endpoints.docker.Host}}",
+        ],
     )?;
     let socket = host
         .strip_prefix("unix://")
@@ -267,7 +274,13 @@ fn pki(gateway: &Path, tls: &Path) -> Result<()> {
     )?;
     let path = |p: &Path| p.to_string_lossy().into_owned();
     openssl(&[
-        "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", &path(&key),
+        "ecparam",
+        "-name",
+        "prime256v1",
+        "-genkey",
+        "-noout",
+        "-out",
+        &path(&key),
     ])?;
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
     openssl(&[
@@ -376,7 +389,10 @@ enable_bind_mounts = false
     private_dir(&root.join("gateway-state"))?;
 
     let policies = root.join("policies");
-    private_file(&policies.join("thread-minion.yaml"), THREAD_POLICY.as_bytes())?;
+    private_file(
+        &policies.join("thread-minion.yaml"),
+        THREAD_POLICY.as_bytes(),
+    )?;
     private_file(
         &policies.join("team-workspace.yaml"),
         WORKSPACE_POLICY.as_bytes(),

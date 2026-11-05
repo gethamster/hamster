@@ -70,7 +70,9 @@ pub fn installed(report: &Value) {
     if opened {
         eprintln!("Opening Studio in your browser. Create your account to get started.");
         if copied {
-            eprintln!("Your one-time setup code is on the clipboard; paste it if Studio asks for it.");
+            eprintln!(
+                "Your one-time setup code is on the clipboard; paste it if Studio asks for it."
+            );
         }
     } else {
         eprintln!("Open that address in your browser and create your account.");
