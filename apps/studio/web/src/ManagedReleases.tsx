@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Package } from 'lucide-react';
-import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
-import { PanelContentHeader } from './components/PanelContentHeader';
+import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
@@ -17,18 +16,10 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
   } : null;
 }
 
-export function ManagedReleases({ orgId, projectId }: { orgId: string; projectId: string }) {
-  const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId);
-  const [selected, select] = useState(projectId);
-  const current = projects.find(project => project.id === selected) ?? projects[0];
-  return <section className="grid gap-5" aria-label="Releases">
-    <PanelContentHeader title="Releases" />
-    {current ? <>
-      <PillPicker ariaLabel="Project" variant="field" value={current.id} onChange={select} options={projects.map(project => ({ value: project.id, label: project.name }))} />
-      <ProjectReleases key={`${orgId}:${current.id}`} orgId={orgId} projectId={current.id} />
-    </> : <p className="text-sm text-muted-foreground">Create a project to configure releases.</p>}
-  </section>;
+export function ManagedReleases(props: ProjectSettingsProps) {
+  return <ProjectSettings {...props} title="Releases" empty="Create a project to configure releases.">
+    {projectId => <ProjectReleases orgId={props.orgId} projectId={projectId} />}
+  </ProjectSettings>;
 }
 
 function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: string }) {

@@ -299,9 +299,6 @@ pub fn session_options(context: &SandboxSessionContext) -> Result<Value> {
             _ => anyhow::bail!("missing authenticated OpenShell identity: {key}"),
         }
     };
-    if auth.attributes.contains_key("studio_automation_grant_id") {
-        anyhow::bail!("OpenShell automation grants are not yet supported by the access service");
-    }
     let external_grant_id = match auth.attributes.get("studio_external_grant_id") {
         Some(AuthAttributeValue::One(value)) => Some(value.as_str()),
         None => None,

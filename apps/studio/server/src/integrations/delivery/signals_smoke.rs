@@ -22,7 +22,6 @@ struct Owner {
     native_reads: Arc<AtomicUsize>,
     forbid: Arc<AtomicBool>,
     revoke: Arc<AtomicBool>,
-    revoke_grant: Arc<Mutex<Option<Uuid>>>,
 }
 async fn list(State(owner): State<Owner>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
     assert_eq!(headers["x-tenant-id"], "signals-smoke");
@@ -49,14 +48,6 @@ async fn native_history(State(owner): State<Owner>, Path(session): Path<String>)
 async fn resolutions(State(owner): State<Owner>, Path(id): Path<String>) -> Json<Value> {
     assert_eq!(owner.finding.lock().unwrap()["id"], id);
     owner.reads.fetch_add(1, Ordering::SeqCst);
-    let grant = *owner.revoke_grant.lock().unwrap();
-    if let Some(grant) = grant {
-        sqlx::query("UPDATE intelligence_automation_grants SET revoked_at=now() WHERE id=$1")
-            .bind(grant)
-            .execute(&owner.state.pool)
-            .await
-            .unwrap();
-    }
     if owner.revoke.load(Ordering::SeqCst) {
         sqlx::query("UPDATE users SET active=false WHERE id=$1")
             .bind(owner.actor)
@@ -230,7 +221,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         native_reads: Arc::new(AtomicUsize::new(0)),
         forbid: Arc::new(AtomicBool::new(false)),
         revoke: Arc::new(AtomicBool::new(false)),
-        revoke_grant: Arc::new(Mutex::new(None)),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -303,19 +293,6 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         revalidate_feedback_refs(&state,actor,&scope,&clients,"original-run",&saved["horde"]).await?;
         owner.receipts.lock().unwrap()[0]["finding_id"]=json!(Uuid::new_v4());
         assert_eq!(inspect_signals(&state,&context,thread).await?["backend"]["findings"][0]["status"],"unknown");
-        let grant=Uuid::new_v4();
-        sqlx::query("INSERT INTO intelligence_automation_grants(id,org_id,issuer_id,executor_id,target_id,action,audience,policy_revision,expires_at,max_invocations,token_budget,max_attempts,operation_id,request_hash) VALUES($1,$2,$3,$3,$4,'signals.inspect',$5,$6,now()+interval '1 hour',1,1,1,'inspect-fixture','fixture')")
-            .bind(grant).bind(org).bind(actor).bind(thread).bind(&context.audience)
-            .bind(context.policy_revision).execute(&pool).await?;
-        let automated=crate::intelligence::ExecutionContext {automation_grant_id:Some(grant),..context.clone()};
-        inspect_signals(&state,&automated,thread).await?;
-        *owner.revoke_grant.lock().unwrap()=Some(grant);
-        assert!(inspect_signals(&state,&automated,thread).await.is_err());
-        *owner.revoke_grant.lock().unwrap()=None;
-        let substituted=crate::intelligence::ExecutionContext {automation_grant_id:Some(Uuid::new_v4()),..automated};
-        let before=owner.reads.load(Ordering::SeqCst);
-        assert!(inspect_signals(&state,&substituted,thread).await.is_err());
-        assert_eq!(owner.reads.load(Ordering::SeqCst),before);
         owner.revoke.store(true,Ordering::SeqCst);
         assert!(inspect_signals(&state,&context,thread).await.is_err());
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM backend_operations").fetch_one(&pool).await?,1);

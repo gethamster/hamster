@@ -5,7 +5,7 @@ import { useActionFeedback } from "./components/ActionFeedback";
 import { threadKind, threadParents, threadChildren, hierarchyChildCandidates } from "./thread-hierarchy.mjs";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
-import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, type SettingsPage } from "./SettingsPanel";
+import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
@@ -77,9 +77,10 @@ function WorkspaceApp() {
   const { session } = useAuth();
   const [settingsOpen, setSettingsOpen] = useState(() => gitHubCallbackPending() || new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || Boolean(sessionStorage.getItem(pendingProviderConnectionKey)) || settingsPageFromHash() !== null);
   const [settingsInitialPage, setSettingsInitialPage] = useState<SettingsPage | undefined>(() => gitHubCallbackPending() ? gitHubCallbackPage() : new URLSearchParams(window.location.search).has('identityConnected') || new URLSearchParams(window.location.search).has('identityConnectionError') || sessionStorage.getItem(pendingProviderConnectionKey) ? 'security' : settingsPageFromHash() || undefined);
+  const [settingsInitialProjectId, setSettingsInitialProjectId] = useState<string | undefined>(() => settingsProjectFromHash() ?? undefined);
   const [section,setSection] = useState<Section | "System" | "Knowledge" | "Signals">(isSignalsHash(window.location.hash) ? "Signals" : window.location.hash === "#system" ? "System" : isKnowledgeHash(window.location.hash) ? "Knowledge" : "Threads");
 
-  const [orgId,setOrgId] = useState(session?.organizations[0]?.id || "");
+  const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === settingsProjectFromHash())?.orgId || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
@@ -130,12 +131,17 @@ function WorkspaceApp() {
     const route=(event:HashChangeEvent)=>{
       // Settings links open the modal; leaving one closes it. Returning to the page beneath skips re-routing, so its state (e.g. a draft) survives.
       const settings=settingsPageFromHash();
-      if(settings!==null){setSettingsInitialPage(settings||undefined);setSettingsOpen(true);return;}
-      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);}
+      if(settings!==null){
+        const targetProject = settingsProjectFromHash();
+        const targetOrganization = session.projects.find(project => project.id === targetProject)?.orgId;
+        if(targetOrganization)setOrgId(targetOrganization);
+        setSettingsInitialPage(settings||undefined);setSettingsInitialProjectId(targetProject??undefined);setSettingsOpen(true);return;
+      }
+      if(settingsPageFromHash(new URL(event.oldURL).hash)!==null){setSettingsOpen(false);setSettingsInitialPage(undefined);setSettingsInitialProjectId(undefined);}
       if(leavesSettingsToPageBeneath(event))return;
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
-  },[]);
+  },[session.projects]);
   const conversations = useMemo(()=>{
     const graph:any[]=reconcileConversations([],items);
     for(const node of graph){
@@ -156,9 +162,7 @@ function WorkspaceApp() {
     const types = Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type];
     if(types.length && !types.some((type: string) => type === "goal" ? ["goal","measure"].includes(record.kind) : type === "initiative" && record.kind === "initiative")) return false;
     const state = record.data?.state;
-    if(filter.length && !filter.some(value => value === "Needs you"
-      ? intelligence.decisions.some(decision=>decision.targetId===record.id&&decision.respondentId===session.user.id&&decision.state==="pending")
-      : value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
+    if(filter.length && !filter.some(value => value === "Working" ? state === "active" : value === "Done" && ["achieved","abandoned"].includes(state))) return false;
     return `${record.title} ${record.body||""}`.toLowerCase().includes(query.toLowerCase());
   });
   function openNativeRecord(id:string){setNativeRecordId(id);setSelected(null);setCreating(false);setSection("Threads");window.location.hash=new URLSearchParams({record:id}).toString();}
@@ -226,7 +230,7 @@ function WorkspaceApp() {
   }
   return (
     <div className="app-shell has-navigation">
-      <SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) setSettingsInitialPage(undefined); }} initialPage={settingsInitialPage} />
+      <SettingsPanel orgId={orgId} projectId={projectId} open={settingsOpen} onOpenChange={open => { setSettingsOpen(open); if (!open) { setSettingsInitialPage(undefined); setSettingsInitialProjectId(undefined); } }} initialPage={settingsInitialPage} initialProjectId={settingsInitialProjectId} />
       <WorkspaceNavigation
         orgId={orgId}
         projects={availableProjects}
@@ -360,7 +364,6 @@ function WorkspaceApp() {
           </ListPanel>
         )}
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
-          {(intelligence.decisions.some(decision=>decision.targetId===nativeRecord.id&&decision.state==="pending")||intelligence.automation.some(request=>request.targetId===nativeRecord.id))&&<PageContent><IntelligenceInbox orgId={orgId} decisions={intelligence.decisions.filter(decision=>decision.targetId===nativeRecord.id)} automation={intelligence.automation.filter(request=>request.targetId===nativeRecord.id)} onReplied={intelligence.refresh}/></PageContent>}
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
         {section === "Threads" && (creating || thread) && (
@@ -377,8 +380,8 @@ function WorkspaceApp() {
             ) : thread ? (
               <Detail
                 key={conversation!.id}
-                inbox={<IntelligenceInbox orgId={orgId} conversationId={actualConversationId} decisions={workIntelligence.decisions} inputs={workIntelligence.inputs} automation={workIntelligence.automation} onReplied={workIntelligence.refresh}/>}
-                needsYou={Object.values(pendingInbox(workIntelligence)).some(items=>items.length>0)}
+                inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
+                needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
                   conversation!.recordIds.includes(recordTarget?.id)
                     ? recordTarget?.id

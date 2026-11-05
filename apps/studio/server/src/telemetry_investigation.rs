@@ -29,23 +29,6 @@ pub async fn execute(
             "Provide a stable Signals operation ID.".into(),
         ));
     }
-    if context
-        .capabilities
-        .iter()
-        .any(|cap| cap == "execution.signals_diagnosis")
-    {
-        let bound: Value=sqlx::query_scalar("SELECT arguments FROM intelligence_invocations WHERE org_id=$1 AND actor_id=$2 AND grant_id=$3 AND work_ref->>'conversationId'=$4 AND state='running'")
-          .bind(context.organization_id).bind(context.actor_id).bind(context.automation_grant_id).bind(context.conversation_id.ok_or(AppError::Forbidden)?.to_string()).fetch_one(&state.pool).await?;
-        let expected = bound["signalsDiagnosis"]
-            .as_str()
-            .ok_or(AppError::Forbidden)?;
-        if (input.action == "claim" && input.payload["investigation_id"] != expected)
-            || (input.action != "claim"
-                && input.investigation_id.map(|id| id.to_string()).as_deref() != Some(expected))
-        {
-            return Err(AppError::Forbidden);
-        }
-    }
     let project = context.project_id.ok_or(AppError::Forbidden)?;
     let target = context.resource_id.ok_or(AppError::Forbidden)?;
     state
@@ -59,16 +42,7 @@ pub async fn execute(
     {
         state
             .authz
-            .check(
-                *actor,
-                context.organization_id,
-                if context.automation_grant_id.is_some() {
-                    target
-                } else {
-                    project
-                },
-                "read",
-            )
+            .check(*actor, context.organization_id, project, "read")
             .await?;
     }
     use sqlx::Row;

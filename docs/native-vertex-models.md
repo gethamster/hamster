@@ -89,10 +89,9 @@ Runtime credential failures remain real failures and do not authorize a fallback
 ## Reserve and settle calls
 
 The existing authenticated native `budget.policy`, `budget.reserve` and
-`budget.settle` operations retain Studio's resource authorization. Interactive
-calls receive a durable budget UUID and `invocationId: null`; automations retain
-their actual invocation UUID. Both carry the selected connection UUID and
-revision, a finite deadline, byte limits and output-token ceiling. Strict
+`budget.settle` operations retain Studio's resource authorization. Each call
+receives a durable budget UUID and carries the
+selected connection UUID and revision, a finite deadline, byte limits and output-token ceiling. Strict
 preflight total-token policies are rejected because this Vertex adapter does not
 provide exact preflight token counting.
 

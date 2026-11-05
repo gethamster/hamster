@@ -71,7 +71,7 @@ person's words but cannot add claims they did not make),
 **Scope.** Every operation requires the owner alone: Studio, their own MCP client, or
 their own Chief session. A Chief session is the person's own: they started it (from the
 Chief panel or a Discovery ask from their MCP client) in one of their projects, and it is
-not thread work or an automation (`memory::own_session`). Memory belongs to the person,
+not thread work (`memory::own_session`). Memory belongs to the person,
 not the project, so their facts follow them into every project's sessions. Such a
 session runs in the project's workspace and can write project files, so the agent may
 apply the person's preferences in what it writes there, as the person would. Any other
@@ -166,8 +166,7 @@ truth and builds up from new remembers and dreaming. The legacy code is removed.
 - There are no organization-level conversations: Studio refuses an agent conversation
   without a project or a thread, and the Chief panel always opens a session in the
   selected project. Private recall applies in the person's own Chief sessions, their
-  MCP client and Studio; thread work and automations, which other people share, get
-  none.
+  MCP client and Studio; thread work, which other people share, gets none.
 - Recall is lexical PostgreSQL full-text search over the derived index, with a
   12,000-character budget, deterministic order (protected, relevance, current before
   past-dated, newest, ID) and `total`, `complete`, `nextOffset`. Agents are told when a

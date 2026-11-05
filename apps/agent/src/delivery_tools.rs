@@ -76,9 +76,7 @@ pub(crate) fn catalog_admitted(
         None => {
             matches!(auth.authenticator.as_str(), "studio-service")
                 && auth.principal_type == "service"
-                && !["studio_automation_grant_id", "studio_external_grant_id"]
-                    .iter()
-                    .any(|key| auth.attributes.contains_key(*key))
+                && !auth.attributes.contains_key("studio_external_grant_id")
         }
     }
 }
@@ -168,13 +166,10 @@ fn compact_workspace_result(result: &Value) -> Value {
             "revision",
             "approvedRevision",
             "operationId",
-            "invocationId",
             "receipt",
             "receiptRefs",
             "sourceRefs",
             "context",
-            "signalClosure",
-            "signalFeedbackIntent",
             "reconciliation",
             "reconcileOnly",
             "runtimeOwner",
@@ -207,7 +202,6 @@ fn compact_workspace_result(result: &Value) -> Value {
                 "operationId",
                 "receipt",
                 "reconciliation",
-                "signalClosure",
                 "preview",
                 "checkpoint",
                 "acceptance",
@@ -499,12 +493,10 @@ mod tests {
     }
 
     #[test]
-    fn workspace_result_omits_bodies_but_preserves_owner_and_closure_evidence() {
-        let closure = json!({"operationId":"op","invocationId":"invoke","afterVersion":14,
-            "receiptHash":"actual-owner-hash","signalEvent":{"findingId":"finding"}});
+    fn workspace_result_omits_bodies_but_preserves_owner_evidence() {
         let error = json!({"message":"Owning failure","reconcileOperationId":"op"});
         let result = json!({"id":"work","version":14,"runId":"original-run","phase":"building",
-            "operationId":"op","signalClosure":closure,"error":error,"status":"uncertain",
+            "operationId":"op","error":error,"status":"uncertain",
             "context":{"sourceRefs":[{"resourceId":"work","version":14}]},
             "messages":[{"body":"a".repeat(120000)}],"brief":"b".repeat(120000),
             "records":{"artifacts":[{"id":"artifact","documentId":"doc","version":2,"body":"c".repeat(120000)}]},
@@ -518,7 +510,6 @@ mod tests {
             "runId",
             "phase",
             "operationId",
-            "signalClosure",
             "error",
             "status",
             "context",
@@ -644,7 +635,7 @@ mod tests {
         };
         assert!(!catalog_admitted("system_work_start", None, &auth));
         auth.attributes.insert(
-            "studio_automation_grant_id".into(),
+            "studio_external_grant_id".into(),
             AuthAttributeValue::One("grant".into()),
         );
         assert!(!catalog_admitted("system_work_start", None, &auth));
