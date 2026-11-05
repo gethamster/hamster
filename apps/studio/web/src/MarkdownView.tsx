@@ -4,6 +4,13 @@ import { markdownDocument } from "./markdown.mjs";
 import "./markdown-view.css";
 import "./artifact-view.css";
 
+function scrollToFragment(href: string) {
+  const fragment = href.slice(1);
+  let id = fragment;
+  try { id = decodeURIComponent(fragment); } catch { /* a malformed escape is looked up as written */ }
+  document.getElementById(id)?.scrollIntoView();
+}
+
 // Headings shift down one level: the surrounding panel owns the page's h1.
 const components: Components = {
   h1: ({ node: _, ...props }) => <h2 {...props} />,
@@ -12,9 +19,12 @@ const components: Components = {
   h4: ({ node: _, ...props }) => <h5 {...props} />,
   h5: ({ node: _, ...props }) => <h6 {...props} />,
   // The URL transform blanks unsafe schemes (javascript:, data:, ...); show those as plain text.
-  a: ({ node: _, href, children, ...props }) => href
-    ? <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>
-    : <span>{children}</span>,
+  // Studio routes on the hash, so a `#fragment` link (a GFM footnote) scrolls in place instead of navigating.
+  a: ({ node: _, href, children, ...props }) => !href
+    ? <span>{children}</span>
+    : href.startsWith("#")
+      ? <a {...props} href={href} onClick={event => { event.preventDefault(); scrollToFragment(href); }}>{children}</a>
+      : <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>,
   table: ({ node: _, ...props }) => <div className="markdown-table"><table {...props} /></div>,
 };
 
