@@ -400,6 +400,10 @@ impl Config {
         validate_image(&self.sandbox_image, local)?;
         if let Some(registry) = &self.snapshot_registry {
             crate::project_snapshot::validate_registry(registry)?;
+        } else if self.snapshot_prefix().is_none() {
+            tracing::info!(
+                "project snapshots disabled: the thread-minion image derives no snapshot repository and snapshot_registry is not set"
+            );
         }
         for (_, policy) in &self.owner_policies {
             crate::policy::validate_owner_policy(
@@ -692,7 +696,7 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
         placements.push(OwnerPlacement {
             template: (*template).to_owned(),
             image: format!(
-                "registry.example/{template}@sha256:{}",
+                "registry.example/team/dashboard/{template}@sha256:{}",
                 digest.to_string().repeat(64)
             ),
             resources: SandboxResourceProfile::Owner4Cpu8Gib,
