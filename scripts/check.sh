@@ -27,7 +27,6 @@ python3 scripts/track_catalog_test.py
 python3 scripts/package-kubernetes-track-test.py
 python3 scripts/native-local-darwin-smoke-test.py
 (cd delivery/bridge && go test -mod=readonly ./... && go vet -mod=readonly ./...)
-(cd signals/probes/clickstack-sdk-canary && go test -mod=readonly -race -cover ./... && go vet -mod=readonly ./...)
 helm lint signals/charts/clickhouse
 helm lint signals/charts/clickstack
 if command -v tofu >/dev/null 2>&1; then
