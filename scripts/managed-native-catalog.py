@@ -28,8 +28,16 @@ def download(pin, destination):
     subprocess.run(['curl', '--fail', '--silent', '--show-error', '--proto', '=https',
                     '--connect-timeout', '10', '--max-time', '300', '--max-filesize', str(pin['bytes']),
                     '--output', str(destination), pin['uri']], check=True)
-    if destination.stat().st_size != pin['bytes'] or hashlib.file_digest(destination.open('rb'), 'sha256').hexdigest() != pin['sha256']:
+    if destination.stat().st_size != pin['bytes'] or file_sha(destination) != pin['sha256']:
         raise ValueError('Native object differs from its frozen digest')
+
+
+def file_sha(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def assemble(scripts, inputs, sources, selection, output):
@@ -91,7 +99,7 @@ def assemble(scripts, inputs, sources, selection, output):
         native.assemble(tracks, 'developer-preview', catalog, native.load(reference), assembly_inputs, output)
         for filename in ('system-helper.source.tar.gz', 'system-helper.cli-evidence.json'):
             if (payloads / filename).exists():shutil.copyfile(payloads / filename, output / filename)
-        (output / 'managed-assembly.json').write_text(json.dumps({'schemaVersion':1, 'baseline':selection['baseline'], 'plan':plan, 'component_receipt_sha256':hashlib.file_digest((package/'receipt.json').open('rb'),'sha256').hexdigest(), 'runtime_qualified':False},sort_keys=True)+'\n')
+        (output / 'managed-assembly.json').write_text(json.dumps({'schemaVersion':1, 'baseline':selection['baseline'], 'plan':plan, 'component_receipt_sha256':file_sha(package/'receipt.json'), 'runtime_qualified':False},sort_keys=True)+'\n')
     return output
 
 
