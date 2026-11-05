@@ -1,4 +1,3 @@
-import { jobsFor, requestArtifactReview } from "./jobs.mjs";
 const nodeTypes = new Set([
   "doc",
   "paragraph",
@@ -188,8 +187,6 @@ const validDraft = (d) =>
   typeof d.body === "string" &&
   d.body.length <= 100000 &&
   validArtifactDocument(d.document);
-export const artifactDraftFor = (thread, id) =>
-  thread.jobs?.documentDrafts?.find((d) => d.artifactId === id);
 export function validArtifactDrafts(thread, drafts) {
   if (drafts === undefined) return true;
   const ids = new Set(artifactsFor(thread).map((a) => a.id));
@@ -205,54 +202,6 @@ export function validArtifactDrafts(thread, drafts) {
         Number.isFinite(Date.parse(d.updatedAt)),
     )
   );
-}
-export function saveArtifactDraft(thread, id, input) {
-  if (!artifactsFor(thread).some((a) => a.id === id) || !validDraft(input))
-    throw new Error("Enter a document title and valid content.");
-  const unreviewed = thread.jobs?.artifacts.find(a => a.id === id && a.status === "draft" && a.reviews?.length === 0);
-  if (unreviewed) return { ...thread, jobs: { ...jobsFor(thread), artifacts: thread.jobs.artifacts.map(a => a.id === id ? { ...a, title: input.title.trim(), body: input.body, document: structuredClone(input.document) } : a) } };
-  const jobs = jobsFor(thread),
-    existing = jobs.documentDrafts || [];
-  if (!existing.some((d) => d.artifactId === id) && existing.length >= 500)
-    throw new Error("This thread has reached its document limit.");
-  const draft = {
-    artifactId: id,
-    title: input.title.trim(),
-    body: input.body,
-    document: structuredClone(input.document),
-    updatedAt: new Date().toISOString(),
-  };
-  return {
-    ...thread,
-    jobs: {
-      ...jobs,
-      documentDrafts: [...existing.filter((d) => d.artifactId !== id), draft],
-    },
-  };
-}
-export function submitArtifactDraft(thread, id, approverId) {
-  const draft = artifactDraftFor(thread, id);
-  if (!draft)
-    throw new Error("Save document changes before requesting approval.");
-  const previous = artifactsFor(thread).find(a => a.id === id);
-  const { versions = [], ...snapshot } = previous;
-  const revision = previous.version || 1;
-  const next = {
-    ...snapshot, title: draft.title, body: draft.body,
-    document: structuredClone(draft.document), version: revision + 1,
-    versions: [...versions, structuredClone({ ...snapshot, version: revision, approverId: snapshot.approverId || approverId, ...(snapshot.status ? {} : {status: "draft", reviews: []}) })],
-    status: "draft", reviews: [], reviewEvents: [], approverId,
-    at: new Date().toISOString(),
-  };
-  delete next.approvedAt;
-  const jobs = jobsFor(thread);
-  const updated = { ...thread, jobs: { ...jobs,
-    artifacts: jobs.artifacts.some(a => a.id === id)
-      ? jobs.artifacts.map(a => a.id === id ? next : a)
-      : [...jobs.artifacts, next],
-    documentDrafts: (jobs.documentDrafts || []).filter(d => d.artifactId !== id),
-  } };
-  return requestArtifactReview(updated, id, approverId);
 }
 export function artifactVersions(artifact) {
   return [...(artifact.versions || []), { ...artifact, version: artifact.version || 1 }];

@@ -25,6 +25,9 @@ struct Claims {
     invocation_id: Option<String>,
     #[serde(default)]
     initiating_actor_id: Option<String>,
+    /// The dreaming run this isolated conversation exists for (`memory`, `vocabulary`).
+    #[serde(default)]
+    dream_run: Option<String>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +105,17 @@ fn verify_key(
     {
         return Err(denied());
     }
+    if claims
+        .dream_run
+        .as_deref()
+        .is_some_and(|run| !matches!(run, "memory" | "vocabulary"))
+    {
+        return Err(denied());
+    }
     let mut attributes = BTreeMap::new();
+    if let Some(run) = claims.dream_run {
+        attributes.insert("studio_dream_run".into(), AuthAttributeValue::One(run));
+    }
     for (key, value) in [
         ("studio_automation_grant_id", claims.automation_grant_id),
         ("studio_invocation_id", claims.invocation_id),
@@ -363,6 +376,44 @@ mod tests {
         )
         .unwrap();
         assert!(verify(&legacy, &secret, "adam-studio", &grants, now).is_err());
+    }
+
+    #[test]
+    fn a_signed_dream_run_names_its_kind_and_nothing_else() {
+        let (mut claims, grants, secret, now) = fixture();
+        claims.as_object_mut().unwrap().remove("external_grant_id");
+        let plain = verify(
+            &token(&claims, &secret),
+            &secret,
+            "adam-studio",
+            &grants,
+            now,
+        )
+        .unwrap();
+        assert!(!plain.attributes.contains_key("studio_dream_run"));
+        for run in ["memory", "vocabulary"] {
+            claims["dream_run"] = json!(run);
+            let auth = verify(
+                &token(&claims, &secret),
+                &secret,
+                "adam-studio",
+                &grants,
+                now,
+            )
+            .unwrap();
+            assert_eq!(scope(&auth, "studio_dream_run").unwrap(), run);
+        }
+        claims["dream_run"] = json!("anything");
+        assert!(
+            verify(
+                &token(&claims, &secret),
+                &secret,
+                "adam-studio",
+                &grants,
+                now
+            )
+            .is_err()
+        );
     }
 
     #[test]

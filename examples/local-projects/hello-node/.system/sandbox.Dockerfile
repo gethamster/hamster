@@ -19,16 +19,20 @@ RUN version=$(node --version) \
  && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# Dependency cache: npm's cache under /sandbox, filled by `npm ci` from the
-# lockfile, and npm's global config (/usr/local/etc/npmrc) that points every user
-# at it and prefers it. A global config applies whatever HOME is (coding sessions
-# use another HOME), so `npm ci` in any clone of the project installs from the
-# cache. This layer is reused while the lockfile is unchanged.
+# Dependency cache: npm's cache, filled by `npm ci` from the lockfile at
+# /sandbox/.npm (where a thread uses it) and moved to /usr/local/share/system-minion/seed,
+# which the thread entry copies into /sandbox on first boot: on hosted Kata /sandbox is
+# an empty persistent volume mounted over the image, and the sandbox filesystem policy
+# admits writes only to /sandbox and /tmp. npm's global config (/usr/local/etc/npmrc)
+# points every user at the copy in /sandbox and prefers it. A global config applies
+# whatever HOME is (coding sessions use another HOME), so `npm ci` in any clone of the
+# project installs from the cache. This layer is reused while the lockfile is unchanged.
 COPY package.json package-lock.json /tmp/deps/
 RUN cd /tmp/deps && npm ci --no-audit --no-fund --cache /sandbox/.npm \
  && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
- && chown -R 1000:1000 /sandbox/.npm && rm -rf /tmp/deps
+ && mkdir -p /usr/local/share/system-minion/seed && cp -R /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.npm && rm -rf /tmp/deps
 
 # The example application, for threads of a project without a linked repository.
 # A project with a linked repository stops here: threads clone its source.
@@ -39,7 +43,7 @@ RUN rm -rf ${APP} && mkdir -p ${APP}
 COPY package.json package-lock.json .gitignore index.js ./
 COPY test ./test
 # Installed from the cache, so `npm test` works at once.
-RUN npm ci && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 ${APP}
+RUN npm ci && rm -rf /sandbox/.npm /usr/local/share/system-minion/seed/.npm/_logs && chown -R 1000:1000 ${APP}
 
 # The sandbox policy makes the image's working directory writable; keep the base's.
 WORKDIR /sandbox

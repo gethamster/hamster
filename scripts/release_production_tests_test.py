@@ -289,6 +289,21 @@ class ProductionTests(unittest.TestCase):
                         {'release_cohort': {}, 'dependency_images': {}})
                 snapshot.assert_called_once()
                 process.assert_not_called()
+            for stage, policy, expected in (
+                ('developer-preview', {}, 0), ('early-release', {}, 0),
+                ('developer-preview', {'required_seconds': 12}, 12),
+                ('early-release', {'early_seconds': 34}, 34),
+            ):
+                with self.subTest(stage=stage, policy=policy), \
+                     mock.patch.object(production, 'browser_input', return_value={}), \
+                     mock.patch.object(production, 'write_private') as written, \
+                     mock.patch.object(production.subprocess, 'Popen', side_effect=RuntimeError('captured launch')):
+                    record = dict(policy, production_test={'stages': {stage: {'expires_at': time.time() + 60}}})
+                    with self.assertRaisesRegex(RuntimeError, 'captured launch'):
+                        production.qualify_cohort([({'identity': {'tenant_id': 'fixture'}}, None)],
+                            record, stage, '123', directory, 'evidence', mock.Mock(), mock.Mock(),
+                            'key', mock.Mock(), {})
+                    self.assertEqual(written.call_args.args[1]['observation_seconds'], expected)
 
     def test_scoped_dependency_errors_are_preserved_and_stop_qualification(self):
         context = {'identity': {'target': 'kubernetes-linux-x86_64'}}

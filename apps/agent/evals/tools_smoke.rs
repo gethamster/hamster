@@ -1,7 +1,7 @@
 //! Bounded safety smoke: native schemas cannot select actors or invent approval.
 use serde_json::json;
 use system_agent::{
-    capabilities::{Capabilities, Effect, ToolGroup},
+    capabilities::{Effect, ToolGroup},
     workflows::WorkspaceCommand,
 };
 
@@ -49,18 +49,6 @@ fn model_cannot_select_authority_or_claim_human_approval() {
         assert!(serde_json::from_value::<WorkspaceCommand>(json!({"threadId":"thread","operationId":"op","expectedVersion":1,"command":command})).is_err());
     }
     assert!(serde_json::from_value::<WorkspaceCommand>(json!({"threadId":"thread","operationId":"op","expectedVersion":1,"actorId":"other-human","command":{"action":"build","payload":{}}})).is_err());
-}
-
-#[test]
-fn specialist_ceiling_survives_capability_intersection() {
-    let reader =
-        Capabilities::new([ToolGroup::Research]).restrict(ToolGroup::Research, [Effect::Read]);
-    let broad = Capabilities::new([ToolGroup::Research, ToolGroup::Delivery]);
-    let combined = reader.intersect(&broad);
-    assert!(combined.allows_effect(ToolGroup::Research, Effect::Read));
-    assert!(!combined.allows_effect(ToolGroup::Research, Effect::Write));
-    assert!(!combined.allows(ToolGroup::Delivery));
-    assert!(!broad.allows_effect(ToolGroup::Research, Effect::HumanDecision));
 }
 
 #[test]

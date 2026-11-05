@@ -64,8 +64,13 @@ COPY apps/studio/server/crates/studio-core/Cargo.toml /tmp/deps/apps/studio/serv
 COPY apps/studio/server/crates/studio-db/Cargo.toml /tmp/deps/apps/studio/server/crates/studio-db/
 COPY apps/studio/server/crates/studio-identity/Cargo.toml /tmp/deps/apps/studio/server/crates/studio-identity/
 
-# Cargo cache: CARGO_HOME=/sandbox/.cargo holds the registry index, crate archives and
-# git databases of every lockfile. Empty target and build-script files stand in for
+# Cargo cache: CARGO_HOME holds the registry index, crate archives and git databases of
+# every lockfile. It is filled at /sandbox/.cargo, where a thread uses it, then moved
+# to the seed directory: on hosted Kata /sandbox is an empty persistent volume mounted
+# over the image, and the sandbox filesystem policy admits writes only to /sandbox and
+# /tmp, so the cache cannot live elsewhere in the image. The thread entry copies each
+# seed entry into /sandbox on first boot (/etc/system/sandbox.env points CARGO_HOME at
+# the copy). New downloads land in /sandbox, on the volume. Empty target and build-script files stand in for
 # the sources (`links` needs a build script); fetching reads only manifests and
 # lockfiles. git fetches Adam (CARGO_NET_GIT_FETCH_WITH_CLI) with the token as an HTTP
 # header for this step only, never in a URL; the step fails if the token is anywhere
@@ -98,10 +103,13 @@ RUN --mount=type=secret,id=github_token,required=true \
  && if grep -rqsF -e "$token" -e "$basic" /sandbox/.cargo; then \
       echo "the GitHub token was written to /sandbox/.cargo" >&2; exit 1; \
     fi \
- && chown -R 1000:1000 /sandbox/.cargo && rm -rf /tmp/deps
+ && mkdir -p /usr/local/share/system-minion/seed \
+ && mv /sandbox/.cargo /usr/local/share/system-minion/seed/.cargo \
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.cargo && rm -rf /tmp/deps
 
-# npm cache for Studio web, filled from its lockfile, and npm's global config that
-# points every user at it. npm prefers the cache and downloads only what is missing;
+# npm cache for Studio web, filled from its lockfile (at /sandbox/.npm, then moved to
+# the seed directory like the Cargo cache), and npm's global config that points every
+# user at the copy in /sandbox. npm prefers the cache and downloads only what is missing;
 # audit stays off (it posts to the registry, which the thread policy refuses).
 # Scripts are skipped while filling the cache; `npm ci` in a clone runs them.
 # Playwright browsers are not cached, so browser tests do not run in a thread.
@@ -109,7 +117,9 @@ COPY apps/studio/web/package.json apps/studio/web/package-lock.json /tmp/web/
 RUN cd /tmp/web && npm ci --ignore-scripts --no-audit --no-fund --cache /sandbox/.npm \
  && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
- && rm -rf /sandbox/.npm/_logs && chown -R 1000:1000 /sandbox/.npm && rm -rf /tmp/web
+ && rm -rf /sandbox/.npm/_logs \
+ && mv /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
+ && chown -R 1000:1000 /usr/local/share/system-minion/seed/.npm && rm -rf /tmp/web
 
 # The environment coding sessions and validation commands receive (see the top).
 # RUSTUP_HOME lets an explicit `rustup` find the installed toolchain.
