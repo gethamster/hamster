@@ -11,7 +11,7 @@ import {
   repositoryRecipes, threadLabel, trialMessage, trialPending, uploadProblem,
   type LinkedRepository, type RecipeReport, type RepositoryRecipe, type Trial,
 } from "./recipe-state.mjs";
-import type { SnapshotRecord } from "./snapshot-state.mjs";
+import type { SnapshotRecord, SnapshotRuntime } from "./snapshot-state.mjs";
 import { shortCommit } from "./snapshot-state.mjs";
 
 type ThreadKind = "create" | "convert" | "add";
@@ -23,8 +23,9 @@ const base = (org: string, project: string) => `/api/v1/organizations/${org}/pro
  * or commit it by hand (the guide). Recipe threads are project work: everyone in
  * the project sees each repository's latest one and who started it.
  */
-export function ProjectRecipes({ orgId, projectId, records, permitted, failed }: {
-  orgId: string; projectId: string; records: SnapshotRecord[]; permitted: boolean; failed: boolean;
+/** `runtime`: where a trial runs, a runtime the installation has. */
+export function ProjectRecipes({ orgId, projectId, records, permitted, failed, runtime }: {
+  orgId: string; projectId: string; records: SnapshotRecord[]; permitted: boolean; failed: boolean; runtime: SnapshotRuntime;
 }) {
   const [linked, setLinked] = useState<LinkedRepository[] | null>(null);
   const [error, setError] = useState("");
@@ -77,7 +78,7 @@ export function ProjectRecipes({ orgId, projectId, records, permitted, failed }:
               aria-label={`Upload or paste a Dockerfile for ${repository.fullName}`}><FileUp size={14} aria-hidden="true" />Upload or paste</Button>
           </div> : undefined} />)}
       </DividedList>}
-    {uploading && repositories.length > 0 && <Upload key={uploading} orgId={orgId} projectId={projectId} repositories={repositories}
+    {uploading && repositories.length > 0 && <Upload key={uploading} orgId={orgId} projectId={projectId} runtime={runtime} repositories={repositories}
       initial={uploading || defaultRepository(repositories)} asking={asking}
       onClose={() => setUploading(null)} onAsk={(kind, repository, recipe, trialId) => void startThread(kind, repository, recipe, trialId)} />}
     {!anyRecipe && <p className="text-sm text-muted-foreground">
@@ -103,8 +104,8 @@ type Phase =
   | { kind: "checked"; report: RecipeReport }
   | { kind: "trial"; report: RecipeReport; trial: Trial | null; error: string };
 
-function Upload({ orgId, projectId, repositories, initial, asking, onClose, onAsk }: {
-  orgId: string; projectId: string; repositories: RepositoryRecipe[]; initial: string; asking: boolean;
+function Upload({ orgId, projectId, runtime, repositories, initial, asking, onClose, onAsk }: {
+  orgId: string; projectId: string; runtime: SnapshotRuntime; repositories: RepositoryRecipe[]; initial: string; asking: boolean;
   onClose: () => void; onAsk: (kind: "convert" | "add", repository: RepositoryRecipe, recipe: string, trialId?: string) => void;
 }) {
   const [repositoryId, setRepositoryId] = useState(initial);
@@ -144,7 +145,7 @@ function Upload({ orgId, projectId, repositories, initial, asking, onClose, onAs
       if (!report.ok) { setPhase({ kind: "checked", report }); return; }
       setPhase({ kind: "trial", report, trial: null, error: "" });
       try {
-        const started = await post<{ trial: Trial }>(`${base(orgId, projectId)}/trials`, { runtime: "standard", repositoryId: repository.repositoryId, recipe: text });
+        const started = await post<{ trial: Trial }>(`${base(orgId, projectId)}/trials`, { runtime, repositoryId: repository.repositoryId, recipe: text });
         if (mounted.current) setPhase({ kind: "trial", report, trial: started.trial, error: "" });
       } catch (failure) {
         if (mounted.current) setPhase({ kind: "trial", report, trial: null, error: trialMessage(failure as ApiError) });

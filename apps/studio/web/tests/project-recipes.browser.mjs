@@ -38,7 +38,7 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
   const project=parts[parts.indexOf('projects')+1];const fixture=fixtures[project];
   const rest=parts.slice(parts.indexOf('snapshots')+1).join('/');
   const method=route.request().method();
-  if(method==='GET'&&rest==='')return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),permissions:{rebuild:fixture.rebuild}});
+  if(method==='GET'&&rest==='')return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),runtimes:['standard'],permissions:{rebuild:fixture.rebuild}});
   if(method==='GET'&&rest==='repositories')return reply(route,{repositories:repositoryList().map(r=>({...r,thread:fixture.threads?.[r.repositoryId]??null}))});
   if(method==='POST'&&rest==='recipe-threads'){
     const input=route.request().postDataJSON();starts.push({project,...input});

@@ -25,9 +25,15 @@ const fixtures={
   'p-behind':{records:[{runtime:'standard',current,build:build('building','base')}],rebuild:true},
   'p-repos':{records:[{runtime:'standard',current:{...current,sources:linked},build:build('failed','source',{logTail:'error: npm ci failed',sources:[src('11','acme/api','github','3',true),linked[1]]})}],rebuild:true},
   'p-guest':{records:[{runtime:'standard',current,build:build('ready')}],rebuild:false},
-  'p-busy':{records:[{runtime:'standard',current,build:build('ready')},{runtime:'docker',current:null,build:build('requested','manual')}],rebuild:true,conflict:true},
+  'p-busy':{records:[{runtime:'standard',current,build:build('ready')},{runtime:'docker',current:null,build:build('requested','manual')}],rebuild:true,conflict:true,runtimes:['standard','docker']},
+  // A docker-only installation's first build, started for a thread image: building, not behind.
+  'p-first':{records:[{runtime:'docker',current:null,build:build('building','base')}],rebuild:true,runtimes:['docker']},
+  // A failed rebuild for a new thread image still shows its log.
+  'p-behind-failed':{records:[{runtime:'standard',current,build:build('failed','base',{logTail:log})}],rebuild:true},
+  // Studio does not know the installation's runtimes yet: the runtimes with a record.
+  'p-unknown':{records:[{runtime:'docker',current,build:build('ready')}],rebuild:true,runtimes:null},
 };
-const names={'p-none':'None','p-ready':'Ready','p-building':'Building','p-failed':'Failed','p-behind':'Behind','p-repos':'Repositories','p-guest':'Guest','p-busy':'Busy'};
+const names={'p-none':'None','p-ready':'Ready','p-building':'Building','p-failed':'Failed','p-behind':'Behind','p-repos':'Repositories','p-guest':'Guest','p-busy':'Busy','p-first':'First','p-behind-failed':'Behind failed','p-unknown':'Unknown'};
 const gets={};const posts=[];
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
@@ -38,7 +44,7 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
   const project=parts[parts.indexOf('projects')+1];
   const fixture=fixtures[project];
   if(route.request().method()==='GET'){gets[project]=(gets[project]||0)+1;
-    return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),permissions:{rebuild:fixture.rebuild}});}
+    return reply(route,{snapshots:fixture.records.map(r=>({projectId:project,...r})),runtimes:'runtimes' in fixture?fixture.runtimes:['standard'],permissions:{rebuild:fixture.rebuild}});}
   const input=route.request().postDataJSON();posts.push({project,...input});
   if(fixture.conflict){fixture.records=fixture.records.map(r=>r.runtime===input.runtime?{...r,build:build('building','manual')}:r);return reply(route,{error:'A snapshot build is already running for this project.'},409);}
   fixture.records=[...fixture.records.filter(r=>r.runtime!==input.runtime),{runtime:input.runtime,current:fixture.records.find(r=>r.runtime===input.runtime)?.current??null,build:build('requested','manual')}];
@@ -47,6 +53,9 @@ await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**',route=>{
 const shot=async(name)=>{if(process.env.SNAPSHOT_SHOTS){await page.waitForTimeout(400);await page.screenshot({path:`${process.env.SNAPSHOT_SHOTS}/${name}.png`});}};
 const choose=async(name)=>{await page.getByRole('combobox',{name:'Project',exact:true}).click();await page.getByRole('option',{name,exact:true}).click();};
 const standard=()=>page.getByRole('region',{name:'Standard threads'});
+const docker=()=>page.getByRole('region',{name:'Docker threads'});
+// The log opens on its last lines, where the error is.
+const atBottom=(region)=>region.evaluate(el=>el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-2);
 const hasHorizontalScroll=()=>page.evaluate(()=>document.documentElement.scrollWidth>document.documentElement.clientWidth);
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-snapshots.html`);
@@ -78,6 +87,7 @@ try{
   assert.match(await logBlock.innerText(),/lockfile out of date/);
   assert.equal(await logBlock.evaluate(el=>el.scrollHeight>el.clientHeight&&getComputedStyle(el).overflowY==='auto'),true);
   assert.equal(await logBlock.evaluate(el=>el.tabIndex),0);
+  assert.equal(await atBottom(logBlock),true,'the log is scrolled to its last lines');
   assert.equal(await hasHorizontalScroll(),false);
   await shot('failed-light');
   // Behind: the plain thread image is in use, and say why.
@@ -85,6 +95,26 @@ try{
   await standard().getByText('Behind',{exact:true}).waitFor();
   await standard().getByText(/start on the plain thread image/).waitFor();
   await shot('behind-light');
+  // Behind with a failed build: its log is shown, scrolled to the end.
+  await choose('Behind failed');
+  await standard().getByText('Behind',{exact:true}).waitFor();
+  await standard().getByText(/could not be rebuilt for the new thread image/).waitFor();
+  const behindLog=standard().getByRole('region',{name:'Build log, last lines'});
+  assert.match(await behindLog.innerText(),/lockfile out of date/);
+  assert.equal(await atBottom(behindLog),true);
+  await shot('behind-failed-light');
+  // A docker-only installation: only its runtime, and a first build is building, not behind.
+  await choose('First');
+  await docker().getByText('Building',{exact:true}).waitFor();
+  assert.equal(await standard().count(),0,'no section for a runtime the installation does not have');
+  assert.match(await docker().innerText(),/Where threads run on this installation/);
+  assert.match(await docker().innerText(),/until the first snapshot is ready/);
+  assert.doesNotMatch(await docker().innerText(),/Behind|new thread image was released/);
+  await shot('first-build-docker-light');
+  // Runtimes not known yet: the records that exist.
+  await choose('Unknown');
+  await docker().getByText('Ready',{exact:true}).waitFor();
+  assert.equal(await standard().count(),0);
   // Repositories: each linked repository's commit and recipe, the snapshot in use and the failed build.
   await choose('Repositories');
   const repos=page.getByRole('list',{name:'Repositories'});
@@ -125,7 +155,7 @@ try{
   assert.equal(gets['p-building'],settled,'no polling once settled');
   // Dark and narrow.
   await page.evaluate(()=>document.documentElement.classList.add('dark'));
-  for(const [project,label] of [['Failed','failed'],['Ready','ready'],['None','none'],['Behind','behind'],['Repositories','repositories']]){await choose(project);await standard().waitFor();await shot(`${label}-dark`);}
+  for(const [project,label] of [['Failed','failed'],['Ready','ready'],['None','none'],['Behind','behind'],['Behind failed','behind-failed'],['Repositories','repositories']]){await choose(project);await standard().waitFor();await shot(`${label}-dark`);}
   await page.setViewportSize({width:390,height:844});
   await choose('Failed');await standard().getByText('Failed',{exact:true}).waitFor();
   assert.equal(await hasHorizontalScroll(),false);
@@ -134,5 +164,5 @@ try{
   assert.equal(await hasHorizontalScroll(),false);
   await shot('repositories-narrow');
   assert.deepEqual(errors,[]);
-  console.log('Sandbox snapshot states, rebuild permission, conflict handling, polling, repositories and log layout passed.');
+  console.log('Sandbox snapshot states, reported runtimes, rebuild permission, conflict handling, polling, repositories and log layout passed.');
 }finally{await browser.close();await server.close();}
