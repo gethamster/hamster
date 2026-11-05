@@ -372,6 +372,7 @@ class InstallScriptTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        (self.root / "home").mkdir()
         self.log = self.root / "urls"
         self.catalog = self.root / "catalog.json"
         self.archive = self.root / "system.tar.gz"
@@ -494,7 +495,8 @@ esac
 
     def test_missing_docker_without_a_terminal_exits_with_one_instruction(self):
         # No docker, no app, and no controlling terminal (run_install starts a new session).
-        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(self.root / "none"))
+        result = self.run_install(SYSTEM_SKIP_INSTALL="", SYSTEM_APPLICATIONS_DIR=str(self.root / "none"),
+                                  SYSTEM_DOCKER=str(self.root / "no-docker"))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Docker is required", result.stderr)
         self.assertNotIn("[3/3]", result.stdout)

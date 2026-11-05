@@ -163,10 +163,14 @@ case ":$PATH:" in
       *) PROFILE="$HOME/.profile" ;;
     esac
     PATH_LINE="export PATH=\"$PREFIX/bin:\$PATH\""
-    if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
-      printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
+    if [ -d "$(dirname "$PROFILE")" ]; then
+      if ! grep -qsF "$PATH_LINE" "$PROFILE"; then
+        printf '\n# Added by the System installer\n%s\n' "$PATH_LINE" >>"$PROFILE"
+      fi
+      say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`)."
+    else
+      say "      Add $PREFIX/bin to your PATH to use \`system\` from a new terminal."
     fi
-    say "      Added $PREFIX/bin to your PATH in $PROFILE (open a new terminal to use \`system\`)."
     PATH="$PREFIX/bin:$PATH"
     ;;
 esac
@@ -176,7 +180,9 @@ APPS=${SYSTEM_APPLICATIONS_DIR:-/Applications}
 POLL=${SYSTEM_DOCKER_POLL_SECONDS:-3}
 DOCKER_URL=https://www.docker.com/products/docker-desktop/
 
-docker_ready() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
+# SYSTEM_DOCKER names another Docker-compatible CLI.
+DOCKER=${SYSTEM_DOCKER:-docker}
+docker_ready() { command -v "$DOCKER" >/dev/null 2>&1 && "$DOCKER" info >/dev/null 2>&1; }
 
 # Docker Desktop and OrbStack keep their command line tools inside the app.
 add_docker_paths() {
@@ -231,7 +237,7 @@ ensure_docker() {
     echo "install: Docker did not start within two minutes. Open $app, wait until it is running, then run this installer again." >&2
     exit 1
   fi
-  if command -v docker >/dev/null 2>&1; then
+  if command -v "$DOCKER" >/dev/null 2>&1; then
     echo "install: Docker is installed but not running. Start it, then run this installer again." >&2
     exit 1
   fi
