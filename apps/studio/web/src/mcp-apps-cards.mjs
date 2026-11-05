@@ -304,16 +304,17 @@ export function isEntrypoint(tool, input, result) {
 }
 
 /** A tool result with its structuredContent. Some hosts (Claude Desktop) hand the view a result without it; the
- * server's first text item is the same JSON, so it is read from there. `null` when the result carries neither. */
+ * server's first text item is the same JSON, so it is read from there. A result that carries neither is returned as
+ * it is. */
 export function withStructuredContent(result) {
   const source = object(result);
   if (source.structuredContent !== undefined) return result;
   const first = object(list(source.content)[0]);
-  if (first.type !== "text" || typeof first.text !== "string") return null;
+  if (first.type !== "text" || typeof first.text !== "string") return result;
   try {
     return { ...source, structuredContent: JSON.parse(first.text) };
   } catch {
-    return null;
+    return result;
   }
 }
 
@@ -337,8 +338,7 @@ export function cardModel(kind, result, input) {
 /** What a polled capture read means: keep polling, show the new state, or stop on a refusal. */
 export function pollStep(result) {
   if (!result.isError) return ["working", "input_required"].includes(captureCard(result.structuredContent).status) ? "open" : "settled";
-  const error = object(object(result.structuredContent).error);
-  return error.retryable === true || error.code === "unavailable" || error.code === HOST_REFUSED ? "retry" : "refused";
+  return retries(object(object(result.structuredContent).error)) ? "retry" : "refused";
 }
 
 /** The `update` path that answers a Discovery request with one of its options. */
@@ -346,25 +346,25 @@ export function answerPath(card, requestId, optionId) {
   return `discovery/${encodeURIComponent(card.invocationId)}/requests/${encodeURIComponent(requestId)}?option=${encodeURIComponent(optionId)}`;
 }
 
-/** A card action's result: done, or failed with what to tell the person, whether retrying can help and whether
- * to re-read the card. Retrying helps when Studio says so, or when the host refused the call. Studio refuses as
- * a conflict when the item changed under the card (already answered or decided, a changed session...), and as
- * not found when it is gone: say what it said and re-read, which shows the real state. `failed` words the
- * failure for the action from the refusal's message and the server's error. */
-function actionOutcome(result, kind, failed) {
+/** Whether a refused poll or answer may be tried again: Studio says so, Studio was unavailable (nothing was applied),
+ * or the host refused the call. */
+const retries = error => error.retryable === true || error.code === "unavailable" || error.code === HOST_REFUSED;
+
+/** Whether a refusal says the item changed under the card (already answered or decided, a changed session...) or is
+ * gone. The card says what Studio said and re-reads, which shows the real state. */
+const stale = code => code === "conflict" || code === "not_found";
+
+/** An answer's result: done, or failed with what to tell the person, whether retrying can help and whether to
+ * re-read the card. */
+export function answerOutcome(result) {
   if (!result.isError) return { done: true, message: "", retry: false, refresh: false };
   const error = object(object(result.structuredContent).error);
-  const { code, message } = refusal(result, kind);
-  return { done: false, message: failed(message, error), retry: error.retryable === true || code === HOST_REFUSED, refresh: code === "conflict" || code === "not_found" };
-}
-
-/** An answer's result. */
-export function answerOutcome(result) {
-  return actionOutcome(result, "capture", message => `Your answer wasn't sent: ${message}`);
+  const { code, message } = refusal(result, "capture");
+  return { done: false, message: `Your answer wasn't sent: ${message}`, retry: retries(error), refresh: stale(code) };
 }
 
 /** The code of a call the host refused to run, which carries no message of Studio's. */
-export const HOST_REFUSED = "host_refused";
+const HOST_REFUSED = "host_refused";
 
 /** The result of a call the host refused to run. */
 export function hostRefused() {
@@ -404,7 +404,7 @@ export function decideOutcome(result, studioUrl = "") {
   if (code === HOST_REFUSED) return { done: false, message: "This host couldn't run that here. Decide in Studio.", retry: false, refresh: true, studioUrl, host: true };
   if (!code) return result.isError ? { done: false, message: "Couldn't reach Studio. Try again.", retry: true, refresh: false } : { done: true, message: "", retry: false, refresh: false };
   const retry = error.retryable === true;
-  const outcome = { done: false, message: DECIDE_REFUSALS[code] ?? "Studio couldn't record that. Decide in Studio.", retry, refresh: code === "conflict" || code === "not_found" };
+  const outcome = { done: false, message: DECIDE_REFUSALS[code] ?? "Studio couldn't record that. Decide in Studio.", retry, refresh: stale(code) };
   return retry ? outcome : { ...outcome, studioUrl };
 }
 
@@ -443,6 +443,14 @@ export const REREAD_ON_VIEW_MS = 30_000;
  * since the last re-read (`last`, 0 before the first). */
 export function rereadOnView({ wasOut, settling, last, now }) {
   return wasOut && !settling && now - last >= REREAD_ON_VIEW_MS;
+}
+
+/** Whether an on-view re-read's result may be shown. Every decide bumps a counter; the re-read noted it when it
+ * started (`started`), and `decides` is its value now. A decide that started since, even one that has finished,
+ * shows a newer state than the re-read read, and one that is running or held for retry (`settling`) will re-read
+ * itself, so either drops the re-read. */
+export function rereadApplies({ started, decides, settling }) {
+  return !settling && decides === started;
 }
 
 /** An open_decisions row brought up to date with the decision the card re-read, so the list shows its new standing. */

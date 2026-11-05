@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
-  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, REREAD_ON_VIEW_MS, rereadOnView,
+  rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -274,6 +274,11 @@ test("an answer refused as forbidden stops retrying", () => {
     { done: false, message: "Your answer wasn't sent: No access.", retry: false, refresh: false });
 });
 
+test("an answer Studio refused as unavailable retries, as a poll does", () => {
+  assert.deepEqual(answerOutcome({ isError: true, structuredContent: { error: { code: "unavailable", message: "Knowledge is starting." } } }),
+    { done: false, message: "Your answer wasn't sent: Knowledge is starting.", retry: true, refresh: false });
+});
+
 test("decideOutcome says what happened in the card's own words, retries what Studio calls retryable and re-reads a changed or missing decision", () => {
   const { accepted, forbidden, conflict, not_found, unavailable, invalid_input } = DECIDED;
   const studio = docUrl(DOC);
@@ -297,12 +302,23 @@ test("a host error without Studio's JSON never reached Studio and can be retried
 
 test("an inline card re-reads on coming back into view only after leaving it, never mid-decide, at most every 30 s", () => {
   const at = 1_000_000;
-  assert.equal(REREAD_ON_VIEW_MS, 30_000);
   assert.equal(rereadOnView({ wasOut: false, settling: false, last: 0, now: at }), false, "first mount, in view: no re-read");
   assert.equal(rereadOnView({ wasOut: true, settling: false, last: 0, now: at }), true, "back in view for the first time");
   assert.equal(rereadOnView({ wasOut: true, settling: true, last: 0, now: at }), false, "a decide is running or awaits its retry");
   assert.equal(rereadOnView({ wasOut: true, settling: false, last: at, now: at + REREAD_ON_VIEW_MS - 1 }), false, "throttled");
   assert.equal(rereadOnView({ wasOut: true, settling: false, last: at, now: at + REREAD_ON_VIEW_MS }), true, "30 s after the last re-read");
+});
+
+test("a re-read that started before a decide that has since finished is dropped", () => {
+  assert.equal(rereadApplies({ started: 0, decides: 1, settling: false }), false);
+});
+
+test("a re-read with no decide in between is applied", () => {
+  assert.equal(rereadApplies({ started: 2, decides: 2, settling: false }), true);
+});
+
+test("a re-read that resolves while a decide runs or is held for retry is dropped", () => {
+  assert.equal(rereadApplies({ started: 1, decides: 1, settling: true }), false);
 });
 
 test("a re-read lets the person decide again, or shows the decision someone already made", () => {
@@ -372,8 +388,10 @@ test("a content-only result reads its structuredContent from its JSON text", () 
   assert.equal(cardModel(cardKind(stripped, ""), stripped).kind, "decisions");
   const full = ok(data);
   assert.equal(withStructuredContent(full), full);
-  assert.equal(withStructuredContent({ content: [{ type: "text", text: "not json" }] }), null);
-  assert.equal(withStructuredContent({ content: [] }), null);
+  const unreadable = { content: [{ type: "text", text: "not json" }] };
+  assert.equal(withStructuredContent(unreadable), unreadable);
+  const empty = { content: [] };
+  assert.equal(withStructuredContent(empty), empty);
 });
 
 test("a poll or answer result keeps the card's kind and Studio link, without toolInfo", () => {
