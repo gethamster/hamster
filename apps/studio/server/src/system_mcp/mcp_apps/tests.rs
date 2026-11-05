@@ -1379,5 +1379,59 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(rows, 0);
+
+    // A guest, even with a role on the project, has no approve there: the card offers no
+    // decision, a forced one is refused, and nothing is recorded.
+    let guest_user = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Guest')")
+        .bind(guest_user)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'guest')")
+        .bind(owner.org_id)
+        .bind(guest_user)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_participant_role_in_tx(
+            &mut tx,
+            owner.org_id,
+            project,
+            owner.actor_id,
+            guest_user,
+            "Reviewer",
+        )
+        .await?;
+    let mut guest = Grant {
+        id: Uuid::new_v4(),
+        actor_id: guest_user,
+        org_id: owner.org_id,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Cards',$5,now()+interval '1 hour')")
+        .bind(guest.id).bind(guest_user).bind(owner.org_id).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    as_chatgpt(&pool, &mut guest, &client).await?;
+    let forced = call(
+        &guest,
+        DECIDE,
+        json!({"document_id":refused,"revision":shown["structuredContent"]["revision"],"action":"accept","operation_id":Uuid::new_v4()}),
+    )
+    .await?;
+    assert_eq!(
+        forced["structuredContent"]["error"]["code"], "forbidden",
+        "a guest cannot decide: {forced}"
+    );
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$2",
+    )
+    .bind(project)
+    .bind(refused)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(rows, 0, "a guest's refused decision records nothing");
     Ok(())
 }

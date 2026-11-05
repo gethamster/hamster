@@ -46,7 +46,7 @@ pub const CARD_META: &str = "supabuild/card";
 pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
 /// Pinned host kinds whose hosts keep app-only tools from the model (T1), so a card can
 /// carry a person's decision. Remove a kind whose T1 fails on any surface of that kind.
-/// openai T1 passed 2026-11-04 (chatgpt.com, and the dot Arnie). claude T1 passed 2026-11-04
+/// openai T1 passed 2026-11-04 (chatgpt.com, OpenAI Dots). claude T1 passed 2026-11-04
 /// (claude.ai, Desktop); mobile untested.
 /// cursor: T1 failed 2026-11-04 (Cursor 3.27.14, Grok Bot 0.78.4 list app-only tools to the model).
 pub const DECIDE_KINDS: [&str; 2] = ["openai", "claude"];
