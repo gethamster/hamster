@@ -37,7 +37,7 @@ an explicitly authorized project when that operation requires one.
 
 ## Native delivery entrypoints
 
-New work uses `team_delegate` through Studio's `team.delegate` operation.
+New work uses `create_thread` through Studio's `team.delegate` operation.
 The former native Run start, inspect, and question-answer shims are absent from
 the catalog, and generic workspace actions do not expose Build. Studio rejects
 fresh legacy Build commands before reservation, including maintenance dispatch.
@@ -116,68 +116,6 @@ permit nonhuman replies. An assignee or actor identifier alone cannot confer
 human authority. Newly discovered retained Run questions are projected in the same
 workspace response that obtains them.
 
-## Personal protected sources
-
-`protected_sources` lists only operator-configured sources currently readable by the
-private root Chief. `protected_read {operationId, providerId}` binds the original
-conversation/session, credential owner, resource versions, source closure and any
-automation grant/invocation in Studio. It accepts no URL, credential-owner claim,
-OAuth state, destination or service-principal override. Personal connectors currently
-require a private audience containing only the credential owner; shared personal
-credential delegation is intentionally unavailable.
-
-The executing session retains its Studio service identity. Adam's scoped
-`AuthorizationContext::new(..., Some(credential_owner))` supplies a separate user
-principal to `broker_authorization`, whose encrypted vault is opened by `adam serve`.
-The native SDK journals the original pending attempt and resumes its exact hook.
-Because inline interruption removes the original tool call from model history, the
-retried tool selects its immutable binding from SDK pending callback metadata
-(name/attempt/hook), revalidates it through `outbound.resume`, and consumes that
-original authorization result. Regenerated model operation IDs cannot create a
-replacement connection during this continuation. A refused resumed read consumes
-that exact callback without exchanging tokens or creating a replacement binding,
-so a later explicit read is not pinned to stale denied/revoked metadata.
-Studio privately captures the provider URL and hook, then substitutes an owner-only
-Studio action URL. Generic history/stream events redact authorization URLs and hook
-capabilities, including nested child events; broker errors never publish provider
-bodies, OAuth state/codes or exchange URLs.
-
-An authenticated, CSRF-protected owner response verifies the exact committed native
-challenge before approving credential use. Exact response operations survive retries
-and page reloads. Decline and unverified revocation settle the original native hook
-with `access_denied`; completed protected access is revoked without creating new work.
-`authorization.completed` records callback consumption and **does not prove token
-exchange or protected access**. Only an approved, freshly authorized protected read
-can create Studio's verified receipt. Source/policy/config changes, cancellation,
-expired/revoked grants and changed session/audience deny cached access. The final
-receipt repeats these checks before protected content reaches the model.
-
-Synthetic qualification uses `evals/fixtures/synthetic_oauth_provider.py` only on
-loopback. Its consent page, one-use code, S256 PKCE exchange and protected API are
-real HTTP, but its identity/data are synthetic; it proves no GitHub, Slack, Google,
-email or customer access. `cargo test --lib outbound_connections` checks this
-transport and encrypted-vault owner isolation. Studio's ignored
-`postgres_native_connection_owner_replay_source_and_revocation` uses an isolated
-PostgreSQL schema, signed native requests, authenticated browser/CSRF requests and
-explicitly mocked native history/callback transport. A real candidate browser/native
-park-resume journey remains a separate acceptance gate.
-
-For that gate, the installation owner starts the fixture with a private state path,
-`--port 17525 --native-origin http://localhost:17511`, then configures one synthetic
-source resource under the authorized private work. `STUDIO_OUTBOUND_PROVIDERS_JSON`
-contains `id`, `label`, `organizationId`, `resourceId`, `resourceUrl` (`/resource`),
-`authorizationOrigin` (fixture origin), `readUrl` (`/read`) and `synthetic:true`.
-The owner assembles migration0024 and the coherent native/Studio/UI candidate;
-existing running candidates must not be mutated by the fixture test. Ask the Chief
-to read the configured source, observe the original `authorization.required`, click
-Connect and allow synthetic read. Verify the same native session resumes, its
-original tool call yields the marker, Studio first reports `verified:true`, and
-provider metrics count one exchange/read. Repeat exact responses and callback,
-then revoke and prove a cached read cannot increment the read count. Also decline
-an independent pending attempt and confirm the original work settles without a
-protected read. Record actual event/operation/binding/session IDs privately; do not
-save tokens, OAuth URLs, hooks or worker transcripts in the repository.
-
 ## Retained execution ownership
 
 An application upgrade keeps the retained runtime's URL, state and execution
@@ -205,43 +143,6 @@ The native listener needs an explicit public origin through `--public-url` or
 organizations. SDK deployment compatibility alone does not establish Studio
 application or runtime ownership. Parallel-runtime source/HTTP fixtures and a
 live retained/new conversation canary are separate qualification gates.
-
-## Organization protected sources
-
-An operator-configured provider may declare `ownership:"organization"`; omitted
-ownership remains personal. Existing `protected_sources` and
-`protected_read {operationId,providerId}` use the same owning outbound operations.
-The model never chooses a credential owner, URL, authorizer, audience or runtime.
-A server-created organization connection freezes provider/source versions,
-permitted actors and destination audience, policy revision, expiry and the
-original five-field runtime owner. Scope expansion creates another administrator
-approval; source read permission alone cannot grant credential use.
-
-The binding returns `ownership`, `organizationConnectionId`, the original
-`scope:"outbound-<binding UUID>"`, and the stable
-`credentialScope:"outbound-org-<organization connection UUID>"`. Organization
-`credentialOwnerId` names the organization. The native provider uses Adam's
-`app_broker_authorization` and `ConnectionPrincipal::App`; the authenticated
-administrator is recorded separately and never represented as the credential
-owner. The original binding scope still identifies the pending tool/callback,
-while eligible later bindings can reuse that App credential. Personal User vault
-entries cannot satisfy an organization read.
-
-The authenticated challenge shows the proposed source and audience. A current
-`manage_org` administrator approves or revokes it after server-only verification
-of the exact original committed challenge. No transcript, hook, OAuth state or
-credential is published in the ordinary connection projection. Other recipients
-can see permitted work without receiving an authorization URL. Subsequent reads
-require both an approved grant and fresh actor/audience/source permission, with
-the same runtime owner. Cached token retrieval, callback exchange, protected
-requests and final publication all revalidate the original binding. Revocation
-blocks token use and publication immediately; eviction is supplemental cleanup.
-
-A cached organization read records an actual verified receipt against its grant;
-it does not fabricate a new human approval or native authorization event.
-Personal bindings retain their prior owner and per-binding approval requirements.
-Slack and email are separate organization-channel connections and are deferred
-until October4 by Andrew; this source-access contract does not configure them.
 
 ## Studio integration identity rollout
 

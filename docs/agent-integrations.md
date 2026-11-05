@@ -30,7 +30,7 @@ the bundle; they are not separate runtime binaries. See the
 [agent guide](../apps/agent/README.md) and
 [thread lifecycle](../apps/studio/server/examples/THREAD_MINION.md).
 
-Chief delegates new delivery through `team_delegate` (`team.delegate`).
+Chief delegates new delivery through `create_thread` (`team.delegate`).
 The native catalog omits the former Run start, inspect, and question-answer shims;
 the generic workspace action schema has no Build action. Studio rejects fresh
 legacy Build requests before reserving a command. The browser no longer offers
