@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
-import { SettingsRow } from '@/components/SettingsSection';
+import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { Choice, Field, FormSection, formClass } from './AdminControls';
@@ -80,8 +80,8 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
         ...(manageIdentity ? [{ value: 'accounts' as const, label: 'Accounts' }] : []), { value: 'sign-in', label: 'Sign-in' },
       ]}>
       {tab === 'members' && <section className="grid gap-3" aria-label="Members">
-        <p className="text-sm text-muted-foreground">Suspending a membership removes access to this organization. The person’s identity account stays active.</p>
-        {data.users.length === 0 && <p className="text-sm text-muted-foreground">No members.</p>}
+        {data.users.length > 0 && <p className="text-sm text-muted-foreground">Suspending a membership removes access to this organization. The person’s identity account stays active.</p>}
+        {data.users.length === 0 && <SettingsStatus label="No members" />}
         <DividedList card>{data.users.map(user => <DetailRow key={user.id} icon={null} title={`${user.name}${user.recovery ? ' · Recovery account' : ''}`} meta={<>{user.email || user.subject}<br />{user.active ? 'Active membership' : 'Suspended membership'}</>} actions={<>
             {manageIdentity && user.subject && user.active && <Button variant="secondary" disabled={busy} onClick={() => void act(async () => {
               const value = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(user.id)}/recovery`, { method: 'POST', body: '{}' });
@@ -103,7 +103,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
         </fieldset>
       </FormSection>
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
-        {!data.invitations?.length && <p className="text-sm text-muted-foreground">No pending invitations.</p>}
+        {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`} actions={<Button variant="secondary" disabled={busy} onClick={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setNotice('Invitation revoked.'); })}>Revoke invitation</Button>} />)}</DividedList>
       </section>
       </>}
@@ -119,7 +119,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
       {tab === 'sign-in' && <>
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
       <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>
-        {!data.providers.length && <p className="text-sm text-muted-foreground">No identity providers configured for this organization.</p>}
+        {!data.providers.length && <SettingsStatus label="No single sign-on providers configured" />}
         <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
       </section>
       {manageIdentity && <FormSection label="Add single sign-on provider" onSubmit={addProvider} aria-label="Add single sign-on provider">

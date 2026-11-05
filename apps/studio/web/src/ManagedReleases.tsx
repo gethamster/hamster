@@ -6,6 +6,7 @@ import { Input } from './components/ui/input';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
+import { SettingsStatus } from './components/SettingsSection';
 import { DetailRow } from './components/DetailRow';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
 
@@ -18,7 +19,7 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
 }
 
 export function ManagedReleases(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Releases" empty="Create a project to configure releases.">
+  return <ProjectSettings {...props} title="Releases" empty="No project available">
     {projectId => <ProjectReleases orgId={props.orgId} projectId={projectId} />}
   </ProjectSettings>;
 }
@@ -33,7 +34,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
   const [busy, setBusy] = useState(false);
   const alive = useRef(true);
   function accept(value: ReleaseOverview) {
-    const next = editable(value.configuration, value.available && !!value.source);
+    const next = editable(value.available ? value.configuration : null, value.available && !!value.source);
     setData(value); setForm(next); setChecks(next?.requiredChecks.join(', ') ?? '');
   }
   useEffect(() => {
@@ -74,10 +75,10 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {data && !data.available && <p className="text-sm text-muted-foreground">Managed Releases is not configured for this project.</p>}
-    {data?.available && !data.configuration && !data.source && <p className="text-sm text-muted-foreground">Select one GitHub repository in Source before enabling managed Releases.</p>}
-    {data?.source && !data.configuration && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
-    {data?.configuration && <p className="text-sm text-muted-foreground">{data.configuration.source.repositoryId} · {data.configuration.source.branch}</p>}
+    {data && !data.available && <SettingsStatus label="Managed Releases" description="Not configured" />}
+    {data?.available && !data.configuration && !data.source && <SettingsStatus label="No source repository selected" description="Select one GitHub repository in Source to configure releases." />}
+    {data?.available && data.source && !data.configuration && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
+    {data?.available && data.configuration && <p className="text-sm text-muted-foreground">{data.configuration.source.repositoryId} · {data.configuration.source.branch}</p>}
     {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Managed Releases"><PillPicker ariaLabel="Managed Releases" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
       {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <Field label="Publication"><PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></Field>}
@@ -93,7 +94,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
       <Field label="Required checks"><Input value={checks} placeholder="test, lint" disabled={busy} onChange={event => setChecks(event.target.value)} /></Field>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button></div>
     </form>}
-    {data?.configuration && !form && <p className="text-sm text-muted-foreground">Publication settings are managed by this installation.</p>}
+    {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Publication settings are managed by this installation.</p>}
     {!!data?.builds.length && <>
       <h3 className="text-sm font-medium">Recent builds</h3>
       <DividedList>{data.builds.map(build => <DetailRow key={build.id} icon={<Package size={16} />} title={stateLabel[build.state]} meta={<code title={build.source.commit_sha}>{build.source.commit_sha.slice(0, 12)}</code>}>
@@ -110,6 +111,6 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
         </details>
       </DetailRow>)}</DividedList>
     </>}
-    {data?.available && data.builds.length === 0 && <p className="text-sm text-muted-foreground">No builds yet.</p>}
+    {data?.available && data.configuration && data.builds.length === 0 && <SettingsStatus label="No builds yet" />}
   </div>;
 }

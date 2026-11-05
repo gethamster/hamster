@@ -85,7 +85,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   }) : [];
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
-    {!selected && <Empty>Open a project to manage its access.</Empty>}
+    {!selected && <Empty>{data.projects.length ? 'Open a project to manage its access.' : 'No projects available'}</Empty>}
     {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>

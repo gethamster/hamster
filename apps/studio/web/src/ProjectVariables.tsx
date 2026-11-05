@@ -5,7 +5,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelAddAction } from './components/PanelAddAction';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
-import { SettingsRow } from './components/SettingsSection';
+import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
@@ -16,7 +16,7 @@ const consumers: { value: VariableConsumer; label: string }[] = [
 ];
 
 export function ProjectVariables(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Variables and Secrets" empty="Create a project to configure its variables.">
+  return <ProjectSettings {...props} title="Variables and Secrets" empty="No project available">
     {projectId => <Variables orgId={props.orgId} projectId={projectId} />}
   </ProjectSettings>;
 }
@@ -74,7 +74,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
     </form>}
-    <PanelAddAction label="Add variable" open={form !== null} disabled={busy} onToggle={() => form ? setForm(null) : begin()} />
+    <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
@@ -96,7 +96,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></div>
     </form>}
     {!records && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
-    {records?.length === 0 && !form && <p className="text-sm text-muted-foreground">No variables configured for this project.</p>}
+    {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}

@@ -8,13 +8,14 @@ import {PillPicker} from './components/PillPicker';
 import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
+import {SettingsStatus} from './components/SettingsSection';
 import {GitBranch} from 'lucide-react';
 
 type Creation = {operationId:string;name:string;baseBranch:string};
 type Source = {provider:string;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:{repositoryId:string;fullName:string;displayName?:string;baseBranch:string}[];repositories:{repositoryId:string}[]};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
 export function SourceSettings(props:ProjectSettingsProps) {
- return <ProjectSettings {...props} title="Source" empty="Create a project to configure its source.">
+ return <ProjectSettings {...props} title="Source" empty="No project available">
   {projectId=><ProjectSource orgId={props.orgId} projectId={projectId}/>}
  </ProjectSettings>;
 }
@@ -39,8 +40,8 @@ function OurGit({org,project}:{org:string;project:string}) {
  }
  function openForm(next:'connect'|'create'){setForm(next);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
-  {!data?<p>Loading source…</p>:!data.ourGitAvailable?<p className="text-sm text-muted-foreground">Our Git is not configured for this installation.</p>:<>
-   <p className="text-sm text-muted-foreground">Our Git works without a GitHub connection or managed Releases.</p>
+  {!data?(!error&&<p role="status" className="text-sm text-muted-foreground">Loading source…</p>):!data.ourGitAvailable?<SettingsStatus label="Our Git" description="Not configured" />:<>
+   {!data.ourGitRepositories.length && !form && <SettingsStatus label="No repositories connected" />}
    <DividedList card>{data.ourGitRepositories.map(repo=><DetailRow key={repo.repositoryId} icon={<GitBranch size={16}/>} title={repo.displayName??repo.fullName} meta={repo.displayName&&repo.displayName!==repo.fullName?`${repo.fullName} · ${repo.baseBranch}`:repo.baseBranch} actions={<Button variant="ghost" size="sm" disabled={busy||data.repositories.some(r=>r.repositoryId===repo.repositoryId)} onClick={()=>void act(()=>choose(repo.repositoryId))}>{data.repositories.some(r=>r.repositoryId===repo.repositoryId)?'Selected':'Use repository'}</Button>}/>)}</DividedList>
    <OurGitReview org={org} project={project}/>
    {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
@@ -68,6 +69,7 @@ function OurGitReview({org,project}:{org:string;project:string}) {
  const url=path(org,project)+'/our-git/submissions';
  useEffect(()=>{let active=true;const refresh=()=>request<typeof data>(url).then(value=>{if(active)setData(value)}).catch(e=>{if(active)setError((e as Error).message)});void refresh();const timer=setInterval(()=>void refresh(),4000);return()=>{active=false;clearInterval(timer)}},[url]);
  async function act(run:()=>Promise<unknown>){setBusy(true);setError('');try{await run();setData(await request<typeof data>(url))}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
+ if(!data.threads.length&&!data.submissions.length&&!review)return error?<p role="alert" className="text-sm text-destructive">{error}</p>:null;
  return <section className="grid gap-3" aria-label="Our Git review"><h3 className="text-sm font-medium">Review and merge</h3>
   <p className="text-sm text-muted-foreground">Delivery pushes to threads/&lt;thread ID&gt;. Submit its exact commit for approval. Approved merges run independently of Releases.</p>
   {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}

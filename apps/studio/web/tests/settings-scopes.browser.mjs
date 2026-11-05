@@ -41,17 +41,17 @@ try {
   assert.equal(await picker.count(), 0);
   await second.getByRole('button', { name: 'Releases', exact: true }).click();
   await page.getByRole('heading', { name: 'Releases', exact: true }).waitFor();
-  await page.getByText('Managed Releases is not configured for this project.', { exact: true }).waitFor();
+  await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/releases'));
   await second.getByRole('button', { name: 'Variables and Secrets', exact: true }).click();
-  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  await page.getByText('No variables configured', { exact: true }).waitFor();
   assert.match(page.url(), /#settings\/projects\/project-2\/variables$/);
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/variables'));
   await page.reload();
-  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  await page.getByText('No variables configured', { exact: true }).waitFor();
   assert.equal(await second.getByRole('button', { name: 'Variables and Secrets', exact: true }).getAttribute('aria-current'), 'page');
   await first.getByRole('button', { name: 'Releases', exact: true }).click();
-  await page.getByText('Managed Releases is not configured for this project.', { exact: true }).waitFor();
+  await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/releases'));
   await organization.getByRole('button', { name: 'GitHub', exact: true }).click();
   await page.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
@@ -77,12 +77,12 @@ try {
     { id: 'org-2', name: 'Second organization', canManageOrganization: true },
   ], projects: [...projects, { id: 'project-3', orgId: 'org-2', name: 'Third project' }] };
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-3/variables`);
-  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  await page.getByText('No variables configured', { exact: true }).waitFor();
   await page.getByRole('region', { name: 'Project: Third project', exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-2/projects/project-3/variables'));
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-1/variables`);
   await first.waitFor();
-  await page.getByText('No variables configured for this project.', { exact: true }).waitFor();
+  await page.getByText('No variables configured', { exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/variables'));
   assert.deepEqual(errors, []);
   console.log('Per-project settings groups, scoped links, empty state, permissions and narrow layout passed.');
