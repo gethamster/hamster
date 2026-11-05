@@ -74,8 +74,11 @@ authority and does not change federation, conversation or sandbox-UUID checks.
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
 `https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.
-Only that exact prefix is accepted by the public listener and control page; tenant
-origins remain unchanged. Standalone installations retain the `pv` prefix.
+A single-tenant deployment uses `pv-<tenant id>` (an id of at most 27 bytes, so
+`pv-<id>-<32 hex>` fits one DNS label) and must enroll exactly that one tenant
+with the shared Access origin. Only the configured prefix is accepted by the
+public listener; tenant origins remain unchanged. Standalone installations
+retain the `pv` prefix.
 
 Unknown fields, unsupported origins, invalid template identities and credential
 reuse across tenants fail startup. The service accepts at most 128 tenants and

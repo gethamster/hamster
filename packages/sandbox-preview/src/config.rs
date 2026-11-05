@@ -263,7 +263,7 @@ impl Config {
         );
         let access_origin = if standalone {
             "https://127.0.0.1:17321".to_owned()
-        } else if let Some(cohort) = input.preview_host_prefix.strip_prefix("pv-r") {
+        } else if let Some(cohort) = crate::policy::cohort_suffix(&input.preview_host_prefix) {
             format!("https://sandbox-access-r{cohort}.internal.tryhamster.dev")
         } else {
             "https://sandbox-access.internal.tryhamster.dev".to_owned()
@@ -276,6 +276,14 @@ impl Config {
             !standalone || input.tenants.len() == 1,
             "one standalone tenant required"
         );
+        if crate::policy::cohort_suffix(&input.preview_host_prefix).is_none()
+            && let Some(owner) = input.preview_host_prefix.strip_prefix("pv-")
+        {
+            ensure!(
+                matches!(input.tenants.as_slice(), [only] if only.tenant_id == owner),
+                "a tenant preview prefix serves exactly that one tenant"
+            );
+        }
         client(&input.access_ca_pem)?;
         let mut tenants = HashMap::new();
         let mut credentials = std::collections::HashSet::new();

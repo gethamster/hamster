@@ -94,14 +94,29 @@ pub(crate) fn sandbox_name(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Exactly `len` lowercase hex digits.
+pub(crate) fn lower_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The 12 lowercase hex digits of an isolated release cohort prefix `pv-r<12 hex>`.
+pub(crate) fn cohort_suffix(prefix: &str) -> Option<&str> {
+    prefix
+        .strip_prefix("pv-r")
+        .filter(|cohort| lower_hex(cohort, 12))
+}
+
+/// `pv`, a release cohort's `pv-r<12 hex>`, or one tenant's `pv-<tenant id>`. The
+/// tenant id is at most 27 bytes so `pv-<id>-<32 hex>` fits one 63-byte DNS label.
 pub(crate) fn preview_prefix(value: &str) -> bool {
     value == "pv"
-        || value.strip_prefix("pv-r").is_some_and(|cohort| {
-            cohort.len() == 12
-                && cohort
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
+        || cohort_suffix(value).is_some()
+        || value
+            .strip_prefix("pv-")
+            .is_some_and(|tenant| tenant.len() <= 27 && sandbox_name(tenant))
 }
 
 pub(crate) fn preview_host(value: &str, domain: &str, prefix: &str) -> bool {
@@ -110,11 +125,7 @@ pub(crate) fn preview_host(value: &str, domain: &str, prefix: &str) -> bool {
             .strip_prefix(prefix)
             .and_then(|suffix| suffix.strip_prefix('-'))
             .and_then(|s| s.strip_suffix(&format!(".{domain}")))
-            .is_some_and(|s| {
-                s.len() == 32
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
+            .is_some_and(|s| lower_hex(s, 32))
 }
 
 pub(crate) fn guest_headers(headers: &HeaderMap) -> Result<HeaderMap, &'static str> {

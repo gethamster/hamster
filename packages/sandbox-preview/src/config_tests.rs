@@ -473,3 +473,58 @@ fn owner_workload_enrollment_rejects_unknown_incomplete_or_unpinned_tuples() {
         assert!(load(directory.path(), &value).is_err());
     }
 }
+
+#[test]
+fn a_tenant_preview_prefix_serves_exactly_its_one_tenant() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["preview_host_prefix"] = json!("pv-tenant-a");
+    let config = load(directory.path(), &value).expect("tenant prefix");
+    assert_eq!(config.preview_host_prefix, "pv-tenant-a");
+    let mut other = value.clone();
+    other["preview_host_prefix"] = json!("pv-tenant-b");
+    assert!(
+        load(directory.path(), &other).is_err(),
+        "another tenant's prefix"
+    );
+    let mut second = value["tenants"][0].clone();
+    second["tenant_id"] = json!("tenant-b");
+    second["workspace_id"] = json!("tenant-b");
+    second["origin"] = json!("https://tenant-b.tryhamster.dev");
+    second["studio_origin"] = json!("https://studio-internal.team-tenant-b.svc.cluster.local");
+    second["service_identity_file"] = json!(system_identity::test_util::configuration(
+        directory.path(),
+        "http://127.0.0.1:9",
+        "tenant-b"
+    ));
+    let mut two = value.clone();
+    two["tenants"] = json!([value["tenants"][0], second]);
+    assert!(load(directory.path(), &two).is_err(), "two tenants");
+    two["preview_host_prefix"] = json!("pv");
+    assert!(
+        load(directory.path(), &two).is_ok(),
+        "shared prefix still serves many"
+    );
+    let mut letter = value.clone();
+    letter["preview_host_prefix"] = json!("pv-rabc");
+    letter["tenants"][0]["tenant_id"] = json!("rabc");
+    letter["tenants"][0]["workspace_id"] = json!("rabc");
+    letter["tenants"][0]["origin"] = json!("https://rabc.tryhamster.dev");
+    letter["tenants"][0]["studio_origin"] =
+        json!("https://studio-internal.team-rabc.svc.cluster.local");
+    assert!(
+        load(directory.path(), &letter).is_ok(),
+        "an id starting with r is not a cohort"
+    );
+    let mut cohort = letter;
+    cohort["preview_host_prefix"] = json!("pv-r012345abcdef");
+    cohort["tenants"][0]["tenant_id"] = json!("r012345abcdef");
+    cohort["tenants"][0]["workspace_id"] = json!("r012345abcdef");
+    cohort["tenants"][0]["origin"] = json!("https://r012345abcdef.tryhamster.dev");
+    cohort["tenants"][0]["studio_origin"] =
+        json!("https://studio-internal.team-r012345abcdef.svc.cluster.local");
+    assert!(
+        load(directory.path(), &cohort).is_err(),
+        "a cohort-shaped id is a cohort prefix and cannot use the shared Access origin"
+    );
+}
