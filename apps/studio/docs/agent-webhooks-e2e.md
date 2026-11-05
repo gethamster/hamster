@@ -221,6 +221,7 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
    `sql "SELECT count(*) FROM team_questions WHERE thread_id='$THREAD' AND answer IS NOT NULL;"`
    stays at the number of questions asked. Likewise, accepting a proposal from Dots sends
    `accepted`, and Dots must not accept or reject anything in reply.
+9. **Wake without the event's data (openai/codex#50714).** When a Dot run shows no `data`, expect it to read `knowledge?standing=proposed` (or `threads`) and report what is waiting.
 
 ## Pass criteria
 

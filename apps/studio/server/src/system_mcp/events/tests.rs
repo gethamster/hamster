@@ -106,6 +106,41 @@ pub(super) async fn listen(echo: bool) -> (String, Callback) {
     (format!("http://{address}/hook"), state)
 }
 
+/// A failed proposer read still sends the waiting proposal, without `proposedBy`.
+#[test]
+fn a_failed_proposer_read_still_sends_the_proposal() {
+    let id = Uuid::new_v4();
+    let listed = json!({"revision":"r","document":{"id":id,"standing":"proposed","title":"T"},"decider":true});
+    let mut status = listed.clone();
+    super::sweep::read_in_full(
+        &mut status,
+        Err(AppError::Conflict("storage unavailable".into())),
+        true,
+        id,
+    );
+    assert_eq!(status, listed, "the listed status is kept");
+    let key = observe::DecisionKey::of(&status);
+    assert_eq!(observe::DecisionKey::changes(None, &key), vec!["requested"]);
+    let data = observe::decision_payload("requested", &status);
+    assert!(data.get("proposedBy").is_none(), "{data}");
+    assert_eq!(data["canDecide"], true);
+    assert_eq!(data["untrusted"], json!(["title"]));
+    let mut read = listed;
+    super::sweep::read_in_full(
+        &mut read,
+        Ok(
+            json!({"document":{"id":id,"standing":"proposed","title":"T"},"proposedBy":{"actor":"Person B","at":"2026-11-05T10:00:00Z"}}),
+        ),
+        true,
+        id,
+    );
+    assert_eq!(read["decider"], true);
+    assert_eq!(
+        observe::decision_payload("requested", &read)["proposedBy"]["actor"],
+        "Person B"
+    );
+}
+
 #[test]
 fn subscription_ids_are_deterministic_per_grant_url_event_and_arguments() {
     let grant = Uuid::new_v4();
@@ -892,7 +927,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let view = store::studio(&pool, owner.id).await?.expect("webhook");
     assert_eq!(
         view.last_delivery_error.as_deref(),
-        Some("Not delivered after retries: callback answered 401.")
+        Some("Not delivered after retries. The webhook answered with a client error status.")
     );
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");

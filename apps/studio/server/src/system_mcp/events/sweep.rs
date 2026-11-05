@@ -382,18 +382,10 @@ async fn decision_statuses(
         key.as_ref() != keys.get(resource)
     });
     // A listed proposal that now waits for this member is read in full, for who proposed it.
-    // A failed read sends the listed status without `proposedBy` rather than hold every event.
     for (resource, status) in statuses.iter_mut() {
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
-            match document(state, grant, *resource).await {
-                Ok(read) => {
-                    *status = read;
-                    status["decider"] = json!(decider);
-                }
-                Err(error) => {
-                    tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
-                }
-            }
+            let read = document(state, grant, *resource).await;
+            read_in_full(status, read, decider, *resource);
         }
     }
     Ok(Some(
@@ -402,6 +394,25 @@ async fn decision_statuses(
             .map(|(resource, status)| (resource, moved, status))
             .collect(),
     ))
+}
+
+/// A listed proposal's full read replaces its listed status. A failed read keeps the listed
+/// status, sent without `proposedBy`, rather than hold every event of the subscription.
+pub(super) fn read_in_full(
+    status: &mut Value,
+    read: AppResult<Value>,
+    decider: bool,
+    resource: Uuid,
+) {
+    match read {
+        Ok(read) => {
+            *status = read;
+            status["decider"] = json!(decider);
+        }
+        Err(error) => {
+            tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
+        }
+    }
 }
 
 /// Most proposals one listing returns (`knowledge.list`'s own ceiling).
@@ -550,7 +561,10 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-        Delivery::Failed(error) => Some(format!("Not delivered after retries: {error}.")),
+        Delivery::Failed(failure) => Some(format!(
+            "Not delivered after retries. {}",
+            failure.describe()
+        )),
     };
     if outcome != Delivery::Gone
         && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await

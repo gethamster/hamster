@@ -277,12 +277,16 @@ async fn test(
         .await
     {
         Ok(Outcome::Delivered(_)) => Ok(()),
-        Ok(Outcome::Rejected(status)) => Err(AppError::Invalid(format!(
-            "The webhook refused the test event (status {status})."
-        ))),
-        Err(error) => Err(AppError::Invalid(format!(
-            "The webhook did not accept the test event: {error}."
-        ))),
+        Ok(Outcome::Rejected(_)) => Err(AppError::Invalid(
+            "The webhook refused the test event with a client error status.".into(),
+        )),
+        Err(error) => {
+            tracing::warn!(%error, "webhook test event failed");
+            Err(AppError::Invalid(format!(
+                "The webhook did not accept the test event. {}",
+                error.failure.describe()
+            )))
+        }
     }
 }
 

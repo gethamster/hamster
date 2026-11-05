@@ -94,6 +94,8 @@ impl InvocationKey {
 }
 
 /// The `discovery.updated` payload: the `read discovery/<invocationId>` result and the change.
+/// Studio's own recovery advice is prose for a tool caller, so it stays in the read: a failed
+/// ask's `error` keeps its `reason` code and the payload names the call as `askAgainWith`.
 pub fn invocation_payload(change: &str, status: &Value) -> Value {
     let mut data = status.clone();
     let Some(object) = data.as_object_mut() else {
@@ -115,8 +117,21 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
             }
         }
     }
+    // A Studio verdict (a `reason` code) is Studio's text; a turn's own failure message is not.
+    let mut studio_error = false;
     if let Some(error) = object.get_mut("error") {
         truncate_field(error, "message");
+        if let Some(error) = error.as_object_mut() {
+            error.remove("recovery");
+            studio_error = error.contains_key("reason");
+        }
+    }
+    if let Some(stalled) = object
+        .get_mut("progress")
+        .and_then(|progress| progress.get_mut("stalled"))
+        .and_then(Value::as_object_mut)
+    {
+        stalled.remove("recovery");
     }
     if let Some(requests) = object
         .get_mut("inputRequests")
@@ -128,7 +143,7 @@ pub fn invocation_payload(change: &str, status: &Value) -> Value {
     }
     let carried: Vec<&str> = DISCOVERY_UNTRUSTED
         .into_iter()
-        .filter(|field| object.contains_key(*field))
+        .filter(|field| object.contains_key(*field) && !(*field == "error" && studio_error))
         .collect();
     if !carried.is_empty() {
         object.insert("untrusted".into(), json!(carried));
@@ -344,9 +359,9 @@ fn call(tool: &str, path: String) -> Value {
 /// Adds facts about the change for receivers that hand events to an agent: `summary`, one
 /// plain-language line, and as data the System MCP call that reads the current state
 /// (`readWith`) and, when this member can act on the change, the call that does
-/// (`answerWith`, `messageWith` or `retryWith`). Built only from the change and IDs, never
-/// from agent-written text. It says nothing about how to respond: the person's own
-/// instructions for the watch decide that.
+/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). Built only from the change
+/// and IDs, never from agent-written text. It says nothing about how to respond: the
+/// person's own instructions for the watch decide that.
 pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) {
     let (summary, read, act) = facts(event, change, data, actor);
     data["summary"] = json!(summary);
@@ -401,7 +416,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                 }),
             ),
             "completed" => ("The Discovery agent answered your ask.", read, None),
-            "failed" => ("Your Discovery agent ask failed.", read, None),
+            "failed" => (
+                "Your Discovery agent ask failed.",
+                read,
+                Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
+            ),
             _ => (
                 "The Discovery agent is still working on your ask.",
                 read,
@@ -555,6 +574,60 @@ mod tests {
         assert_eq!(
             data["answerWith"],
             json!({"tool":"update","arguments":{"path":format!("discovery/{ask}/requests/r1")}})
+        );
+    }
+
+    /// Studio's recovery prose stays in the read; the payload carries the code and the call.
+    #[test]
+    fn discovery_payloads_carry_no_instructions() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let mut failed = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "The Discovery agent's session ended (gone) before it answered.", "recovery": "Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."}}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut failed, me);
+        assert_eq!(failed["error"]["reason"], "session_ended");
+        assert!(failed["error"].get("recovery").is_none(), "{failed}");
+        assert_eq!(
+            failed["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert!(
+            failed.get("untrusted").is_none(),
+            "Studio wrote this error: {failed}"
+        );
+        let mut stalled = invocation_payload(
+            "progress",
+            &json!({"invocationId": ask, "status": "working", "progress": {"summary": "Reading", "stalled": {"reason": "No activity from the Discovery agent for 20 minutes.", "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed."}}}),
+        );
+        describe(
+            super::super::DISCOVERY_UPDATED,
+            "progress",
+            &mut stalled,
+            me,
+        );
+        assert!(stalled["progress"]["stalled"].get("recovery").is_none());
+        for data in [&failed, &stalled] {
+            let text = data.to_string();
+            for instruction in [
+                "Ask again",
+                "follow up instead",
+                "keep polling",
+                "Call the same tool",
+                "recovery",
+            ] {
+                assert!(!text.contains(instruction), "{instruction} in {text}");
+            }
+        }
+        let turn = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}}),
+        );
+        assert_eq!(
+            turn["untrusted"],
+            json!(["error"]),
+            "a turn's own failure text is content"
         );
     }
 
