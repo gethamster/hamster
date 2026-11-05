@@ -55,6 +55,8 @@ const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.m
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
+/** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
+const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
 const DECIDE_TOOL = 'decide_proposal';
 const CARD_META = 'supabuild/card';
 const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175, scratch: 4176 };
@@ -369,7 +371,7 @@ async function checkSurface(token) {
   const decide = tools.find(tool => tool.name === DECIDE_TOOL);
   assert.deepEqual(decide?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only.`);
   const cards = tools.filter(tool => tool !== decide && tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => tool !== decide && !cards.includes(tool)).map(tool => tool.name).sort(), [...PATH_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
+  assert.deepEqual(tools.filter(tool => tool !== decide && !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
   assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
