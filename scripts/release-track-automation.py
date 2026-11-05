@@ -62,10 +62,6 @@ def integration_ready(repository, sha, event, number=None, base=None):
     if not required.issubset({job['name'] for job in jobs
                              if job['status'] == 'completed' and job['conclusion'] == 'success'}):
         return False
-    if event == 'push':
-        # This publisher also runs on main and is still in progress here.
-        # The canonical integration run, not this run, gates publication.
-        return True
     checks = paged_items(repository, f'commits/{sha}/check-runs?filter=latest&per_page=100', 'check_runs')
     if not checks or any(check['status'] != 'completed' or check['conclusion'] not in
                          ('success', 'neutral', 'skipped') for check in checks):

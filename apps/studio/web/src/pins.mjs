@@ -1,4 +1,3 @@
-export const pinsStorageKey = "system-workspace-pins-v1";
 export const pinKey = (pin) =>
   JSON.stringify([pin.section, pin.threadId, pin.id]);
 export function decodePins(raw) {
@@ -47,24 +46,4 @@ export function togglePin(pins, target) {
       "Could not pin this item. The menu supports up to 200 pins.",
     );
   return next;
-}
-export function loadPins(storage) {
-  try {
-    const raw = storage.getItem(pinsStorageKey);
-    const pins = raw === null ? [] : decodePins(raw);
-    return { pins: pins || [], blocked: pins === null };
-  } catch {
-    return { pins: [], blocked: true };
-  }
-}
-export function savePins(storage, pins) {
-  try {
-    const current = storage.getItem(pinsStorageKey);
-    if (current !== null && decodePins(current) === null) return false;
-    if (decodePins(JSON.stringify(pins)) === null) return false;
-    storage.setItem(pinsStorageKey, JSON.stringify(pins));
-    return true;
-  } catch {
-    return false;
-  }
 }

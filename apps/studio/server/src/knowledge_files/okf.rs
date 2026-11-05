@@ -162,6 +162,11 @@ pub fn is_method_like(kind: &str) -> bool {
     kind.eq_ignore_ascii_case("method") || kind.eq_ignore_ascii_case("lesson")
 }
 
+/// A scope is delivered by threads. Authors write the type in any case (`Scope`).
+pub fn is_scope(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("scope")
+}
+
 /// Splits normalized content into its YAML frontmatter mapping and Markdown body.
 pub fn split(content: &str) -> Result<(Mapping, String), &'static str> {
     let normalized = content.replace("\r\n", "\n");

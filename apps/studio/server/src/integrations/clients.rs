@@ -36,6 +36,8 @@ struct Assertion {
     external_grant_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     native_external_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dream_run: Option<&'static str>,
     tenant_id: String,
     project_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +172,7 @@ impl Clients {
             native_external_session: conversation
                 .native_external_grant
                 .and(conversation.session.clone()),
+            dream_run: conversation.dream_run,
             tenant_id: conversation.tenant.clone(),
             project_id: conversation.backend_project.clone(),
             application_id: Some(conversation.application_id.clone()),

@@ -1,19 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { draftKey, readDraft, writeDraft, clearDraft } from './local-drafts.mjs';
+import { draftKey, createDraftStore } from './local-drafts.mjs';
 const storage = () => {const values=new Map();return {getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};};
 test('draft identities isolate threads, versions, actions and delimiters across reload',()=>{
- const store=storage(), key=draftKey(['thread','artifact','v1','reviewer']);
- writeDraft(store,key,'unfinished');
- assert.equal(readDraft(store,key),'unfinished');
- assert.equal(readDraft(store,draftKey(['thread','artifact','v2','reviewer'])),'');
+ const disk=storage(), store=createDraftStore(()=>disk), key=draftKey(['thread','artifact','v1','reviewer']);
+ store.set(key,'unfinished');
+ assert.equal(store.get(key),'unfinished');
+ assert.equal(store.get(draftKey(['thread','artifact','v2','reviewer'])),null);
  assert.notEqual(draftKey(['a:b','c']),draftKey(['a','b:c']));
- clearDraft(store,key);assert.equal(readDraft(store,key,'saved comment'),'saved comment');
+ store.clear(key);assert.equal(store.get(key),null);
 });
 test('empty draft overrides initial text and storage failures are exposed',()=>{
- const store=storage(),key=draftKey(['review']);writeDraft(store,key,'');
- assert.equal(readDraft(store,key,'previous comment'),'');
- assert.throws(()=>writeDraft({setItem(){throw Error('full')}},key,'value'));
+ const disk=storage(),store=createDraftStore(()=>disk),key=draftKey(['review']);store.set(key,'');
+ assert.equal(store.get(key),'');
+ assert.throws(()=>createDraftStore(()=>({setItem(){throw Error('full')}})).set(key,'value'));
 });
 test('cleared review follows its saved comment while unsaved edits retain precedence', async()=>{
  const { draftValue } = await import('./local-drafts.mjs');

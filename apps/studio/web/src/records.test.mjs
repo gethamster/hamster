@@ -61,24 +61,6 @@ test("version three rejects malformed lineage", () => {
   assert.equal(decode(JSON.stringify({ version: 3, threads: [bad] })), null);
 });
 
-test("additive examples preserve existing threads and contain complete revision histories", async () => {
-  const { addDemoThreads } = await import("./demo.mjs");
-  const existing = createThread("My private draft", "my-thread");
-  const first = addDemoThreads([existing]);
-  assert.equal(
-    first.find((t) => t.id === "my-thread"),
-    existing,
-  );
-  assert.deepEqual(addDemoThreads(first), first);
-  const released = first.find((t) => t.id === "DEMO-ESTIMATE");
-  assert.equal(released.records.prototypes.length, 2);
-  assert.deepEqual(
-    released.records.approvals.map((a) => a.status),
-    ["superseded", "approved"],
-  );
-  assert.equal(released.records.releases[0].revision, 2);
-  assert.deepEqual(decode(encode(first)), first);
-});
 test("storage rejects stale pending approvals and nonexistent current prototypes", () => {
   const t = run(createThread("Ideas", "stale"), "build", "complete", "review");
   const next = transition(t, "message", "owner", "Refine the view");

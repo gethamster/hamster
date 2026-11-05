@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createThread, transition, encode, decode, addMember } from './workflow.mjs';
-import { setSecondApprover } from './jobs.mjs';
+import { jobsFor } from './jobs.mjs';
 import { addReleaseSignal, releaseSignalsFor } from './release-signals.mjs';
 const reviewed = () => transition(transition(transition(createThread('Calculator', 'signals'), 'build', 'owner'), 'complete', 'owner'), 'review', 'owner');
 test('two distinct approvals release once and retain both identities', () => {
-  let t = setSecondApprover(addMember(reviewed(), 'Sam', 'reviewer'), 'member-2');
+  let t = addMember(reviewed(), 'Sam', 'reviewer');
+  t = { ...t, jobs: { ...jobsFor(t), secondApprover: 'member-2' } };
   t = transition(t, 'release', 'owner');
   assert.equal(t.phase, 'review');
   assert.throws(() => transition(t, 'release', 'owner'));

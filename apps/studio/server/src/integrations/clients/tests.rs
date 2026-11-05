@@ -111,6 +111,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         runtime_url: legacy.runtime_url.clone(),
         session: Some("saved-session".into()),
         native_external_grant: None,
+        dream_run: None,
         minion: None,
     };
     for url in [&legacy.runtime_url, &canonical.runtime_url] {
@@ -146,7 +147,34 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         assert_eq!(claims["conversation_id"], id.to_string());
         assert_eq!(claims["application_revision"], "source:old");
         assert_eq!(claims["tenant_id"], "saved-tenant");
+        assert!(claims.get("dream_run").is_none(), "{claims}");
     }
+    // A dreaming run's conversation carries its kind in the signed assertion.
+    conversation.runtime_url = legacy.runtime_url.clone();
+    conversation.dream_run = Some("memory");
+    let request = clients
+        .conversation_request(
+            reqwest::Method::GET,
+            &["sessions"],
+            &conversation,
+            actor,
+            None,
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+    let key =
+        system_identity::proof::SigningKey::derive(&clients.secret, "system-to-agent").unwrap();
+    let claims: Value = system_identity::proof::verify(
+        request.headers()["x-studio-assertion"].to_str().unwrap(),
+        &key.public_key(),
+        &clients.principal,
+        "adam-studio",
+        chrono::Utc::now().timestamp() as u64,
+    )
+    .unwrap();
+    assert_eq!(claims["dream_run"], "memory");
+    conversation.dream_run = None;
     conversation.runtime_url = legacy.runtime_url.clone();
     conversation.application_revision = Some("source:new".into());
     assert!(
