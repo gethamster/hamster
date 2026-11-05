@@ -12,6 +12,8 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
 const submitted = [];
+const approvals = [];
+const imported = {repositoryId:"repo-1",baseSha:"a".repeat(40),commitSha:"b".repeat(40),treeSha:"c".repeat(40),diff:"Pinned dependency change"};
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture',
@@ -19,11 +21,16 @@ await page.route('**/auth/session', route => reply(route, {
   projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, {
-  provider: 'our_git', ourGitAvailable: true, ourGitRepositories: [], repositories: [],
+  provider: 'our_git', ourGitAvailable: true, ourGitRepositories: [{repositoryId:'repo-1',fullName:'fixture/repo',baseBranch:'main'}], repositories: [{repositoryId:'repo-1'}],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/submissions', route => {
   if (route.request().method() === 'POST') { submitted.push(route.request().postDataJSON()); return reply(route, {}, 201); }
   return reply(route, { submissions: [], threads: [{ id: 'thread-1', title: 'Fix login' }] });
+});
+await page.route('**/source/our-git/imports/current', route => reply(route, imported));
+await page.route('**/source/our-git/imports', route => {
+  approvals.push(route.request().postDataJSON());
+  return approvals.length === 1 ? reply(route, {error:'Uncertain response; retry approval.'}, 503) : reply(route, {revisionId:'revision-1'});
 });
 try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/source`);
@@ -39,6 +46,16 @@ try {
   await submit.click();
   await request;
   assert.deepEqual(submitted.map(({ threadId, headSha }) => ({ threadId, headSha })), [{ threadId: 'thread-1', headSha: '0123456789abcdef0123456789abcdef01234567' }]);
+  await page.getByRole('button', {name:'Review imported revision', exact:true}).click();
+  await page.getByText('Pinned dependency change', {exact:true}).waitFor();
+  const approve = page.getByRole('button', {name:'Approve imported revision', exact:true});
+  await approve.click();
+  await page.getByRole('alert').waitFor();
+  await approve.click();
+  await page.getByText('Imported revision approved: '+imported.commitSha, {exact:true}).waitFor();
+  assert.equal(approvals.length, 2);
+  assert.deepEqual(approvals[0], approvals[1], 'uncertain approval reuses the operation and reviewed identity');
+  assert.deepEqual({...approvals[0], operationId:undefined}, {operationId:undefined, repositoryId:imported.repositoryId, baseSha:imported.baseSha, commitSha:imported.commitSha, treeSha:imported.treeSha});
   assert.deepEqual(errors, []);
   console.log('Our Git review submits when Submit for review is clicked.');
 } finally {
