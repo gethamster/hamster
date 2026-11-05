@@ -497,7 +497,7 @@ const PAUSE_CAP: Duration = Duration::from_secs(5);
 /// Each probe opens a ForwardTcp stream through sandbox access, which counts against
 /// the tenant's operation budget, so a sandbox that never serves must not probe at a
 /// fixed fast rate.
-fn probe_pauses(within: Duration) -> impl Iterator<Duration> {
+fn probe_pauses(within: Duration) -> impl Iterator<Item = Duration> {
     let mut pause = FIRST_PAUSE;
     let mut waited = Duration::ZERO;
     std::iter::from_fn(move || {
