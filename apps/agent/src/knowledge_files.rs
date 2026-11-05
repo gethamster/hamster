@@ -1100,7 +1100,7 @@ pub struct Progress {
 pub struct Complete {
     pub operation_id: String,
     pub summary: String,
-    /// Operation IDs of passing system_validation_run records. Validation is
+    /// Operation IDs of passing validation_run records. Validation is
     /// what the runtime recorded, never a description written here.
     pub validation_runs: Vec<String>,
     /// Names this delivery had to invent for concepts the project vocabulary lacks, each

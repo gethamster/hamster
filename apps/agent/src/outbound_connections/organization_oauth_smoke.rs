@@ -332,7 +332,7 @@ async fn actual_sdk_organization_vault_fresh_guard_and_original_hook() -> anyhow
         &org,
         &credential_scope,
     );
-    let auth = AuthorizationContext::new("system_protected_read", None);
+    let auth = AuthorizationContext::new("protected_read", None);
     let cached = auth
         .get_token(
             Arc::new(other),

@@ -160,7 +160,7 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 ## Code checkpoints
 
 A thread's code survives the loss of its sandbox. After every
-`system_coding_session` call (at most once a minute while a session is still
+`coding_session` call (at most once a minute while a session is still
 writing, always once it settles) and before suspension, the minion captures
 `/sandbox/repos/*` and `/sandbox/app`: per repository, a git bundle of every
 local branch plus a snapshot commit of the working tree (tracked and untracked
@@ -188,7 +188,7 @@ commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 Studio requests one Chief workspace for every project (at startup and every ten
 seconds for projects created since), and the owner places it. The privileged
 lifecycle action `workspace_ensure {projectId}` requests one immediately. Members talk to Chief with `conversations.create`
-and `conversations.message`; Chief delegates delivery with `system_team_delegate`.
+and `conversations.message`; Chief delegates delivery with `team_delegate`.
 A workspace whose agent stops serving is recorded `workspace_lost` and booted in
 place as its next generation; drafts restore from checkpoints after replacement.
 

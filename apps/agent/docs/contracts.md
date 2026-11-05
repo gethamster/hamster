@@ -37,7 +37,7 @@ an explicitly authorized project when that operation requires one.
 
 ## Native delivery entrypoints
 
-New work uses `system_team_delegate` through Studio's `team.delegate` operation.
+New work uses `team_delegate` through Studio's `team.delegate` operation.
 The former native Run start, inspect, and question-answer shims are absent from
 the catalog, and generic workspace actions do not expose Build. Studio rejects
 fresh legacy Build commands before reservation, including maintenance dispatch.

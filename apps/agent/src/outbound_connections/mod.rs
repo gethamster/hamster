@@ -201,7 +201,7 @@ async fn execute_inner(
         session.parent.is_none(),
         "Protected connection reads are admitted only in the original Chief session"
     );
-    let client = StudioClient::from_callback_session(session, None)?;
+    let client = StudioClient::from_callback_session(session)?;
     let execution = client.context().await?;
     // SDK inline authorization retries are regenerated model calls. Runtime callback
     // identity, rather than regenerated business arguments, selects the original binding.
@@ -220,7 +220,7 @@ async fn execute_inner(
     }
     approved_config(&binding, &execution)?;
     let auth = Arc::new(AuthorizationContext::new(
-        "system_protected_read",
+        "protected_read",
         binding.responder()?,
     ));
     let inner = binding.authorization();
@@ -318,7 +318,7 @@ pub fn sources_definition() -> adam::ToolDefinition {
                         "Protected sources require the original Chief session.",
                     ));
                 }
-                let client = StudioClient::from_callback_session(ctx.session(), None)
+                let client = StudioClient::from_callback_session(ctx.session())
                     .map_err(|e| ToolError::message(e.to_string()))?;
                 let context = client
                     .context()

@@ -344,10 +344,10 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     result["passed"] = json!(record.passed());
     result["note"] = json!(match &record.missing_toolchain {
         Some(tool) => format!(
-            "`{tool}` is not installed in this thread's environment, so nothing was validated. Record that with system_team_progress and ask; do not complete."
+            "`{tool}` is not installed in this thread's environment, so nothing was validated. Record that with team_progress and ask; do not complete."
         ),
         None if record.passed() => {
-            "Recorded. Cite this operationId in system_team_complete validationRuns.".into()
+            "Recorded. Cite this operationId in team_complete validationRuns.".into()
         }
         None => "The command did not pass. Fix the cause and run validation again.".into(),
     });

@@ -155,17 +155,9 @@ pub(crate) fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthCo
     let guard = ctx.lock();
     let session = guard.require(&SESSION_KEY).map_err(error)?;
     let bundle = guard.require(&adam::runtime::BUNDLE_KEY).map_err(error)?;
-    let specialist = match bundle.node_id.as_deref() {
-        None | Some("__root__") => None,
-        Some("subagents/researcher") => Some("researcher"),
-        Some("subagents/signals-investigator") => Some("signals-investigator"),
-        Some("subagents/product-author") => Some("product-author"),
-        Some("subagents/architect") => Some("architect"),
-        Some("subagents/planner") => Some("planner"),
-        Some("subagents/delivery-steward") => Some("delivery-steward"),
-        Some("subagents/knowledge-curator") => Some("knowledge-curator"),
-        _ => return Err(error("Unknown native budget execution node")),
-    };
+    if !matches!(bundle.node_id.as_deref(), None | Some("__root__")) {
+        return Err(error("Unknown native budget execution node"));
+    }
     let info = adam::SessionInfo {
         id: session.session_id.clone(),
         auth: session.auth.clone(),
@@ -179,7 +171,7 @@ pub(crate) fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthCo
         .or(info.auth.initiator.as_ref())
         .ok_or_else(|| error("Missing native model authority"))?
         .clone();
-    let client = StudioClient::from_callback_session(&info, specialist).map_err(error)?;
+    let client = StudioClient::from_callback_session(&info).map_err(error)?;
     Ok((client, auth))
 }
 /// Bound sandboxes use their signed callback; host runtimes retain broker authority.
@@ -463,9 +455,6 @@ impl LanguageModel for BudgetedModel {
                 return Err(error("Connected Codex request headers are provider-owned"));
             }
             let (client, auth) = scope()?;
-            // A specialist's first model call precedes its first tool call.
-            // Register only callback-owned lineage before charging that call.
-            client.register_specialist().await.map_err(error)?;
             if let Some(closed) =
                 completion::accepted(&client, &request, model.provider(), model.model_id()).await?
             {

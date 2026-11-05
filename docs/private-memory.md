@@ -9,13 +9,13 @@ holds heads, receipts, deletion controls, evidence and dreaming jobs.
 
 | Operation | Studio browser API | System MCP tool | Native agent tool |
 |---|---|---|---|
-| Remember or correct | `memory.remember` | `create memory?key=<key>`; `update memory/<factId>?key=<key>&version=<n>` | `system_memory_remember` |
-| Forget exact fact | `memory.forget` | `delete memory/<factId>?key=<key>&version=<n>` | `system_memory_forget` |
-| Search / page | `memory.search` | `search memory?q=<words>` | `system_memory_search` |
+| Remember or correct | `memory.remember` | `create memory?key=<key>`; `update memory/<factId>?key=<key>&version=<n>` | `memory_remember` |
+| Forget exact fact | `memory.forget` | `delete memory/<factId>?key=<key>&version=<n>` | `memory_forget` |
+| Search / page | `memory.search` | `search memory?q=<words>` | `memory_search` |
 | Recall within budget | `memory.recall` | `read memory` | automatic each turn and after compaction |
 | Dreaming status, turn off/on | `memory.dreaming` (`status`, `disable`, `enable`) | — | — |
 | Share or decline a lesson | `memory.lesson_share` | — | — |
-| Dreaming snapshot/proposal | — | — | `system_memory_dream_snapshot`, `system_memory_dream_propose` (the run's own conversation only) |
+| Dreaming snapshot/proposal | — | — | `memory_dream_snapshot`, `memory_dream_propose` (the run's own conversation only) |
 
 System MCP reaches memory through its path tools (the `memory` section of the System
 ontology); the fact is the call's Markdown `body`, and every change takes `?key=`.
