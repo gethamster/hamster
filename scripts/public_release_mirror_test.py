@@ -345,7 +345,7 @@ class MirrorPlanTests(unittest.TestCase):
             path.write_bytes(payload)
             with mock.patch.object(sys, "argv", ["checksum", str(path), hashlib.sha256(payload).hexdigest(),
                                                   str(len(payload))]):
-                exec(blocks[1], {})
+                exec(blocks[-1], {})
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -375,13 +375,19 @@ if [ "$1" = -s ]; then echo "$SUPABUILD_TEST_UNAME_S"; else echo "$SUPABUILD_TES
 """)
         self.command("openssl", "#!/bin/sh\nexit 0\n")
         self.command("curl", """#!/bin/sh
-url=$5
-out=$7
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift 2 ;;
+    --max-time|--max-filesize) shift 2 ;;
+    --*) shift ;;
+    *) url=$1; shift ;;
+  esac
+done
 printf '%s\\n' "$url" >> "$SUPABUILD_TEST_URLS"
 case "$url" in
   */channels/tracks.json) cp "$SUPABUILD_TEST_CATALOG" "$out" ;;
   */channels/tracks.json.sig) : >"$out" ;;
-  */releases/*) cp "$SUPABUILD_TEST_ARCHIVE" "$out" ;;
+  */releases/*|*/components/*) cp "$SUPABUILD_TEST_ARCHIVE" "$out" ;;
   *) exit 1 ;;
 esac
 """)
@@ -393,7 +399,7 @@ esac
 
     def run_install(self, *args, system="Linux", machine="x86_64"):
         environment = {
-            "PATH": str(self.bin) + ":" + str(Path("/usr/bin")),
+            "PATH": str(self.bin) + os.pathsep + os.defpath,
             "SUPABUILD_TEST_UNAME_S": system,
             "SUPABUILD_TEST_UNAME_M": machine,
             "SUPABUILD_TEST_URLS": str(self.log),
@@ -410,6 +416,27 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/releases/early-v2/system.tar.gz", self.log.read_text())
         self.assertTrue((self.root / "home/.local/bin/system").is_file())
+
+    def test_envelope_uses_signed_public_artifact_location(self):
+        value = json.loads(self.catalog.read_bytes())
+        pin = value['tracks']['general-release']['components']['system-helper']['artifacts']['local-linux-x86_64']
+        pin['uri'] = 'https://dl.tryhamster.dev/components/build/system.tar.gz'
+        self.catalog.write_text(json.dumps({'schema_version': 1, 'key_id': 'system-releases-v1',
+            'payload': base64.b64encode(json.dumps(value).encode()).decode(),
+            'signature': base64.b64encode(b'fixture-signature').decode()}))
+        result = self.run_install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(pin['uri'], self.log.read_text())
+        self.assertNotIn('tracks.json.sig', self.log.read_text())
+
+    def test_invalid_signature_and_incomplete_envelope_are_rejected(self):
+        self.command('openssl', '#!/bin/sh\nexit 1\n')
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('/releases/', self.log.read_text())
+        self.catalog.write_text(json.dumps({'schema_version': 1, 'payload': 'incomplete'}))
+        result = self.run_install()
+        self.assertNotEqual(result.returncode, 0)
 
     def test_linux_arm64_never_substitutes_the_amd64_artifact(self):
         result = self.run_install(system="Linux", machine="aarch64")
