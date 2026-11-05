@@ -37,7 +37,7 @@ command -v openssl >/dev/null 2>&1 || { echo "install: openssl is required" >&2;
 command -v python3 >/dev/null 2>&1 || { echo "install: python3 is required" >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { echo "install: tar is required" >&2; exit 1; }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/supabuild-install.XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/system-install.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 
 cat >"$WORK/release-public-key.pem" <<'EOF'

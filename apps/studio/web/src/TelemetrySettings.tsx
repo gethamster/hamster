@@ -9,6 +9,7 @@ import { ListToolbar } from './components/ListToolbar';
 import { useProjectSelection } from './components/useProjectSelection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
 import './telemetry.css';
 import { Choice, Field, formClass } from './admin/AdminControls';
@@ -31,6 +32,7 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
   const [filterEnvironment, setFilterEnvironment] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [adding, setAdding] = useState(false);
+  const [revoking, setRevoking] = useState<string | null>(null);
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
@@ -85,7 +87,10 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
       {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
     {noProjects ? <SettingsStatus label="No projects available" /> : !configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`} actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} onClick={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); await refresh(); })}>Revoke</Button>} />)}</DividedList>}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
+      actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
+      panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+        onConfirm={() => void act(async () => { await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() }); setRevoking(null); await refresh(); })} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
     </div>
   </section>;
 }

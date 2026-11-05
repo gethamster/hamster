@@ -3,6 +3,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Field, formClass } from './admin/AdminControls';
 import { SettingsRow } from './components/SettingsSection';
+import { ConfirmInline } from './components/ConfirmInline';
 import { deliveryStatus, testAccepted } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 
@@ -24,6 +25,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+  const [removing, setRemoving] = useState(false);
 
   async function act(operation: () => Promise<void>) {
     setBusy(true); setError(''); setSaved('');
@@ -47,8 +49,10 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
     {error && <p role="alert" className="text-destructive">{error}</p>}
     <div className="settings-form-actions">
       <Button size="sm" type="submit" disabled={busy || !url.trim() || !events.length}>{busy ? 'Testing…' : 'Test and save'}</Button>
-      {current && <Button size="sm" type="button" variant="destructive" disabled={busy} onClick={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); })}>Remove webhook</Button>}
+      {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
     </div>
+    {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
+      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); })} onCancel={() => setRemoving(false)} />}
   </form>;
 }

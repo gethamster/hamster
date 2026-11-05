@@ -79,6 +79,11 @@ try{
   await open();
   await page.getByText('API_ORIGIN',{exact:true}).waitFor();
   await page.getByRole('button',{name:'Delete',exact:true}).click();
+  const confirm=page.getByRole('region',{name:'Delete API_ORIGIN',exact:true});
+  await confirm.getByText('Delete API_ORIGIN? You cannot undo this.',{exact:true}).waitFor();
+  assert.equal(await confirm.getByRole('button',{name:'Cancel',exact:true}).evaluate(element=>element===document.activeElement),true);
+  assert.equal(records['project-1'].length,1);
+  await confirm.getByRole('button',{name:'Delete',exact:true}).click();
   await page.getByText('Variable deleted.',{exact:true}).waitFor();
   assert.equal(records['project-1'].length,0);
   await page.getByRole('region',{name:'Project: Second project',exact:true}).getByRole('button',{name:'Variables and secrets',exact:true}).click();
