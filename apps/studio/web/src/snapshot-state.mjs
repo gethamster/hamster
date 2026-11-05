@@ -53,6 +53,34 @@ export function describeSnapshot(record) {
   return { kind: current ? "ready" : "none", pending, current, build };
 }
 
+const sameSource = (a, b) => a?.commit === b?.commit && a?.recipe === b?.recipe && (a?.recipeSha256 ?? null) === (b?.recipeSha256 ?? null);
+const contribution = (source) => (source ? { commit: source.commit, recipe: source.recipe === true, recipeSha256: source.recipeSha256 ?? null } : null);
+
+/**
+ * One row per repository the snapshot uses, in link order: what the current snapshot
+ * took from it and, when the latest build is not the current snapshot (queued, running
+ * or failed) and recorded its sources, what that build took.
+ * @returns {{repositoryId: string, fullName: string, provider: string, current: object | null, latest: object | null, changed: boolean, dropped: boolean}[]}
+ *   `dropped`: the latest build no longer used this repository (it was unlinked).
+ */
+export function describeSources(state) {
+  const current = state?.current?.sources ?? [];
+  const status = state?.build?.status;
+  const latest = status && status !== "ready" ? state.build.sources ?? [] : [];
+  const order = [...latest, ...current.filter((source) => !latest.some((other) => other.repositoryId === source.repositoryId))];
+  return order.map((source) => {
+    const now = current.find((other) => other.repositoryId === source.repositoryId);
+    const next = latest.find((other) => other.repositoryId === source.repositoryId);
+    return {
+      repositoryId: source.repositoryId, fullName: source.fullName, provider: source.provider,
+      current: contribution(now), latest: contribution(next), changed: Boolean(next) && !sameSource(now, next),
+      dropped: latest.length > 0 && !next,
+    };
+  });
+}
+
+export const PROVIDER_LABEL = { github: "GitHub", our_git: "Our Git" };
+
 /** Rebuild is offered to members who may approve, and not while a build is queued or running. */
 export const canRebuild = (permitted, state) => permitted === true && !state.pending;
 
@@ -64,7 +92,7 @@ export function nextPollDelay(records, visible = true) {
 
 /** The records with `runtime` shown as queued, until the server's answer replaces it. */
 export function withRequested(records, runtime, projectId, memberId, now = new Date()) {
-  const build = { status: "requested", trigger: "manual", requestedBy: memberId, requestedAt: now.toISOString(), fingerprint: null, sourceCommit: null, startedAt: null, finishedAt: null, logTail: null };
+  const build = { status: "requested", trigger: "manual", requestedBy: memberId, requestedAt: now.toISOString(), fingerprint: null, sourceCommit: null, startedAt: null, finishedAt: null, logTail: null, sources: null };
   const found = records.some((record) => record.runtime === runtime);
   const next = records.map((record) => (record.runtime === runtime ? { ...record, build: { ...record.build, ...build } } : record));
   return found ? next : [...next, { projectId, runtime, current: null, build, updatedAt: build.requestedAt }];

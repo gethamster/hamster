@@ -125,16 +125,8 @@ mod tests {
 
     #[test]
     fn every_linked_agent_has_explicit_scoped_tools_and_shared_policy() {
-        let expected = [
-            "",
-            "subagents/architect",
-            "subagents/delivery-steward",
-            "subagents/knowledge-curator",
-            "subagents/planner",
-            "subagents/product-author",
-            "subagents/researcher",
-            "subagents/signals-investigator",
-        ];
+        // Chief is the only agent: no specialists or other child agents.
+        let expected = [""];
         let paths: std::collections::BTreeSet<_> = ADAM_MANIFEST
             .nodes
             .iter()
@@ -162,15 +154,9 @@ mod tests {
                 panic!("Sandbox module must export a native sandbox");
             };
             assert!(matches!(sandbox.as_ref(), adam::SandboxDefinition::Own(_)));
-            // Chief reads and writes its OKF knowledge tree as files (ADR 0007). Subagents keep the
-            // original no-file-tools policy and run in their own sandboxes, which do not hold
-            // that tree; giving them file tools is a separate policy decision.
-            let file_tools: &[&str] = if node.logical_path.is_empty() {
-                &[]
-            } else {
-                &["read_file", "write_file"]
-            };
-            for prohibited in ["agent", "bash", "web_fetch"].iter().chain(file_tools) {
+            // Chief reads and writes its OKF knowledge tree as files (ADR 0007) and runs
+            // journaled shell commands (#507); it never spawns child agents or fetches the web.
+            for prohibited in ["agent", "web_fetch"] {
                 let path = format!("tools/{prohibited}.rs");
                 assert!(
                     !node.modules.iter().any(|m| m.logical_path == path),
@@ -225,14 +211,9 @@ mod delivery_tests {
                 module.logical_path
             );
         }
-        for prohibited in [
-            "agent",
-            "bash",
-            "read_file",
-            "write_file",
-            "web_fetch",
-            "system",
-        ] {
+        // The minion runs journaled shell commands (#507) but never file tools, child agents,
+        // web fetches or Chief's catalog.
+        for prohibited in ["agent", "read_file", "write_file", "web_fetch", "system"] {
             let path = format!("tools/{prohibited}.rs");
             assert!(
                 !node

@@ -191,7 +191,7 @@ pub(crate) async fn accept_authored(
         .iter()
         .find(|f| f.0 == scope)
         .and_then(|f| okf::parse(&f.2).ok())
-        .filter(|concept| concept.kind == "scope")
+        .filter(|concept| okf::is_scope(&concept.kind))
         .and_then(|concept| concept.status);
     if status != Some(Status::Proposed) {
         return Ok(());
@@ -232,6 +232,22 @@ pub(crate) async fn accept_authored(
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    /// An author's own scope is accepted by delegating it whatever case its type uses:
+    /// Chief writes `type: Scope`, and a case-sensitive check left it unaccepted.
+    #[test]
+    fn a_scope_is_recognised_in_any_case() {
+        for kind in ["scope", "Scope", "SCOPE"] {
+            assert!(okf::is_scope(kind), "{kind}");
+        }
+        assert!(!okf::is_scope("scopes"));
+        let concept = okf::parse(
+            "---\nid: 94f3c8e2-5104-4d8a-8b1e-3c9f2a1d6e54\ntype: Scope\ntitle: T\nsupabuild:\n  status: proposed\n---\nBody.\n",
+        )
+        .unwrap();
+        assert!(okf::is_scope(&concept.kind));
+        assert_eq!(concept.status, Some(Status::Proposed));
+    }
 
     #[test]
     fn drafted_scope_is_a_minimal_proposed_scope() {

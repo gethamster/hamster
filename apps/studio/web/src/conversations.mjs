@@ -2,7 +2,6 @@ import { lifecycleFor } from "./lifecycle.mjs";
 import { lifecycleAttention } from "./lifecycle-attention.mjs";
 import { displayTitle } from "./display-title.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
-export const conversationsStorageKey = "studio-conversations-v1";
 const text = (value, limit = 20000) =>
   typeof value === "string" && value.length <= limit;
 const identifier = (value) => text(value, 4000) && value.trim().length > 0;
@@ -129,36 +128,6 @@ export function decodeConversations(raw) {
   } catch {
     return null;
   }
-}
-export function encodeConversations(graph) {
-  const decoded = decodeConversations(graph);
-  if (!decoded) throw Error("Invalid conversation graph");
-  return JSON.stringify(decoded);
-}
-export function createConversation(
-  graph,
-  { id, ownerId, parentId, title, handoff = "" },
-) {
-  if (
-    parentId === null ||
-    !graph.some((node) => node.id === parentId && node.ownerId === ownerId)
-  )
-    throw Error("Parent conversation not found");
-  const next = [
-    ...graph,
-    {
-      id,
-      ownerId,
-      parentId,
-      title,
-      object: null,
-      messages: [],
-      handoff,
-      recordIds: [],
-    },
-  ];
-  if (!decodeConversations(next)) throw Error("Invalid conversation");
-  return next;
 }
 function resourceSpecs(item) {
   const records = item.records ?? {};
@@ -307,82 +276,6 @@ export function conversationForRecord(graph, ownerId, kind, recordId) {
       (node.object.recordId === recordId || node.recordIds?.includes(recordId)),
   );
 }
-export function appendConversationMessage(graph, id, messageText) {
-  if (
-    !text(messageText) ||
-    !messageText.trim() ||
-    !graph.some((node) => node.id === id)
-  )
-    throw Error("Invalid conversation message");
-  return graph.map((node) =>
-    node.id === id
-      ? {
-          ...node,
-          messages: [
-            ...node.messages,
-            { author: "You", text: messageText.trim() },
-          ],
-        }
-      : node,
-  );
-}
-export function sendConversationMessage(
-  graph,
-  { id, sourceId, destinationId, text: messageText },
-) {
-  if (
-    !identifier(id) ||
-    sourceId === destinationId ||
-    !text(messageText) ||
-    !messageText.trim() ||
-    !graph.some((node) => node.id === sourceId) ||
-    !graph.some((node) => node.id === destinationId)
-  )
-    throw Error("Invalid addressed message");
-  if (
-    graph.some((node) =>
-      node.messages.some((message) => message.deliveryId === id),
-    )
-  )
-    return graph;
-  const message = {
-    deliveryId: id,
-    sourceId,
-    destinationId,
-    author: "You",
-    text: messageText.trim(),
-  };
-  return graph.map((node) =>
-    [sourceId, destinationId].includes(node.id)
-      ? { ...node, messages: [...node.messages, { ...message }] }
-      : node,
-  );
-}
-export function loadConversations(storage) {
-  try {
-    return decodeConversations(storage.getItem(conversationsStorageKey)) ?? [];
-  } catch {
-    return [];
-  }
-}
-export function saveConversations(storage, graph) {
-  try {
-    const encoded = encodeConversations(graph);
-    const previous = storage.getItem(conversationsStorageKey);
-    if (previous !== null && previous !== encoded) {
-      const backupKey = `${conversationsStorageKey}:backup`;
-      // Keep the first pre-migration/invalid snapshot recoverable across later writes.
-      if (storage.getItem(backupKey) === null)
-        storage.setItem(backupKey, previous);
-    }
-    if (previous !== null && !decodeConversations(previous)) return false;
-    storage.setItem(conversationsStorageKey, encoded);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function conversationState(node, owner, actorId) {
   const latest = node.messages.at(-1);
   if (latest?.destinationId === node.id && latest.sourceId !== node.id)

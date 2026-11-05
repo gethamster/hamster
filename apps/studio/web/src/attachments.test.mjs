@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan } from "./attachments.mjs";
-import { decodeConversations, encodeConversations, reconcileConversations } from "./conversations.mjs";
+import { decodeConversations, reconcileConversations } from "./conversations.mjs";
 
 const MB = 1024 * 1024;
 
@@ -43,7 +43,7 @@ test("thread messages keep their files, and only a message with files may be emp
   const root = graph.find(node => node.id === "work");
   assert.deepEqual(root.messages[0].attachments, files);
   assert.equal(root.messages[1].attachments, undefined);
-  const decoded = decodeConversations(encodeConversations(graph));
+  const decoded = decodeConversations(JSON.stringify(graph));
   assert.deepEqual(decoded.find(node => node.id === "work").messages[0].attachments, files);
   const empty = structuredClone(graph);
   empty.find(node => node.id === "work").messages[0].attachments = [];

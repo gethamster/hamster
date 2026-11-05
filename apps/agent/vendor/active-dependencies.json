@@ -4,8 +4,8 @@
     "build",
     "dev"
   ],
-  "lock_sha256": "48da32037689b01240effc7772ef2c2e4d9640c75c3ead96b009c97b618c8ec5",
-  "manifest_sha256": "6827b04cf3ad561bbbf8afad60b87f3f8da9e92b527f1c8075d12c9f047598e2",
+  "lock_sha256": "dca89e2cf88dec0c5172ae3e28593eda89e9d16ffca6934871b28c314dd9b38b",
+  "manifest_sha256": "8e683513049ae259926144847db1cb00c3b86037988f6c5d3ea7a95055b896b4",
   "metadata_note": "Cargo metadata includes uncompiled optional SQLx dependency edges; selected feature graph is established by cargo tree.",
   "selection_method": "cargo tree --locked --offline --target TARGET --edges normal,build,dev --prefix none --format {p}",
   "sqlx_selected_features": {
@@ -1702,6 +1702,10 @@
         },
         {
           "name": "system-sandbox-placement-policy",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-sandbox-recipe",
           "version": "0.1.0"
         },
         {
@@ -3695,6 +3699,10 @@
         },
         {
           "name": "system-sandbox-placement-policy",
+          "version": "0.1.0"
+        },
+        {
+          "name": "system-sandbox-recipe",
           "version": "0.1.0"
         },
         {

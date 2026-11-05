@@ -164,7 +164,7 @@ replacement. `references` and every other relation are supporting context, never
 policy. Required records are never truncated; excerpts shorten instead. When
 `selection.complete` is false, `selection.unresolved` lists each gap
 (`missing_or_unreadable`, `no_effective_guidance`, `multiple_replacements`,
-`traversal_incomplete`, `required_overflow`) and `team_delegate` refuses the scope
+`traversal_incomplete`, `required_overflow`) and `create_thread` refuses the scope
 until it is resolved.
 
 Standing is `accepted` (current guidance), `proposed`, `historical` (rejected or

@@ -11,6 +11,7 @@ pub mod intelligence;
 pub mod knowledge_files;
 pub mod managed_releases;
 pub mod model_access;
+pub mod project_recipe_threads;
 pub mod project_recipes;
 pub mod project_snapshots;
 pub mod provider_models;

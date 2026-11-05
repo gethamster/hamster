@@ -702,6 +702,27 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    delegate_in(state, context, args, Visibility::Audience).await
+}
+
+/// Who can read a delegated thread.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    /// Chief's rule: shared when the conversation has teammates, otherwise private.
+    Audience,
+    /// Every member who can read the project (work about the project itself, such
+    /// as its sandbox recipe).
+    Project,
+}
+
+/// [`delegate`] with an explicit thread visibility; the same grant, scope
+/// acceptance and binding rules apply.
+pub(crate) async fn delegate_in(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    visibility: Visibility,
+) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -780,7 +801,10 @@ pub(crate) async fn delegate(
     // A small, clear request is its own scope: System publishes it as the
     // member's proposal and accepts it with their approve authority, keeping the
     // accepted-scope record delivery binds to. Replays reuse the same document.
-    let (scope, request) = match scope {
+    // `lead` opens the minion's task. A request that became its own scope document is
+    // named by its title only: the document on disk already carries the message, and the
+    // minion reads it there instead of a second, possibly drifting, copy.
+    let (scope, request, lead) = match scope {
         Some(scope) => {
             crate::knowledge_files::request_scope::accept_authored(
                 state,
@@ -790,7 +814,7 @@ pub(crate) async fn delegate(
                 &format!("{conversation}:{op}"),
             )
             .await?;
-            (scope, format!("{title}\n{message}"))
+            (scope, format!("{title}\n{message}"), message.to_owned())
         }
         None => (
             crate::knowledge_files::request_scope::accepted(
@@ -804,6 +828,7 @@ pub(crate) async fn delegate(
             .await?,
             // The scope document already carries the message.
             title.to_owned(),
+            title.to_owned(),
         ),
     };
     let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
@@ -814,7 +839,9 @@ pub(crate) async fn delegate(
     // A shared Discovery conversation must be able to read the delivery result
     // with the same audience. Use the owning creation path's validated parent
     // instead of creating a private thread that its teammates cannot read.
-    let parent = if context
+    let parent = if visibility == Visibility::Project {
+        Some(grant.project_id)
+    } else if context
         .audience
         .iter()
         .any(|actor| *actor != context.actor_id)
@@ -869,7 +896,7 @@ pub(crate) async fn delegate(
     };
     let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let work = format!(
-        "{message}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],

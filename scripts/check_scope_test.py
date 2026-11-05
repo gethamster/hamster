@@ -18,11 +18,10 @@ class CheckScopeTest(unittest.TestCase):
         self.assertFalse(flags['bridge'])
 
     def test_studio_server_runs_runtime_and_database(self):
-        selected, _ = jobs([
-            'apps/studio/server/src/source/create.rs',
-            'apps/studio/web/src/SourceSettings.tsx',
-        ])
-        self.assertEqual(selected, {'studio_runtime', 'studio_database'})
+        for path in ('apps/studio/server/src/source/create.rs',
+                     'apps/studio/web/chatgpt-view-version'):
+            selected, _ = jobs([path, 'apps/studio/web/src/SourceSettings.tsx'])
+            self.assertEqual(selected, {'studio_runtime', 'studio_database'})
 
     def test_studio_migrations_run_database(self):
         selected, _ = jobs(['apps/studio/server/crates/studio-db/migrations/0094_example.sql'])

@@ -159,6 +159,29 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await;
     assert_eq!(listed["repositories"][0]["fullName"], "acme/web");
     assert_eq!(listed["repositories"][0]["repositoryId"], "42");
+    // Recipe status comes from the snapshot records' sources: unknown until a build
+    // recorded the repository, then the latest build's view wins over the snapshot in use.
+    assert!(listed["repositories"][0]["recipe"].is_null());
+    let source = |commit: char, recipe: bool| {
+        json!([{"repositoryId":"42","fullName":"acme/web","provider":"github",
+            "commit":commit.to_string().repeat(40),"recipe":recipe,
+            "recipeSha256": if recipe { json!("e".repeat(64)) } else { Value::Null }}])
+    };
+    sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_sources,build_sources) VALUES($1,'standard','failed','source',$2,$3)")
+        .bind(project).bind(source('a', false)).bind(source('b', true)).execute(&pool).await?;
+    let repositories =
+        format!("/api/v1/organizations/{org}/projects/{project}/snapshots/repositories");
+    let listed = body(get(&app, &repositories, &cookie).await).await;
+    assert_eq!(listed["repositories"][0]["recipe"], true);
+    assert_eq!(listed["repositories"][0]["commit"], "b".repeat(40));
+    assert_eq!(listed["repositories"][0]["recipeSha256"], "e".repeat(64));
+    sqlx::query("UPDATE project_snapshots SET build_sources=NULL WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    let listed = body(get(&app, &repositories, &cookie).await).await;
+    assert_eq!(listed["repositories"][0]["recipe"], false);
+    assert_eq!(listed["repositories"][0]["commit"], "a".repeat(40));
 
     // A guest (no project approve) cannot run the check; another org's path is not found.
     sqlx::query("UPDATE memberships SET kind='guest' WHERE user_id=$1")

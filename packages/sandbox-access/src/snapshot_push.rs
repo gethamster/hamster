@@ -52,10 +52,38 @@ pub enum PushAuth {
 pub struct Target {
     runtime: String,
     project: Uuid,
+    /// Push to the project's candidate repository (checked on the target
+    /// runtime before the owner pushes it to the served repository).
+    #[serde(default)]
+    candidate: bool,
 }
 
 fn refused(status: StatusCode, code: &'static str) -> ApiError {
     ApiError(status, code)
+}
+
+/// A refused upload: the code, and for a snapshot that failed verification the
+/// reason, so the owner can record why. The reason describes only the owner's
+/// own archive.
+#[derive(Debug)]
+pub struct Refusal(ApiError, Option<String>);
+
+impl From<ApiError> for Refusal {
+    fn from(error: ApiError) -> Self {
+        Self(error, None)
+    }
+}
+
+impl axum::response::IntoResponse for Refusal {
+    fn into_response(self) -> axum::response::Response {
+        let Self(ApiError(status, code), reason) = self;
+        let message = reason.unwrap_or_else(|| code.to_owned());
+        (
+            status,
+            Json(json!({"error": {"code": code, "message": message}})),
+        )
+            .into_response()
+    }
 }
 
 /// `POST /v1/owner/project-snapshots?runtime=<runtime>&project=<uuid>`, body the archive.
@@ -64,7 +92,7 @@ pub async fn upload(
     Query(target): Query<Target>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<Value>, Refusal> {
     let principal = app.identity.authenticate(&app.store, &headers).await?;
     let (binding, caller) = app
         .store
@@ -72,7 +100,7 @@ pub async fn upload(
         .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
         .ok_or(refused(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
     if caller != crate::store::Caller::Owner {
-        return Err(refused(StatusCode::FORBIDDEN, "owner_required"));
+        return Err(refused(StatusCode::FORBIDDEN, "owner_required").into());
     }
     let auth = app
         .config
@@ -81,22 +109,26 @@ pub async fn upload(
     let runtime = crate::runtime::Runtime::parse(&target.runtime)
         .ok_or(refused(StatusCode::BAD_REQUEST, "invalid_runtime"))?;
     if target.project.is_nil() {
-        return Err(refused(StatusCode::BAD_REQUEST, "invalid_project"));
+        return Err(refused(StatusCode::BAD_REQUEST, "invalid_project").into());
     }
     let config = app
         .config
         .for_runtime(runtime)
         .map_err(|_| refused(StatusCode::BAD_REQUEST, "invalid_runtime"))?;
     let (Some(prefix), Some(thread)) = (config.snapshot_prefix(), config.thread_image()) else {
-        return Err(refused(StatusCode::CONFLICT, "no_snapshot_registry"));
+        return Err(refused(StatusCode::CONFLICT, "no_snapshot_registry").into());
     };
-    let repository = snapshot_repository(&prefix, &binding.tenant_id, target.project);
+    let repository = if target.candidate {
+        crate::project_snapshot::candidate_repository(&prefix, &binding.tenant_id, target.project)
+    } else {
+        snapshot_repository(&prefix, &binding.tenant_id, target.project)
+    };
     if headers
         .get(axum::http::header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
         .is_some_and(|length| length > MAX_UPLOAD_BYTES)
     {
-        return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large"));
+        return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large").into());
     }
     let _permit = app.limits.admit(&binding.tenant_id).await?;
     let directory = tempfile::tempdir()
@@ -114,7 +146,10 @@ pub async fn upload(
     .map_err(|_| refused(StatusCode::INTERNAL_SERVER_ERROR, "verification_failed"))?
     .map_err(|error| {
         tracing::info!(%error, tenant = %binding.tenant_id, project = %target.project, "snapshot refused");
-        refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid_snapshot")
+        Refusal(
+            refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid_snapshot"),
+            Some(format!("{error:#}").chars().take(500).collect()),
+        )
     })?;
     let pushed = push(auth, &repository, &directory.path().join("layout"), &image)
         .await

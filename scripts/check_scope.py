@@ -118,7 +118,8 @@ def affected(path):
         # Root `cargo test` and Studio/sandbox compile this crate. The macOS
         # job only tests system libs, which do not depend on it.
         jobs.update(('system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access'))
-    if under(path, 'apps/studio/server') or under(path, 'apps/studio/scripts'):
+    if (under(path, 'apps/studio/server') or under(path, 'apps/studio/scripts')
+            or path == 'apps/studio/web/chatgpt-view-version'):
         jobs.update(('studio_runtime', 'studio_database'))
     elif under(path, 'apps/studio/web'):
         jobs.add('studio_runtime')
@@ -146,8 +147,6 @@ def affected(path):
         jobs.add('system_runtime')
     if native_related(path):
         jobs.add('native_macos')
-    if path == 'scripts/release-public-smoke.test.mjs':
-        jobs.add('studio_runtime')
     return jobs
 
 

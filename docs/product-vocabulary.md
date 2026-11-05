@@ -17,7 +17,7 @@ learned, checked, served and undone.
   paused and which names are waiting for shared use.
 - **Chief** uses preferred names, asks about ambiguous or new words, and records a
   correction in the same turn ("we call these pitches, not briefs").
-- **Delivery** gets a vocabulary block in its delegation, runs `system_terminology_check`
+- **Delivery** gets a vocabulary block in its delegation, runs `terminology_check`
   before completing, and lists names it had to invent as `newTerms` in its result.
 
 ## How learning runs
@@ -34,8 +34,8 @@ separately from private dreaming's two slots. A project is due when:
 
 A run leases up to 20 evidence items: shared items, plus at most one author's private
 items, and runs in that author's isolated `vocabulary-dream:<project>` conversation. The
-agent reads `system_vocabulary_dream_snapshot`, proposes once with
-`system_vocabulary_dream_propose`, and Studio verifies the batch (see ADR 0012) and
+agent reads `vocabulary_dream_snapshot`, proposes once with
+`vocabulary_dream_propose`, and Studio verifies the batch (see ADR 0012) and
 applies it as accepted by **System vocabulary**, or rejects it with reasons and returns
 the evidence to the queue (three attempts).
 

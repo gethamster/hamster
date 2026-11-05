@@ -1,4 +1,4 @@
-//! `system_snapshot_trial`: Delivery's trial build of a repository's sandbox recipe.
+//! `snapshot_trial`: Delivery's trial build of a repository's sandbox recipe.
 //!
 //! A trial builds and verifies the recipe at one pushed commit without changing the
 //! snapshot threads use. The runtime, not the model, names the commit: the HEAD of

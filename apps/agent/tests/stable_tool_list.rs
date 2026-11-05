@@ -63,17 +63,10 @@ fn member() -> SessionAuthContext {
 fn chief_groups() -> Capabilities {
     Capabilities::new([
         ToolGroup::Orientation,
-        ToolGroup::Organization,
-        ToolGroup::Goals,
         ToolGroup::Artifacts,
         ToolGroup::Research,
         ToolGroup::Collaboration,
-        ToolGroup::Delivery,
-        ToolGroup::Releases,
         ToolGroup::Signals,
-        ToolGroup::Routines,
-        ToolGroup::Skills,
-        ToolGroup::Connections,
     ])
 }
 
@@ -85,7 +78,7 @@ async fn definitions(
     BTreeMap<String, Arc<adam::ToolDefinition>>,
 ) {
     let adam::DynamicToolResult::Map(tools) =
-        system_agent::capabilities::native_tools(auth, SESSION, chief_groups(), None)
+        system_agent::capabilities::native_tools(auth, SESSION, chief_groups())
             .await
             .expect("Chief tool resolution")
     else {
@@ -127,7 +120,7 @@ impl ToolContext for Call {
         "stable-tool-list-call"
     }
     fn tool_name(&self) -> &str {
-        "goals_list"
+        "people_list"
     }
     fn get_token(
         &self,
@@ -151,7 +144,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
         capabilities: [
             "workspace.orient",
             "workspace.context",
-            "goals.list",
+            "people.list",
             "goals.get",
         ]
         .map(str::to_owned)
@@ -202,12 +195,12 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
     let auth = member();
 
     let (first, _) = definitions(&auth).await;
-    assert!(first.iter().any(|(name, ..)| name == "goals_list"));
-    // A member's grant for goals is withdrawn between two turns.
+    assert!(first.iter().any(|(name, ..)| name == "people_list"));
+    // A member's grant for the people directory is withdrawn between two turns.
     peer.lock()
         .unwrap()
         .capabilities
-        .retain(|cap| cap != "goals.list");
+        .retain(|cap| cap != "people.list");
     let (second, tools) = definitions(&auth).await;
     assert_eq!(
         first, second,
@@ -234,7 +227,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
         },
         abort: Default::default(),
     });
-    let adam::ToolExecution::Inline(execute) = &tools["goals_list"].execution else {
+    let adam::ToolExecution::Inline(execute) = &tools["people_list"].execution else {
         panic!("Studio tools run inline");
     };
     let Err(error) = execute(json!({}), call).await else {
@@ -242,7 +235,7 @@ async fn a_grant_change_keeps_definitions_and_refuses_the_denied_call() {
     };
     let message = error.to_string();
     assert!(
-        message.contains("goals_list") && message.contains("goals.list"),
+        message.contains("people_list") && message.contains("people.list"),
         "the model learns which tool and permission are missing: {message}"
     );
     assert!(
