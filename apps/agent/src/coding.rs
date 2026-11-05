@@ -160,14 +160,14 @@ fn managed_harness_command(
 }
 
 /// Standard OTLP trace export settings a coding process may take from the agent's
-/// own environment. The agent never invents an endpoint or adds a credential.
+/// own environment. The agent never invents an endpoint. Headers are never passed:
+/// the coding process runs repository code with permissions skipped, so a
+/// credential in them would reach that code.
 const OTLP_EXPORT: &[&str] = &[
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
     "OTEL_EXPORTER_OTLP_PROTOCOL",
     "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
-    "OTEL_EXPORTER_OTLP_HEADERS",
-    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
 ];
 
 /// Trace export for a coding process, tagged with its Studio thread and coding
@@ -1292,15 +1292,25 @@ mod tests {
         }
     }
 
+    /// OTLP headers can carry credentials; they never reach the coding process.
+    const HEADERS: [&str; 2] = [
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    ];
+
     #[test]
     fn claude_exports_traces_to_the_agents_endpoint_tagged_with_the_thread() {
         let agent = [
             ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.0.8:4318/"),
             ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=staging"),
             ("OTEL_SERVICE_NAME", "system-agent"),
+            (HEADERS[0], "authorization=Bearer%20x"),
+            (HEADERS[1], "authorization=Bearer%20y"),
         ];
+        let env = trace_env(Harness::Claude, &agent);
+        assert!(HEADERS.iter().all(|key| !env.contains_key(*key)));
         assert_eq!(
-            trace_env(Harness::Claude, &agent),
+            env,
             vars(&[
                 ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://192.0.0.8:4318/"),
                 (
@@ -1333,25 +1343,27 @@ mod tests {
     }
 
     #[test]
-    fn codex_gets_only_the_agents_otlp_settings_and_the_thread_context() {
+    fn codex_gets_only_the_agents_otlp_endpoint_protocol_and_the_thread_context() {
         let agent = [
             (
                 "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
                 "https://otel.example/v1/traces",
             ),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
-            ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20x"),
             ("OTEL_SERVICE_NAME", "system-agent"),
+            (HEADERS[0], "authorization=Bearer%20x"),
+            (HEADERS[1], "authorization=Bearer%20y"),
         ];
+        let env = trace_env(Harness::Codex, &agent);
+        assert!(HEADERS.iter().all(|key| !env.contains_key(*key)));
         assert_eq!(
-            trace_env(Harness::Codex, &agent),
+            env,
             vars(&[
                 (
                     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
                     "https://otel.example/v1/traces"
                 ),
                 ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
-                ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20x"),
                 (
                     "OTEL_RESOURCE_ATTRIBUTES",
                     "verdict.thread.id=6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90,verdict.run.id=att-0123456789abcdef"
