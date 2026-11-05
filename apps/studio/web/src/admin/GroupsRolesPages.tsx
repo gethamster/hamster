@@ -6,6 +6,7 @@ import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ListRow } from '@/components/ListRow';
+import { SettingsRow } from '@/components/SettingsSection';
 import { Choice, Empty, FormActions, NameField, formClass, formValue } from './AdminControls';
 import { actionLabels, personLabel, permissions, type PageProps, type Role } from './admin-types';
 
@@ -61,7 +62,7 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
       <fieldset disabled={busy} className="grid gap-4">
         {role && <h3 className="text-sm font-medium">Edit {role.name}</h3>}
         <NameField value={role?.name} />
-        <fieldset className="grid gap-3 sm:grid-cols-2"><legend className="mb-3 text-sm">Permissions</legend>{data.actions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>
+        <SettingsRow label="Permissions" control={<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="sr-only">Permissions</legend>{data.actions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>} />
         {role && <p className="text-sm text-muted-foreground">Permission changes apply to everyone with this role. To add permissions to an assigned role, create a new role.</p>}
         {validation && <p role="alert" className="text-sm text-destructive">{validation}</p>}
         <FormActions busy={busy} label={role ? 'Save' : 'Create'} />

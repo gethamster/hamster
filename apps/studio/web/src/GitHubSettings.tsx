@@ -5,6 +5,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { Input } from './components/ui/input';
+import { Field, formClass } from './admin/AdminControls';
 import {
   connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
@@ -145,7 +146,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : 'No repositories'}
             actions={editing !== project.id && <Button variant="ghost" size="sm" disabled={busy || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
-            {editing === project.id && <form className="grid gap-2" onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
+            {editing === project.id && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
               <fieldset className="grid gap-1 max-h-64 overflow-auto">
                 <legend className="sr-only">Repositories for {project.name}</legend>
                 {data.repositories.map(repository => <div key={repository.id} className="grid gap-2 py-1">
@@ -153,11 +154,11 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
                     <input type="checkbox" disabled={busy} checked={chosen.includes(repository.id)} onChange={() => toggle(repository.id)} />
                     <span>{repository.fullName}</span>
                   </label>
-                  {chosen.includes(repository.id) && <label className="grid gap-1 pl-6 text-sm">Base branch
+                  {chosen.includes(repository.id) && <Field label="Base branch">
                     <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}
                       value={branches[repository.id] ?? repository.defaultBranch}
                       onChange={event=>setBranches(current=>({...current,[repository.id]:event.target.value}))} />
-                  </label>}
+                  </Field>}
                 </div>)}
               </fieldset>
               <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>

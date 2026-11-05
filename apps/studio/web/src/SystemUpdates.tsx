@@ -3,7 +3,7 @@ import { request, post } from './api';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { Choice, Field } from './admin/AdminControls';
+import { Choice, Field, formClass } from './admin/AdminControls';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -117,7 +117,7 @@ export function SystemUpdates() {
     {loading && <p role="status">Loading update status…</p>}
     {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
     {report && <>
-      <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
+      <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
           setTrack(value as Track); setTrackDirty(true);
         }} />
@@ -150,7 +150,7 @@ export function SystemUpdates() {
           <dl className="grid gap-2">{Object.entries(details.artifact_digests).map(([component, digest]) => <div key={component}><dt className="font-medium">{component}</dt><dd className="break-all">{digest}</dd></div>)}</dl>
         </div>}
       </div>}
-      {supports('schedule') ? <form className="grid gap-3" onSubmit={event => {
+      {supports('schedule') ? <form className={formClass} onSubmit={event => {
         event.preventDefault();
         void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } });
       }}>

@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
-import { Choice, Field, formClass } from './AdminControls';
+import { SettingsRow } from '@/components/SettingsSection';
+import { Choice, Field, FormSection } from './AdminControls';
 
 type Member = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 type IdentityData = {
@@ -94,37 +95,35 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
         </div>)}
       </section>}
       {tab === 'invitations' && <>
-      <form className={formClass} onSubmit={invite} aria-label="Invite a member">
-        <h3 className="text-sm font-medium">Invite a member</h3>
+      <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           {manageIdentity && data.mode !== 'hosted' && <Choice label="Identity" value={invitationKind} disabled={busy} onValueChange={value => setInvitationKind(value as 'existing' | 'new')} items={[{ id: 'existing', name: 'Existing identity account' }, { id: 'new', name: 'Create a new identity account' }]} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
           {!(manageIdentity && data.mode !== 'hosted' && invitationKind === 'new') ? <Field label="Identity user ID"><Input name="subject" autoComplete="off" required /></Field> : <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
-      </form>
+      </FormSection>
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <p className="text-sm text-muted-foreground">No pending invitations.</p>}
         {data.invitations?.map(invitation => <div key={invitation.id} className="flex flex-wrap items-center justify-between gap-3 text-sm"><div className="min-w-0"><p className="break-all">{invitation.subject}</p>{invitation.expiresAt && <p className="text-xs text-muted-foreground">Expires {new Date(invitation.expiresAt).toLocaleString()}</p>}</div><Button variant="secondary" disabled={busy} onClick={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setNotice('Invitation revoked.'); })}>Revoke invitation</Button></div>)}
       </section>
       </>}
-      {tab === 'accounts' && manageIdentity && <form className={formClass} onSubmit={createAccount} aria-label="Create identity account">
-        <h3 className="text-sm font-medium">{data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'}</h3>
+      {tab === 'accounts' && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
           <Field label="Initial password"><Input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></Field>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="recovery" />Designated recovery account</label>}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">Regular members sign in with single sign-on. This account provides recovery access.</p></> : <SettingsRow label="Designated recovery account" control={<input type="checkbox" name="recovery" aria-label="Designated recovery account" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
-      </form>}
+      </FormSection>}
       {tab === 'sign-in' && <>
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
       <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>
         {!data.providers.length && <p className="text-sm text-muted-foreground">No identity providers configured for this organization.</p>}
         {data.providers.map(provider => <p key={provider.id} className="text-sm">{provider.name}</p>)}
       </section>
-      {manageIdentity && <form className="grid gap-3" onSubmit={addProvider} aria-label="Add single sign-on provider">
+      {manageIdentity && <FormSection label="Add single sign-on provider" onSubmit={addProvider} aria-label="Add single sign-on provider">
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} required /></Field>
           <Field label="OIDC issuer"><Input name="issuer" type="url" placeholder="https://identity.example.com" required /></Field>
@@ -132,7 +131,7 @@ export function IdentitySettings({ orgId }: { orgId: string }) {
           <Field label="OIDC client secret"><Input name="clientSecret" type="password" autoComplete="off" required /></Field>
           <Button type="submit" className="justify-self-start">Add provider</Button>
         </fieldset>
-      </form>}
+      </FormSection>}
       </>}
       </PageTabs>
     </>}

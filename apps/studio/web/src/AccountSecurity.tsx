@@ -9,6 +9,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { PageTabs } from './components/PageTabs';
+import { SettingsRow } from './components/SettingsSection';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
@@ -148,14 +149,14 @@ export function AccountSecurity() {
       { value: 'password', label: 'Password' }, { value: 'passkeys', label: 'Passkeys' },
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },
     ]}>
-    {tab === 'accounts' && providers.length > 0 && <section className="grid gap-3" aria-label="Connected accounts">
-      {providers.map(provider => <Button key={provider.id} variant="secondary" className="justify-self-start" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>)}
-    </section>}
+    {tab === 'accounts' && providers.length > 0 && <DividedList as="div" card aria-label="Connected accounts">
+      {providers.map(provider => <SettingsRow key={provider.id} label={provider.name} control={<Button variant="secondary" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>} />)}
+    </DividedList>}
     {tab === 'passkeys' && passkeys === null && <LoadStatus error={passkeysError}>Loading passkeys…</LoadStatus>}
     {tab === 'passkeys' && passkeys?.length === 0 && <Empty>No passkeys.</Empty>}
     {tab === 'passkeys' && passkeys && <DividedList card aria-label="Passkeys">{passkeys.map(passkey => <DetailRow key={passkey.id} icon={<KeyRound size={16} aria-hidden="true" />} title={passkey.name || defaultPasskeyName} />)}</DividedList>}
     {tab === 'passkeys' && <section className="grid gap-3" aria-label="Add a passkey">
-      <div className="w-72 max-w-full"><Field label="Name"><Input placeholder={defaultPasskeyName} value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
+      <div className={formClass}><Field label="Name"><Input placeholder={defaultPasskeyName} value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>
       <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => void addPasskey()}>Add a passkey</Button>
       {passkeyPending && <><p role="status" className="text-sm">Complete the passkey prompt in your browser. Registration expires after five minutes.</p><Button variant="ghost" className="justify-self-start" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey registration</Button></>}
     </section>}
@@ -180,13 +181,13 @@ export function AccountSecurity() {
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
           <Field label="Verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
-          <div className="flex flex-wrap gap-2"><Button type="submit">Verify</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel</Button></div>
+          <div className="settings-form-actions"><Button type="submit">Verify</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel</Button></div>
         </fieldset>
       </form>}
     </section>}
     {tab === 'authenticator' && totpConfigured && <p className="text-sm text-muted-foreground">To remove an authenticator, contact your administrator.</p>}
     {tab === 'password' && passwordConfigured === null && <LoadStatus error={passwordError}>Loading password settings…</LoadStatus>}
-    {tab === 'password' && passwordConfigured !== null && <form className="grid gap-3" aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
+    {tab === 'password' && passwordConfigured !== null && <form className={formClass} aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
         <Field label={passwordConfigured ? 'New password' : 'Password'}><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
