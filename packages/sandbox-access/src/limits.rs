@@ -1,5 +1,5 @@
 //! Bounded per-identity admission and concurrent streaming limits.
-use crate::ApiError;
+use crate::{ApiError, store::Caller};
 use axum::http::StatusCode;
 use std::{
     collections::HashMap,
@@ -8,14 +8,30 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-/// The admission budget for one tenant call. ForwardTcp streams (data-plane
-/// traffic such as readiness probes and relay polls) have their own budget, so a
-/// sandbox that keeps reconnecting cannot starve the tenant's lifecycle calls.
-pub fn budget(tenant: &str, method: &str) -> String {
+/// Operations per minute for every call except ForwardTcp: lifecycle calls, the
+/// provisioner, snapshot uploads and thread-image downloads.
+pub const LIFECYCLE_LIMIT: u32 = 120;
+/// Operations per minute for one caller role's ForwardTcp streams. The preview
+/// opens a stream per proxied HTTP request and authenticates as the tenant
+/// runtime, so it shares the runtime window with the native agent; this limit is
+/// therefore above the lifecycle limit.
+pub const FORWARD_LIMIT: u32 = 600;
+
+/// The admission window and per-minute limit for one tenant call. ForwardTcp
+/// streams (data-plane traffic such as readiness probes, relay polls and preview
+/// requests) have a window per registered caller role, so neither a sandbox that
+/// keeps reconnecting nor one role can starve the tenant's lifecycle calls or
+/// another role's forwards. The 128-stream semaphore in [`Limits`] stays global.
+pub fn budget(tenant: &str, method: &str, caller: Caller) -> (String, u32) {
     if method == "ForwardTcp" {
-        format!("{tenant}:forward")
+        let role = match caller {
+            Caller::Runtime => "runtime",
+            Caller::Owner => "owner",
+            Caller::Studio => "studio",
+        };
+        (format!("{tenant}:forward:{role}"), FORWARD_LIMIT)
     } else {
-        tenant.to_owned()
+        (tenant.to_owned(), LIFECYCLE_LIMIT)
     }
 }
 
@@ -34,16 +50,18 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    /// Enforce 120 operations per minute for a validated budget and 128 active calls.
-    pub async fn admit(&self, key: &str) -> Result<OwnedSemaphorePermit, ApiError> {
+    /// Enforce `limit` operations per minute for a validated budget and 128 active calls.
+    pub async fn admit(&self, key: &str, limit: u32) -> Result<OwnedSemaphorePermit, ApiError> {
         let mut windows = self.windows.lock().await;
         windows.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
-        // Each identity can hold two windows: its own and its forward budget.
-        if windows.len() > 2002 && !windows.contains_key(key) {
+        // Each identity can hold four windows: its own and one forward budget per
+        // caller role (runtime, owner, studio). Policy rejects ForwardTcp from
+        // Studio, but admission runs before policy, so a Studio key still counts.
+        if windows.len() > 4002 && !windows.contains_key(key) {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         let entry = windows.entry(key.to_owned()).or_insert((Instant::now(), 0));
-        if entry.1 >= 120 {
+        if entry.1 >= limit {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         entry.1 += 1;

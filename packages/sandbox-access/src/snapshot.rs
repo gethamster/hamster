@@ -39,7 +39,10 @@ async fn authorized_snapshot(
     headers: &HeaderMap,
     tenant: &str,
 ) -> Result<Value, ApiError> {
-    let _admission = app.limits.admit("platform-provisioner").await?;
+    let _admission = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     app.identity
         .provisioner(&app.config, &app.http, headers)
         .await?;
