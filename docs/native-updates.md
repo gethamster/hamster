@@ -271,7 +271,8 @@ Each Mac asset sits on a GitHub prerelease, and the scheduled public mirror
 copies everything the CLI reads to `dl.tryhamster.dev`
 (see [release tracks](release-tracks.md)).
 
-Use Python 3.11 or newer, with the operator environment exported:
+Use Python 3.11 or newer (the Command Line Tools Python 3.9 cannot negotiate
+TLS with `dl.tryhamster.dev`), with the operator environment exported:
 `SYSTEM_PROJECT_ID`, `SYSTEM_ARTIFACT_BUCKET`, `SYSTEM_STATE_BUCKET`,
 `SYSTEM_INSTANCE_ID`, and `SYSTEM_KMS_KEY` (the release signing key version)
 for `sign`.

@@ -146,6 +146,25 @@ class MirrorPlanTests(unittest.TestCase):
                                                  "--plan"]), \
                  contextlib.redirect_stdout(output):
                 mirror.main()
+            # Two tracks on different releases: each manifest is read from its tag folder.
+            other, other_manifests = mac_release("v1.9.0-mac.1", "system-older")
+            catalog["tracks"]["general-release"] = other["tracks"]["developer-preview"]
+            payload = json.dumps(catalog).encode()
+            signature = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", private], input=payload)
+            envelope.write_text(json.dumps({"schema_version": 1, "key_id": "test",
+                                            "payload": base64.b64encode(payload).decode(),
+                                            "signature": base64.b64encode(signature).decode()}))
+            (staged / "v1.9.0-mac.1").mkdir()
+            (staged / "v1.9.0-mac.1" / "system-update-local-darwin-arm64.json").write_bytes(
+                next(iter(other_manifests.values())))
+            both = io.StringIO()
+            with mock.patch.object(mirror, "download", side_effect=AssertionError("no network in a dry run")), \
+                 mock.patch.object(sys, "argv", ["mirror", "--envelope", str(envelope), "--public-key", str(public),
+                                                 "--install-script", str(install), "--manifest-dir", str(staged),
+                                                 "--plan"]), \
+                 contextlib.redirect_stdout(both):
+                mirror.main()
+            self.assertIn("releases/v1.9.0-mac.1/system-native-local-darwin-arm64.json", json.loads(both.getvalue()))
             (staged / "system-update-local-darwin-arm64.json").unlink()
             with mock.patch.object(sys, "argv", ["mirror", "--envelope", str(envelope), "--public-key", str(public),
                                                  "--install-script", str(install), "--manifest-dir", str(staged),

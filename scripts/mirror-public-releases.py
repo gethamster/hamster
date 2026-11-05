@@ -352,8 +352,8 @@ def download(uri, destination):
 def read_target_manifests(catalog, directory, scratch):
     """Return the exact bytes of every signed Mac target manifest in the catalog.
 
-    With `directory`, each manifest is read by file name (an offline dry run of
-    staged metadata); otherwise it is downloaded. Bytes are checked against the
+    With `directory`, each manifest is read from DIR/TAG/NAME, or DIR/NAME when
+    only one release is staged (an offline dry run); otherwise it is downloaded. Bytes are checked against the
     signed pin in `release_plan`.
     """
     result = {}
@@ -363,9 +363,12 @@ def read_target_manifests(catalog, directory, scratch):
             if (not PORTABLE_TARGET.fullmatch(name) or not isinstance(pin, dict)
                     or approved_release_asset(pin.get("uri")) is None or pin["uri"] in result):
                 continue
-            file_name = approved_release_asset(pin["uri"])[1]
+            tag, file_name = approved_release_asset(pin["uri"])
             if directory is not None:
-                path = directory / file_name
+                # Tracks on different releases share a file name; DIR/TAG/NAME disambiguates.
+                path = directory / tag / file_name
+                if not path.is_file():
+                    path = directory / file_name
                 require(path.is_file(), f"staged manifest {path} is missing")
             else:
                 path = scratch / f"manifest-{len(result)}.json"
@@ -458,7 +461,7 @@ def main():
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--install-script", type=Path, required=True)
     parser.add_argument("--manifest-dir", type=Path,
-                        help="read signed Mac target manifests from this directory instead of downloading them")
+                        help="read signed Mac target manifests from DIR/TAG/NAME (or DIR/NAME) instead of downloading them")
     parser.add_argument("--plan", action="store_true", help="validate and print the object plan without remote writes")
     args = parser.parse_args()
     require(bool(args.envelope) != args.from_accepted_channel, "choose one signed catalog source")
