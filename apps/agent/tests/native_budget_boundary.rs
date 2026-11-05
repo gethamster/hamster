@@ -39,8 +39,6 @@ fn studio_principal() -> system_identity::Principal {
 fn proof_key(direction: &str) -> system_identity::proof::SigningKey {
     system_identity::proof::SigningKey::derive(SECRET, direction).unwrap()
 }
-#[path = "native_budget_boundary/completion.rs"]
-mod completion;
 
 struct Environment(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl Environment {
@@ -79,7 +77,8 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 fn policy(kind: &str) -> Value {
-    json!({"kind":kind,"invocationId":"boundary-invocation","maxInputBytes":8192,
+    json!({"kind":kind,"budgetId":"8c1e02b1-0b0a-41f1-b134-e13a0e888bc8",
+        "connectionId":"c3b34820-e3b8-4c5a-8719-51e7da90a013","connectionRevision":1,"maxInputBytes":8192,
         "maxOutputBytes":8192,"maxTokens":100,"deadlineUnixMs":now_ms()+60_000})
 }
 fn auth() -> SessionAuthContext {
@@ -295,7 +294,9 @@ async fn broker(
                 let mut reply = json!({"callId":args["callId"],"outputTokens":8,"outputBytes":4096,"policy":peer.policy});
                 match peer.reservation {
                     "call" => reply["callId"] = json!("foreign-call"),
-                    "invocation" => reply["policy"]["invocationId"] = json!("foreign-invocation"),
+                    "budget" => {
+                        reply["policy"]["budgetId"] = json!("f3b34820-e3b8-4c5a-8719-51e7da90a013")
+                    }
                     "kind" => reply["policy"]["kind"] = json!("unmetered"),
                     "deadline" => reply["policy"]["deadlineUnixMs"] = json!(1),
                     "zero" => reply["outputBytes"] = json!(0),
@@ -450,13 +451,7 @@ async fn policy_and_reservation_rejections(model: &SharedModel, peer: &SharedPee
         assert!(calls(peer, "budget.reserve").is_empty());
     }
     for mode in [
-        "unknown",
-        "call",
-        "invocation",
-        "kind",
-        "deadline",
-        "zero",
-        "oversize",
+        "unknown", "call", "budget", "kind", "deadline", "zero", "oversize",
     ] {
         peer.lock().unwrap().reset(policy("bounded_calls"));
         peer.lock().unwrap().reservation = mode;
@@ -502,7 +497,7 @@ async fn root_receipts(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result
     Ok(())
 }
 
-async fn shared_invocation_cap(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result<()> {
+async fn shared_budget_cap(model: &SharedModel, peer: &SharedPeer) -> anyhow::Result<()> {
     peer.lock().unwrap().reset(policy("bounded_calls"));
     peer.lock().unwrap().cap = 1;
     assert!(
@@ -515,7 +510,7 @@ async fn shared_invocation_cap(model: &SharedModel, peer: &SharedPeer) -> anyhow
     assert_eq!(
         peer.lock().unwrap().sends.len(),
         1,
-        "the invocation cap must refuse a second call"
+        "the budget cap must refuse a second call"
     );
     Ok(())
 }
@@ -711,10 +706,6 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
             post(move |headers, Json(body)| broker(broker_peer.clone(), headers, body)),
         )
         .route(
-            &format!("/internal/agent/conversations/{CONVERSATION}/operations"),
-            post(completion::operation),
-        )
-        .route(
             "/v1/chat/completions",
             post(move |headers, Json(body)| provider(provider_peer.clone(), headers, body)),
         );
@@ -756,11 +747,10 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     policy_and_reservation_rejections(&model, &peer).await;
     oversized_standard_options_are_fenced_before_reservation(&model, &peer).await;
     root_receipts(&model, &peer).await?;
-    shared_invocation_cap(&model, &peer).await?;
+    shared_budget_cap(&model, &peer).await?;
     terminal_reconciliation(&model, &peer).await?;
     authenticated_harness_preserves_owning_safety_identifier(&origin, &peer).await?;
     foreign_or_malformed_safety_options_are_fenced(&model, &peer).await;
-    completion::accepted_finish_closes_without_another_reservation(&model, &peer).await?;
     serving.abort();
     Ok(())
 }

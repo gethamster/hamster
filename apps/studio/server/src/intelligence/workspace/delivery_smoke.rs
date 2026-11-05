@@ -191,7 +191,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         Err(AppError::Forbidden)
     ));
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM intelligence_model_calls")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM model_call_permits")
             .fetch_one(&pool)
             .await?,
         0

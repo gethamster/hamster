@@ -416,7 +416,6 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
                 return Err(AppError::Forbidden);
             }
         }
-        crate::intelligence::coordination::validate_automation_context(state, context).await?;
         for member in &context.audience {
             state
                 .authz
@@ -542,7 +541,6 @@ pub async fn execute_native(
         if context.external_grant_id.is_some() {
             return Err(AppError::Forbidden);
         }
-        crate::intelligence::coordination::validate_automation_context(state, context).await?;
         let mut tx = state.pool.begin().await?;
         crate::intelligence::knowledge::guard(
             state,

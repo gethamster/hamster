@@ -26,7 +26,6 @@ use uuid::Uuid;
 pub(crate) mod fake_harness;
 mod host_context;
 pub mod transcripts;
-pub mod work;
 #[cfg(test)]
 mod workspace_reads_smoke;
 
@@ -383,7 +382,7 @@ pub async fn ensure(
     project: Option<Uuid>,
     operation: &str,
 ) -> AppResult<Uuid> {
-    ensure_internal(state, actor, org, thread, project, operation, false, None).await
+    ensure_internal(state, actor, org, thread, project, operation, false).await
 }
 pub async fn ensure_isolated(
     state: &AppState,
@@ -393,28 +392,7 @@ pub async fn ensure_isolated(
     project: Option<Uuid>,
     operation: &str,
 ) -> AppResult<Uuid> {
-    ensure_internal(state, actor, org, resource, project, operation, true, None).await
-}
-pub(crate) async fn ensure_isolated_on(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    resource: Option<Uuid>,
-    project: Option<Uuid>,
-    operation: &str,
-    owner: &crate::intelligence::runtime_affinity::Profile,
-) -> AppResult<Uuid> {
-    ensure_internal(
-        state,
-        actor,
-        org,
-        resource,
-        project,
-        operation,
-        true,
-        Some(owner),
-    )
-    .await
+    ensure_internal(state, actor, org, resource, project, operation, true).await
 }
 async fn ensure_internal(
     state: &AppState,
@@ -424,7 +402,6 @@ async fn ensure_internal(
     project: Option<Uuid>,
     operation: &str,
     isolated: bool,
-    owner: Option<&crate::intelligence::runtime_affinity::Profile>,
 ) -> AppResult<Uuid> {
     operations::validate_operation(operation)?;
     // Every agent conversation runs in a project's workspace or for a thread; nothing runs
@@ -477,12 +454,6 @@ async fn ensure_internal(
             .authz
             .check_in_tx(&mut tx, actor, org, id, "comment")
             .await?;
-        if let Some(owner) = owner
-            && crate::intelligence::runtime_affinity::conversation_in_tx(&mut tx, org, id).await?
-                != *owner
-        {
-            return Err(AppError::Forbidden);
-        }
         tx.commit().await?;
         return Ok(id);
     }
@@ -499,18 +470,14 @@ async fn ensure_internal(
         }
         (None, None) => None,
     };
-    // An isolated child inherits its already-authorized parent. A resource-scoped
-    // automation grant deliberately cannot read the containing project itself.
+    // An isolated child inherits its already-authorized parent.
     if let Some(project) = project.filter(|_| !isolated || thread.is_none()) {
         state
             .authz
             .check_in_tx(&mut tx, actor, org, project, "read")
             .await?;
     }
-    let execution = match owner {
-        Some(owner) => owner.execution(),
-        None => super::clients::organization_execution(org)?,
-    };
+    let execution = super::clients::organization_execution(org)?;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$4,'conversation',$5,$6)").bind(id).bind(org).bind(project).bind(thread.or(Some(org))).bind(thread.is_none()).bind(actor).execute(&mut *tx).await?;
     if thread.is_none() {
@@ -783,7 +750,6 @@ async fn send_upstream_once(
     legacy_reservation: bool,
 ) -> AppResult<Upstream> {
     let clients = Clients::configured(conversation.org)?;
-    let work_identity = work::identity(state, actor, conversation, true).await?;
     // Serializes creation and delivery decisions. The upstream delivery IDs are durable
     // and remain unchanged after response loss or a Studio process restart.
     let mut tx = state.pool.begin().await?;
@@ -791,12 +757,10 @@ async fn send_upstream_once(
         .bind(format!("agent-send:{}", conversation.id))
         .execute(&mut *tx)
         .await?;
-    if work_identity.is_none() {
-        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(conversation.org)
-            .fetch_one(&mut *tx)
-            .await?;
-    }
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(conversation.org)
+        .fetch_one(&mut *tx)
+        .await?;
     state
         .authz
         .check(actor, conversation.org, conversation.id, "comment")
@@ -895,13 +859,9 @@ async fn send_upstream_once(
             Some(session)
         }
     };
-    let segments = match (&session, work_identity.as_ref()) {
-        (Some(session), Some(_)) => {
-            vec!["internal", "channels", "work", "session", session.as_str()]
-        }
-        (Some(session), None) => vec!["eve", "v1", "session", session.as_str()],
-        (None, None) => vec!["eve", "v1", "session"],
-        (None, Some(_)) => return Err(AppError::Forbidden),
+    let segments = match &session {
+        Some(session) => vec!["eve", "v1", "session", session.as_str()],
+        None => vec!["eve", "v1", "session"],
     };
     let has_session = session.is_some();
     let upstream_id = format!("{}:{}", actor, operation);
@@ -940,32 +900,20 @@ async fn send_upstream_once(
     context.extend(host_context::message(source_kind, provenance));
     let mut body = json!({"message":message});
     if !context.is_empty() {
-        // Durable either way: Eve's `context`, or the work route's own context field.
-        body[if work_identity.is_some() {
-            "clientContext"
-        } else {
-            "context"
-        }] = json!(context);
+        body["context"] = json!(context);
     }
     body[if session.is_some() {
         "deliveryId"
     } else {
         "operationId"
     }] = json!(upstream_id);
-    if work_identity.is_some() {
-        if source_kind != "human" || provenance.is_some() {
-            return Err(AppError::Forbidden);
-        }
-        body["operationId"] = json!(operation);
-    }
     let request = clients
-        .conversation_request_with_attributes(
+        .conversation_request(
             reqwest::Method::POST,
             &segments,
             conversation,
             actor,
             state.authz.external_grant_id(),
-            work_identity.as_ref().map(|i| &i.attributes),
         )?
         .json(&body);
     let receipt = match deliver(request).await {
@@ -1011,11 +959,6 @@ async fn send_upstream_once(
             &upstream_id,
         )
         .await?;
-    }
-    if work_identity.is_some() {
-        work::identity(state, actor, conversation, true)
-            .await?
-            .ok_or(AppError::Forbidden)?;
     }
     tx.commit().await?;
     Ok(Upstream::Sent(
@@ -1143,7 +1086,6 @@ async fn history_with(
     // A history read can wait on the harness while access or source audiences change.
     // Revalidate the owning conversation before publishing the collected output.
     authorized(state, actor, id, "read").await?;
-    work::identity(state, actor, &conversation, false).await?;
     Ok(projection)
 }
 async fn stream(
@@ -1171,20 +1113,14 @@ async fn stream(
     if query.include_tail_index == Some(1) {
         params.push(("includeTailIndex".into(), "1".into()))
     }
-    let identity = work::identity(&state, user.user_id, &conversation, false).await?;
-    let segments = if identity.is_some() {
-        vec!["internal", "channels", "work", "session", session, "stream"]
-    } else {
-        vec!["eve", "v1", "session", session, "stream"]
-    };
+    let segments = ["eve", "v1", "session", session, "stream"];
     let response = clients
-        .conversation_request_with_attributes(
+        .conversation_request(
             reqwest::Method::GET,
             &segments,
             &conversation,
             user.user_id,
             state.authz.external_grant_id(),
-            identity.as_ref().map(|i| &i.attributes),
         )?
         .query(&params)
         .send()
@@ -1202,17 +1138,11 @@ async fn stream(
         .ready_chunks(16)
         .then(move |chunks| {
             let state = state.clone();
-            let conversation = conversation.clone();
             async move {
                 let active = crate::auth::session_active(&state, user.session_id, user.user_id)
                     .await
                     .map_err(std::io::Error::other)?;
-                if !active
-                    || load(&state, user.user_id, id, "read").await.is_err()
-                    || work::identity(&state, user.user_id, &conversation, false)
-                        .await
-                        .is_err()
-                {
+                if !active || load(&state, user.user_id, id, "read").await.is_err() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Access revoked",

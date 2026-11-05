@@ -79,7 +79,6 @@ fn draft(title: &str, message: &str) -> AppResult<String> {
 pub(crate) async fn accepted(
     state: &AppState,
     grant: &Grant,
-    unattended: bool,
     key: &str,
     title: &str,
     message: &str,
@@ -124,7 +123,7 @@ pub(crate) async fn accepted(
             )));
         }
     }
-    let Some(member) = member_approval(state, grant, unattended).await? else {
+    let Some(member) = member_approval(state, grant).await? else {
         return Err(AppError::Conflict(format!(
             "Drafted scope {path} (file {}) from this request; it awaits acceptance by someone with approve on this project in Studio. No thread was started. Once it is accepted, delegate again with scopeId {}.",
             identity.file, identity.file
@@ -153,11 +152,7 @@ pub(crate) async fn accepted(
 
 /// Acceptance is the delegating member's own human authority, never the grant's:
 /// decide on their unscoped policy, and only when they hold approve and are present.
-async fn member_approval(
-    state: &AppState,
-    grant: &Grant,
-    unattended: bool,
-) -> AppResult<Option<AppState>> {
+async fn member_approval(state: &AppState, grant: &Grant) -> AppResult<Option<AppState>> {
     let member = AppState {
         authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
         ..state.clone()
@@ -167,8 +162,8 @@ async fn member_approval(
         .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
         .await
     {
-        Ok(()) if !unattended => Ok(Some(member)),
-        Ok(()) | Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+        Ok(()) => Ok(Some(member)),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -180,7 +175,6 @@ async fn member_approval(
 pub(crate) async fn accept_authored(
     state: &AppState,
     grant: &Grant,
-    unattended: bool,
     scope: Uuid,
     key: &str,
 ) -> AppResult<()> {
@@ -204,7 +198,7 @@ pub(crate) async fn accept_authored(
     if author != Some(grant.actor_id) {
         return Ok(());
     }
-    let Some(member) = member_approval(state, grant, unattended).await? else {
+    let Some(member) = member_approval(state, grant).await? else {
         return Ok(());
     };
     let tag = format!("{:x}", Sha256::digest(key.as_bytes()));

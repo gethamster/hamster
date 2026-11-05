@@ -111,9 +111,8 @@ the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
 credential placeholders.
 
-Studio Signals settings supplied through `STUDIO_SIGNALS_URL`,
-`STUDIO_BACKEND_CREDENTIALS_JSON`, and `STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON`
-are retained in the private state file `studio-integrations.json`. Subsequent
+Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
+`STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings
 override the retained values. Keep this file private and outside Git. Project
 bindings and provider selections remain in the existing database.
