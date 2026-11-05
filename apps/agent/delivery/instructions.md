@@ -72,6 +72,8 @@ waits for the answer. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId.
 
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
+Before any screenshot work, run `command -v agent-browser`; if it prints nothing,
+take no screenshots, say in progress that the browser is missing, and continue.
 When the accepted scope changes something a member sees in a web app, show it
 with thread_screenshot as one before and one after of the same page. Pick the
 page from the diff: a changed app/**/page or pages/** file is its URL (drop
