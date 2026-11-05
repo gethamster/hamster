@@ -1,4 +1,4 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useId, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
 import { FileCheck2, FileClock, FileText, FileX2, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyList } from "@/components/EmptyList";
@@ -137,13 +137,13 @@ export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }
 
-/** Every card's frame. Inline: a padded card. Fullscreen: the title and the Studio link on top, one scroll column under it.
- * A host request that failed shows on top of either. */
-export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", children }: { full: boolean; studioUrl?: string; studioLabel?: string; children: ReactNode }) {
+/** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, one
+ * scroll column under it. A host request that failed shows on top of either. */
+export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();
   const notice = failure && <ErrorState card={{ kind: "error", code: "host", message: failure, hint: "" }} />;
-  if (!full) return <div className="mcp-apps-card">{notice}{children}</div>;
+  if (!full) return <div ref={ref} className="mcp-apps-card">{notice}{children}</div>;
   return <div className="mcp-apps-full">
     <header className="mcp-apps-topbar">
       {title && <h1 className="mcp-apps-topbar-title" dir="auto">{title}</h1>}

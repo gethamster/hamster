@@ -1,9 +1,9 @@
-import { useId, useRef, type Ref, type RefObject } from "react";
+import { useEffect, useId, useRef, type Ref, type RefObject } from "react";
 import { StatusPill } from "@/components/StatusPill";
 import { ListRow } from "@/components/ListRow";
 import { MarkdownView } from "../../MarkdownView";
 import { receiptSentence } from "../../knowledge.mjs";
-import { briefing, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, fence, leadText, meaningLink, operationFor, pendingOperation, relationGroups, replacesThis, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type DecisionLink, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { briefing, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, fence, leadText, meaningLink, operationFor, pendingOperation, relationGroups, replacesThis, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type DecisionLink, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Chip, ExpandButton, Heading, Rows, Section, standingIcon, studioAction, studioLabel, useCardAction, type Action } from "./shared";
 
@@ -11,11 +11,13 @@ import { Actions, CardFrame, Chip, ExpandButton, Heading, Rows, Section, standin
  * decision, a conflict or a host refusal re-reads the decision and hands a readable result to `onDecided`; the
  * re-read card says what happens next. A decision also tells the model, so it stops pointing the person to Studio.
  * While a click runs, its button says so and the other one is locked; a refusal that retrying can't help leaves
- * `exit`, the Studio page to decide on instead. */
+ * `exit`, the Studio page to decide on instead. `settling` is true while a decide runs or keeps an operation to retry. */
 function useDecide(card: DecisionCard, onDecided?: (result: ToolResultLike) => void) {
   const { run, busy, locked, exit, notice } = useCardAction("Recording your decision…");
   const pending = useRef<DecideOperation | null>(null);
+  const settling = useRef(false);
   const decide = (action: DecideOperation["action"]) => run(action, async () => {
+    settling.current = true;
     const { id, title, studioUrl } = card.document;
     const operation = operationFor(pending.current, action, () => crypto.randomUUID());
     const outcome = decideOutcome(await bridge.callTool("decide_proposal", { document_id: id, revision: card.revision, action, operation_id: operation.id }), studioUrl);
@@ -28,13 +30,41 @@ function useDecide(card: DecisionCard, onDecided?: (result: ToolResultLike) => v
       if (!outcome.done) settled = rereadOutcome(outcome, model);
     }
     pending.current = pendingOperation(operation, settled);
+    settling.current = pending.current !== null;
     return settled;
   });
   const actions: Action[] = card.canDecide && !exit ? [
     { label: busy === "accept" ? "Accepting…" : "Accept", primary: true, busy: busy === "accept", disabled: locked, onClick: () => void decide("accept") },
     { label: busy === "reject" ? "Rejecting…" : "Reject", busy: busy === "reject", disabled: locked, onClick: () => void decide("reject") },
   ] : [];
-  return { actions, exit, notice };
+  return { actions, exit, notice, settling };
+}
+
+/** An inline card re-reads its decision with `show_decision` when it scrolls back into view after being out of it
+ * (not on first mount), at most once per REREAD_ON_VIEW_MS and never while a decide is settling, then shows what it
+ * read in place: new content, or the decided state. It moves neither focus nor scroll, and a failed re-read keeps
+ * the card as it is. */
+function useRereadOnView(root: RefObject<HTMLDivElement | null>, id: string, settling: RefObject<boolean>) {
+  useEffect(() => {
+    const element = root.current;
+    if (!element || !id || typeof IntersectionObserver === "undefined") return;
+    let wasOut = false;
+    let last = 0;
+    let live = true;
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries.some(entry => entry.isIntersecting);
+      if (!visible) { wasOut = true; return; }
+      const now = Date.now();
+      if (!rereadOnView({ wasOut, settling: settling.current, last, now })) return;
+      wasOut = false;
+      last = now;
+      void bridge.callTool("show_decision", { document_id: id }).then(result => {
+        if (live && !settling.current && cardModel("decision", result).kind === "decision") bridge.showFollowUp(result);
+      });
+    });
+    observer.observe(element);
+    return () => { live = false; observer.disconnect(); };
+  }, [root, id, settling]);
 }
 
 /** The relation group (`relationGroups` key) an inline count button asked fullscreen to open on. `Decision` owns it
@@ -175,7 +205,9 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
  * affordance. */
 function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
   const { document } = card;
-  const { actions, exit, notice } = useDecide(card, bridge.showFollowUp);
+  const { actions, exit, notice, settling } = useDecide(card, bridge.showFollowUp);
+  const root = useRef<HTMLDivElement>(null);
+  useRereadOnView(root, document.id, settling);
   const row = exit ? [studioAction(exit)] : actions.length ? actions : [studioAction(document.studioUrl, studioLabel(document.standing))];
   const context = () => void bridge.updateModelContext(decisionContext(document));
   const named = meaningLink(card);
@@ -184,7 +216,7 @@ function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
     {document.typeLabel && <span className="mcp-apps-muted">{document.typeLabel}{lead && " · "}</span>}{lead}
   </p>;
   const chip = named && <MeaningChip link={named} />;
-  return <CardFrame full={false}>
+  return <CardFrame full={false} ref={root}>
     <Heading title={document.title} pill={decisionLabel(document)} href={actions.length ? document.studioUrl || undefined : undefined}
       trailing={<ExpandButton then={context} />} />
     {replacesThis(named) ? <>{chip}<Briefing card={card} />{why}</>
