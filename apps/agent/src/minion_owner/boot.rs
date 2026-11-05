@@ -508,6 +508,12 @@ fn probe_pauses(within: Duration) -> impl Iterator<Item = Duration> {
     })
 }
 
+/// Spreads a pause over 75% to 125% of itself (`unit` in [0, 1)), so owners that
+/// boot together do not probe in step. The mean, and so the total wait, is kept.
+fn jittered(pause: Duration, unit: f64) -> Duration {
+    pause.mul_f64(0.75 + 0.5 * unit.clamp(0.0, 1.0))
+}
+
 /// The agent serves once its Eve health route answers successfully through the
 /// forwarded port. Any other answer (including the 404 of a route the agent does not
 /// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
@@ -524,7 +530,7 @@ pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Res
             return Ok(());
         }
         let Some(pause) = pauses.next() else { break };
-        tokio::time::sleep(pause).await;
+        tokio::time::sleep(jittered(pause, super::backoff::jitter())).await;
     }
     bail!("agent on port {port} did not become ready")
 }
@@ -604,6 +610,14 @@ mod tests {
         let per_minute = 60.0 * probes as f64 / super::READY_WITHIN.as_secs_f64();
         assert!(per_minute < 15.0, "{per_minute} probes a minute");
         assert_eq!(super::probe_pauses(Duration::ZERO).count(), 0);
+    }
+
+    #[test]
+    fn readiness_pauses_are_jittered_around_their_mean() {
+        let pause = Duration::from_secs(4);
+        assert_eq!(super::jittered(pause, 0.0), Duration::from_secs(3));
+        assert_eq!(super::jittered(pause, 0.5), pause);
+        assert_eq!(super::jittered(pause, 1.0), Duration::from_secs(5));
     }
 
     #[tokio::test]
