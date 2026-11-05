@@ -30,7 +30,12 @@ export async function request<T = any>(path: string, options: RequestInit = {}):
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     if (response.status === 401) window.dispatchEvent(new Event('studio-session-expired'));
-    const fallback = response.status >= 500 ? "Studio can't reach the server right now." : `Request failed (${response.status})`;
+    // A body without `error` came from a proxy, not Studio: say what kind of failure it was.
+    const fallback = response.status === 502 || response.status === 504
+      ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
+      : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again shortly.'
+      : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Try again.`
+      : `Request failed (${response.status})`;
     throw new ApiError(error.error || fallback, response.status, typeof error.code === "string" ? error.code : undefined);
   }
   if (response.status === 204) return undefined as T;

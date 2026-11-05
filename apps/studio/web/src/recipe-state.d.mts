@@ -2,7 +2,7 @@ export type RecipeFinding = { severity: "error" | "warning"; code: string; line?
 export type RecipeReport = { ok: boolean; findings: RecipeFinding[]; copied: string[]; ecosystems: string[]; productionLike: boolean; treeChecked: boolean };
 export type RecipeThread = { id: string; startedBy?: { id: string; name: string }; startedAt?: string; state?: string };
 export type LinkedRepository = { provider: string; repositoryId: string; fullName: string; defaultBranch?: string; recipe?: boolean | null; commit?: string | null; recipeSha256?: string | null; thread?: RecipeThread | null };
-export type RepositoryRecipe = Omit<LinkedRepository, "recipe" | "commit"> & { recipe: boolean; commit: string | null };
+export type RepositoryRecipe = Omit<LinkedRepository, "recipe" | "commit"> & { recipe: boolean | null; commit: string | null };
 export type Trial = { id: string; status: "requested" | "building" | "passed" | "failed"; runtime?: string; repositoryId?: string; commit?: string | null; recipeSource?: "repo" | "upload"; recipeSha256?: string; logTail?: string | null; requestedAt?: string; startedAt?: string | null; finishedAt?: string | null };
 export const MAX_RECIPE_BYTES: number;
 export const TRIAL_POLL_MS: number;

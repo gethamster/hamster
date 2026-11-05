@@ -120,6 +120,12 @@ pub fn ensure(minion_image: &str) -> Result<String> {
     )?;
     let daemon_port = format!("127.0.0.1:{}:2375", ports().builder_docker);
     let daemon_volume = format!("{daemon}:/var/lib/docker");
+    // A stopped daemon container keeps containerd's pid file from its last run. After
+    // a hard stop (Docker itself restarted) a restarted dockerd then waits for that
+    // containerd until it times out. Its images live in the volume, so recreate it.
+    if !running(&daemon) {
+        let _ = docker(&["rm", "-f", &daemon]);
+    }
     // Plain TCP on loopback: no credential exists that a sandbox could hold.
     start(
         &daemon,

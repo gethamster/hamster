@@ -7,6 +7,8 @@
 export const RUNTIMES = ["standard", "docker"];
 export const RUNTIME_LABEL = { standard: "Standard", docker: "Docker" };
 export const POLL_MS = 5000;
+/** While nothing is building: a merge or a new thread image queues a build that this page did not start. */
+export const IDLE_POLL_MS = 30000;
 
 /** First seven characters of a commit. */
 export const shortCommit = (commit) => (typeof commit === "string" ? commit.slice(0, 7) : "");
@@ -109,10 +111,14 @@ export function runtimeDescription(runtime, shown) {
 /** Rebuild is offered to members who may approve, and not while a build is queued or running. */
 export const canRebuild = (permitted, state) => permitted === true && !state.pending;
 
-/** Milliseconds until the next refresh, or null when nothing is changing or nobody is looking. */
-export function nextPollDelay(records, visible = true) {
+/**
+ * Milliseconds until the next refresh: fast while something changes, slow otherwise, null while nobody is looking.
+ * A running recipe thread counts: its merge queues the build this page should show.
+ */
+export function nextPollDelay(records, visible = true, repositories = []) {
   if (!visible) return null;
-  return (records ?? []).some((record) => describeSnapshot(record).pending) ? POLL_MS : null;
+  const building = (records ?? []).some((record) => describeSnapshot(record).pending);
+  return building || (repositories ?? []).some((repository) => threadActive(repository.thread)) ? POLL_MS : IDLE_POLL_MS;
 }
 
 /** The records with `runtime` shown as queued, until the server's answer replaces it. */
@@ -122,6 +128,24 @@ export function withRequested(records, runtime, projectId, memberId, now = new D
   const next = records.map((record) => (record.runtime === runtime ? { ...record, build: { ...record.build, ...build } } : record));
   return found ? next : [...next, { projectId, runtime, current: null, build, updatedAt: build.requestedAt }];
 }
+
+// ponytail: matched by prefix. The owner (apps/agent snapshot_builder.rs) and Studio's
+// claim (project_snapshots.rs, snapshot_trials.rs) start these logs this way; a
+// structured failure kind needs a column, add one if more kinds appear.
+const BUILDER_PROBLEMS = [
+  "The snapshot build could not run",
+  "Could not read this project's repositories",
+  "No sandbox runtime on this installation",
+];
+/** The owner's session deadline: usually a slow recipe, so a retry alone would end the same way. */
+const OUT_OF_TIME = "the snapshot build ran out of time";
+/** Whether a failed build's log says the builder failed, not the recipe. */
+export const builderProblem = (log) => typeof log === "string" && !log.includes(OUT_OF_TIME)
+  && BUILDER_PROBLEMS.some((prefix) => log.startsWith(prefix));
+
+/** Recipe thread states that mean the thread is still working. */
+const ACTIVE_THREAD = new Set(["queued", "running", "waiting"]);
+export const threadActive = (thread) => ACTIVE_THREAD.has(thread?.state);
 
 /** A plain message for a failed rebuild request. */
 export function rebuildMessage(error) {

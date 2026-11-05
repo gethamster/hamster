@@ -116,7 +116,13 @@ async fn poll_project(
     let sources = crate::source::project_sources(pool, project).await?;
     for source in sources.iter().take(super::MAX_SOURCES) {
         let key = (project, source.binding.repository_id.clone());
-        let tip = source.tip().await?;
+        let tip = match source.tip().await {
+            Ok(tip) => tip,
+            Err(error) => {
+                tracing::warn!(%error, %project, repository = %key.1, "snapshot source tip unavailable");
+                continue;
+            }
+        };
         if seen.get(&key) == Some(&tip) {
             continue;
         }
@@ -126,7 +132,17 @@ async fn poll_project(
         .bind(project)
         .fetch_one(pool)
         .await?;
-        let has_recipe = !recorded && source.has_recipe(&tip).await?;
+        let has_recipe = if recorded {
+            false
+        } else {
+            match source.has_recipe(&tip).await {
+                Ok(has_recipe) => has_recipe,
+                Err(error) => {
+                    tracing::warn!(%error, %project, repository = %key.1, "snapshot source recipe unavailable");
+                    continue;
+                }
+            }
+        };
         let queued = source_changed(pool, project, &key.1, &tip, has_recipe).await?;
         if queued > 0 {
             tracing::info!(%project, repository = %key.1, commit = %tip, queued, "snapshot source changed");

@@ -25,10 +25,22 @@ impl Client {
         let Some(token) = token_for(org, tenant, project)? else {
             return Ok(None);
         };
+        let grants = backend_credentials()?;
+        if let Some(scope) = grants
+            .get(project)
+            .and_then(|grant| grant.releases_scope.as_ref())
+        {
+            return Self::new(&endpoint, &scope.tenant_id, &scope.project_id, &token).map(Some);
+        }
         Self::new(&endpoint, tenant, project, &token).map(Some)
     }
 
     fn new(base: &str, tenant: &str, project: &str, token: &str) -> AppResult<Self> {
+        if [tenant, project].iter().any(|value| {
+            value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+        }) {
+            return Err(unavailable());
+        }
         let mut endpoint = Url::parse(base).map_err(|_| unavailable())?;
         if !matches!(endpoint.scheme(), "https" | "http")
             || endpoint.host_str().is_none()
@@ -148,7 +160,7 @@ impl Client {
         }
         let size = response
             .content_length()
-            .filter(|size| *size <= 256 * 1024 * 1024)
+            .filter(|size| *size <= 2 * 1024 * 1024 * 1024)
             .ok_or_else(unavailable)?;
         Ok((response, size))
     }
@@ -156,10 +168,7 @@ impl Client {
 
 /// Installation enrollment remains limited to explicitly configured organizations.
 pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
-    let grants: HashMap<String, Credentials> = serde_json::from_str(
-        &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
-    )
-    .map_err(|_| unavailable())?;
+    let grants = backend_credentials()?;
     if let Some(grant) = grants.get(project) {
         if grant.organization_id != org || grant.tenant_id != tenant {
             return Err(AppError::Forbidden);
@@ -185,9 +194,53 @@ pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Opt
         .filter(|token| token.len() >= 32))
 }
 
+fn backend_credentials() -> AppResult<HashMap<String, Credentials>> {
+    serde_json::from_str(
+        &studio_core::env::var("STUDIO_BACKEND_CREDENTIALS_JSON").unwrap_or_else(|_| "{}".into()),
+    )
+    .map_err(|_| unavailable())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_artifact_returns_headers_and_chunks_without_buffering() {
+        use axum::{Router, body::Body, response::Response, routing::get};
+        use futures::StreamExt;
+
+        let digest = "a".repeat(64);
+        let size = 257 * 1024 * 1024;
+        let expected_digest = digest.clone();
+        let app = Router::new().route(
+            "/v1/managed/tenant/project/builds/build/artifacts/{digest}",
+            get(move || async move {
+                let chunks =
+                    futures::stream::once(async { Ok::<_, std::io::Error>(vec![1_u8; 65_536]) })
+                        .chain(futures::stream::pending());
+                Response::builder()
+                    .header("content-length", size)
+                    .header("x-content-sha256", expected_digest)
+                    .body(Body::from_stream(chunks))
+                    .unwrap()
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = Client::new(&endpoint, "tenant", "project", "fixture").unwrap();
+        let (mut response, reported_size) =
+            tokio::time::timeout(Duration::from_secs(5), client.artifact("build", &digest))
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(reported_size, size);
+        let first = response.chunk().await.unwrap().unwrap();
+        assert!(!first.is_empty() && first.len() <= 65_536);
+        server.abort();
+    }
+
     #[test]
     fn managed_endpoint_keeps_scope_in_encoded_path_segments() {
         let client = Client::new(
@@ -202,6 +255,8 @@ mod tests {
             "https://example.test/private/v1/managed/tenant%2Fone/project"
         );
         assert!(Client::new("https://token@example.test", "tenant", "project", "fixture").is_err());
+        assert!(Client::new("https://example.test", "", "project", "fixture").is_err());
+        assert!(Client::new("https://example.test", "tenant", "", "fixture").is_err());
         assert!(
             Client::new(
                 "https://example.test?token=secret",

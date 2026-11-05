@@ -567,19 +567,47 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
     };
     let project: Uuid = serde_json::from_value(row["project_id"].clone())
         .map_err(|error| AppError::Internal(error.into()))?;
+    let started_at: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(row["build_started_at"].clone())
+            .map_err(|error| AppError::Internal(error.into()))?;
     let organization: Uuid = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
         .bind(project)
         .fetch_one(pool)
         .await?;
-    // An unavailable source is a build without a repository: the owner records none.
-    let sources = crate::source::project_sources(pool, project)
-        .await
-        .unwrap_or_default();
+    // An unreadable source is a failed build, not a build without a repository.
+    let sources = match crate::source::project_sources(pool, project).await {
+        Ok(sources) => sources,
+        Err(error) => {
+            tracing::warn!(%error, %project, "snapshot sources unreadable at claim");
+            sqlx::query(
+                "UPDATE project_snapshots SET build_status='failed',build_log_tail=$4,build_finished_at=now(),updated_at=now()
+                 WHERE project_id=$1 AND runtime=$2 AND build_status='building' AND build_started_at=$3",
+            )
+            .bind(project)
+            .bind(row["runtime"].as_str())
+            .bind(started_at)
+            .bind(format!(
+                "Could not read this project's repositories: {}. Check Settings → Source, then rebuild.",
+                source_error_message(&error)
+            ))
+            .execute(pool)
+            .await?;
+            return Ok(json!({"claim": null}));
+        }
+    };
     Ok(json!({"claim": {
         "snapshot": view(row),
         "organizationId": organization,
         "repositories": sources.iter().map(crate::source::SnapshotSource::claim).collect::<Vec<_>>(),
     }}))
+}
+
+/// A source error as a member may read it: internal failures carry no detail.
+pub(crate) fn source_error_message(error: &AppError) -> String {
+    match error {
+        AppError::Database(_) | AppError::Internal(_) => "the source service failed".into(),
+        other => other.to_string().trim_end_matches('.').to_owned(),
+    }
 }
 
 /// Why a request for a runtime the owner does not report never builds.
@@ -904,6 +932,15 @@ async fn rebuild(
         .await?;
     require_project(&state.pool, org, project).await?;
     runtimes::require_reported(input.runtime)?;
+    if crate::source::project_sources(&state.pool, project)
+        .await?
+        .is_empty()
+    {
+        return Err(AppError::Conflict(
+            "Link a repository to this project first: the snapshot is built from its recipe."
+                .into(),
+        ));
+    }
     Ok(Json(json!({
         "snapshot": request_rebuild(&state.pool, project, input.runtime, user.user_id).await?
     })))

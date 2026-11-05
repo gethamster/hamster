@@ -22,6 +22,9 @@
 .recipe-upload { display: grid; gap: 0.75rem; border: 1px solid var(--border); border-radius: 0.75rem; padding: 1rem; }
 .recipe-upload-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .recipe-upload h3 { margin: 0; }
+/* A long paste scrolls inside the textarea, and the check button stays in view while the card is taller than Settings. */
+.recipe-textarea { max-height: min(24rem, 40vh); overflow: auto; }
+.recipe-upload-actions { position: sticky; bottom: 0; z-index: 1; padding-block: 0.5rem; background: var(--surface-control); }
 .recipe-file { justify-self: start; }
 .recipe-findings, .recipe-trial, .recipe-finding-list { display: grid; gap: 0.5rem; font-size: 0.875rem; }
 .recipe-findings p, .recipe-trial p, .recipe-finding-list p { margin: 0; }
@@ -35,3 +38,5 @@
 .snapshot-sources li { display: grid; gap: 0.125rem; }
 .snapshot-source-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; font-size: 0.875rem; font-weight: 500; overflow-wrap: anywhere; }
 .snapshot-source-provider { font-size: 0.75rem; font-weight: 400; color: var(--muted-foreground); }
+.recipe-finding-details { display: grid; gap: 0.25rem; font-size: 0.875rem; }
+.recipe-finding-details > summary { width: fit-content; }
