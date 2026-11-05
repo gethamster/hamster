@@ -488,23 +488,60 @@ pub fn grant_changed(booted: Option<&str>, current: &str) -> bool {
     booted != Some(current)
 }
 
+/// How long a boot waits for its agent to answer before it gives up. The failed
+/// boot then retries under the owner's per-subject lifecycle backoff.
+pub const READY_WITHIN: Duration = Duration::from_secs(240);
+
+/// Readiness probe pacing. Each probe opens a new tunnel connection, which is one
+/// ForwardTcp operation from the tenant's 120/min sandbox access budget. A fixed
+/// 500 ms pause let one broken sandbox spend ~96 of them per minute and starve the
+/// tenant's lifecycle calls, so the pause doubles to a cap, jittered.
+const FIRST_PROBE_PAUSE: Duration = Duration::from_millis(500);
+const PROBE_PAUSE_CAP: Duration = Duration::from_secs(10);
+
 /// The agent serves once its Eve health route answers successfully through the
 /// forwarded port. Any other answer (including the 404 of a route the agent does not
 /// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
 /// as the owner reports a generation ready.
-pub async fn healthy(http: &reqwest::Client, port: u16, attempts: u32) -> Result<()> {
-    for _ in 0..attempts {
-        let probe = http
-            .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
-        if probe.is_ok_and(|response| response.status().is_success()) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+pub async fn healthy(http: &reqwest::Client, port: u16) -> bool {
+    http.get(format!("http://127.0.0.1:{port}/eve/v1/health"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+}
+
+/// Waits up to `within` for [`healthy`], with backed-off probes.
+pub async fn ready(http: &reqwest::Client, port: u16, within: Duration) -> Result<()> {
+    if until_ready(within, super::backoff::jitter, || healthy(http, port)).await {
+        return Ok(());
     }
-    bail!("agent on port {port} did not become ready")
+    bail!(
+        "agent on port {port} did not become ready within {}s",
+        within.as_secs()
+    )
+}
+
+/// Probes until one succeeds or the next pause would pass `within`. Pauses run
+/// from FIRST_PROBE_PAUSE doubling to PROBE_PAUSE_CAP, jittered into their upper half.
+async fn until_ready<P, F>(within: Duration, mut jitter: impl FnMut() -> f64, mut probe: P) -> bool
+where
+    P: FnMut() -> F,
+    F: std::future::Future<Output = bool>,
+{
+    let deadline = tokio::time::Instant::now() + within;
+    let mut pause = FIRST_PROBE_PAUSE;
+    loop {
+        if probe().await {
+            return true;
+        }
+        let wait = pause.mul_f64(0.5 + 0.5 * jitter().clamp(0.0, 1.0));
+        if tokio::time::Instant::now() + wait >= deadline {
+            return false;
+        }
+        tokio::time::sleep(wait).await;
+        pause = (pause * 2).min(PROBE_PAUSE_CAP);
+    }
 }
 
 #[cfg(test)]
@@ -580,7 +617,7 @@ mod tests {
         });
         let http = reqwest::Client::new();
         assert!(
-            super::healthy(&http, port, 2).await.is_err(),
+            !super::healthy(&http, port).await,
             "an error status is not ready"
         );
         server.abort();
@@ -594,7 +631,7 @@ mod tests {
             .await
             .unwrap()
         });
-        assert!(super::healthy(&http, port, 2).await.is_ok());
+        assert!(super::healthy(&http, port).await);
         server.abort();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -607,7 +644,7 @@ mod tests {
             .unwrap()
         });
         assert!(
-            super::healthy(&http, port, 2).await.is_err(),
+            !super::healthy(&http, port).await,
             "a 404 health route is not ready"
         );
         server.abort();
@@ -763,5 +800,82 @@ mod repository_tests {
             repository_environment(&serde_json::json!({"repositories": []})),
             ""
         );
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use std::time::Duration;
+
+    /// A probe that always fails, counting attempts and when each ran.
+    fn failing(
+        calls: &std::cell::RefCell<Vec<Duration>>,
+    ) -> impl FnMut() -> std::future::Ready<bool> + '_ {
+        let start = tokio::time::Instant::now();
+        move || {
+            calls.borrow_mut().push(start.elapsed());
+            std::future::ready(false)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswering_agent_is_probed_with_backoff_then_given_up() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        // Worst case: jitter always picks the shortest pause.
+        let ready = super::until_ready(super::READY_WITHIN, || 0.0, failing(&calls)).await;
+        assert!(!ready, "the wait gives up");
+        let calls = calls.into_inner();
+        let elapsed = *calls.last().unwrap();
+        assert!(elapsed <= super::READY_WITHIN && elapsed >= Duration::from_secs(230));
+        let first_minute = calls
+            .iter()
+            .filter(|at| **at < Duration::from_secs(60))
+            .count();
+        // The old fixed 500 ms pause made 120 here (~96/min with RPC latency);
+        // the shortest jittered pauses make 17.
+        assert!(
+            first_minute <= 20,
+            "{first_minute} probes in the first minute"
+        );
+        assert!(
+            calls.len() <= 60,
+            "{} probes in the whole wait",
+            calls.len()
+        );
+        let pauses: Vec<_> = calls.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(pauses[0], Duration::from_millis(250));
+        assert!(
+            pauses.windows(2).all(|w| w[1] >= w[0]),
+            "pauses never shrink"
+        );
+        assert_eq!(*pauses.last().unwrap(), super::PROBE_PAUSE_CAP / 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jitter_spreads_pauses_into_their_upper_half() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        assert!(!super::until_ready(Duration::from_secs(60), || 1.0, failing(&calls)).await);
+        let calls = calls.into_inner();
+        let pauses: Vec<_> = calls.windows(2).map(|w| w[1] - w[0]).collect();
+        assert_eq!(
+            pauses[..6],
+            [500, 1000, 2000, 4000, 8000, 10000].map(Duration::from_millis)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_at_the_first_successful_probe() {
+        let mut probes = 0;
+        let ready = super::until_ready(
+            super::READY_WITHIN,
+            || 0.5,
+            || {
+                probes += 1;
+                std::future::ready(probes == 3)
+            },
+        )
+        .await;
+        assert!(ready);
+        assert_eq!(probes, 3);
     }
 }
