@@ -36,7 +36,9 @@ repository's own tests (`node --test` for /sandbox/app).
 For a repository, the task also asks the session to work on a new branch named
 `system/<short thread id>-<short slug>` from the default branch, commit with a
 clear message, `git push -u origin` that branch and open a pull request with
-`gh pr create` whose body cites the accepted scope. The push and pull request are
+`gh pr create` whose body is for a human reviewer: what changed and why, in plain
+words, and how it was validated. Name the accepted scope by its title; leave out
+internal identifiers (scope paths, file IDs, revision IDs, operation IDs). The push and pull request are
 made as the member who started the thread; if the push is refused because their
 GitHub account isn't linked, record that the member must connect GitHub in
 Studio Settings, ask, and do not retry around it. Include the pull request URL in
