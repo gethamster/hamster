@@ -25,8 +25,11 @@ pub const MAX_ARCHIVE: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 /// The largest JSON document (index, manifest, config) the owner parses.
 const MAX_DOCUMENT: u64 = 4 * 1024 * 1024;
-/// The bytes of one upload command (the sandbox exec request carries them).
-pub const UPLOAD_CHUNK: usize = 3 * 1024 * 1024;
+/// The bytes of one upload command. Its standard input is streamed in small
+/// frames, so the size bounds only the owner's memory; it is large because each
+/// command counts against the tenant's sandbox access rate (120 a minute), and
+/// a thread image is over a gigabyte.
+pub const UPLOAD_CHUNK: usize = 64 * 1024 * 1024;
 
 /// Appends its standard input to the file in the first argument when the file
 /// is exactly as long as the second argument (so chunks land in order).
