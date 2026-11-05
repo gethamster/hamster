@@ -1689,3 +1689,44 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
     assert_eq!(ready[0]["generation"], 4);
     assert!(h.owner.backoff.ready(THREAD, Instant::now()));
 }
+
+#[tokio::test]
+async fn a_waiting_subject_is_never_booted_twice() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    // While System holds the generation as starting, every pass skips the subject.
+    for _ in 0..3 {
+        assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
+    }
+    // A second wait for the same subject replaces, and ends, the first.
+    let first = h.owner.booting[THREAD].probe.abort_handle();
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !first.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the replaced wait ends");
+    assert_eq!(h.owner.booting.len(), 1);
+    assert!(
+        h.placement.calls.lock().unwrap().is_empty(),
+        "no placement call"
+    );
+}
+
+#[tokio::test]
+async fn ending_the_owner_ends_its_readiness_waits() {
+    let h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let Harness { mut owner, .. } = h;
+    owner.await_ready(THREAD, free_port(), booted(THREAD));
+    let probe = owner.booting[THREAD].probe.abort_handle();
+    drop(owner);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the probe task ends with its owner");
+}

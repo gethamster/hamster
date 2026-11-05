@@ -85,6 +85,17 @@ struct Owner {
     booting: HashMap<String, Booting>,
 }
 
+/// The readiness probes only read the agent's health route; their outcome is applied
+/// on the owner's loop. Ending the owner ends them, and System still holds each such
+/// generation as starting, which the next owner observes and settles.
+impl Drop for Owner {
+    fn drop(&mut self) {
+        for booting in self.booting.values() {
+            booting.probe.abort();
+        }
+    }
+}
+
 /// A generation that is booted and activated, waiting for its agent to answer.
 struct Booting {
     probe: JoinHandle<Result<()>>,
