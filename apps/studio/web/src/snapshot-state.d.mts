@@ -1,0 +1,20 @@
+export type SnapshotRuntime = "standard" | "docker";
+export type SnapshotRecord = {
+  projectId: string; runtime: SnapshotRuntime;
+  current: { image: string; baseImage: string; fingerprint: string; sourceCommit: string; readyAt: string } | null;
+  build: { status: "requested" | "building" | "ready" | "failed" | null; trigger: "manual" | "source" | "base" | null; requestedBy?: string | null; requestedAt?: string | null; fingerprint?: string | null; sourceCommit?: string | null; startedAt?: string | null; finishedAt?: string | null; logTail?: string | null };
+  updatedAt?: string;
+};
+export type SnapshotState = { kind: "none" | "ready" | "building" | "requested" | "behind" | "failed"; pending: boolean; current: SnapshotRecord["current"]; build: SnapshotRecord["build"] | null };
+export const RUNTIMES: SnapshotRuntime[];
+export const RUNTIME_LABEL: Record<SnapshotRuntime, string>;
+export const TRIGGER_LABEL: Record<string, string>;
+export const POLL_MS: number;
+export function shortCommit(commit?: string | null): string;
+export function shortDigest(reference?: string | null): string;
+export function relativeTime(iso?: string | null, now?: number): string;
+export function describeSnapshot(record?: SnapshotRecord): SnapshotState;
+export function canRebuild(permitted: boolean | undefined, state: SnapshotState): boolean;
+export function nextPollDelay(records: SnapshotRecord[] | null, visible?: boolean): number | null;
+export function withRequested(records: SnapshotRecord[], runtime: SnapshotRuntime, projectId: string, memberId: string, now?: Date): SnapshotRecord[];
+export function rebuildMessage(error: { status?: number; message?: string } | undefined): string;

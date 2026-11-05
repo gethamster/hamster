@@ -2,7 +2,7 @@ import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAd
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Camera, Radio, BadgeCheck, Building2, Clock, CloudDownload, Package, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -25,9 +25,10 @@ import { TelemetrySettings } from "./TelemetrySettings";
 import { SystemUpdates } from "./SystemUpdates";
 import { ManagedReleases } from "./ManagedReleases";
 import { ProjectVariables } from "./ProjectVariables";
+import { ProjectSnapshots } from "./ProjectSnapshots";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "releases" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "releases" | "snapshots" | "variables" | "telemetry" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "agents" | "routines" | "providers" | "models" | OrganizationPage;
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -47,6 +48,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "activity", label: "Activity", icon: History },
   { id: "github-organization", label: "Source", icon: GitBranch },
   { id: "releases", label: "Releases", icon: Package },
+  { id: "snapshots", label: "Sandbox snapshot", icon: Camera },
   { id: "variables", label: "Variables and Secrets", icon: LockKeyhole },
   { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
@@ -74,7 +76,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   // The server enforces every page; the nav only hides pages the session cannot use.
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
   const hasProject = session.projects.some(p => p.orgId === orgId);
-  const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => p.id === "telemetry" && hasProject);
+  const orgPages = !orgId ? [] : managesOrg ? organizationPages : organizationPages.filter(p => (p.id === "telemetry" || p.id === "snapshots") && hasProject);
   const instPages = session.canManageInstance ? installationPages : [];
   const visible = ["providers", "models", ...[...personalPages, ...orgPages, ...instPages].map(item => item.id)];
   const page: SettingsPage = visible.includes(selected) ? selected : "appearance";
@@ -127,6 +129,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "github" && <GitHubAccount />}
             {open && page === "github-organization" && orgId && <SourceSettings orgId={orgId} />}
             {open && page === "releases" && orgId && <ManagedReleases orgId={orgId} projectId={projectId} />}
+            {open && page === "snapshots" && orgId && <ProjectSnapshots orgId={orgId} projectId={projectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={projectId} />}
             {open && page === "routines" && <IntelligenceRoutines orgId={orgId}/>}
             {page === "appearance" && <>

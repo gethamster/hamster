@@ -1,0 +1,18 @@
+.snapshot-badge { height: auto; padding-block: 0.125rem; }
+.snapshot-badge svg { flex: none; }
+.snapshot-spin { animation: snapshot-spin 1.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .snapshot-spin { animation: none; } }
+@keyframes snapshot-spin { to { transform: rotate(360deg); } }
+.snapshot-details { display: grid; gap: 0.25rem; margin: 0; font-size: 0.875rem; }
+.snapshot-details > div { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+.snapshot-details dt { min-width: 8.5rem; color: var(--muted-foreground); }
+.snapshot-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.snapshot-log-wrap { display: grid; gap: 0.25rem; margin-top: 0.75rem; }
+.snapshot-log-label { margin: 0; font-size: 0.75rem; color: var(--muted-foreground); }
+.snapshot-log { margin: 0; max-height: 14rem; overflow: auto; border-radius: 0.75rem; background: var(--muted); padding: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.snapshot-log:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.snapshot-recipe { display: grid; gap: 0.5rem; font-size: 0.875rem; color: var(--muted-foreground); }
+.snapshot-recipe p { margin: 0; }
+.snapshot-recipe ul { margin: 0; padding-left: 1.25rem; list-style: disc; display: grid; gap: 0.25rem; }
+.snapshot-recipe code, .settings-row-description code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8125rem; color: var(--foreground); }

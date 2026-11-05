@@ -388,9 +388,20 @@ async fn list(
         .check(user.user_id, org, project, "read")
         .await?;
     require_project(&state.pool, org, project).await?;
-    Ok(Json(
-        json!({"snapshots": snapshots(&state.pool, project).await?}),
-    ))
+    // Lets the page offer Rebuild only to members the rebuild route would accept.
+    let can_rebuild = match state
+        .authz
+        .check(user.user_id, org, project, "approve")
+        .await
+    {
+        Ok(()) => true,
+        Err(AppError::Forbidden) => false,
+        Err(error) => return Err(error),
+    };
+    Ok(Json(json!({
+        "snapshots": snapshots(&state.pool, project).await?,
+        "permissions": {"rebuild": can_rebuild},
+    })))
 }
 
 #[derive(Deserialize)]
