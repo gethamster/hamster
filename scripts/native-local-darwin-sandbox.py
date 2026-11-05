@@ -50,6 +50,10 @@ def compose(catalog):
         "arguments": [], "environment": {"SANDBOX_ACCESS_CONFIG": sandbox + "/access.json"},
         "inheritEnvironment": [], "ports": {"http": ACCESS_PORT}, "stateDirectories": ["config/sandbox/access-state"],
     }
+    # OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback address.
+    identity = services["identity"]["arguments"]
+    position = identity.index("--issuer")
+    identity[position + 1] = identity[position + 1].replace("http://localhost:", "http://127.0.0.1:")
     studio = services["studio"]["environment"]
     studio["STUDIO_SANDBOX_ACCESS_URL"] = "http://127.0.0.1:{port:sandbox-access/http}"
     studio["STUDIO_SANDBOX_ACCESS_TENANT"] = "local"
