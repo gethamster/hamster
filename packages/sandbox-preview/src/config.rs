@@ -376,15 +376,7 @@ impl Config {
                 .transpose()
                 .map_err(|_| anyhow::anyhow!("invalid owner workloads"))?
                 .unwrap_or_default();
-        if !owner_workloads
-            .iter()
-            .any(|owner| owner.workload_template == "thread-minion")
-        {
-            tracing::warn!(
-                "no thread-minion owner workload is enrolled; thread previews will be refused"
-            );
-        }
-        Self::build(Input {
+        let config = Self::build(Input {
             schema_version: 1,
             deployment_profile: DeploymentProfile::Hosted,
             instance_id: None,
@@ -418,7 +410,13 @@ impl Config {
                 ),
                 owner_workloads,
             }],
-        })
+        })?;
+        if !config.tenants.values().any(|tenant| tenant.runs_threads()) {
+            tracing::warn!(
+                "no thread-minion owner workload or snapshot registry is enrolled; thread previews will be refused"
+            );
+        }
+        Ok(config)
     }
 
     fn build(input: Input) -> anyhow::Result<Self> {

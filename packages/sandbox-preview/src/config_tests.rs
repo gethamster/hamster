@@ -966,3 +966,57 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
         );
     }
 }
+
+/// Load the tenant source and return what it logged.
+fn load_logged(source: &TenantSource) -> (anyhow::Result<Config>, String) {
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || LogWriter(writer.clone()))
+        .with_ansi(false)
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, || source.load());
+    let text = String::from_utf8(logs.lock().expect("log lock").clone()).expect("UTF-8 log");
+    (result, text)
+}
+struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log lock").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_thread_warning_follows_whether_thread_previews_can_run() {
+    let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
+    let (config, logs) = load_logged(&source);
+    assert!(
+        !config
+            .expect("no owner")
+            .tenants
+            .values()
+            .any(|t| t.runs_threads())
+    );
+    assert!(logs.contains("thread previews will be refused"), "{logs}");
+    source.env.insert(
+        "SANDBOX_PREVIEW_SNAPSHOT_REGISTRY",
+        "registry.example/team/snapshots".into(),
+    );
+    let (config, logs) = load_logged(&source);
+    assert!(
+        config
+            .expect("registry")
+            .tenants
+            .values()
+            .all(|t| t.runs_threads())
+    );
+    assert!(
+        !logs.contains("thread previews will be refused"),
+        "a snapshot registry lets threads run: {logs}"
+    );
+}
