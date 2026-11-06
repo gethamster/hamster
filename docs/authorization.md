@@ -112,10 +112,11 @@ Sandbox access asks with no port (`GetSandbox` is `read`, `ForwardTcp` is
 passes for the other `execute` methods; `create` and `delete` still need the
 starter's conversation. While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
-again until it is accepted. A sleeping thread's previews keep their link, which
-wakes it. Its owner restarts the previous generation's apps, the agent declares
-them again without a model turn, and that declaration ends the earlier previews.
-A completed thread's previews have stopped. Studio serves no preview traffic.
+again until it is accepted. A sleeping thread's previews that recorded a start
+command keep their link, which wakes it. Its owner restarts those apps, the agent
+declares them again without a model turn, and that declaration ends the earlier
+previews. A completed thread's previews have stopped, and resolving one is not
+found. Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members

@@ -471,19 +471,34 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     Ok(runner)
 }
 
-/// A sleeping thread keeps its previews' links, and opening one asks for one wake,
-/// like a delivery. A completed thread's previews have stopped.
+/// Generation 1's cards while no later generation has declared: only the previews
+/// with a start command open, since a wake restarts only those.
+const SLEEPING: [(i64, i64, bool, bool); 4] = [
+    (1, 3000, true, true),
+    (1, 3001, false, false),
+    (1, 3002, true, true),
+    (1, 3003, true, true),
+];
+
+/// A sleeping thread keeps its restartable previews' links, and opening one asks for
+/// one wake, like a delivery. A completed thread's previews have stopped.
 pub(super) async fn woken(
     state: &AppState,
     pool: &PgPool,
     t: &Thread,
     runner: Uuid,
 ) -> anyhow::Result<()> {
-    let asleep = [3000, 3001, 3002, 3003].map(|port| (1, port, true, true));
     assert_eq!(
         cards(state, t, runner).await?,
-        asleep,
+        SLEEPING,
         "a suspended thread keeps its link"
+    );
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3001).await,
+            Err(AppError::NotFound)
+        ),
+        "a wake would not bring back a preview without a start command"
     );
     let resolved = resolve(state, runner, t.thread, 3000).await?;
     assert_eq!(resolved["ready"], false);
@@ -503,9 +518,13 @@ pub(super) async fn woken(
     .await?;
     assert_eq!(
         cards(state, t, runner).await?,
-        asleep.map(|(generation, port, ..)| (generation, port, false, false)),
+        SLEEPING.map(|(generation, port, ..)| (generation, port, false, false)),
         "a completed thread's previews have stopped"
     );
+    assert!(matches!(
+        resolve(state, runner, t.thread, 3000).await,
+        Err(AppError::NotFound)
+    ));
     sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
         .bind(t.thread)
         .bind(lifecycle)
@@ -514,8 +533,8 @@ pub(super) async fn woken(
     Ok(())
 }
 
-/// The owner restarts only the previews that recorded a start command. Earlier
-/// previews stay open until the new generation's agent declares again.
+/// The owner restarts only the previews that recorded a start command. Those stay
+/// open until the new generation's agent declares again.
 pub(super) async fn restored(
     state: &AppState,
     t: &Thread,
@@ -531,10 +550,9 @@ pub(super) async fn restored(
         json!({"organizationId":t.org,"actorId":t.actor,
         "externalGrantId":t.grant,"sessionId":"minion-session"})
     );
-    let gen1 = [3000, 3001, 3002, 3003].map(|port| (1, port, true, true));
     assert_eq!(
         cards(state, t, runner).await?,
-        gen1,
+        SLEEPING,
         "the waking generation has not declared yet"
     );
     let resolved = resolve(state, runner, t.thread, 3000).await?;
@@ -548,7 +566,7 @@ pub(super) async fn restored(
     open(state, &delivery(t), &gen2, &declare(3000, "p-wake"))
         .await
         .map_err(|error| anyhow::anyhow!("the woken agent declares again: {error:?}"))?;
-    let mut superseded = gen1
+    let mut superseded = SLEEPING
         .map(|(generation, port, ..)| (generation, port, false, false))
         .to_vec();
     superseded.push((gen2.generation, 3000, true, true));

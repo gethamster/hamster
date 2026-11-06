@@ -4,10 +4,10 @@
 //! command that starts the app again after a wake. Studio adds the port to the
 //! generation's binding, which is what a preview authorization admits, and keeps one
 //! `thread.preview` audit event per generation and port for the thread to show, like
-//! `thread.start_image`. While the thread sleeps its previews keep their link, which
-//! wakes it; the next generation's owner restarts the apps, whose agent declares them
-//! again, and that declaration ends the earlier generation's previews. A completed
-//! thread's previews have stopped.
+//! `thread.start_image`. While the thread sleeps, its previews that recorded a start
+//! command keep their link, which wakes it; the next generation's owner restarts
+//! those apps, whose agent declares them again, and that declaration ends the
+//! earlier generation's previews. A completed thread's previews have stopped.
 //! Members who can run the thread open `/sandbox-previews/open/<thread>/<port>`
 //! on the preview runtime, which resolves the thread here and authorizes the port
 //! through sandbox access. Studio serves no preview traffic.
@@ -191,37 +191,58 @@ pub(super) async fn open(
         }
     };
     tx.commit().await?;
-    Ok(json!({"preview": item(data, at, Some(binding.generation), true)}))
+    let at_hand = Openable {
+        latest: Some(binding.generation),
+        serving: Some(binding.generation),
+    };
+    Ok(json!({"preview": item(data, at, at_hand, true)}))
 }
 
 fn item(
     mut data: Value,
     at: chrono::DateTime<chrono::Utc>,
-    current: Option<i64>,
+    openable: Openable,
     can_run: bool,
 ) -> Value {
-    let active = current.is_some() && data["generation"].as_i64() == current;
+    let active = openable.opens(data["generation"].as_i64(), data.get("start").is_some());
     data["at"] = json!(at);
     data["active"] = json!(active);
     data["canOpen"] = json!(active && can_run);
     data
 }
 
-/// The generation whose previews a member can open: the latest that declared any,
-/// like `resolve`, while the thread is not completed and its environment is not
-/// retired. A sleeping thread keeps it, since opening a preview wakes the sandbox;
-/// a later generation's declaration supersedes it.
-async fn open_generation(state: &AppState, thread: Uuid) -> AppResult<Option<i64>> {
-    Ok(sqlx::query_scalar(
-        "SELECT b.generation FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id JOIN team_work w ON w.thread_id=b.thread_id WHERE b.thread_id=$1 AND cardinality(b.preview_ports)>0 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed' ORDER BY b.generation DESC LIMIT 1",
-    )
-    .bind(thread)
-    .fetch_optional(&state.pool)
-    .await?)
+/// Which of a thread's previews open: the generation serving now, and, until a newer
+/// generation declares, the previews of the latest one that declared any and recorded
+/// a start command, so a sleeping thread's link wakes it and its owner restarts them.
+/// A completed or retired thread opens none.
+#[derive(Clone, Copy)]
+struct Openable {
+    latest: Option<i64>,
+    serving: Option<i64>,
 }
 
-/// The thread's previews, oldest first; only the open generation's are active, and
-/// only a member who can run the thread may open one.
+impl Openable {
+    async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
+        let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
+            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1),(SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed'",
+        )
+        .bind(thread)
+        .fetch_optional(db)
+        .await?;
+        let (latest, serving) = row.unwrap_or_default();
+        Ok(Self { latest, serving })
+    }
+
+    /// Whether a preview of `generation`, with or without a start command, opens.
+    fn opens(&self, generation: Option<i64>, restartable: bool) -> bool {
+        generation.is_some()
+            && generation == self.latest
+            && (restartable || generation == self.serving)
+    }
+}
+
+/// The thread's previews, oldest first, each marked whether it opens; only a member
+/// who can run the thread may open one.
 pub(super) async fn list(
     state: &AppState,
     actor: Uuid,
@@ -239,7 +260,7 @@ pub(super) async fn list(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    let current = open_generation(state, thread).await?;
+    let openable = Openable::of(&state.pool, thread).await?;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
         .bind(thread)
         .fetch_one(&state.pool)
@@ -256,12 +277,13 @@ pub(super) async fn list(
             .is_ok();
     Ok(rows
         .into_iter()
-        .map(|(mut data, at)| {
+        .map(|(data, at)| {
+            let mut shown = item(data, at, openable, can_run);
             // The start command is the agent's; readers see only what opens.
-            if let Some(fields) = data.as_object_mut() {
+            if let Some(fields) = shown.as_object_mut() {
                 fields.remove("start");
             }
-            item(data, at, current, can_run)
+            shown
         })
         .collect())
 }
@@ -310,7 +332,8 @@ async fn can_run(
 
 /// Resolves `port` of `thread` for a member who can run the thread, asking for a
 /// wake when the sandbox sleeps and recording the use. A thread the member cannot
-/// run, a port no generation declared, and an ended thread are all not found.
+/// run, a preview that does not open (see `Openable`), and an ended thread are all
+/// not found.
 pub(crate) async fn resolve(
     state: &AppState,
     actor: Uuid,
@@ -338,15 +361,19 @@ pub(crate) async fn resolve(
     .fetch_optional(&mut *tx)
     .await?;
     let (phase, generation, sandbox) = env.ok_or(AppError::NotFound)?;
-    // The latest declaration is what a wake brings back.
-    let declared: bool = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT $2=ANY(preview_ports) FROM team_delivery_bindings WHERE thread_id=$1 AND cardinality(preview_ports)>0 ORDER BY generation DESC LIMIT 1),false)",
+    let openable = Openable::of(&mut *tx, thread).await?;
+    let restartable: Option<bool> = sqlx::query_scalar(
+        "SELECT data ? 'start' FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4 AND (data->>'port')::bigint=$5 ORDER BY id LIMIT 1",
     )
+    .bind(org)
     .bind(thread)
+    .bind(ACTION)
+    .bind(openable.latest)
     .bind(i64::from(port))
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
-    let Some(sandbox) = sandbox.filter(|_| declared && phase != "retired") else {
+    let opens = restartable.is_some_and(|start| openable.opens(openable.latest, start));
+    let Some(sandbox) = sandbox.filter(|_| opens) else {
         return Err(AppError::NotFound);
     };
     let serving: bool = sqlx::query_scalar(
