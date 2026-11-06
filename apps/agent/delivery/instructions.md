@@ -73,9 +73,10 @@ Studio, or a request to Chief), so future threads have the tool; this thread sti
 waits for the answer. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId.
 
-When the accepted scope changes a web app, start the app in this sandbox on a
-loopback port (for example `npm run dev -- --host 127.0.0.1 --port 3000`) as a
-background process that keeps running, then call preview_open with a stable
+When the preview_open tool is available and the accepted scope changes a web
+app, start the app in this sandbox on a loopback port (for example
+`npm run dev -- --host 127.0.0.1 --port 3000`) as a background process that keeps
+running, then call preview_open with a stable
 operationId, `port`, a short `name` and `start`, the exact command that started
 it. The thread then shows an Open preview link. Members who can execute the
 thread open the app on its own preview host, with live reload; read access alone
