@@ -160,8 +160,16 @@ is an explicit input from the owning release, not another version policy.
 python3 scripts/native-local-darwin-build.py \
   --component studio --source /clean/system --source-commit FULL_COMMIT \
   --version COMPONENT_VERSION --work /private/build/studio \
-  --cache /private/cache/system-mac --output /private/artifacts/studio
+  --cache /private/cache/system-mac --output /private/artifacts/studio \
+  --preparation-inputs /private/verified-artifact-inputs \
+  --preparation-sources /private/verified-source-inputs
 ```
+
+Studio requires the installation-pinned Linux ARM64 Releases worker receipt and
+artifact under `preparation-worker`, plus the frozen `sre.bundle` and `sre.json`.
+The owning builder packages these resources before recording its payload inventory.
+See [candidate input wiring](../.dagger/README.md#dependency-preparation-candidate-inputs)
+for the existing managed input paths and current individual-component R2 publisher.
 
 The command builds in a separate checkout and holds an exclusive lease on the
 specified Cargo cache through staging. Give it new work/output directories;
