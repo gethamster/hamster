@@ -447,10 +447,6 @@ def main():
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
                 return
-            pending = None if args.operation == 'baseline' else pending_component(root, tools)
-            if pending:
-                print(json.dumps(propose(pending, repository)))
-                return
             # The protected workflow already runs release-tool checks. The signer
             # verifies accepted ancestry and an unchanged canonical catalog;
             # unrelated application CI or main commits do not restart a release.
@@ -490,6 +486,10 @@ def main():
                 if published and not public_published:
                     publish_public_mirror(envelope, key, tools)
                     public_published = True
+                    pending = pending_component(root, tools)
+                    if pending:
+                        print(json.dumps(propose(pending, repository)))
+                        return
                 if result.get('status') == 'smoke-required':
                     smoke_candidate(proposal, result, key, tools, root, commit, repository)
                     proposal.unlink()
