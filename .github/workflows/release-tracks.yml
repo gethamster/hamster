@@ -1,5 +1,8 @@
 name: Release tracks
 on:
+  push:
+    branches: [main]
+    paths: [distribution/tracks.json]
   repository_dispatch:
     types: [system-component-released]
   workflow_dispatch:
@@ -40,8 +43,7 @@ jobs:
       github.repository == 'gethamster/oss-system' &&
       github.ref == 'refs/heads/main' &&
       inputs.mirror_only != true &&
-      inputs.mirror_only != 'true' &&
-      (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true')
+      inputs.mirror_only != 'true'
     concurrency:
       group: system-release-tracks
       cancel-in-progress: false
