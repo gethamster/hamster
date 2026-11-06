@@ -29,6 +29,8 @@ would be refused. Warnings do not refuse a recipe.
   repository's toolchains and caches: install idempotently (skip a tool that is
   already at the version you need), use versioned install paths
   (`/usr/local/go1.22.0`), and never remove or downgrade what is there.
+- Do not install `gh`. The thread image provides it at `/usr/bin/gh` (2.103.2); an
+  apt `gh` overwrites that protected binary and the snapshot is refused.
 - `COPY` only explicit manifest, lockfile and version-pin paths, each to the same
   relative path under a scratch directory such as `/tmp/deps/`. Never `COPY . …`,
   never a wildcard, never a path outside the repository, never a bind mount of the

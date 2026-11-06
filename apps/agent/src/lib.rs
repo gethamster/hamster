@@ -46,6 +46,7 @@ pub mod minion;
 pub mod minion_owner;
 pub mod recipe;
 pub mod sandbox_env;
+pub mod screenshot;
 pub mod snapshot_trial;
 pub mod system_relay;
 pub mod validation;

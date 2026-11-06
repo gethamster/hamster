@@ -136,7 +136,11 @@ pub(crate) async fn events(
         .bind(org).bind(id).bind(query.cursor.unwrap_or(0)).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for row in items {
-        let data: Value = row.get("data");
+        let mut data: Value = row.get("data");
+        // A storage reference (a screenshot's object key and version) stays inside Studio.
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("object");
+        }
         let scope = data["artifactId"]
             .as_str()
             .or_else(|| data["resourceId"].as_str())
