@@ -122,27 +122,79 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
             .await?;
     assert_eq!(ports, [3000, 3001, 3002, 3003]);
 
-    // A second member who can run the thread, a reader, and someone outside it.
-    let (runner, reader, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    for (user, role) in [
-        (runner, Some("Executor")),
-        (reader, Some("Viewer")),
+    // A second member who can run the project's threads, a project reader, a member
+    // with a grant on this thread alone, a member of another project, someone
+    // outside the organization, and the owner of another organization.
+    let other_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Elsewhere','elsewhere')")
+        .bind(other_project)
+        .bind(t.org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other_project).bind(t.org).bind(t.actor).execute(pool).await?;
+    let [runner, reader, thread_only, elsewhere, outsider, foreign] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    for (user, grant) in [
+        (runner, Some(("Executor", t.project))),
+        (reader, Some(("Viewer", t.project))),
+        (thread_only, Some(("Executor", t.thread))),
+        (elsewhere, Some(("Executor", other_project))),
         (outsider, None),
+        (foreign, None),
     ] {
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Preview member')")
             .bind(user)
             .execute(pool)
             .await?;
-        if let Some(role) = role {
+        if let Some((role, resource)) = grant {
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                 .bind(t.org)
                 .bind(user)
                 .execute(pool)
                 .await?;
             sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
-                .bind(Uuid::new_v4()).bind(t.org).bind(t.thread).bind(user).bind(role).execute(pool).await?;
+                .bind(Uuid::new_v4()).bind(t.org).bind(resource).bind(user).bind(role).execute(pool).await?;
         }
     }
+    // `bootstrap_org` joins the installation's one workspace, so build the other
+    // organization by hand: its member runs everything in it.
+    let foreign_org = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Foreign','foreign')")
+        .bind(foreign_org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(foreign_org)
+        .bind(foreign)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(foreign_org)
+        .bind(foreign)
+        .execute(pool)
+        .await?;
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Foreign runner',ARRAY['read','execute'])")
+        .bind(role).bind(foreign_org).execute(pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+        .bind(Uuid::new_v4()).bind(foreign_org).bind(foreign).bind(role).execute(pool).await?;
+    assert!(
+        state
+            .authz
+            .check(foreign, foreign_org, foreign_org, "execute")
+            .await
+            .is_ok(),
+        "the other organization's member runs it"
+    );
+    assert!(
+        state
+            .authz
+            .check(thread_only, t.org, t.thread, "execute")
+            .await
+            .is_ok(),
+        "a grant on the thread alone does run the thread"
+    );
     let seen = list(state, runner, t.org, t.thread).await?;
     assert_eq!(seen.len(), 4);
     assert_eq!(seen[0]["canOpen"], true);
@@ -160,6 +212,11 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         ),
         (&json!(true), &json!(false)),
         "a reader sees the preview without a link"
+    );
+    assert_eq!(
+        list(state, thread_only, t.org, t.thread).await?[0]["canOpen"],
+        false,
+        "the card offers only what sandbox access admits"
     );
 
     // A delivered thread's conversation carries its execution project, and sandbox
@@ -202,15 +259,76 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     for (member, port, why) in [
         (runner, Some(18785), "the agent's own port"),
         (runner, Some(4000), "an undeclared port"),
-        (reader, Some(3000), "a reader"),
-        (reader, None, "a reader's connection"),
-        (outsider, Some(3000), "an outsider"),
+        (reader, Some(3000), "a project reader"),
+        (reader, None, "a project reader's connection"),
+        (
+            thread_only,
+            Some(3000),
+            "a grant on the thread without the project",
+        ),
+        (elsewhere, Some(3000), "a member of another project"),
+        (outsider, Some(3000), "someone outside the organization"),
+        (foreign, Some(3000), "another organization's owner"),
     ] {
         assert!(
             authorize(state, t, member, port).await.is_err(),
             "{why} is refused"
         );
     }
+    // The organization, tenant, conversation and sandbox name must all be this thread's.
+    let base = json!({"tenant_id":"contract","actor_id":runner,"organization_id":t.org,
+        "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+        "action":"execute","sandbox_ref":"tm-contract","external_grant_id":null,"port":3000});
+    for (field, value, tenant, why) in [
+        (
+            "organization_id",
+            json!(foreign_org),
+            "contract",
+            "another organization",
+        ),
+        (
+            "tenant_id",
+            json!("elsewhere"),
+            "contract",
+            "another tenant in the request",
+        ),
+        (
+            "tenant_id",
+            json!("contract"),
+            "elsewhere",
+            "another access tenant",
+        ),
+        (
+            "conversation_id",
+            json!(Uuid::new_v4()),
+            "contract",
+            "another conversation",
+        ),
+        (
+            "sandbox_ref",
+            json!("tm-contract-2"),
+            "contract",
+            "another sandbox name",
+        ),
+    ] {
+        let mut input = base.clone();
+        input[field] = value;
+        assert!(
+            crate::integrations::sandbox_access::authorize_member(state, tenant, input)
+                .await
+                .is_err(),
+            "{why} is refused"
+        );
+    }
+    let mut foreign_input = base.clone();
+    foreign_input["actor_id"] = json!(foreign);
+    foreign_input["organization_id"] = json!(foreign_org);
+    assert!(
+        crate::integrations::sandbox_access::authorize_member(state, "contract", foreign_input)
+            .await
+            .is_err(),
+        "another organization's owner naming their own organization is refused"
+    );
     provider_id("sandbox-a".into()).execute(pool).await?;
 
     let resolved = resolve(state, runner, t.thread, 3000)
@@ -220,12 +338,24 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         resolved,
         json!({"organization_id":t.org,"conversation_id":t.conversation,"sandbox_name":"tm-contract","ready":true})
     );
-    for (member, port) in [(reader, 3000), (outsider, 3000), (runner, 4000)] {
+    for (member, port) in [
+        (reader, 3000),
+        (thread_only, 3000),
+        (elsewhere, 3000),
+        (outsider, 3000),
+        (foreign, 3000),
+        (runner, 4000),
+    ] {
         assert!(matches!(
             resolve(state, member, t.thread, port).await,
             Err(AppError::NotFound)
         ));
     }
+    // The later workspace sweep counts this organization's projects.
+    sqlx::query("WITH g AS (DELETE FROM authz_grants WHERE resource_id=$1), r AS (DELETE FROM resources WHERE id=$1) DELETE FROM projects WHERE id=$1")
+        .bind(other_project)
+        .execute(pool)
+        .await?;
 
     // The hold: used a minute ago holds; 11 minutes ago, or a hold past 60 minutes, does not.
     let request =

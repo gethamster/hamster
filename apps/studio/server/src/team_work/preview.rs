@@ -235,11 +235,20 @@ pub(super) async fn list(
         return Ok(vec![]);
     }
     let current = current_generation(state, thread).await?;
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
     let can_run = state
         .authz
-        .check(actor, org, thread, "execute")
+        .check(actor, org, project, "execute")
         .await
-        .is_ok();
+        .is_ok()
+        && state
+            .authz
+            .check(actor, org, thread, "execute")
+            .await
+            .is_ok();
     Ok(rows
         .into_iter()
         .map(|(mut data, at)| {
@@ -275,6 +284,25 @@ pub(super) async fn restore(
         .collect())
 }
 
+/// Sandbox access admits a thread's sandbox only for a member who can run both
+/// the project and the thread; the card, resolve and wake ask the same.
+async fn can_run(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    for resource in [project, thread] {
+        state
+            .authz
+            .check_in_tx(tx, actor, org, resource, "execute")
+            .await?;
+    }
+    Ok(())
+}
+
 /// Resolves `port` of `thread` for a member who can run the thread, asking for a
 /// wake when the sandbox sleeps and recording the use. A thread the member cannot
 /// run, a port no generation declared, and an ended thread are all not found.
@@ -284,16 +312,15 @@ pub(crate) async fn resolve(
     thread: Uuid,
     port: u16,
 ) -> AppResult<Value> {
-    let work: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT org_id,conversation_id FROM team_work WHERE thread_id=$1")
-            .bind(thread)
-            .fetch_optional(&state.pool)
-            .await?;
-    let (org, conversation) = work.ok_or(AppError::NotFound)?;
+    let work: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT org_id,project_id,conversation_id FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?;
+    let (org, project, conversation) = work.ok_or(AppError::NotFound)?;
     let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, actor, org, thread, "execute")
+    can_run(state, &mut tx, actor, org, project, thread)
         .await
         .map_err(|error| match error {
             AppError::Forbidden => AppError::NotFound,

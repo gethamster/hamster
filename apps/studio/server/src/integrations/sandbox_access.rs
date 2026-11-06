@@ -456,7 +456,8 @@ async fn authorize_request(
     }
     let owner = owner_reads::active(&mut tx, &input, project).await?;
     // A thread's sandbox answers to the thread: any member who can run it, not
-    // only the starter whose private conversation drives it.
+    // only the starter whose private conversation drives it. The project check
+    // still applies, so a grant on the thread alone never reaches its sandbox.
     let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
     if input.port.is_some() && !thread {
         return Err(AppError::Forbidden);
@@ -472,17 +473,17 @@ async fn authorize_request(
                 action,
             )
             .await?;
-        if let Some(project) = project {
-            authz
-                .check_in_tx(
-                    &mut tx,
-                    input.actor_id,
-                    input.organization_id,
-                    project,
-                    action,
-                )
-                .await?;
-        }
+    }
+    if let Some(project) = project {
+        authz
+            .check_in_tx(
+                &mut tx,
+                input.actor_id,
+                input.organization_id,
+                project,
+                action,
+            )
+            .await?;
     }
     if let Some((resource, owner)) = owner {
         authz
