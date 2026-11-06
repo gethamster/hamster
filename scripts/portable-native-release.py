@@ -263,11 +263,11 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
             require(path.stat().st_size == artifact['bytes'] and digest(path) == artifact['sha256'], 'native archive checksum or length differs from catalog')
         uri = override.get('uri')
         if uri is not None:
-            require(platform == 'linux-x86_64' and scope == 'local'
+            require(platform in {'linux-x86_64', 'darwin-arm64'} and scope == 'local'
                     and uri == ('https://dl.tryhamster.dev/releases/components/' + name
-                                + '/local-linux-x86_64/' + artifact['sourceCommit'] + '/'
+                                + '/local-' + platform + '/' + artifact['sourceCommit'] + '/'
                                 + artifact['sha256'] + '/' + artifact['archive']),
-                    'direct component URI must bind the exact Linux archive')
+                    'direct component URI must bind the exact native archive')
         else:
             uri = prefix + (release_id if native_baseline is not None else tag) + '/' + artifact['archive']
         pins[name] = {'kind': kind, 'version': version,

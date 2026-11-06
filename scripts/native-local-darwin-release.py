@@ -118,7 +118,7 @@ class Release:
         self.components = config["components"]
         require(isinstance(self.components, dict) and self.components, "components must name the changed Mac payloads")
         for name, value in self.components.items():
-            require(isinstance(value, dict) and set(value) <= {"version", "source_commit", "kind", "release_assets"},
+            require(isinstance(value, dict) and set(value) <= {"version", "source_commit", "kind", "release_assets", "uri"},
                     f"component {name} has unknown fields")
             require(COMMIT.fullmatch(value.get("source_commit", self.commit)) is not None,
                     f"component {name} source_commit must be a full commit")
@@ -241,6 +241,8 @@ def overrides(release):
         value = {"version": release.version(name)}
         if "kind" in release.components[name]:
             value["kind"] = release.components[name]["kind"]
+        if "uri" in release.components[name]:
+            value["uri"] = release.components[name]["uri"]
         result[name] = value
     return result
 
