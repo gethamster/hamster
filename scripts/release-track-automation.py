@@ -162,7 +162,7 @@ def pending_component(root, tools):
     return None
 
 
-def propose(path, repository):
+def propose(path, repository, *, advance=True):
     source = Path('distribution/tracks.json')
     candidate = catalog_template(load_catalog(path))
     current = json.loads(source.read_bytes())
@@ -174,6 +174,8 @@ def propose(path, repository):
     existing = json.loads(run('gh', 'pr', 'list', '--repo', repository, '--head', branch,
                               '--state', 'all', '--json', 'number,url,state', '--limit', '1'))
     if existing:
+        if not advance:
+            return {'status': 'proposed', 'url': existing[0]['url']}
         spec = importlib.util.spec_from_file_location('public_point', Path(__file__).with_name('mirror-public-releases.py'))
         mirror = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mirror)
@@ -450,6 +452,8 @@ def main():
                 raise ValueError('signed component event URI is required')
             run('python3', 'scripts/update-release-tracks.py', '--event-uri', args.event_uri,
                 '--tools-dir', str(tools), '--output', str(proposal))
+            print(json.dumps(propose(proposal, repository, advance=False)))
+            return
         else:
             envelope = root / 'tracks.json'
             if args.operation == 'preflight':
