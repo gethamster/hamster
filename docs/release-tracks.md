@@ -441,22 +441,18 @@ probing the service does not manufacture application traffic.
 
 ## Publication and promotion
 
-The Release tracks workflow runs trusted `main` code. A component publisher
-submits a signed event naming its previous component digest, immutable new
-release, and regenerated target metadata. The workflow verifies the event and
-proposes only the developer-preview update through a protected pull request.
-Duplicate events reuse the current selection; stale conflicting events fail.
-Unchanged component artifacts are retained. Target artifact verification runs in
-the existing qualification smoke after the private developer-preview channel is
-published.
+Publish the finished service artifact directly to R2, starting with Linux x86_64.
+Each runtime then queues a signed point identifying the service, target, exact
+artifact, and the target descriptor it replaces. The Release tracks workflow
+applies one point to developer preview. The other service selections, runtime
+pins, and tracks keep their current values. A stale descriptor must be rebuilt
+against the current target using the already uploaded artifact.
 
-Verified native candidate publication emits these events automatically through
-the SRE publisher. Its bounded `channels/component-events.json` outbox points
-to immutable signed event objects; the System workflow consumes it with
-read-only artifact access. Missing source-ancestry evidence or incomplete
-target coverage holds integration without discarding the published candidate.
-The source checkout can be inferred from an in-checkout artifact directory or
-supplied through the trusted publisher's `SYSTEM_COMPONENT_SOURCE_REPO` setting.
+The workflow advances the signed public channel before running the target
+and runtime qualification checks. On installations that still use the private
+channel as authority, the point path writes only the public catalog and its
+signature. Publish compatible readers before introducing a catalog that has
+per-runtime revisions.
 
 The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
 exact derived qualification snapshot. Its `cycle` command retains the frozen
