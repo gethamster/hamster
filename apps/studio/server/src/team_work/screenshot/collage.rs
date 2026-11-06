@@ -4,12 +4,13 @@
 use image::{ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder, imageops};
 use std::io::Cursor;
 
-const WIDTH: u32 = 1024;
+/// Each screenshot's width: a pair is 1024 px wide.
+const SHARE: u32 = 488;
 const PAD: u32 = 16;
 /// The space above each screenshot that holds its label.
 const BAND: u32 = 40;
 /// A taller screenshot, such as a full page, shows its top.
-const MAX_HEIGHT: u32 = 768;
+const MAX_HEIGHT: u32 = 600;
 /// Each 5×7 glyph pixel is a 4×4 block.
 const SCALE: u32 = 4;
 const INK: Rgb<u8> = Rgb([31, 35, 40]);
@@ -18,26 +19,30 @@ const PAPER: Rgb<u8> = Rgb([255, 255, 255]);
 /// result to the thread's status.
 const BUDGET: usize = 64 * 1024;
 
-/// `shots` (label, PNG), at least one, left to right in one JPEG. Each gets an equal share
-/// of the width and is never enlarged.
-pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Vec<u8>> {
-    let count = shots.len() as u32;
-    let share = (WIDTH - PAD * (count + 1)) / count;
+/// `shots` (label, PNG), at least one, left to right in one JPEG within the budget, or None
+/// when even the lowest quality is over it. A screenshot is never enlarged.
+pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec<u8>>> {
     let mut panels = Vec::with_capacity(shots.len());
     for (label, png) in shots {
+        // A small PNG can hold a huge blank image: bound what decoding may allocate.
         let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
         let mut limits = Limits::default();
-        limits.max_image_width = Some(8192);
-        limits.max_image_height = Some(32768);
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(64 * 1024 * 1024);
         reader.limits(limits);
-        let shot = reader.decode()?.to_rgb8();
-        let width = shot.width().min(share);
-        let height =
-            (u64::from(shot.height()) * u64::from(width) / u64::from(shot.width())).max(1) as u32;
-        let scaled = imageops::resize(&shot, width, height, imageops::FilterType::Triangle);
+        let shot = reader.decode()?;
+        let width = shot.width().min(SHARE);
+        let height = (u64::from(shot.height()) * u64::from(width) / u64::from(shot.width()))
+            .clamp(1, MAX_HEIGHT.into()) as u32;
+        // Only the rows that stay after scaling are converted and scaled.
+        let rows = (u64::from(height) * u64::from(shot.width()))
+            .div_ceil(u64::from(width))
+            .min(shot.height().into()) as u32;
+        let top = shot.crop_imm(0, 0, shot.width(), rows).to_rgb8();
         panels.push((
             *label,
-            imageops::crop_imm(&scaled, 0, 0, width, height.min(MAX_HEIGHT)).to_image(),
+            imageops::resize(&top, width, height, imageops::FilterType::Triangle),
         ));
     }
     let tallest = panels
@@ -45,22 +50,34 @@ pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Vec<u8>> {
         .map(|(_, panel)| panel.height())
         .max()
         .unwrap_or(0);
-    let mut canvas = RgbImage::from_pixel(WIDTH, PAD + BAND + tallest + PAD, PAPER);
+    let wide = PAD + panels.len() as u32 * (SHARE + PAD);
+    let mut canvas = RgbImage::from_pixel(wide, PAD + BAND + tallest + PAD, PAPER);
     for (index, (label, panel)) in panels.iter().enumerate() {
-        let left = PAD + index as u32 * (share + PAD);
+        let left = PAD + index as u32 * (SHARE + PAD);
         write(&mut canvas, left, PAD, label);
         imageops::replace(&mut canvas, panel, left.into(), (PAD + BAND).into());
     }
-    // The best quality that fits the budget; a screenshot too busy for any keeps the lowest.
+    // The best quality, then the largest size (in quarters), that fits the budget.
     let mut jpeg = Vec::new();
-    for quality in [80, 60, 40, 25] {
+    for (quarters, quality) in [(4, 80), (4, 60), (4, 40), (3, 50), (2, 50), (2, 30)] {
+        let smaller;
+        let image = if quarters == 4 {
+            &canvas
+        } else {
+            let (width, height) = (
+                canvas.width() * quarters / 4,
+                canvas.height() * quarters / 4,
+            );
+            smaller = imageops::resize(&canvas, width, height, imageops::FilterType::Triangle);
+            &smaller
+        };
         jpeg.clear();
-        JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&canvas)?;
+        JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(image)?;
         if jpeg.len() <= BUDGET {
-            break;
+            return Ok(Some(jpeg));
         }
     }
-    Ok(jpeg)
+    Ok(None)
 }
 
 /// The labels' letters as 5×7 glyphs, one row per entry, leftmost pixel in bit 4.
@@ -102,10 +119,15 @@ fn write(canvas: &mut RgbImage, left: u32, top: u32, text: &str) {
 mod tests {
     use super::*;
 
-    /// A screenshot-like PNG: flat light panels with darker rows of "text".
-    fn png(width: u32, height: u32) -> Vec<u8> {
+    /// A light page of flat cards or, with `text`, of a 14 px line of "words" every 32 px.
+    fn png(width: u32, height: u32, text: bool) -> Vec<u8> {
         let shot = RgbImage::from_fn(width, height, |x, y| {
-            if (y / 12) % 3 == 0 && (x / 7) % 5 != 0 {
+            let ink = if text {
+                y % 32 < 14 && (x / 9) % 6 != 0
+            } else {
+                (y / 120) % 2 == 1 && (x / 160) % 2 == 1
+            };
+            if ink {
                 Rgb([90, 100, 120])
             } else {
                 Rgb([236, 240, 246])
@@ -130,9 +152,14 @@ mod tests {
 
     #[test]
     fn before_and_after_sit_side_by_side_under_their_labels() {
-        let jpeg = stitch(&[("Before", png(1440, 900)), ("After", png(1440, 900))]).unwrap();
+        let jpeg = stitch(&[
+            ("Before", png(1440, 900, false)),
+            ("After", png(1440, 900, false)),
+        ])
+        .unwrap()
+        .expect("fits the budget");
         let image = decoded(&jpeg);
-        // Each half is (1024 - 3 × 16) / 2 = 488 wide, 1440×900 scaled to 488×305.
+        // Each half is 488 wide: 1440×900 scales to 488×305.
         assert_eq!(image.dimensions(), (1024, PAD + BAND + 305 + PAD));
         let after = PAD + 488 + PAD;
         assert!(inked(&image, PAD, PAD + 6 * 6 * SCALE), "Before is written");
@@ -144,26 +171,48 @@ mod tests {
             !inked(&image, PAD + 6 * 6 * SCALE, after),
             "nothing else is"
         );
-        assert!(
-            jpeg.len() <= BUDGET,
-            "a busy pair still fits the budget: {} bytes",
-            jpeg.len()
+        assert!(jpeg.len() <= BUDGET, "{} bytes", jpeg.len());
+    }
+
+    #[test]
+    fn one_screenshot_stands_alone_and_full_pages_show_their_tops() {
+        let image = decoded(
+            &stitch(&[("After", png(1440, 900, false))])
+                .unwrap()
+                .unwrap(),
         );
+        assert_eq!(
+            image.dimensions(),
+            (PAD + 488 + PAD, PAD + BAND + 305 + PAD)
+        );
+        assert!(inked(&image, PAD, PAD + 5 * 6 * SCALE), "After is written");
+        assert!(!inked(&image, PAD + 5 * 6 * SCALE, PAD + 488));
+        let pages = stitch(&[
+            ("Before", png(1440, 4000, true)),
+            ("After", png(1440, 4000, true)),
+        ])
+        .unwrap()
+        .expect("two pages of text still fit the budget, smaller if need be");
+        let (width, height) = decoded(&pages).dimensions();
+        assert!(pages.len() <= BUDGET && [1024, 768, 512].contains(&width));
+        assert_eq!(height, (PAD + BAND + MAX_HEIGHT + PAD) * width / 1024);
     }
 
     #[test]
-    fn one_screenshot_takes_the_width_and_a_full_page_shows_its_top() {
-        let image = decoded(&stitch(&[("After", png(1440, 4000))]).unwrap());
-        assert_eq!(image.dimensions(), (1024, PAD + BAND + MAX_HEIGHT + PAD));
-        assert!(inked(&image, PAD, PAD + 5 * 6 * SCALE));
-        assert!(!inked(&image, PAD + 5 * 6 * SCALE, 1024));
-    }
-
-    #[test]
-    fn a_small_screenshot_is_not_enlarged_and_a_broken_one_is_refused() {
-        let image =
-            decoded(&stitch(&[("Before", png(320, 200)), ("After", png(320, 200))]).unwrap());
+    fn a_small_screenshot_is_not_enlarged_and_a_broken_or_huge_one_is_refused() {
+        let image = decoded(
+            &stitch(&[
+                ("Before", png(320, 200, false)),
+                ("After", png(320, 200, false)),
+            ])
+            .unwrap()
+            .unwrap(),
+        );
         assert_eq!(image.dimensions(), (1024, PAD + BAND + 200 + PAD));
         assert!(stitch(&[("Before", b"\x89PNG\r\n\x1a\nbroken".to_vec())]).is_err());
+        assert!(
+            stitch(&[("Before", png(4097, 8, false))]).is_err(),
+            "too wide to decode"
+        );
     }
 }

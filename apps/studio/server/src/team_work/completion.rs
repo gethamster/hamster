@@ -29,7 +29,7 @@ pub(super) async fn results(
 pub(super) fn pull_request(summary: &str, repositories: &[String]) -> Option<String> {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})",
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",
         )
         .expect("pull request pattern")
     });

@@ -414,6 +414,7 @@ fn the_pull_request_is_the_summary_link_to_a_project_repository() {
     );
     for other in [
         "https://github.com/evil/shop/pull/9",
+        "https://github.com/acme/shop/pull/12345678901",
         "https://github.com/acme/shop/issues/42",
         "http://github.com/acme/shop/pull/42",
         "https://github.com.evil/acme/shop/pull/42",

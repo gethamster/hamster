@@ -232,7 +232,8 @@ pub(super) async fn download(
 }
 
 /// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
-/// can read the thread; None when it took none. Anyone else gets 404.
+/// can read the thread; None when it took none, or when they are too busy to fit a tool
+/// result. Anyone else gets 404.
 pub(crate) async fn collage(
     state: &AppState,
     actor: Uuid,
@@ -263,11 +264,12 @@ pub(crate) async fn collage(
     if images.is_empty() {
         return Ok(None);
     }
-    let jpeg = tokio::task::spawn_blocking(move || collage::stitch(&images))
-        .await
-        .map_err(anyhow::Error::from)?
-        .map_err(anyhow::Error::from)?;
-    Ok(Some(jpeg))
+    Ok(
+        tokio::task::spawn_blocking(move || collage::stitch(&images))
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(anyhow::Error::from)?,
+    )
 }
 
 #[cfg(test)]

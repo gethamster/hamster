@@ -1178,7 +1178,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let [collage] = images(&delivered)
             .try_into()
             .unwrap_or_else(|_| panic!("one image: {delivered}"));
-        // Two 1440×900 shots at (1024 - 3 × 16) / 2 = 488 wide, under a 40 px label band.
+        // Two 1440×900 shots at 488 wide each, under a 40 px label band.
         assert_eq!(collage.dimensions(), (1024, 16 + 40 + 305 + 16));
         assert!(
             collage.get_pixel(100, 200).0[0] > 150,
@@ -1194,8 +1194,8 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap_or_else(|_| panic!("one image"));
     assert_eq!(
         after.dimensions(),
-        (1024, 16 + 40 + 620 + 16),
-        "one shot takes the width"
+        (16 + 488 + 16, 16 + 40 + 305 + 16),
+        "one shot stands alone, labelled"
     );
     let bare_status = read(&bare_owner, bare).await?;
     assert!(
