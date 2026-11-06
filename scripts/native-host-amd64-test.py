@@ -299,8 +299,8 @@ class SpliceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             base = Path(temporary)
             root, receipt = self.payload(base, "studio")
-            with self.assertRaisesRegex(ValueError, "System-owned"):
-                producer.splice(self.baseline(), "walgit", root, {**receipt, "artifact": "walgit"}, base / "a")
+            with self.assertRaisesRegex(ValueError, "Baseline catalog lacks"):
+                producer.splice(self.baseline(), "unknown-service", root, {**receipt, "artifact": "unknown-service"}, base / "a")
             (root / "studio/extra").write_text("late")
             with self.assertRaisesRegex(ValueError, "changed after production"):
                 producer.splice(self.baseline(), "studio", root, receipt, base / "b")

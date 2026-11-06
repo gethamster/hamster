@@ -315,19 +315,19 @@ def assemble(reference, plan, components, output, version=None):
 
 
 def splice(baseline, name, root, receipt, output):
-    """Replace one System-owned artifact in a signed baseline catalog.
+    """Replace one enrolled artifact in a signed baseline catalog.
 
     The new payload is archived exactly as assembly archives it; every other
     artifact, service and application row stays as signed, so the metadata
     producer can keep their pins byte-for-byte.
     """
-    require(name in SYSTEM_COMPONENTS, "Only System-owned components are spliced")
+    require(NAME.fullmatch(name) is not None, "Invalid component name")
     artifacts = baseline["profile"]["artifacts"]
     require(name in artifacts, "Baseline catalog lacks the component")
     require(receipt.get("artifact") == name and receipt.get("platform") == PLATFORM
             and COMMIT.fullmatch(receipt.get("sourceCommit", "")), "Component provenance differs: " + name)
     require(receipt.get("files") == inventory(root), "Component changed after production: " + name)
-    require(platform_files(root), "Component contains no measured AMD64 executable")
+    require(platform_files(root) or name == "clickstack", "Component contains no measured AMD64 executable")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     catalog = copy.deepcopy(baseline)
     services = {key: service for key, service in catalog["profile"]["services"].items() if service["artifact"] == name}
@@ -377,9 +377,9 @@ def main():
     assembly.add_argument("--components", required=True)
     assembly.add_argument("--output", required=True)
     assembly.add_argument("--version", required=True, help="Explicit native-only release version; never changes Mac/ARM latest")
-    splicing = commands.add_parser("splice", help="Replace one System-owned artifact in a signed baseline catalog")
+    splicing = commands.add_parser("splice", help="Replace one enrolled artifact in a signed baseline catalog")
     splicing.add_argument("--catalog", required=True, help="Catalog of the signed local-linux-x86_64 baseline")
-    splicing.add_argument("--component", required=True, choices=sorted(SYSTEM_COMPONENTS))
+    splicing.add_argument("--component", required=True)
     splicing.add_argument("--root", required=True, help="Payload root from native-host-amd64-build.py")
     splicing.add_argument("--receipt", required=True, help="That payload's provenance receipt")
     splicing.add_argument("--output", required=True)
