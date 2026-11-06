@@ -51,6 +51,9 @@ struct Scripted {
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
+    /// Commands in the sandbox are refused, as when a gateway restart invalidated
+    /// its supervisor's token.
+    exec_unauthenticated: Mutex<bool>,
     transfer_fails: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
@@ -75,6 +78,9 @@ impl Scripted {
 #[async_trait::async_trait]
 impl Placement for Scripted {
     async fn docker_requests(&self, _: &Authority, _: &str, _: &str) -> Result<Vec<String>> {
+        if *self.exec_unauthenticated.lock().unwrap() {
+            return Err(tonic::Status::unauthenticated("supervisor token rejected").into());
+        }
         Ok(self.docker_requests.lock().unwrap().clone())
     }
     async fn transfer_workspace(
@@ -1057,6 +1063,106 @@ async fn a_changed_execution_grant_reboots_the_workspace_in_place() {
         h.placement.calls(),
         ["stop tw-project1", "start tw-project1"],
         "the running agent stops, so the next generation boots in the same sandbox"
+    );
+}
+
+/// The harness's sandbox as a team workspace on the normal (Standard) runtime,
+/// whose capability poll runs a command in the sandbox on every check.
+fn standard_workspace(h: &mut Harness) -> String {
+    let key = workspace_key("project-1");
+    let mut record = h.owner.store.get(THREAD).unwrap().clone();
+    record.kind = Some("workspace".into());
+    record.name = "tw-project1".into();
+    record.authority.as_mut().unwrap().runtime = crate::openshell::runtime::Runtime::Standard;
+    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME);
+    if let Some(prior) = prior {
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(record.name.clone(), prior);
+    }
+    h.owner.store.remove(THREAD).unwrap();
+    h.owner.store.put(&key, record).unwrap();
+    *h.placement.exec_unauthenticated.lock().unwrap() = true;
+    key
+}
+
+fn active_workspace() -> Value {
+    json!({"kind":"workspace","projectId":"project-1","want":"run","phase":"active",
+        "generation":3,"sandboxId":SANDBOX,"organizationId":"org-1"})
+}
+
+#[tokio::test]
+async fn a_gone_or_failed_workspace_is_reported_lost_although_its_commands_fail() {
+    for (phase, reason) in [
+        (None, "provider confirmed the sandbox is missing"),
+        (
+            Some(Phase::Failed),
+            "sandbox stayed Failed beyond the startup window",
+        ),
+    ] {
+        let mut h = Harness::thread(phase, vec![lifecycle("workspace_lost", 200)]).await;
+        let key = standard_workspace(&mut h);
+        h.owner.starting_since.insert(
+            key.clone(),
+            Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+        );
+        h.owner.converge(&active_workspace()).await.unwrap();
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(lost.len(), 1, "{phase:?}");
+        assert_eq!(lost[0]["reason"], reason);
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = standard_workspace(&mut h);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert!(
+        h.sent("workspace_lost").await.is_empty(),
+        "one refused command is retried"
+    );
+    h.owner.exec_failing_since.insert(
+        key.clone(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.next_check.remove(&key);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let lost = h.sent("workspace_lost").await;
+    assert_eq!(lost.len(), 1);
+    assert!(
+        lost[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("sandbox commands failed beyond the startup window"),
+        "{}",
+        lost[0]["reason"]
+    );
+    // Recovery then replaces it; the stale entry moves out of the owner record.
+    h.owner.unanswered.insert(key.clone(), 3);
+    assert!(
+        h.owner
+            .provision_workspace(&json!({"projectId":"project-1",
+        "organizationId":"org-1","generation":3}))
+            .await
+            .is_err(),
+        "stops at activation"
+    );
+    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    let record = h.owner.store.get(&key).unwrap();
+    assert_eq!(record.name, "tw-project1-4");
+    assert_eq!(record.sandbox_id.as_deref(), Some("tw-project1-4-id"));
+    assert_eq!(record.replaced.len(), 1);
+    h.owner.delete_replaced(&key).await;
+    assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
+    assert!(
+        !h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
     );
 }
 

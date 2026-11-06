@@ -81,6 +81,9 @@ struct Owner {
     /// Consecutive not-serving losses per environment. A sandbox the provider still
     /// reports can be wedged inside, so recovery escalates (see `InPlace`).
     unanswered: HashMap<String, u32>,
+    /// When commands in each environment's sandbox first failed (for example its
+    /// supervisor's token went stale on a gateway restart); bounded by STARTUP_WINDOW.
+    exec_failing_since: HashMap<String, Instant>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
     /// Booted generations whose agent has not answered yet, by record key. Their
@@ -334,6 +337,7 @@ impl Owner {
             next_check: HashMap::new(),
             starting_since: HashMap::new(),
             unanswered: HashMap::new(),
+            exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             config,
@@ -1819,11 +1823,45 @@ impl Owner {
         }
     }
 
+    /// A command the owner runs in a sandbox the provider still reports failed. It
+    /// gets STARTUP_WINDOW to recover, then counts as a not-serving loss, so recovery
+    /// escalates to a reboot and then a replacement instead of retrying forever.
+    /// True when the loss was reported.
+    async fn exec_failed(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        error: &anyhow::Error,
+    ) -> bool {
+        let error = format!("{error:#}").chars().take(200).collect::<String>();
+        let since = match self.exec_failing_since.get(key) {
+            Some(since) => *since,
+            None => {
+                self.store
+                    .record(json!({"event": "exec_failing", "subject": key,
+                    "generation": generation, "error": error}));
+                *self
+                    .exec_failing_since
+                    .entry(key.to_owned())
+                    .or_insert_with(Instant::now)
+            }
+        };
+        if since.elapsed() < STARTUP_WINDOW {
+            return false;
+        }
+        *self.unanswered.entry(key.to_owned()).or_default() += 1;
+        let reason = format!("sandbox commands failed beyond the startup window: {error}");
+        self.report_lost(key, record, generation, &reason).await;
+        true
+    }
+
     /// Reports that an environment System wants serving cannot serve. System
     /// fences the generation, revokes its key and asks for the next one, which
     /// recovery brings up. A refusal means System no longer wants it serving.
     async fn report_lost(&mut self, key: &str, record: &Record, generation: i64, reason: &str) {
         self.unforward(key).await;
+        self.exec_failing_since.remove(key);
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
                 "workspace_lost",
