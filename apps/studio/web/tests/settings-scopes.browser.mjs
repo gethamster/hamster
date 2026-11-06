@@ -27,76 +27,131 @@ await page.route('**/api/v1/admin/organizations/*/projects/*/variables', route =
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } });
 });
+await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**', route => {
+  reads.push(new URL(route.request().url()).pathname);
+  return reply(route, route.request().url().endsWith('/repositories') ? { repositories: [] } : { snapshots: [], runtimes: ['standard'], permissions: { rebuild: false } });
+});
 try {
   const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
   await open();
   const organization = page.getByRole('region', { name: 'Organization', exact: true });
   const instance = page.getByRole('region', { name: 'Instance settings', exact: true });
-  const first = page.getByRole('region', { name: 'Project: First project', exact: true });
-  const second = page.getByRole('region', { name: 'Project: Second project', exact: true });
+  const project = page.getByRole('dialog').getByRole('region', { name: 'Project', exact: true });
+  const switcher = project.getByRole('combobox', { name: 'Project', exact: true });
+  const choose = async (picker, name) => { await picker.click(); await page.getByRole('option', { name, exact: true }).click(); };
   await instance.getByRole('button', { name: 'Integrations', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
   await organization.getByRole('button', { name: 'Projects', exact: true }).waitFor();
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
-  assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'First project', 'Second project', 'Organization']);
+  // One Project section, whatever the project count: its switcher picks the project, its pages appear once.
+  assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project', 'Organization']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
-  await first.getByRole('button', { name: 'Source', exact: true }).waitFor();
-  assert.equal(await instance.getByRole('region', { name: 'Project: First project', exact: true }).count(), 0);
-  assert.equal(await page.locator('.settings-page-links > section[aria-label="Project: First project"]').count(), 1);
-  const picker = page.getByRole('combobox', { name: 'Project', exact: true });
-  assert.equal(await picker.count(), 0);
-  assert.equal(await second.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
-  await second.getByRole('button', { name: 'Variables and secrets', exact: true }).click();
+  for (const name of ['Source', 'Sandbox snapshot', 'Variables and secrets']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
+  assert.equal(await project.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
+  assert.equal(await project.getByRole('button', { name: 'Source', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await switcher.textContent(), 'First project');
+  // The project is chosen once, in the nav; no page repeats the choice.
+  assert.equal(await page.locator('.settings-content').getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
+  // Switching project keeps the page, and the link names the project.
+  await project.getByRole('button', { name: 'Variables and secrets', exact: true }).click();
+  await choose(switcher, 'Second project');
   await page.getByText('No variables configured', { exact: true }).waitFor();
-  assert.match(page.url(), /#settings\/projects\/project-2\/variables$/);
+  await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-2/variables'));
   await page.reload();
   await page.getByText('No variables configured', { exact: true }).waitFor();
-  assert.equal(await second.getByRole('button', { name: 'Variables and secrets', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await project.getByRole('button', { name: 'Variables and secrets', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await switcher.textContent(), 'Second project');
+  // Choosing a project from another page opens that project's first page.
   await instance.getByRole('button', { name: 'Integrations', exact: true }).click();
   await page.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
-  assert.equal(await picker.count(), 0);
   assert.equal(await page.getByRole('region', { name: 'Project repositories', exact: true }).count(), 0);
-  await second.getByRole('button', { name: 'Source', exact: true }).click();
-  assert.match(page.url(), /#settings\/projects\/project-2\/source$/);
+  await choose(switcher, 'First project');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-1\/source$/);
+  // Narrow layout: one page list, with the project switcher beside it on project pages.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('combobox', { name: 'Settings page', exact: true }).click();
-  await page.getByRole('option', { name: 'Second project · Variables and secrets', exact: true }).click();
+  const pages = page.getByRole('combobox', { name: 'Settings page', exact: true });
+  await pages.click();
+  await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
+  const options = await page.getByRole('option').allTextContents();
+  assert.equal(options.length, 4 + 4 + 3 + 8);
+  assert.equal(new Set(options).size, options.length);
+  assert.ok(options.includes('Source') && options.includes('Project · Source'));
+  await page.getByRole('option', { name: 'Project · Variables and secrets', exact: true }).click();
   await page.getByText('No variables configured', { exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
+  await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');
+  await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
+  await choose(pages, 'Appearance');
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  // A link naming a project this session cannot see opens Appearance; a project page then opens the first project.
+  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/missing/source`);
+  await page.reload();
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+  assert.equal(await switcher.textContent(), 'First project');
+  await project.getByRole('button', { name: 'Source', exact: true }).click();
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-1\/source$/);
   session = { ...session, projects: [] };
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
-  session = { ...session, organizations: [{ ...session.organizations[0], canManageOrganization: false }] };
+  assert.equal(await project.count(), 0);
+  // A member who cannot manage the organization keeps the project section with only the sandbox snapshot.
+  session = { ...session, projects, organizations: [{ ...session.organizations[0], canManageOrganization: false }] };
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
-  await page.setViewportSize({ width: 1280, height: 1000 });
+  assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project']);
+  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Sandbox snapshot']);
+  assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
+  assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 1);
+  await choose(switcher, 'Second project');
+  await page.getByRole('heading', { name: 'Sandbox snapshot', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-2\/snapshots$/);
+  assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/snapshots'));
+  // A link to a page the member cannot use falls back to Appearance.
+  const readsBefore = reads.length;
+  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/variables`);
+  await page.reload();
+  await project.getByRole('button', { name: 'Sandbox snapshot', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Appearance', exact: true }).getAttribute('aria-current'), 'page');
+  await page.waitForURL(/#settings\/appearance$/);
+  assert.equal(reads.slice(readsBefore).some(path => path.endsWith('/variables')), false);
+  session = { ...session, projects: [] };
+  await open();
+  await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Providers', exact: true }).count(), 1);
-  assert.equal(await first.count(), 0);
-  assert.equal(await second.count(), 0);
-  await page.setViewportSize({ width: 1280, height: 1000 });
+  assert.equal(await project.count(), 0);
+  // Deep links select their project in the switcher, across organizations.
   session = { ...session, organizations: [
     { id: 'org-1', name: 'First organization', canManageOrganization: true },
     { id: 'org-2', name: 'Second organization', canManageOrganization: true },
   ], projects: [...projects, { id: 'project-3', orgId: 'org-2', name: 'Third project' }] };
+  const variablesRead = (org, id) => page.waitForRequest(request => new URL(request.url()).pathname === `/api/v1/admin/organizations/${org}/projects/${id}/variables`);
+  let read = variablesRead('org-2', 'project-3');
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-3/variables`);
+  await switcher.filter({ hasText: 'Third project' }).waitFor();
+  await read;
   await page.getByText('No variables configured', { exact: true }).waitFor();
-  await page.getByRole('region', { name: 'Project: Third project', exact: true }).waitFor();
-  assert.ok(reads.includes('/api/v1/admin/organizations/org-2/projects/project-3/variables'));
+  read = variablesRead('org-1', 'project-1');
   await page.goto(`${server.resolvedUrls.local[0]}#settings/projects/project-1/variables`);
-  await first.waitFor();
+  await switcher.filter({ hasText: 'First project' }).waitFor();
+  await read;
   await page.getByText('No variables configured', { exact: true }).waitFor();
-  assert.ok(reads.includes('/api/v1/admin/organizations/org-1/projects/project-1/variables'));
   assert.deepEqual(errors, []);
-  console.log('Per-project settings groups, scoped links, empty state, permissions and narrow layout passed.');
+  console.log('Project section switcher, scoped links, member and owner pages, empty state and narrow layout passed.');
 } finally {
   await browser.close();
   await server.close();
