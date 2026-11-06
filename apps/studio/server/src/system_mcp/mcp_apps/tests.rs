@@ -1087,7 +1087,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(listed["structuredContent"]["studioUrl"], page);
 
     // A delivered thread gives its pull request and, after the status text, its newest
-    // Before | After screenshots as one image; only to a member who can read it.
+    // walkthrough, each image after its caption; only to a member who can read it.
     let storage = crate::knowledge_files::Storage::configured()?;
     let png = |shade: u8| {
         let shot = image::RgbImage::from_pixel(1440, 900, image::Rgb([shade; 3]));
@@ -1219,19 +1219,36 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         // claude.ai keeps about 150,000 characters of a tool result.
         let size = delivered.to_string().len();
         assert!(size < 150_000, "{size} characters");
-        let [collage] = images(&delivered)
+        let [before, after] = images(&delivered)
             .try_into()
-            .unwrap_or_else(|_| panic!("one image: {delivered}"));
-        // Two 1440×900 shots at 488 wide each, under a 40 px label band.
-        assert_eq!(collage.dimensions(), (1024, 16 + 40 + 305 + 16));
+            .unwrap_or_else(|_| panic!("the newest generation's two images: {delivered}"));
+        // Each 1440×900 shot whole, at 1024 wide, never stitched or labelled in its pixels.
+        assert_eq!(
+            (before.dimensions(), after.dimensions()),
+            ((1024, 640), (1024, 640))
+        );
         assert!(
-            collage.get_pixel(100, 200).0[0] > 150,
+            before.get_pixel(100, 200).0[0] > 150,
             "the newest generation's Before, not the first one's"
         );
-        let ink = |left: u32| {
-            (left..left + 140).any(|x| (16..44).any(|y| collage.get_pixel(x, y).0[0] < 100))
-        };
-        assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
+        let content = delivered["content"].as_array().unwrap();
+        let kinds: Vec<&str> = content
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["text", "text", "image", "text", "image"]);
+        assert_eq!(
+            (&content[1]["text"], &content[3]["text"]),
+            (
+                &json!(
+                    "Walkthrough image 1 of 2, captioned by the delivery agent: \"Before · before view\""
+                ),
+                &json!(
+                    "Walkthrough image 2 of 2, captioned by the delivery agent: \"After · after view\""
+                )
+            ),
+            "each image follows its caption"
+        );
     }
     // Asleep, it keeps the link while it is retained: opening it wakes the sandbox.
     sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
@@ -1267,14 +1284,15 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap_or_else(|_| panic!("one image"));
     assert_eq!(
         after.dimensions(),
-        (16 + 488 + 16, 16 + 40 + 305 + 16),
-        "one shot stands alone, labelled"
+        (1024, 640),
+        "the After stands alone when the Before can't be read"
     );
     // A status that leaves too little room for the image keeps its text alone: grown so the
-    // text fits the cap and the text with the image would not. The status holds it twice.
-    let image = shown["content"][1]["data"].as_str().unwrap().len();
-    let text = shown.to_string().len() - image;
-    let grow = (150_000 - text - image / 2) / 2;
+    // text fits the cap and the text with the caption and image would not. The status holds
+    // it twice.
+    let added = 2 + shown["content"][1].to_string().len() + shown["content"][2].to_string().len();
+    let text = shown.to_string().len() - added;
+    let grow = (150_000 - text - added / 2) / 2;
     sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
         .bind(single)
         .bind("x".repeat(grow))
@@ -1296,8 +1314,13 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(images(&refused).is_empty());
     assert!(
         matches!(
-            crate::team_work::screenshot::collage(&state, outsider.actor_id, owner.org_id, thread)
-                .await,
+            crate::team_work::screenshot::walkthrough(
+                &state,
+                outsider.actor_id,
+                owner.org_id,
+                thread
+            )
+            .await,
             Err(crate::error::AppError::NotFound)
         ),
         "a non-reader gets no images"

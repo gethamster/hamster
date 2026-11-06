@@ -575,7 +575,7 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                 }),
         ),
         "completed" => (
-            "A delivery thread completed. readWith returns its pull request and, when it took them, its Before | After screenshots as an image.",
+            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough: each image after its caption.",
             read,
             None,
         ),

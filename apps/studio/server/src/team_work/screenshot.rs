@@ -6,7 +6,7 @@
 //! per item, like `thread.start_image`; a later item at the same index of the same sandbox
 //! generation replaces it (a retake). A member who can read the thread fetches
 //! `/api/v1/threads/{id}/screenshots/{screenshot}`, and an assistant reading a delivered thread
-//! gets the newest generation's images as one picture (`collage`).
+//! gets the newest generation's images, each with its caption (`walkthrough`).
 use super::*;
 use crate::{
     auth::CurrentUser,
@@ -31,7 +31,7 @@ const ITEMS: u64 = 8;
 const CAPTION: usize = 200;
 const SIDES: [&str; 2] = ["before", "after"];
 
-mod collage;
+mod jpeg;
 mod pull_request;
 pub(super) use pull_request::publish;
 
@@ -207,7 +207,7 @@ pub(super) async fn save(
 /// An item's caption as the pull request and the assistant show it: a side first, as in
 /// "Before · …". The thread page does the same (`walkthrough-line.mjs`).
 fn shown(item: &Value) -> String {
-    let caption = item["caption"].as_str().unwrap_or_default();
+    let caption = item["caption"].as_str().unwrap_or_default().trim();
     match item["side"].as_str() {
         Some("before") => format!("Before · {caption}"),
         Some("after") => format!("After · {caption}"),
@@ -323,41 +323,37 @@ async fn newest(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<(Val
     Ok(images)
 }
 
-/// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
-/// can read the thread; None when it took none, none of them can be read and decoded, or they
-/// are too busy to fit a tool result. Anyone else gets 404.
-pub(crate) async fn collage(
+/// The newest sandbox generation's walkthrough for a member who can read the thread, as each
+/// item's caption (as `shown`) and a JPEG that fits its share of a tool result, in order. An
+/// item that can't be read, decoded or fitted is left out. Anyone else gets 404.
+pub(crate) async fn walkthrough(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
-) -> AppResult<Option<Vec<u8>>> {
+) -> AppResult<Vec<(String, Vec<u8>)>> {
     state
         .authz
         .check(actor, org, thread, "read")
         .await
         .map_err(|_| AppError::NotFound)?;
-    let images: Vec<(&str, Vec<u8>)> = newest(state, org, thread)
-        .await?
-        .into_iter()
-        .map(|(item, png)| {
-            let label = if item["side"] == "before" {
-                "Before"
-            } else {
-                "After"
-            };
-            (label, png)
-        })
-        .collect();
-    if images.is_empty() {
-        return Ok(None);
+    let items = newest(state, org, thread).await?;
+    if items.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(
-        tokio::task::spawn_blocking(move || collage::stitch(&images))
-            .await
-            .map_err(anyhow::Error::from)?
-            .map_err(anyhow::Error::from)?,
-    )
+    let share = jpeg::BUDGET / items.len();
+    Ok(tokio::task::spawn_blocking(move || {
+        let mut images = Vec::with_capacity(items.len());
+        for (item, png) in items {
+            if let Some(jpeg) = jpeg::fit(&png, share)? {
+                images.push((shown(&item), jpeg));
+            }
+        }
+        image::ImageResult::Ok(images)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+    .map_err(anyhow::Error::from)?)
 }
 
 #[cfg(test)]
