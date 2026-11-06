@@ -11,6 +11,11 @@ use hmac::{Hmac, Mac};
 
 pub(crate) const BINDING_HEADER: &str = "x-system-minion-binding";
 const KEY_CONTEXT: &[u8] = b"system-thread-minion:v1:";
+/// What a generation's runtime calls outside any model turn: declaring the previews it
+/// restored after a wake, and the idle suspension with its code checkpoint. The agent's
+/// `StudioClient` limits its out-of-turn clients to the same three.
+pub(crate) const RUNTIME_CAPABILITIES: [&str; 3] =
+    ["team.preview", "team.suspend", "team.code_checkpoint"];
 
 /// A verified per-generation binding; carried server-side, never model input.
 #[derive(Clone, Debug)]

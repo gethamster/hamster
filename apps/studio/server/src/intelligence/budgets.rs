@@ -50,7 +50,8 @@ pub(crate) async fn scoped(
         parent_call_id: scope["parentCallId"].as_str().map(str::to_owned),
         specialist: scope["specialist"].as_str().map(str::to_owned),
     };
-    let context = super::native_context(&state, &claims, claims.specialist.is_some()).await?;
+    let context =
+        super::native_context(&state, &claims, claims.specialist.is_some(), false).await?;
     if let Some(binding) = scope.get("sandboxBindingId") {
         let binding: Uuid = binding
             .as_str()

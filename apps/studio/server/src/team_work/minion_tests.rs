@@ -689,6 +689,19 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await?;
         assert_eq!(response.status(), expected, "{capability}");
     }
+    tokio::spawn({
+        let (state, pool, k1, winner, bearer) = (
+            state.clone(),
+            pool.clone(),
+            k1.clone(),
+            winner.clone(),
+            delivery_bearer.clone(),
+        );
+        async move {
+            preview::runtime_after_wake(&state, &pool, &previewed, &k1, &winner, &bearer).await
+        }
+    })
+    .await??;
     // Delivery starts and inspects a snapshot trial of its own thread's project
     // (`team.snapshot_trial`); the binding cannot act for another conversation.
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,4242,'fixture','Organization') ON CONFLICT DO NOTHING")

@@ -577,3 +577,88 @@ pub(super) async fn restored(
     );
     Ok(())
 }
+
+/// The runtime after a wake. Reading the transcript ends the session the old sandbox
+/// held (`sandbox_replaced`), yet the woken generation still declares its restored
+/// previews and asks to suspend outside any turn, on its own binding key. Nothing else
+/// is admitted that way, and the previous generation's key is refused.
+pub(super) async fn runtime_after_wake(
+    state: &AppState,
+    pool: &PgPool,
+    t: &Thread,
+    k1: &str,
+    winner: &Value,
+    bearer: &str,
+) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+    let app = crate::router(state.clone());
+    let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    let k2 = winner["key"].as_str().unwrap();
+    let call = |binding: Uuid, key: &str, capability: &str, arguments: &Value| {
+        let request = axum::http::Request::post(format!(
+            "/internal/agent/conversations/{}/operations",
+            t.conversation
+        ))
+        .header("content-type", "application/json")
+        .header(
+            "x-adam-tool-assertion",
+            assertion(key, t.org, t.conversation, t.actor, t.grant),
+        )
+        .header("authorization", format!("Bearer {bearer}"))
+        .header(BINDING_HEADER, binding.to_string())
+        .body(axum::body::Body::from(
+            json!({"capability":capability,"arguments":arguments}).to_string(),
+        ))
+        .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(request).await.map(|r| r.status()) }
+    };
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    // SAFETY: this ignored contract test runs alone in its own process invocation.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SANDBOX_PREVIEW_URL",
+            "http://sandbox-preview.contract",
+        )
+    };
+    let declared = declare(3000, "p-wake");
+    // A generation that does not match is refused by the handler, after authority.
+    let suspend = json!({"operationId":"runtime-suspend","generation":winner["generation"].as_i64().unwrap() + 1,
+        "draftCheckpoint":"a".repeat(64)});
+    assert_eq!(
+        call(b2, k2, "team.preview", &declared).await?,
+        StatusCode::OK,
+        "the woken generation declares its restored preview"
+    );
+    assert_eq!(
+        call(b2, k2, "team.suspend", &suspend).await?,
+        StatusCode::CONFLICT,
+        "the woken generation's suspension reaches its handler"
+    );
+    for capability in ["team.get", "team.progress", "knowledge.read"] {
+        assert_eq!(
+            call(b2, k2, capability, &json!({})).await?,
+            StatusCode::FORBIDDEN,
+            "{capability} still needs the conversation's current session"
+        );
+    }
+    for (binding, label) in [(t.binding, "its own binding"), (b2, "the current binding")] {
+        for (capability, arguments) in [("team.preview", &declared), ("team.suspend", &suspend)] {
+            let status = call(binding, k1, capability, arguments).await?;
+            assert!(
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                "generation 1's key on {label} is refused for {capability}: {status}"
+            );
+        }
+    }
+    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='minion-session' WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

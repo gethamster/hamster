@@ -115,8 +115,12 @@ starter's conversation. While a preview was used in the last 10 minutes, a
 again until it is accepted. A sleeping thread's previews that recorded a start
 command keep their link, which wakes it. Its owner restarts those apps, the agent
 declares them again without a model turn, and that declaration ends the earlier
-previews. A completed thread's previews have stopped, and resolving one is not
-found. Studio serves no preview traffic.
+previews. Outside a turn the runtime may call only `team.preview`, `team.suspend`
+and `team.code_checkpoint`; the wake has ended the session it signs for, so Studio
+admits those three on the current generation's binding key alone, and every other
+capability still needs the conversation's current session. A completed thread's
+previews have stopped, and resolving one is not found. Studio serves no preview
+traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members

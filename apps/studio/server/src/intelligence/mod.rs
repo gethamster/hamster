@@ -301,17 +301,22 @@ fn native_assertion(
     Ok(claims)
 }
 
+/// `runtime`: a call the current generation's runtime makes outside a model turn
+/// ([`crate::team_work::minion::RUNTIME_CAPABILITIES`]), already verified against that
+/// generation's binding key. A wake ends the session the sandbox held, so the binding,
+/// not the conversation's current session, is its authority.
 async fn native_context(
     state: &AppState,
     claims: &Claims,
     register: bool,
+    runtime: bool,
 ) -> AppResult<ExecutionContext> {
     let id = claims.conversation_id;
     let root = claims
         .root_session_id
         .as_deref()
         .unwrap_or(&claims.session_id);
-    let row=sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND harness_session_id=$3 AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let row=sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     external_native::validate_binding(
         state,
         id,
@@ -654,8 +659,15 @@ async fn native_operation(
     } else {
         state
     };
-    let context =
-        native_context(&state, &claims, input.capability == "specialist.register").await?;
+    let runtime = minion.is_some()
+        && crate::team_work::minion::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
+    let context = native_context(
+        &state,
+        &claims,
+        input.capability == "specialist.register",
+        runtime,
+    )
+    .await?;
     if input.capability == "model.selection" {
         return Ok(Json(
             crate::provider_models::native(
