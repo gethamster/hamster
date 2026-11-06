@@ -1377,16 +1377,16 @@ async fn a_boot_without_a_checkpoint_fetches_and_uploads_nothing() {
 }
 
 #[tokio::test]
-async fn a_boot_places_only_the_previews_that_name_a_start_command() {
+async fn a_boot_places_the_previews_studio_restores() {
     let work = tempfile::tempdir().unwrap();
     let h = Harness::thread(None, vec![]).await;
     let files = boot::Files::scratch(work.path().join("boot"));
     let authority = h.owner.authority(THREAD).unwrap();
+    // Studio requires every declaration's start command, so each restored preview
+    // names one; an agent port is never restored.
     let activation = json!({"previews":[
         {"port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"},
-        {"port":4000,"name":"api","start":null},
-        {"port":5000,"name":"docs"},
-        {"port":6000,"name":"blank","start":""},
+        {"port":4000,"name":"api","start":"cd /sandbox/api && npm start"},
         {"port":18785,"name":"agent","start":"system-agent serve"}]});
     h.owner
         .place_previews(THREAD, &authority, NAME, SANDBOX, &files, &activation)
@@ -1397,7 +1397,10 @@ async fn a_boot_places_only_the_previews_that_name_a_start_command() {
     assert_eq!(uploads[0].0, "/sandbox/.system-minion/boot/previews.json");
     assert_eq!(
         serde_json::from_slice::<Value>(&uploads[0].1).unwrap(),
-        json!([{"port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"}])
+        json!([
+            {"port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"},
+            {"port":4000,"name":"api","start":"cd /sandbox/api && npm start"}
+        ])
     );
     let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
     let placed: Value = journal
@@ -1406,20 +1409,16 @@ async fn a_boot_places_only_the_previews_that_name_a_start_command() {
         .find(|event| event["event"] == "previews_placed")
         .unwrap();
     assert_eq!(placed["threadId"], THREAD);
-    assert_eq!(placed["previews"], 1);
+    assert_eq!(placed["previews"], 2);
 }
 
 #[tokio::test]
-async fn a_boot_without_a_start_command_places_no_previews() {
+async fn a_boot_with_no_previews_places_none() {
     let work = tempfile::tempdir().unwrap();
     let h = Harness::thread(None, vec![]).await;
     let files = boot::Files::scratch(work.path().join("boot"));
     let authority = h.owner.authority(THREAD).unwrap();
-    for activation in [
-        json!({}),
-        json!({"previews":[]}),
-        json!({"previews":[{"port":3000,"name":"web","start":null}]}),
-    ] {
+    for activation in [json!({}), json!({"previews":[]})] {
         h.owner
             .place_previews(THREAD, &authority, NAME, SANDBOX, &files, &activation)
             .await
