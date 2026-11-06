@@ -190,7 +190,7 @@ pub fn definitions() -> Value {
                     "untrusted": {"type": "array", "items": {"type": "string"}, "description": UNTRUSTED}
                 }
             }
-        }
+        },
         {
             "name": RELEASE_APPROVAL_REQUESTED,
             "description": "An exact source submission awaits approval in your project. Only organization managers receive it. Read the reviewed changes and ask the person before approving. The event data may be missing when a task wakes; read releases/approvals for everything waiting now.",
@@ -206,6 +206,7 @@ pub fn definitions() -> Value {
                 "properties": {
                     "submissionId": {"type": "string", "format": "uuid"},
                     "headSha": {"type": "string"},
+                    "kind": {"enum": ["merge", "import"]},
                     "change": {"const": "requested"},
                     "summary": {"type": "string", "description": SUMMARY},
                     "readWith": call(READ_WITH),
@@ -417,7 +418,7 @@ pub async fn subscribe(
             })?;
         if let Some(id) = only {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id = $1 AND project_id = $2)",
+                "SELECT EXISTS(SELECT 1 FROM release_approval_queue WHERE id = $1 AND project_id = $2)",
             )
             .bind(id)
             .bind(grant.project_id)

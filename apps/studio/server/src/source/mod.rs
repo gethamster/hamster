@@ -7,7 +7,7 @@ mod bindings;
 mod bundle;
 pub(crate) use bundle::Bundle;
 mod git;
-mod imports;
+pub(crate) mod imports;
 mod merge;
 pub use merge::run;
 mod github;
@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports/{commit}", get(imports::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports", post(imports::approve))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports/requests", post(imports::request_approval))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/installation", post(our_git::enroll_installation))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/create", post(create::create))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}", get(submissions::detail))

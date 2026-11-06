@@ -2266,6 +2266,66 @@ CREATE TABLE public.provider_model_defaults (
 );
 
 --
+-- Name: source_import_approval_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_import_approval_requests (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    repository_id text NOT NULL,
+    base_sha text NOT NULL,
+    commit_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    approved_at timestamp with time zone
+);
+
+--
+-- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_submissions (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    base_sha text NOT NULL,
+    head_sha text NOT NULL,
+    tree_sha text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    requested_by uuid NOT NULL,
+    approved_by uuid,
+    approved_at timestamp with time zone,
+    merge_sha text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+);
+
+--
+-- Name: release_approval_queue; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.release_approval_queue AS
+ SELECT source_submissions.id,
+    source_submissions.project_id,
+    source_submissions.thread_id,
+    source_submissions.head_sha,
+    source_submissions.created_at,
+    'merge'::text AS kind
+   FROM public.source_submissions
+  WHERE (source_submissions.state = 'pending'::text)
+UNION ALL
+ SELECT source_import_approval_requests.id,
+    source_import_approval_requests.project_id,
+    NULL::uuid AS thread_id,
+    source_import_approval_requests.commit_sha AS head_sha,
+    source_import_approval_requests.created_at,
+    'import'::text AS kind
+   FROM public.source_import_approval_requests
+  WHERE (source_import_approval_requests.approved_at IS NULL);
+
+--
 -- Name: resources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2320,28 +2380,6 @@ CREATE TABLE public.source_merged_revisions (
     CONSTRAINT source_merged_revisions_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text]))),
     CONSTRAINT source_merged_revisions_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 256))),
     CONSTRAINT source_merged_revisions_tree_sha_check CHECK ((tree_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))
-);
-
---
--- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.source_submissions (
-    id uuid NOT NULL,
-    project_id uuid NOT NULL,
-    thread_id uuid NOT NULL,
-    repository_id uuid NOT NULL,
-    base_sha text NOT NULL,
-    head_sha text NOT NULL,
-    tree_sha text NOT NULL,
-    state text DEFAULT 'pending'::text NOT NULL,
-    requested_by uuid NOT NULL,
-    approved_by uuid,
-    approved_at timestamp with time zone,
-    merge_sha text,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
 );
 
 --
@@ -4181,6 +4219,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
 
 --
+-- Name: source_import_approval_requests source_import_approval_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_import_approval_requests
+    ADD CONSTRAINT source_import_approval_requests_pkey PRIMARY KEY (id);
+
+--
 -- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4867,6 +4912,12 @@ CREATE INDEX resources_parent ON public.resources USING btree (org_id, parent_id
 --
 
 CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, project_id, kind, id);
+
+--
+-- Name: source_import_approval_requests_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_import_approval_requests_pending ON public.source_import_approval_requests USING btree (project_id, created_at, id) WHERE (approved_at IS NULL);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
@@ -6643,6 +6694,13 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: source_import_approval_requests source_import_approval_requests_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_import_approval_requests
+    ADD CONSTRAINT source_import_approval_requests_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

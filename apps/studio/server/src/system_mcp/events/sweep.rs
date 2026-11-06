@@ -101,6 +101,7 @@ impl Observed for ReleaseApprovalKey {
         json!({
             "submissionId": status["submissionId"],
             "headSha": status["headSha"],
+            "kind": status["kind"],
             "change": change,
             "summary": "A source revision is waiting for release approval.",
             "readWith": {"tool": "read", "arguments": {"path": path}},
@@ -295,10 +296,10 @@ pub(super) async fn observe<K: Observed>(
                 Err(AppError::Forbidden | AppError::NotFound) => return Ok(()),
                 Err(error) => return Err(error),
             }
-            let rows: Vec<(Uuid, DateTime<Utc>, String)> = sqlx::query_as(
-                "SELECT s.id, s.created_at, s.head_sha
-                 FROM source_submissions s JOIN projects p ON p.id = s.project_id
-                 WHERE p.org_id = $1 AND p.id = $2 AND s.state = 'pending'
+            let rows: Vec<(Uuid, DateTime<Utc>, String, String)> = sqlx::query_as(
+                "SELECT s.id, s.created_at, s.head_sha, s.kind
+                 FROM release_approval_queue s JOIN projects p ON p.id = s.project_id
+                 WHERE p.org_id = $1 AND p.id = $2
                    AND ($3::uuid IS NULL OR s.id = $3)
                    AND NOT EXISTS (SELECT 1 FROM mcp_event_observations o
                                    WHERE o.subscription_id = $4 AND o.resource_id = s.id)
@@ -312,12 +313,12 @@ pub(super) async fn observe<K: Observed>(
             .await?;
             (
                 rows.into_iter()
-                    .map(|(id, at, sha)| {
+                    .map(|(id, at, sha, kind)| {
                         (
                             id,
                             at,
                             Some(json!({
-                                "submissionId": id, "headSha": sha
+                                "submissionId": id, "headSha": sha, "kind": kind
                             })),
                         )
                     })

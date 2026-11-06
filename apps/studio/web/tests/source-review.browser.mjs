@@ -13,6 +13,7 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
 const submitted = [];
 const approvals = [];
+const agentRequests = [];
 const imported = {repositoryId:"repo-1",baseSha:"a".repeat(40),commitSha:"b".repeat(40),treeSha:"c".repeat(40),diff:"Pinned dependency change"};
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/projects/*/releases', route => reply(route, {available:false,configuration:null,builds:[]}));
@@ -29,6 +30,10 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/
   return reply(route, { submissions: [], threads: [{ id: 'thread-1', title: 'Fix login' }] });
 });
 await page.route('**/source/our-git/imports/current', route => reply(route, imported));
+await page.route('**/source/our-git/imports/requests', route => {
+  agentRequests.push(route.request().postDataJSON());
+  return reply(route, {id:agentRequests[0].operationId});
+});
 await page.route('**/source/our-git/imports', route => {
   approvals.push(route.request().postDataJSON());
   return approvals.length === 1 ? reply(route, {error:'Uncertain response; retry approval.'}, 503) : reply(route, {revisionId:'revision-1'});
@@ -53,12 +58,15 @@ try {
   assert.deepEqual(submitted.map(({ threadId, headSha }) => ({ threadId, headSha })), [{ threadId: 'thread-1', headSha: '0123456789abcdef0123456789abcdef01234567' }]);
   await page.getByRole('button', {name:'Review imported revision', exact:true}).click();
   await page.getByText('Pinned dependency change', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'Request agent approval', exact:true}).click();
+  await page.getByText('Approval requested. Agents subscribed to release approvals can review this revision.', {exact:true}).waitFor();
   const approve = page.getByRole('button', {name:'Approve imported revision', exact:true});
   await approve.click();
   await page.getByRole('alert').waitFor();
   await approve.click();
   await page.getByText('Imported revision approved: '+imported.commitSha, {exact:true}).waitFor();
   assert.equal(approvals.length, 2);
+  assert.deepEqual(agentRequests, [approvals[0]]);
   assert.deepEqual(approvals[0], approvals[1], 'uncertain approval reuses the operation and reviewed identity');
   assert.deepEqual({...approvals[0], operationId:undefined}, {operationId:undefined, repositoryId:imported.repositoryId, baseSha:imported.baseSha, commitSha:imported.commitSha, treeSha:imported.treeSha});
   assert.deepEqual(errors, []);

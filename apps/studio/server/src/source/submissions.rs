@@ -75,9 +75,9 @@ pub(crate) async fn pending(
 ) -> AppResult<Vec<Value>> {
     state.authz.check(actor, org, org, "manage_org").await?;
     Ok(sqlx::query_scalar(
-        "SELECT jsonb_build_object('id', s.id, 'headSha', s.head_sha, 'threadId', s.thread_id)
-         FROM source_submissions s JOIN projects p ON p.id = s.project_id
-         WHERE p.org_id = $1 AND p.id = $2 AND s.state = 'pending'
+        "SELECT jsonb_build_object('id', s.id, 'headSha', s.head_sha, 'threadId', s.thread_id, 'kind', s.kind)
+         FROM release_approval_queue s JOIN projects p ON p.id = s.project_id
+         WHERE p.org_id = $1 AND p.id = $2
          ORDER BY s.created_at DESC, s.id LIMIT 50",
     )
     .bind(org)

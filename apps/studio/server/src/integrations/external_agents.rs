@@ -83,7 +83,7 @@ async fn release_approval(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    use crate::source::submissions;
+    use crate::source::{imports, submissions};
     authorize_release_approver(state, grant).await?;
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     if operation == "release.approvals" {
@@ -94,19 +94,22 @@ async fn release_approval(
     let submission = id(args, "submissionId")?;
     if operation == "release.review" {
         let mut review =
-            submissions::review_revision(state, actor, org, project, submission).await?;
+            match submissions::review_revision(state, actor, org, project, submission).await {
+                Err(AppError::NotFound) => {
+                    imports::review_requested(state, actor, org, project, submission).await?
+                }
+                result => result?,
+            };
         review["untrusted"] = json!(["diff"]);
         return Ok(review);
     }
-    submissions::approve_revision(
-        state,
-        actor,
-        org,
-        project,
-        submission,
-        text(args, "headSha")?,
-    )
-    .await
+    let sha = text(args, "headSha")?;
+    match submissions::approve_revision(state, actor, org, project, submission, sha).await {
+        Err(AppError::NotFound) => {
+            imports::approve_requested(state, actor, org, project, submission, sha).await
+        }
+        result => result,
+    }
 }
 
 /// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
