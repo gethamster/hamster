@@ -266,7 +266,16 @@ fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()>
     let result =
         directory_with_key(&root, "local", &fixture.pem)?.context("signed R2 directory")?;
     assert_eq!(result.envelope, fixture.envelope()?);
-    assert!(verified(&result.envelope, "standalone", None, &fixture.pem).is_err());
+    assert!(
+        verified(
+            &result.envelope,
+            "standalone",
+            None,
+            &fixture.pem,
+            "darwin-arm64"
+        )
+        .is_err()
+    );
     fs::write(root.join("studio.tar.gz"), b"retained archive")?;
     let mut bytes = Vec::new();
     assert!(DirectoryStorage::new(&root)?.fetch_uri(
