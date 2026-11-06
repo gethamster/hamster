@@ -31,8 +31,17 @@ pub struct New<'a> {
     pub url: &'a str,
     pub secret: &'a str,
     pub expires_at: Option<DateTime<Utc>>,
-    /// The states a new subscription starts from, as (resource, key), recorded without delivery.
-    pub seen: &'a [(Uuid, String)],
+    /// The states a new subscription starts from, recorded without delivery.
+    pub seen: &'a Seen,
+}
+
+/// What a new `decision.requested` subscription starts from: the states it records without
+/// delivery, as (resource, key), and whether a proposal waits for this member by name. Those
+/// are left out of `keys`, and the subscription's first sweep sends them.
+#[derive(Default)]
+pub struct Seen {
+    pub keys: Vec<(Uuid, String)>,
+    pub owed: bool,
 }
 
 /// Create or refresh. A new subscription records `seen` in the same transaction; a refresh
@@ -70,12 +79,21 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
 async fn record_seen(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     subscription: &str,
-    seen: &[(Uuid, String)],
+    seen: &Seen,
 ) -> AppResult<()> {
-    if seen.is_empty() {
+    // A proposal that names this member is owed: the first sweep starts from the beginning,
+    // so it lists the waiting proposals and sends the ones not recorded here.
+    if seen.owed {
+        sqlx::query("UPDATE mcp_event_subscriptions SET observed_through='epoch' WHERE id=$1")
+            .bind(subscription)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if seen.keys.is_empty() {
         return Ok(());
     }
     let (resources, keys): (Vec<Uuid>, Vec<&str>) = seen
+        .keys
         .iter()
         .map(|(resource, key)| (*resource, key.as_str()))
         .unzip();
@@ -194,8 +212,8 @@ pub struct StudioWebhook<'a> {
     pub auth_header: Option<&'a str>,
     pub secret: &'a str,
     pub events: &'a [&'a str],
-    /// The states its `decision.requested` subscription starts from, recorded without delivery.
-    pub seen: &'a [(Uuid, String)],
+    /// What its `decision.requested` subscription starts from.
+    pub seen: &'a Seen,
 }
 
 /// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with

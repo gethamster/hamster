@@ -381,7 +381,7 @@ pub async fn native_tools(
         "knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links, plus supabuild.deciders (teammate user IDs) when the member names who should decide; replace accepted guidance with a proposal whose supabuild.supersedes names it. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
