@@ -212,8 +212,9 @@ fn item(
 /// A completed thread whose previews were used within 14 days keeps its stopped
 /// sandbox, so a link wakes it, as Hamster Studio keeps a delivered sandbox until it
 /// has been idle 14 days. Completion counts as use, so the days run from the later of
-/// completion and the last open. `e` is the thread's environment.
-pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0))";
+/// completion and the last open. Its sandbox cannot be created again, so a wake still
+/// pending after 15 minutes ends it too. `e` is the thread's environment.
+pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0))";
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer

@@ -659,6 +659,22 @@ pub(super) async fn woken(
     .fetch_one(pool)
     .await?;
     assert_eq!(continued, 0, "and queues no continuation");
+    // Its sandbox cannot come back (the owner may not create another one), so a wake
+    // still pending after 15 minutes retires it instead of waking it forever.
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '16 minutes' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    resolve(state, runner, t.thread, 3000).await.ok();
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "a wake that never lands retires the thread, however often it is opened"
+    );
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING.map(|(generation, port, ..)| (generation, port, false, false))
+    );
     let used: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
         "UPDATE team_delivery_environments SET wake_requested_at=NULL,last_preview_at=now()-interval '15 days' WHERE thread_id=$1 RETURNING last_preview_at+interval '15 days'",
     )
