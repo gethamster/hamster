@@ -241,7 +241,8 @@ async fn materialize(sandbox: &dyn RuntimeSandboxSession, shared: &Value) -> any
         .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
-/// Top-level frontmatter values and the Supabuild extension's, flattened. Lists join
+/// The Supabuild extension's frontmatter values and the top-level ones, flattened, the
+/// extension's first. Lists join
 /// with commas so list-valued `applies_to` and aliases tabulate; folded and block text
 /// is left out of the map.
 fn frontmatter(content: &str) -> BTreeMap<String, String> {
@@ -274,13 +275,14 @@ fn frontmatter(content: &str) -> BTreeMap<String, String> {
             found.insert(key.to_owned(), text.replace('|', "/"));
         }
     };
-    for (key, value) in &root {
-        add(key, value);
-    }
+    // The extension's values win, as they do in Studio, so the MAP shows Studio's standing.
     if let Some(serde_yaml::Value::Mapping(extension)) = root.get("supabuild") {
         for (key, value) in extension {
             add(key, value);
         }
+    }
+    for (key, value) in &root {
+        add(key, value);
     }
     found
 }
