@@ -71,20 +71,10 @@ describe the tests as passing. When that repository has no
 tool and offers a sandbox recipe for it (Create recipe under Settings, Snapshots in
 Studio, or a request to Chief), so future threads have the tool; this thread still
 waits for the answer. If it fails, steer the session to fix the cause, then run
-validation again with a new operationId.
-
-When the preview_open tool is available and the accepted scope changes a web
-app, start the app in this sandbox on a loopback port as a background process
-that keeps running, from the directory that holds its code (for example
-`cd /sandbox/repos/<repository> && npm run dev -- --host 127.0.0.1 --port 3000`,
-or `cd /sandbox/app && …` for the local application). Then call preview_open with
-a stable operationId, `port`, a short `name` and `start`, that exact command
-including its `cd`. The thread then shows an Open preview link. Members who can
-execute both the project and the thread open the app on its own preview host,
-with live reload; read access alone does not open it. System reruns `start` from
-a fresh shell when the sandbox wakes, so it must start the app with nothing run
-before it. Declare only ports you started.
-A preview is not validation.
+validation again with a new operationId. When a repository has no test command
+(no `test` script or test runner), validate with its build instead (for example
+`["npm","run","build"]`) and say in progress that it has no tests; that passing
+build is the passing validation the steps below wait for.
 
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
 Before any screenshot work, run `command -v agent-browser`; if it prints nothing,
@@ -138,6 +128,22 @@ earlier image uploaded, and exits non-zero. After it runs, re-read the body with
 `gh pr view` and, if a `./before.png` or `./after.png` link is left, remove it
 and write the body back with `gh pr edit <number> --body-file` (no --attach). A
 failure here never blocks completion: record the error in progress and continue.
+
+When the preview_open tool is available and the accepted scope changes a web
+app, open a preview after the screenshots, never while they run: both use the
+repository's build output (such as `.next`), so stop a preview app you started
+before taking screenshots and start it again afterwards. Start the app in this
+sandbox on a loopback port as a background process that keeps running, from the
+directory that holds its code, with the framework's own host and port flags (for
+example `cd /sandbox/repos/<repository> && npm run dev -- -H 127.0.0.1 -p 3000`
+for Next.js, or `npm run dev -- --host 127.0.0.1 --port 3000` for Vite; use
+`cd /sandbox/app` for the local application). Then call preview_open with a
+stable operationId, `port`, a short `name` and `start`, that exact command
+including its `cd`. The thread then shows an Open preview link. Members who can
+execute both the project and the thread open the app on its own preview host,
+with live reload; read access alone does not open it. System reruns `start` from
+a fresh shell when the sandbox wakes, so it must start the app with nothing run
+before it. Declare only ports you started. A preview is not validation.
 
 When the accepted scope is a sandbox recipe for a repository (adding one,
 converting an attached Dockerfile, or committing an attached recipe), read
