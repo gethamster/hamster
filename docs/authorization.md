@@ -127,14 +127,23 @@ only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension end
 the conversation's harness session, so every activation names the runtime's session
 by its binding, and Studio admits those three on the current generation's binding
 key alone (a turn's calls of them pass the same way). Every other capability still
-needs the conversation's current session. Completion counts as preview use, so the
-suspension right after it is held. A completed thread whose previews were used (or
-that completed) in the last 14 days stays suspended rather than retired, so the
-delivered thread's link in Studio and in an assistant's `read threads/<id>` wakes
-it like any sleeping thread's, with no model turn, and a completed thread never
-restarts in another sandbox. After 14 days idle the lifecycle owner retires it and
-deletes its sandbox; its previews are then not found. Studio serves no preview
-traffic.
+needs the conversation's current session. When any generation declared a preview,
+completion counts as preview use, so the suspension right after it is held. A
+completed thread stays suspended rather than retired while all of these hold: a
+preview was used (or the thread completed) in the last 14 days, a rolling window
+that each open and each authorize with a port renews; some generation declared a
+port; no wake has been pending for more than 15 minutes; and the starter's grant is
+unrevoked and unexpired, with a token, on an active account. Its link in Studio and
+in an assistant's `read threads/<id>` then wakes it like any sleeping thread's, with
+no model turn, but only while the starter can still execute the thread; a completed
+thread never restarts in another sandbox. When any condition fails, the lifecycle
+owner retires it and deletes its sandbox; its previews are then not found.
+Studio also suspends a completed thread its runtime left running (`idle_one`): once
+no preview was used for 70 minutes, or once a hold reaches 60 minutes, which Studio
+starts itself for a completed thread in use without one. It names the draft
+checkpoint the thread holds and never invents one: a thread with none is skipped
+once, and if it is still running a period later it is recorded lost and retired.
+Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
