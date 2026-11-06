@@ -259,7 +259,9 @@ service principal and configured deployment tenant ID. It resolves the project
 from the stored conversation, checks current Casbin permission under the
 organization revision lock, and reserves a durable sandbox-name binding on
 creation. Callers cannot substitute another conversation or unbound sandbox.
-Delegated agent grants are checked for expiry and revocation.
+Delegated agent grants are checked for expiry and revocation. Each request names
+the OpenShell `method` as well as its action: on a thread sandbox, Studio admits
+a member who did not start the thread only for `GetSandbox` and `ForwardTcp`.
 
 The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and

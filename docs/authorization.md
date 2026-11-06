@@ -105,12 +105,13 @@ preview without a link. The runtime resolves the thread through
 `POST /internal/sandbox/preview/resolve`, which also asks to wake a suspended
 sandbox, then authorizes the `tm-` sandbox with that `port`. For a `tm-` sandbox's
 `read` and `execute` actions, Studio checks `execute` on the project and on the
-thread for any member, not the starter's private conversation; a request with a
-port admits only a port the current generation declared, and records the use.
-Sandbox access asks with no port (`GetSandbox` is `read`, `ForwardTcp` is
-`execute`) and does not send the method, so a member who can run the thread also
-passes for the other `execute` methods; `create` and `delete` still need the
-starter's conversation. While a preview was used in the last 10 minutes, a
+thread; a request with a port admits only a port the current generation declared,
+and records the use. The starter's private conversation admits every `read` and
+`execute` method. Another member who can run the thread gets only the preview
+runtime's port request and, from sandbox access (which sends the method with no
+port), `GetSandbox` and `ForwardTcp`; exec, SSH, `UpdateConfig`, start, stop,
+`create` and `delete` stay with the starter. Without the method, that member is
+refused. While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
 again until it is accepted. Every declaration names the command that starts the
 app, so a sleeping thread's latest previews keep their link, which wakes it. Its

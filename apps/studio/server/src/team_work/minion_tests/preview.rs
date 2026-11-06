@@ -277,40 +277,79 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     .fetch_one(pool)
     .await?;
     assert!(used.is_some(), "an authorization with a port records use");
-    // Sandbox access asks with the method's action and no port: the preview's
+    // Sandbox access asks with the method, its action and no port: the preview's
     // provenance `GetSandbox` is a read and its `ForwardTcp` an execute. Those are
-    // the only actions a member who did not start the thread gets; creating or
-    // deleting the sandbox stays with its starter's conversation, which `team.start`
-    // makes private (`conversations::ensure_isolated`).
+    // the only methods a member who did not start the thread gets; every other one
+    // stays with its starter's conversation, which `team.start` makes private and
+    // owned by the starter (`conversations::ensure_isolated`).
     sqlx::query("UPDATE resources SET private=true WHERE id=$1")
         .bind(t.conversation)
         .execute(pool)
         .await?;
-    let ask = |member: Uuid, action: &str| {
+    let mut tx = pool.begin().await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, t.org, t.conversation, t.actor)
+        .await?;
+    tx.commit().await?;
+    let ask = |member: Uuid, action: &str, method: Option<&str>| {
         crate::integrations::sandbox_access::authorize_member(
             state,
             "contract",
             json!({"tenant_id":"contract","actor_id":member,"organization_id":t.org,
                 "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
-                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null}),
+                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null,"method":method}),
         )
     };
-    for (member, action, why) in [
-        (runner, "read", "a runner's GetSandbox"),
-        (runner, "execute", "a runner's ForwardTcp"),
-        (t.actor, "read", "the starter's GetSandbox"),
-        (t.actor, "execute", "the starter's connection"),
+    let mut admitted = vec![
+        (runner, "read", Some("GetSandbox")),
+        (runner, "execute", Some("ForwardTcp")),
+    ];
+    // The starter is unchanged: every read and execute method, and an older sandbox
+    // access that sends none.
+    for (action, method) in [
+        ("read", Some("GetSandbox")),
+        ("read", Some("GetSandboxPolicyStatus")),
+        ("execute", Some("ForwardTcp")),
+        ("execute", Some("ExecSandbox")),
+        ("execute", Some("CreateSshSession")),
+        ("execute", Some("UpdateConfig")),
+        ("execute", Some("StartSandbox")),
+        ("execute", Some("StopSandbox")),
+        ("read", None),
+        ("execute", None),
     ] {
-        ask(member, action)
-            .await
-            .map_err(|error| anyhow::anyhow!("{why} is admitted without a port: {error:?}"))?;
+        admitted.push((t.actor, action, method));
     }
-    for action in ["create", "delete"] {
+    for (member, action, method) in admitted {
+        ask(member, action, method).await.map_err(|error| {
+            anyhow::anyhow!("{member}'s {action} {method:?} is admitted: {error:?}")
+        })?;
+    }
+    for (action, method) in [
+        ("execute", Some("ExecSandbox")),
+        ("execute", Some("ExecSandboxInteractive")),
+        ("execute", Some("CreateSshSession")),
+        ("execute", Some("UpdateConfig")),
+        ("execute", Some("StartSandbox")),
+        ("execute", Some("StopSandbox")),
+        ("read", Some("GetSandboxPolicyStatus")),
+        ("create", Some("CreateSandbox")),
+        ("delete", Some("DeleteSandbox")),
+        // An older sandbox access that sends no method fails closed.
+        ("read", None),
+        ("execute", None),
+    ] {
         assert!(
-            ask(runner, action).await.is_err(),
-            "a runner who did not start the thread is refused {action}"
+            ask(runner, action, method).await.is_err(),
+            "a runner who did not start the thread is refused {action} {method:?}"
         );
     }
+    authorize(state, t, runner, Some(3000))
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("the preview runtime opens a declared port for a runner: {error:?}")
+        })?;
     sqlx::query("UPDATE resources SET private=false WHERE id=$1")
         .bind(t.conversation)
         .execute(pool)

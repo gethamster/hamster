@@ -41,6 +41,12 @@ struct AuthorizationRequest {
     /// current generation declared. Only a `tm-` sandbox takes one.
     #[serde(default)]
     port: Option<u16>,
+    /// The OpenShell method sandbox access forwards. A member who did not start a
+    /// thread reaches its sandbox only for a preview's `GetSandbox` and `ForwardTcp`.
+    /// Optional so an older sandbox access still parses; without it that member is
+    /// refused.
+    #[serde(default)]
+    method: Option<String>,
 }
 
 /// The preview runtime's question before it opens a thread's app for a member.
@@ -455,27 +461,33 @@ async fn authorize_request(
         return Err(AppError::Forbidden);
     }
     let owner = owner_reads::active(&mut tx, &input, project).await?;
-    // A thread's sandbox answers to the thread: any member who can run it, not
-    // only the starter whose private conversation drives it. The project check
-    // still applies, so a grant on the thread alone never reaches its sandbox.
-    // Only `read` and `execute` get here (`owner_reads::active`): a preview's
-    // `GetSandbox` and `ForwardTcp` through sandbox access, which sends neither
-    // method nor port, so other `execute` methods pass too.
+    // A thread's sandbox answers to the thread: a member who can run it, not only
+    // the starter whose private conversation drives it, may open its previews. The
+    // project check still applies, so a grant on the thread alone never reaches its
+    // sandbox. Only `read` and `execute` get here (`owner_reads::active`). Such a
+    // member gets the preview runtime's ask for a declared port, and sandbox
+    // access's `GetSandbox` and `ForwardTcp`; every other method (exec, SSH,
+    // `UpdateConfig`, start, stop) stays with the starter.
     let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
     if input.port.is_some() && !thread {
         return Err(AppError::Forbidden);
     }
     // This shared lock serializes against membership/policy revocation.
-    if !thread {
-        authz
-            .check_in_tx(
-                &mut tx,
-                input.actor_id,
-                input.organization_id,
-                input.conversation_id,
-                action,
-            )
-            .await?;
+    match authz
+        .check_in_tx(
+            &mut tx,
+            input.actor_id,
+            input.organization_id,
+            input.conversation_id,
+            action,
+        )
+        .await
+    {
+        Err(AppError::Forbidden)
+            if thread
+                && (input.port.is_some()
+                    || matches!(input.method.as_deref(), Some("GetSandbox" | "ForwardTcp"))) => {}
+        checked => checked?,
     }
     if let Some(project) = project {
         authz

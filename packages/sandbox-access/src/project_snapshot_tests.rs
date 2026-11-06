@@ -591,8 +591,9 @@ async fn authorization_carries_the_project_template_and_returns_its_record() {
         Some(json!({"authorized":false,"snapshot":record}));
     assert!(authorize(Some(Runtime::Docker)).await.is_err());
 
-    // A Studio release before project snapshots refuses the new fields (422). Access
-    // asks again without them; Studio still decides, and the thread gets no record.
+    // A Studio release before thread previews and project snapshots refuses the new
+    // fields (422), first the method, then the snapshot fields. Access asks again
+    // without each; Studio still decides, and the thread gets no record.
     fixture
         .state
         .studio_legacy
@@ -605,9 +606,16 @@ async fn authorization_carries_the_project_template_and_returns_its_record() {
         None
     );
     let bodies = fixture.state.studio_bodies.lock().expect("studio").clone();
-    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies.len(), 3);
     assert_eq!(bodies[0]["workload_template"], template);
-    assert!(bodies[1].get("workload_template").is_none() && bodies[1].get("runtime").is_none());
+    assert_eq!(bodies[0]["method"], "CreateSandbox");
+    assert!(bodies[1].get("method").is_none());
+    assert_eq!(bodies[1]["workload_template"], template);
+    assert!(
+        bodies[2].get("method").is_none()
+            && bodies[2].get("workload_template").is_none()
+            && bodies[2].get("runtime").is_none()
+    );
     // The retry is still Studio's decision: a denial stays a denial.
     *fixture.state.studio_reply.lock().expect("studio") = Some(json!({"authorized":false}));
     assert!(authorize(Some(Runtime::Docker)).await.is_err());
