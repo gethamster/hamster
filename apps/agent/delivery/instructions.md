@@ -52,7 +52,7 @@ GitHub account isn't linked, record that the member must connect GitHub in
 Studio Settings, ask, and do not retry around it. Include the pull request URL in
 your progress and completion summary. System checkpoints the repositories after every coding session call, so a replacement sandbox continues from them; when told the environment was replaced, read /sandbox/.coding/restore.json and check git status before continuing. /sandbox/app is a local git repository
 with no remote: the session works on the same kind of branch and commits there,
-and your summary names the branch and the commits' changed files. Inspect until the state is no longer running; steer the same
+and your summary names the branch and the commits' changed files. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
 the work is unsafe. After any uncertain result, retry with the identical
 operation_id or inspect; never start a second attempt to work around it. If the
