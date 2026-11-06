@@ -7,8 +7,9 @@
 //! `thread.start_image`. Every declaration names its start command, so while the
 //! thread sleeps its latest previews keep their link, which wakes it; the next
 //! generation's owner restarts those apps, whose agent declares them again, and that
-//! declaration ends the earlier generation's previews. A completed thread's previews
-//! have stopped.
+//! declaration ends the earlier generation's previews. A completed thread's latest
+//! previews open while its running generation declared them; once it sleeps they stop
+//! and nothing wakes it.
 //! Members who can run both the thread and its project open
 //! `/sandbox-previews/open/<thread>/<port>` on the preview runtime, which resolves the
 //! thread here and authorizes the port through sandbox access. Studio serves no
@@ -220,7 +221,7 @@ struct Openable {
 impl Openable {
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
         let latest: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR e.phase='active')",
+            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation))",
         )
         .bind(thread)
         .fetch_optional(db)

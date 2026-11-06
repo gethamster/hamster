@@ -1229,6 +1229,23 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         };
         assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
     }
+    // A delivered thread whose running generation never declared the app again links
+    // nothing: that link would not open.
+    sqlx::query("UPDATE team_delivery_environments SET generation=2 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let stale = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    assert!(
+        stale["structuredContent"]["previews"][0]
+            .get("url")
+            .is_none(),
+        "{stale}"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET generation=1 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
     let shown = read(&single_owner, single).await?;
     let [after] = images(&shown)
         .try_into()
