@@ -1086,6 +1086,165 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(listed["structuredContent"]["studioUrl"], page);
 
+    // A delivered thread gives its pull request and, after the status text, its newest
+    // Before | After screenshots as one image; only to a member who can read it.
+    let storage = crate::knowledge_files::Storage::configured()?;
+    let png = |shade: u8| {
+        let shot = image::RgbImage::from_pixel(1440, 900, image::Rgb([shade; 3]));
+        let mut bytes = Vec::new();
+        shot.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )?;
+        anyhow::Ok(bytes)
+    };
+    // `work` makes one thread per member.
+    let single_owner = member(&state, "Single").await?;
+    let bare_owner = member(&state, "Bare").await?;
+    let (single, _) = work(&pool, &single_owner).await?;
+    let (bare, _) = work(&pool, &bare_owner).await?;
+    for (org, shot_thread, generation, label, shade) in [
+        (owner.org_id, thread, 1, "before", 10),
+        (owner.org_id, thread, 2, "before", 200),
+        (owner.org_id, thread, 2, "after", 240),
+        (single_owner.org_id, single, 1, "after", 200),
+    ] {
+        let object = storage
+            .put(
+                &format!("threads/{shot_thread}/screenshots/{generation}-{label}"),
+                png(shade)?,
+            )
+            .await?;
+        sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
+            .bind(org).bind(shot_thread)
+            .bind(json!({"id":Uuid::new_v4(),"label":label,"generation":generation,"object":object}))
+            .execute(&pool).await?;
+    }
+    // The single thread's Before is gone from storage: its After still stands alone.
+    let mut lost = serde_json::to_value(
+        storage
+            .put(&format!("threads/{single}/screenshots/lost"), png(10)?)
+            .await?,
+    )?;
+    lost["key"] = json!(format!("threads/{single}/screenshots/missing"));
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
+        .bind(single_owner.org_id).bind(single)
+        .bind(json!({"id":Uuid::new_v4(),"label":"before","generation":1,"object":lost}))
+        .execute(&pool).await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
+        .bind(owner.org_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,1,'acme/shop','main')")
+        .bind(owner.project_id).bind(owner.org_id).execute(&pool).await?;
+    let read =
+        |grant: &Grant, id: Uuid| call(grant, "read", json!({"path": format!("threads/{id}")}));
+    let images = |result: &Value| -> Vec<image::RgbImage> {
+        use base64::Engine;
+        result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "image")
+            .map(|item| {
+                assert_eq!(item["mimeType"], "image/jpeg");
+                let jpeg = base64::engine::general_purpose::STANDARD
+                    .decode(item["data"].as_str().unwrap())
+                    .unwrap();
+                image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+                    .unwrap()
+                    .to_rgb8()
+            })
+            .collect()
+    };
+    assert!(
+        images(&read(&single_owner, single).await?).is_empty(),
+        "a thread still working shows no images"
+    );
+    sqlx::query("UPDATE team_work SET state='completed',progress='Opened https://github.com/acme/shop/pull/42 with the CSV export.' WHERE thread_id = ANY($1)")
+        .bind(vec![thread, single, bare]).execute(&pool).await?;
+    let shots_of = format!(
+        "{}/api/v1/threads/{thread}/screenshots/",
+        state.config.origin().trim_end_matches('/')
+    );
+    for delivered in [
+        read(&owner, thread).await?,
+        call(&owner, "show_thread", json!({"thread_id": thread})).await?,
+    ] {
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        let status = &delivered["structuredContent"];
+        assert_eq!(
+            status["pullRequest"],
+            "https://github.com/acme/shop/pull/42"
+        );
+        let urls: Vec<&str> = status["screenshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|shot| shot["url"].as_str().unwrap())
+            .collect();
+        assert_eq!(urls.len(), 3);
+        assert!(
+            urls.iter().all(|url| url.starts_with(&shots_of)),
+            "{urls:?}"
+        );
+        // claude.ai keeps about 150,000 characters of a tool result.
+        let size = delivered.to_string().len();
+        assert!(size < 150_000, "{size} characters");
+        let [collage] = images(&delivered)
+            .try_into()
+            .unwrap_or_else(|_| panic!("one image: {delivered}"));
+        // Two 1440×900 shots at 488 wide each, under a 40 px label band.
+        assert_eq!(collage.dimensions(), (1024, 16 + 40 + 305 + 16));
+        assert!(
+            collage.get_pixel(100, 200).0[0] > 150,
+            "the newest generation's Before, not the first one's"
+        );
+        let ink = |left: u32| {
+            (left..left + 140).any(|x| (16..44).any(|y| collage.get_pixel(x, y).0[0] < 100))
+        };
+        assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
+    }
+    let shown = read(&single_owner, single).await?;
+    let [after] = images(&shown)
+        .try_into()
+        .unwrap_or_else(|_| panic!("one image"));
+    assert_eq!(
+        after.dimensions(),
+        (16 + 488 + 16, 16 + 40 + 305 + 16),
+        "one shot stands alone, labelled"
+    );
+    // A status that leaves too little room for the image keeps its text alone: grown so the
+    // text fits the cap and the text with the image would not. The status holds it twice.
+    let image = shown["content"][1]["data"].as_str().unwrap().len();
+    let text = shown.to_string().len() - image;
+    let grow = (150_000 - text - image / 2) / 2;
+    sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
+        .bind(single)
+        .bind("x".repeat(grow))
+        .execute(&pool)
+        .await?;
+    let long = read(&single_owner, single).await?;
+    let size = long.to_string().len();
+    assert!(
+        images(&long).is_empty() && size < 150_000,
+        "{size} characters"
+    );
+    let bare_status = read(&bare_owner, bare).await?;
+    assert!(
+        images(&bare_status).is_empty() && bare_status["content"].as_array().unwrap().len() == 1,
+        "no screenshots, text only"
+    );
+    let refused = read(&outsider, thread).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(images(&refused).is_empty());
+    assert!(
+        matches!(
+            crate::team_work::screenshot::collage(&state, outsider.actor_id, owner.org_id, thread)
+                .await,
+            Err(crate::error::AppError::NotFound)
+        ),
+        "a non-reader gets no images"
+    );
+
     // One thread gives one answer: a new thread still shaping its idea, with no team work,
     // and the delegated one, read as the list's row and as a status.
     let idea = Uuid::new_v4();
