@@ -457,7 +457,9 @@ def direct_preview_point(previous, current):
     """Only a single already-public service/target point can skip the legacy mirror."""
     if previous.get("schema_version") != current.get("schema_version"):
         return False
-    old, new = previous["tracks"], current["tracks"]
+    old, new = previous.get("tracks"), current.get("tracks")
+    if not isinstance(old, dict) or not isinstance(new, dict) or "developer-preview" not in old:
+        return False
     if set(old) != set(new) or any(old[name] != new[name] for name in old if name != "developer-preview"):
         return False
     before, after = old["developer-preview"], new["developer-preview"]
