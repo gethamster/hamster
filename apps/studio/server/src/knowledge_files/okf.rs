@@ -146,6 +146,9 @@ pub struct Concept {
     pub title: String,
     pub status: Option<Status>,
     pub applies_to: Vec<String>,
+    /// Members (user IDs) the proposal asks to decide. Empty: every member who may approve.
+    /// Naming someone only routes the request; it grants no approve permission.
+    pub deciders: Vec<String>,
     pub links: Vec<Link>,
     pub rationale: Option<String>,
     /// Stable capture identity of a lesson's source correction or outcome.
@@ -270,6 +273,7 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
         title,
         status,
         applies_to: strings(field("applies_to")),
+        deciders: strings(field("deciders")),
         links,
         rationale: field("rationale").and_then(Yaml::as_str).map(str::to_owned),
         capture_id: field("capture_id")

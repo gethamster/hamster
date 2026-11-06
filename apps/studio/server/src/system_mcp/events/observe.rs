@@ -299,6 +299,10 @@ pub struct DecisionKey {
     pub standing: String,
     /// Whether the member may accept or reject proposals.
     pub decider: bool,
+    /// Whether the member published the proposal's current content: told the outcome, never
+    /// asked to decide it by this flag alone.
+    #[serde(default)]
+    pub proposer: bool,
 }
 
 impl DecisionKey {
@@ -311,6 +315,7 @@ impl DecisionKey {
                 .unwrap_or(GONE)
                 .to_owned(),
             decider: status["decider"] == true,
+            proposer: status["proposer"] == true,
         }
     }
 
@@ -318,19 +323,23 @@ impl DecisionKey {
         self.standing == "proposed" && self.decider
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it; then, only
-    /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
-    /// `withdrawn` (removed, unreadable, or no longer proposed).
+    /// Waiting for this member's decision, or proposed by them: either way they hear how it ends.
+    pub(super) fn involved(&self) -> bool {
+        self.standing == "proposed" && (self.decider || self.proposer)
+    }
+
+    /// `requested` when a proposal starts waiting for a member who may decide it; then, for
+    /// that member and for the member who proposed it, `accepted`, `rejected` (a rejected
+    /// proposal is historical) or `withdrawn` (removed, unreadable, or no longer proposed).
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
-        let was_waiting = previous.is_some_and(Self::waiting);
         if now.waiting() {
-            return if was_waiting {
+            return if previous.is_some_and(Self::waiting) {
                 Vec::new()
             } else {
                 vec!["requested"]
             };
         }
-        if !was_waiting {
+        if now.involved() || !previous.is_some_and(Self::involved) {
             return Vec::new();
         }
         match now.standing.as_str() {
@@ -364,8 +373,64 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
             json!({"actor": status["proposedBy"]["actor"], "at": status["proposedBy"]["at"]});
         untrusted.push("proposedBy");
     }
+    // What the person is asked to decide, so the alert stands on its own: the proposal's
+    // rationale, or the start of its text.
+    if standing == "proposed"
+        && let Some(excerpt) = excerpt(document)
+    {
+        data["excerpt"] = json!(excerpt);
+        untrusted.push("excerpt");
+    }
+    // Who settled it and why, from the newest receipt, so the outcome stands on its own.
+    if matches!(change, "accepted" | "rejected")
+        && let Some(receipt) = status["receipts"].as_array().and_then(|r| r.first())
+    {
+        data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
+        untrusted.push("decidedBy");
+        if let Some(reason) = receipt["rationale"]
+            .as_str()
+            .filter(|r| !r.trim().is_empty())
+        {
+            data["reason"] = json!(cut(reason.trim()));
+            untrusted.push("reason");
+        }
+    }
     data["untrusted"] = json!(untrusted);
     data
+}
+
+/// Longest `excerpt`, in characters: a chat line, not the document.
+const EXCERPT_CHARS: usize = 500;
+
+/// A proposal's rationale, or its body's text when it has none, cut to `EXCERPT_CHARS`.
+fn excerpt(document: &Value) -> Option<String> {
+    excerpt_text(document).map(|text| cut(&text))
+}
+
+/// `text` cut to `EXCERPT_CHARS`, marked with … when cut.
+fn cut(text: &str) -> String {
+    if text.chars().count() <= EXCERPT_CHARS {
+        return text.to_owned();
+    }
+    format!("{}…", text.chars().take(EXCERPT_CHARS).collect::<String>())
+}
+
+fn excerpt_text(document: &Value) -> Option<String> {
+    let rationale = document["rationale"].as_str().map(str::trim);
+    if let Some(rationale) = rationale.filter(|r| !r.is_empty()) {
+        return Some(rationale.to_owned());
+    }
+    let content = document["content"].as_str()?;
+    let body = crate::knowledge_files::okf::split(content)
+        .map(|(_, body)| body)
+        .unwrap_or_else(|_| content.to_owned());
+    let text = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// A System MCP call as data: its tool and arguments.
@@ -403,7 +468,12 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
             "requested" => (
                 "A proposal is waiting for you to accept or reject it.",
                 read,
-                None,
+                (data["canDecide"] == true).then(|| {
+                    (
+                        "decideWith",
+                        call("update", format!("knowledge/{document}/decision?key=<key>")),
+                    )
+                }),
             ),
             "accepted" => ("The proposal was accepted.", read, None),
             "rejected" => ("The proposal was rejected.", read, None),
@@ -769,6 +839,60 @@ mod tests {
         );
     }
 
+    /// An outcome names who settled it and why, from the newest receipt.
+    #[test]
+    fn an_outcome_names_who_decided_and_why() {
+        let status = json!({"document":{"id":"d","standing":"historical","title":"T"},"receipts":[
+            {"action":"reject","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now"},
+            {"action":"accept","actor":"Earlier","at":"2026-11-01T00:00:00Z","rationale":"old"}]});
+        let data = decision_payload("rejected", &status);
+        assert_eq!(
+            data["decidedBy"],
+            json!({"actor":"Founder","at":"2026-11-06T05:37:00Z"})
+        );
+        assert_eq!(data["reason"], "not now");
+        assert_eq!(data["untrusted"], json!(["title", "decidedBy", "reason"]));
+        let waiting = decision_payload(
+            "requested",
+            &json!({"document":{"id":"d","standing":"proposed"},"receipts":status["receipts"]}),
+        );
+        assert!(
+            waiting.get("decidedBy").is_none(),
+            "only outcomes name a decider"
+        );
+    }
+
+    /// The member who proposed a document hears how it ends, but is never asked to decide it
+    /// by having proposed it.
+    #[test]
+    fn the_proposer_hears_the_outcome_without_being_asked() {
+        let key = |standing: &str| {
+            DecisionKey::of(
+                &json!({"document":{"standing":standing},"decider":false,"proposer":true}),
+            )
+        };
+        let proposed = key("proposed");
+        assert!(proposed.involved() && !proposed.waiting());
+        assert!(
+            DecisionKey::changes(None, &proposed).is_empty(),
+            "no request"
+        );
+        for (standing, change) in [
+            ("accepted", "accepted"),
+            ("historical", "rejected"),
+            (GONE, "withdrawn"),
+        ] {
+            assert_eq!(
+                DecisionKey::changes(Some(&proposed), &key(standing)),
+                vec![change]
+            );
+        }
+        // Keys stored before `proposer` existed still read.
+        let old: DecisionKey =
+            serde_json::from_str(r#"{"standing":"proposed","decider":true}"#).unwrap();
+        assert!(old.waiting() && !old.proposer);
+    }
+
     #[test]
     fn a_delivered_thread_payload_links_its_pull_request_screenshots_and_preview() {
         let mut status = thread("completed", json!([]), 1);
@@ -872,7 +996,11 @@ mod tests {
             data["proposedBy"],
             json!({"actor":"Person B","at":"2026-11-05T10:00:00Z"})
         );
-        assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+        assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+        assert_eq!(
+            data["excerpt"], "Body",
+            "what is to be decided, not the whole body"
+        );
         assert!(data.get("content").is_none(), "the body stays in the read");
         assert!(data.get("receipts").is_none());
         let listed = decision_payload(

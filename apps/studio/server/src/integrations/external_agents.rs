@@ -265,7 +265,7 @@ pub(crate) async fn execute(
             )
             .await
         }
-        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => {
+        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel" => {
             chief::execute(state, grant, operation, args).await
         }
         "projects.list" => {
