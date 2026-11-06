@@ -16,6 +16,16 @@ const attachmentsOf = (value) => {
   return value.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size }));
 };
 
+/** The original command of a message Chief did not receive; resending it unchanged
+ * (same operation ID) retries the delivery. */
+const undeliveredOf = (value) => {
+  if (value === undefined) return undefined;
+  if (!value || !identifier(value.operationId) || !identifier(value.action) || typeof value.payload !== "object")
+    throw Error("Invalid undelivered message");
+  const { operationId, expectedVersion, action, payload } = value;
+  return { operationId, expectedVersion: expectedVersion ?? null, action, payload };
+};
+
 export function decodeConversations(raw) {
   try {
     const input = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -64,6 +74,8 @@ export function decodeConversations(raw) {
           }
         }
         if (attachments?.length) result.attachments = attachments;
+        const undelivered = undeliveredOf(message.undelivered);
+        if (undelivered) result.undelivered = undelivered;
         return result;
       });
       const recordIds = node.recordIds ?? (object ? [object.recordId] : []);
@@ -169,7 +181,7 @@ function resourceSpecs(item) {
 }
 /** A server thread message keeps its identity, author id and time (for keys,
  * alignment and order), its forwarding address (for the "From …" link) and its files. */
-function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId, attachments }) {
+function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId, attachments, undelivered }) {
   return {
     ...(id ? { id } : {}),
     ...(authorId ? { authorId } : {}),
@@ -178,6 +190,7 @@ function workflowMessage({ id, authorId, author, text, at, sourceId, destination
     ...(at ? { at } : {}),
     ...(sourceId && destinationId && deliveryId ? { sourceId, destinationId, deliveryId } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(undelivered ? { undelivered } : {}),
   };
 }
 /** @param {string | null} [parentId] */
