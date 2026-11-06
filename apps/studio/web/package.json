@@ -27,7 +27,8 @@
     "test:managed-releases": "node tests/managed-releases.browser.mjs",
     "test:chatgpt-app": "node tests/chatgpt-app.browser.mjs",
     "test:settings-organization": "node tests/settings-organization.browser.mjs",
-    "test:markdown-links": "node tests/markdown-links.browser.mjs"
+    "test:markdown-links": "node tests/markdown-links.browser.mjs",
+    "test:releases-workspace": "node tests/releases-workspace.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

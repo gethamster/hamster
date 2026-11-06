@@ -2323,6 +2323,26 @@ CREATE TABLE public.source_merged_revisions (
 );
 
 --
+-- Name: source_review_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_review_operations (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    change_id text NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    merge_method text NOT NULL,
+    stage text DEFAULT 'pending'::text NOT NULL,
+    merge_sha text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
+    CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
+);
+
+--
 -- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4193,6 +4213,13 @@ ALTER TABLE ONLY public.source_merged_revisions
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
+
+--
+-- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_pkey PRIMARY KEY (id);
 
 --
 -- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6650,6 +6677,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_review_operations source_review_operations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: source_review_operations source_review_operations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: source_submissions source_submissions_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -2,11 +2,41 @@
 
 Managed Releases is optional and off until a project administrator enables it.
 Select one GitHub or Our Git repository and base branch in **Source**, then open **Releases**
-and save the source-controlled recipe path, platform, and required checks. The
+and use **Build settings** to save the source-controlled recipe path, platform, and required checks. The
 first save creates Releases configuration from that selected source. Existing
 configured projects retain their source binding and optimistic revision checks.
 **Build and publish** uses either an installation-configured artifact destination
 or a source-controlled publication function. Instance **Updates** stays separate.
+
+## Review and track visibility
+
+The **Changes** view in Releases owns source review and merge. It discovers the
+selected project's changes, keeps approval and merge separate from build,
+publication, and deployment results, and retains imported-source review. Source
+settings only connects and selects repositories. Source review remains available
+when managed builds are disabled.
+
+The **System tracks** view shows the installation-wide published Developer
+preview, Early release, and General release entries and automatic promotion
+progress. It is independent of the selected project. The installed release is
+reported separately: a published track entry does not prove that this installation
+has adopted it. Track visibility does not grant a new promotion or update action.
+
+An installation administrator can read `GET /api/v1/system/releases` and
+`GET /api/v1/system/releases/candidates/{digest}`. Studio forwards those reads to
+the same paths under Releases' private `/v1/system` API. The operator configures
+`STUDIO_SYSTEM_RELEASES_URL` and `STUDIO_SYSTEM_RELEASES_TOKEN` (at least 32
+printable non-space ASCII bytes). This token is separate from managed-project
+credentials and must match Releases' dedicated system-reader token. Do not expose
+the private endpoint or service token to browsers.
+
+The response contains public track identities, component versions and source
+commits, target artifact digests, feature defaults, and bounded promotion progress
+and history. `installed` contains only the installed track, release ID, and
+manifest digest, or `null` when no verified local snapshot is available. An
+unconfigured connection returns `available: false`; a failed configured read is
+an error rather than an empty track list. Project administrators without the
+installation administrator binding cannot read these endpoints.
 
 ## Private service connection
 
@@ -35,7 +65,8 @@ uses its existing GitHub App credentials; the App installation must include the
 selected repository. The source lease is restricted to that repository, with
 read access to contents and pull requests. Studio rejects another project,
 repository, branch, or service credential. Our Git uses the selected repository
-and the operator-configured read-only token, with separate Source merge approval.
+and the operator-configured read-only token, with separate source merge approval
+in Releases.
 Source credentials do not enter settings
 responses, release configuration, or build workers.
 

@@ -1,0 +1,297 @@
+use super::{AppError, AppResult, Change};
+use crate::{
+    AppState,
+    source::{git::Checkout, submissions},
+};
+use futures::{StreamExt, stream};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+pub(super) async fn list(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    let mut changes = rows.iter().map(project_submission).collect::<Vec<_>>();
+    let threads: Vec<Uuid> = sqlx::query_scalar("SELECT r.id FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 20")
+        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    let results = stream::iter(threads)
+        .map(|id| async move {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(12),
+                thread(state, org, project, id, false),
+            )
+            .await
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+    let mut errors = Vec::new();
+    for result in results {
+        match result {
+            Ok(Ok(item))
+                if item.state != "merged"
+                    && item.head_sha != item.base_sha.clone().unwrap_or_default() =>
+            {
+                if !changes.iter().any(|existing| {
+                    existing.thread_id == item.thread_id && existing.head_sha == item.head_sha
+                }) {
+                    changes.push(item);
+                }
+            }
+            Ok(Ok(_)) | Ok(Err(AppError::NotFound)) => {}
+            _ => {
+                if errors.is_empty() {
+                    errors.push(
+                        "Some delivery branches could not be read. Refresh to try again.".into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok((changes, errors))
+}
+
+fn project_submission(row: &Value) -> Change {
+    let state = row["state"].as_str().unwrap_or("held");
+    let thread = row["thread"].as_str().and_then(|v| v.parse().ok());
+    Change {
+        id: format!("submission:{}", row["id"].as_str().unwrap_or_default()),
+        provider: "our_git".into(),
+        title: text(row, "title"),
+        repository_id: text(row, "repositoryId"),
+        repository: text(row, "repository"),
+        branch: format!("threads/{}", row["thread"].as_str().unwrap_or_default()),
+        base_branch: text(row, "baseBranch"),
+        head_sha: text(row, "head"),
+        base_sha: Some(text(row, "base")),
+        thread_id: thread,
+        url: None,
+        author: row["author"].as_str().map(str::to_owned),
+        state: state.into(),
+        merge_sha: row["merge"].as_str().map(str::to_owned),
+        blockers: if state == "held" {
+            vec!["Source changed. Reconcile the thread and review its new revision.".into()]
+        } else {
+            Vec::new()
+        },
+        can_review: state == "pending",
+        can_approve: state == "pending",
+        checks: Vec::new(),
+        files: None,
+        diff: None,
+    }
+}
+
+fn text(row: &Value, key: &str) -> String {
+    row[key].as_str().unwrap_or_default().into()
+}
+
+pub(super) async fn submission(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    detail: bool,
+) -> AppResult<Change> {
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let mut change = project_submission(&row);
+    if detail {
+        let binding = submissions::repository(
+            state,
+            org,
+            project,
+            change.thread_id.ok_or(AppError::NotFound)?,
+        )
+        .await?;
+        let checkout = Checkout::fetch(
+            binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+            &binding.base_branch,
+            &change.branch,
+        )
+        .await?;
+        attach_diff(&mut change, &checkout).await?;
+        let current_base = checkout
+            .run(&["rev-parse", "refs/heads/base"], None, None)
+            .await?;
+        let current_head = checkout
+            .run(&["rev-parse", "refs/heads/submission"], None, None)
+            .await?;
+        if change.state == "pending"
+            && (current_head != change.head_sha || Some(&current_base) != change.base_sha.as_ref())
+        {
+            change.can_approve = false;
+            change.can_review = false;
+            change.blockers.push(
+                "Source changed since this review was submitted. Review the new revision.".into(),
+            );
+        }
+    }
+    Ok(change)
+}
+
+pub(super) async fn thread(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    detail: bool,
+) -> AppResult<Change> {
+    let binding = submissions::repository(state, org, project, thread).await?;
+    let title: String = sqlx::query_scalar("SELECT COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=$1 AND r.project_id=$2")
+        .bind(thread).bind(project).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let branch = format!("threads/{thread}");
+    let checkout = Checkout::fetch_if_exists(
+        binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+        &binding.base_branch,
+        &branch,
+    )
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let head = checkout
+        .run(&["rev-parse", "refs/heads/submission"], None, None)
+        .await?;
+    let base = checkout
+        .run(&["rev-parse", "refs/heads/base"], None, None)
+        .await?;
+    let mut change = Change {
+        id: format!("thread:{thread}"),
+        provider: "our_git".into(),
+        title,
+        repository_id: binding.repository_id,
+        repository: binding.full_name,
+        branch,
+        base_branch: binding.base_branch,
+        head_sha: head,
+        base_sha: Some(base),
+        thread_id: Some(thread),
+        url: None,
+        author: None,
+        state: "available".into(),
+        merge_sha: None,
+        blockers: Vec::new(),
+        can_review: true,
+        can_approve: false,
+        checks: Vec::new(),
+        files: None,
+        diff: None,
+    };
+    if checkout
+        .run(
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &change.head_sha,
+                change.base_sha.as_deref().unwrap_or_default(),
+            ],
+            None,
+            None,
+        )
+        .await
+        .is_ok()
+    {
+        change.state = "merged".into();
+        change.can_review = false;
+    } else if checkout
+        .run(
+            &[
+                "merge-base",
+                "--is-ancestor",
+                change.base_sha.as_deref().unwrap_or_default(),
+                &change.head_sha,
+            ],
+            None,
+            None,
+        )
+        .await
+        .is_err()
+    {
+        change.state = "held".into();
+        change.can_review = false;
+        change.blockers.push(
+            "Reconcile this thread with the current source branch before submitting it for review."
+                .into(),
+        );
+    }
+    if detail {
+        attach_diff(&mut change, &checkout).await?;
+    }
+    Ok(change)
+}
+
+async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> {
+    let base = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let diff = checkout
+        .run(
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                base,
+                &change.head_sha,
+                "--",
+            ],
+            None,
+            None,
+        )
+        .await?;
+    let stats = checkout
+        .run(
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--numstat",
+                "--no-renames",
+                "-z",
+                base,
+                &change.head_sha,
+                "--",
+            ],
+            None,
+            None,
+        )
+        .await?;
+    change.files = Some(parse_stats(&stats));
+    change.diff = Some(diff);
+    Ok(())
+}
+
+pub(super) fn parse_stats(stats: &str) -> Vec<Value> {
+    stats.split('\0').filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        let additions = fields.next()?;
+        let deletions = fields.next()?;
+        let path = fields.next()?;
+        if path.is_empty() { return None; }
+        Some(json!({"path":path,"status":"modified","additions":additions.parse::<u64>().unwrap_or(0),"deletions":deletions.parse::<u64>().unwrap_or(0)}))
+    }).take(500).collect()
+}
+
+#[cfg(test)]
+#[path = "our_git_tests.rs"]
+mod integration_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn file_stats_keep_spaces_and_binary_files() {
+        let files = parse_stats("4\t2\tfile with spaces.rs\0-\t-\timage.png\0");
+        assert_eq!(files[0]["path"], "file with spaces.rs");
+        assert_eq!(files[0]["additions"], 4);
+        assert_eq!(files[1]["additions"], 0);
+    }
+    #[test]
+    fn a_submission_is_not_a_successful_build() {
+        let change = project_submission(
+            &json!({"id":Uuid::new_v4(),"thread":Uuid::new_v4(),"state":"pending","head":"a".repeat(40)}),
+        );
+        assert!(change.can_approve);
+        assert!(change.checks.is_empty());
+        assert_eq!(change.state, "pending");
+    }
+}

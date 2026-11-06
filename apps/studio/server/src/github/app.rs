@@ -9,6 +9,8 @@ use std::{sync::OnceLock, time::Duration};
 #[path = "source.rs"]
 mod source;
 pub use source::MergedCommit;
+#[path = "reviews.rs"]
+mod reviews;
 
 /// Operator configuration. Every value comes from the App GitHub created.
 pub struct GitHubApp {
