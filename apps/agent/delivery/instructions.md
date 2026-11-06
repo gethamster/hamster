@@ -98,10 +98,14 @@ to back, the same way:
    branch>)` and install its dependencies with the repository's lockfile
    command; after: the repository at the final commit.
 2. Start the app the way the repository starts it, with the same command for
-   both, on a free loopback port `<port>` apart from any app already running,
-   using the repository's own host and port options; prefer its production build
-   and serve commands when it has them. Wait until
-   `curl -fsS http://127.0.0.1:<port><page>` answers (at most 3 minutes).
+   both, each on a different free loopback port `<port>` apart from any app
+   already running, using the repository's own host and port options; prefer its
+   production build and serve commands when it has them. Start it in its own
+   process group, `setsid sh -c '<command>' >/tmp/<label>.log 2>&1 & echo $!`;
+   each bash call is a new shell, so reuse the printed number as `<pid>`. Wait
+   until `curl -fsS http://127.0.0.1:<port><page>` answers and, when that HTML
+   references one, a same-origin stylesheet or script the page references also
+   answers 200 (at most 3 minutes).
 3. Open the page with the image's browser, named explicitly because this shell
    does not carry the browser variables: `agent-browser --session shots
    --executable-path /usr/local/toolchains/chrome-headless-shell/chrome-headless-shell
@@ -113,8 +117,14 @@ to back, the same way:
    `mkdir -p /sandbox/.shots` and `screenshot /sandbox/.shots/<label>.png`
    (viewport only, never --full).
 4. Refuse the image if `get url` is not the page you opened, if `errors` lists
-   anything, or if it shows an error overlay; retry once, then stop.
-5. Stop that app and `agent-browser --session shots close`; after before, also
+   anything, if it shows an error overlay, or if `eval
+   "[...document.querySelectorAll('link[rel=stylesheet]')].some(l=>!l.disabled&&l.href.startsWith(location.origin)&&!l.sheet)||[...document.images].some(i=>i.currentSrc.startsWith(location.origin)&&i.complete&&!i.naturalWidth)"`
+   prints true (the app's own styles or images did not load); retry once, then
+   stop.
+5. Stop that app by its process group, `kill -- -<pid>` (a plain kill of a
+   wrapper such as npm leaves the server running), and wait
+   until `curl` on its port fails (at most 30 seconds, then `kill -9 -- -<pid>`);
+   then `agent-browser --session shots close`. After before, also
    `git worktree remove /tmp/base`.
 Then call thread_screenshot with label before, then after, each with the
 absolute path of its PNG and a stable operationId. If the base will not build,

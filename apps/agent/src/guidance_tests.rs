@@ -142,3 +142,20 @@ fn delivery_leaves_the_pull_requests_screenshots_to_system() {
     assert!(!instructions.contains("--attach"));
     assert!(instructions.contains("System adds the screenshots you sent to the pull request"));
 }
+
+#[test]
+fn delivery_captures_before_and_after_from_separate_servers_with_their_assets_loaded() {
+    // A live After shot captured the orphaned Before server: its `kill` hit the
+    // npm wrapper, the After server lost the port, and the page had no styles.
+    let instructions = source("delivery/instructions.md");
+    for needle in [
+        "a different free loopback port",
+        "setsid",
+        "kill -- -<pid>",
+        "until `curl` on its port fails",
+        "a same-origin stylesheet or script the page references",
+        "naturalWidth",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+}
