@@ -156,6 +156,16 @@ def record(reference, commit):
     return dict(reference=pinned, tag=reference, artifact=dict(uri=uri, sha256=digest, bytes=len(data)))
 
 
+def upload_r2(publisher, directory, key, commit, reference):
+    archive = directory / (key + '.docker.tar')
+    run(['docker', 'save', '--output', str(archive), reference])
+    receipt = json.loads(output([sys.executable, str(publisher), '--component', key,
+                                '--target', 'linux-x86_64', '--source-commit', commit,
+                                '--artifact', str(archive)], text=True))
+    print(json.dumps(receipt, sort_keys=True), flush=True)
+    return receipt
+
+
 def build(args):
     entry = json.loads(args.entry)
     commit = args.source_commit
@@ -168,12 +178,7 @@ def build(args):
         run(['docker', 'build', '--provenance=false', '--sbom=false', '--platform=linux/amd64',
              *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
             cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))
-        archive = Path(temporary) / (entry['key'] + '.docker.tar')
-        run(['docker', 'save', '--output', str(archive), reference])
-        receipt = json.loads(output([sys.executable, str(args.r2_publisher),
-                                    '--component', entry['key'], '--target', 'linux-x86_64',
-                                    '--source-commit', commit, '--artifact', str(archive)], text=True))
-        print(json.dumps(receipt, sort_keys=True), flush=True)
+        receipt = upload_r2(args.r2_publisher, Path(temporary), entry['key'], commit, reference)
     # Keep the registry image for the existing Kubernetes consumer after the R2 upload.
     run(['docker', 'push', '--quiet', reference])
     result = dict(key=entry['key'], image=entry['image'], source_commit=commit, r2=receipt, **record(reference, commit))
@@ -213,8 +218,10 @@ def snapshot(args):
     run(['docker', 'build', '--provenance=false', '--sbom=false',
          f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '-'],
         input=f'FROM {local}\n'.encode(), env=dict(os.environ, DOCKER_BUILDKIT='1'))
+    with tempfile.TemporaryDirectory(prefix='snapshot-r2-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
+        receipt = upload_r2(args.r2_publisher, Path(temporary), 'system-snapshot', commit, reference)
     run(['docker', 'push', '--quiet', reference])
-    result = dict(key='system-snapshot', image='system-snapshot', source_commit=commit, base=args.base,
+    result = dict(key='system-snapshot', image='system-snapshot', source_commit=commit, base=args.base, r2=receipt,
                   **record(reference, commit))
     Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, separators=(',', ':'), sort_keys=True))
@@ -255,6 +262,7 @@ def main():
     built.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted = commands.add_parser('snapshot')
     snapshotted.add_argument('--base', required=True)
+    snapshotted.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted.add_argument('--system', required=True)
     snapshotted.add_argument('--source-commit', required=True)
     snapshotted.add_argument('--tag', default='')

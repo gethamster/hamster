@@ -53,7 +53,7 @@ on:
         value: ${{ jobs.collect.outputs.images }}
       snapshot:
         description: JSON record of System's project snapshot on the thread image of this run, when it built one
-        value: ${{ jobs.snapshot.outputs.snapshot }}
+        value: ${{ jobs.collect.outputs.snapshot }}
 permissions:
   contents: read
 concurrency:
@@ -192,12 +192,44 @@ jobs:
           path: ${{ runner.temp }}/release-image/${{ matrix.key }}.json
           if-no-files-found: error
           retention-days: 90
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.key == 'thread-minion'
+      - name: Build and publish the dependent Linux snapshot
+        if: matrix.key == 'thread-minion'
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          IMAGE_TAG: ${{ inputs.tag }}
+          ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          GITHUB_TOKEN: ${{ steps.sdk-token.outputs.token }}
+          SYSTEM_R2_SECRET_PROJECT: ${{ vars.SYSTEM_R2_SECRET_PROJECT }}
+          SYSTEM_R2_SECRET_NAME: ${{ vars.SYSTEM_R2_SECRET_NAME }}
+          SYSTEM_R2_UPLOAD_STATE: ${{ runner.temp }}/release-upload-state
+        run: |
+          umask 077
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir -p "$DOCKER_CONFIG"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "${SYSTEM_IMAGE_REGISTRY%%/*}" >/dev/null
+          unset ACCESS_TOKEN
+          cargo build --locked --release -p system-setup
+          BASE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["reference"])' "$RUNNER_TEMP/release-image/thread-minion.json")
+          "$RUNNER_TEMP/release-storage/bin/python" -B scripts/release-images.py snapshot \
+            --r2-publisher release-tools/scripts/publish-component-artifact.py --base "$BASE" --system target/release/system \
+            --source-commit "$SOURCE_COMMIT" --tag "$IMAGE_TAG" --output "$RUNNER_TEMP/system-snapshot.json"
+      - uses: actions/upload-artifact@v4
+        if: matrix.key == 'thread-minion'
+        with:
+          name: release-snapshot
+          path: ${{ runner.temp }}/system-snapshot.json
+          if-no-files-found: error
+          retention-days: 90
   collect:
     needs: [plan, build]
     runs-on: oss-linux-small
     timeout-minutes: 10
     outputs:
       images: ${{ steps.collect.outputs.images }}
+      snapshot: ${{ steps.snapshot.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -221,70 +253,14 @@ jobs:
           path: ${{ runner.temp }}/release-images.json
           if-no-files-found: error
           retention-days: 90
-  snapshot:
-    # System's own project snapshot (.system/sandbox.Dockerfile) on the thread image this
-    # run published: the toolchain and dependency caches a thread needs to build System
-    # with no network. Sandbox access binds it to an installation's System project in
-    # `project_placements`; the image itself names no project.
-    needs: [plan, collect]
-    if: contains(needs.plan.outputs.matrix, '"key":"thread-minion"')
-    runs-on: oss-ubuntu24-x64
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      snapshot: ${{ steps.snapshot.outputs.snapshot }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Create read-only Adam SDK token
-        id: sdk-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
-        with:
-          app-id: ${{ vars.OSS_CI_APP_ID }}
-          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
-          owner: gethamster
-          repositories: oss-adam
-          permission-contents: read
-      - uses: google-github-actions/auth@v2
-        id: gcp
-        with:
-          token_format: access_token
-          workload_identity_provider: ${{ vars.SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.SYSTEM_IMAGE_SERVICE_ACCOUNT }}
-          create_credentials_file: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the snapshot builder
-        run: cargo build --locked --release -p system-setup
-      - name: Start from an empty build state
-        run: |
-          docker buildx prune --all --force
-          docker image prune --all --force
-      - name: Build, verify, push and record
-        id: snapshot
-        env:
-          BASE: ${{ fromJSON(needs.collect.outputs.images).images['thread-minion'].reference }}
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          IMAGE_TAG: ${{ inputs.tag }}
-          ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
-          GITHUB_TOKEN: ${{ steps.sdk-token.outputs.token }}
-        run: |
-          umask 077
-          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
-          mkdir -p "$DOCKER_CONFIG"
-          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-          printf '%s' "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "${SYSTEM_IMAGE_REGISTRY%%/*}" >/dev/null
-          unset ACCESS_TOKEN
-          snapshot=$(python3 -B scripts/release-images.py snapshot --base "$BASE" --system target/release/system \
-            --source-commit "$SOURCE_COMMIT" --tag "$IMAGE_TAG" --output "$RUNNER_TEMP/system-snapshot.json" | tail -1)
-          echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
+        if: contains(needs.plan.outputs.matrix, '"key":"thread-minion"')
         with:
           name: release-snapshot
-          path: ${{ runner.temp }}/system-snapshot.json
-          if-no-files-found: error
-          retention-days: 90
+          path: ${{ runner.temp }}/snapshot
+      - name: Report the published snapshot
+        if: contains(needs.plan.outputs.matrix, '"key":"thread-minion"')
+        id: snapshot
+        run: |
+          snapshot=$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1])),separators=(",",":")))' "$RUNNER_TEMP/snapshot/system-snapshot.json")
+          echo "snapshot=$snapshot" >> "$GITHUB_OUTPUT"
