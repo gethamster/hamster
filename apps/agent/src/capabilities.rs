@@ -429,6 +429,8 @@ pub async fn native_tools(
             "team.preview",
             Collaboration,
             "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox and wait until it answers on 127.0.0.1; this tool refuses a port that does not answer GET / with a 2xx or 3xx status. Pass start, the one-line command that starts the app again from a fresh boot (for example `cd /sandbox/app && npm run dev -- --port 3000`). Name it briefly (for example web). Only the declared port is reachable, and only by members who can run this thread. The preview stops when this sandbox stops and comes back when it wakes. Use a stable operationId; calling again for the same port returns the same preview."
+        );
+        tool!(
             crate::screenshot::Take,
             "thread_screenshot",
             "team.screenshot",
