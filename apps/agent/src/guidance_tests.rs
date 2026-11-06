@@ -141,6 +141,12 @@ fn delivery_leaves_the_pull_requests_screenshots_to_system() {
     let instructions = source("delivery/instructions.md");
     assert!(!instructions.contains("--attach"));
     assert!(instructions.contains("System adds the screenshots you sent to the pull request"));
+    // The session writes the body before System appends the images; a body that says
+    // none were taken contradicts the Before / After section beneath it.
+    assert!(instructions.contains(
+        "System adds any Before / After screenshots to the pull request after the work is"
+    ));
+    assert!(instructions.contains("so the body does not say whether"));
 }
 
 #[test]
