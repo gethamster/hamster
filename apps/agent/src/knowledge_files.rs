@@ -624,7 +624,7 @@ pub async fn execute(
                 .context("Draft checkpoint missing; suspension refused")?;
             let requested = request_suspension(&client, binding, &saved).await?;
             if requested["held"] == true {
-                crate::preview_runtime::arm(client.clone(), binding);
+                crate::preview_runtime::arm(client.clone(), binding, &saved);
                 return Ok(
                     json!({"held":true,"draftPublished":false,"receipt":requested["receipt"],
                     "sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"],
