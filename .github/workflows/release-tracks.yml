@@ -22,27 +22,17 @@ on:
         description: Frozen release candidate digest; required only for an explicit baseline repair
         required: false
         type: string
-      mirror_only:
-        description: Copy the accepted signed GCS catalog to public R2. Does not reconcile, promote, propose, or write to GCS.
-        required: false
-        default: false
-        type: boolean
   schedule:
     - cron: '*/5 * * * *'
-    - cron: '*/15 * * * *'
 permissions:
   contents: read
   id-token: write
 jobs:
   reconcile:
     # Signing is restricted to the protected main workflow, never PR input.
-    # The 15-minute schedule and an explicit mirror dispatch never enter this job.
     if: >-
       github.repository == 'gethamster/oss-system' &&
       github.ref == 'refs/heads/main' &&
-      github.event.schedule != '*/15 * * * *' &&
-      inputs.mirror_only != true &&
-      inputs.mirror_only != 'true' &&
       (github.event_name != 'schedule' || vars.SYSTEM_RELEASE_AUTOMATION_ENABLED == 'true')
     concurrency:
       group: system-release-tracks
@@ -250,33 +240,3 @@ jobs:
               if permissions or classes or statuses:
                   print(json.dumps({'sdk_log': path.name, 'permissions': permissions, 'error_classes': classes, 'http_statuses': statuses}))
           PYDIAG
-  mirror:
-    # Same workflow file as promotion so the existing workload-identity trust continues to match.
-    # This schedule is not gated by the promotion-automation flag.
-    if: >-
-      github.repository == 'gethamster/oss-system' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event.schedule == '*/15 * * * *' ||
-       (github.event_name == 'workflow_dispatch' && (inputs.mirror_only == true || inputs.mirror_only == 'true')))
-    concurrency:
-      group: system-public-release-mirror
-      cancel-in-progress: false
-    runs-on: oss-linux-small
-    timeout-minutes: 180
-    env:
-      SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
-      SYSTEM_ARTIFACT_BUCKET: ${{ vars.SYSTEM_ARTIFACT_BUCKET }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ vars.SYSTEM_RELEASE_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
-      - uses: google-github-actions/setup-gcloud@v2
-      - name: Mirror the accepted signed catalog
-        env:
-          PUBLIC_MIRROR_GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/mirror-public-releases.py --from-accepted-channel --public-key distribution/native/release-public-key.pem --install-script distribution/install.sh
