@@ -9,7 +9,7 @@ type Preparation = {
   ecosystem: string;
   platform: string;
   buildId: string;
-  status: { build?: { state?: string }; result?: { outcome?: { status?: string; reason?: string; code?: string } } };
+  status: { logTail?: string; build?: { state?: string }; result?: { outcome?: { status?: string; reason?: string; code?: string } } };
 };
 type Listing = { preparations: Preparation[]; available: boolean; permissions: { retry: boolean } };
 
@@ -58,6 +58,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
         <p className="text-sm text-muted-foreground">{label}</p>
         {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
         {outcome?.code && <p className="text-sm">Build stopped: {outcome.code.replaceAll("_", " ")}. Check the dependency inputs and retry preparation.</p>}
+        {item.status.logTail && <details><summary className="cursor-pointer text-sm">Build details</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre></details>}
       </div>;
     })}
     {listing?.permissions.retry && listing.preparations.length > 0 && <Button disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>}

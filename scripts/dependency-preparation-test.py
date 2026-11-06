@@ -44,12 +44,13 @@ class Installation(unittest.TestCase):
                    'worker_archive': 'worker.tar', 'worker_archive_sha256': self.launch.digest(self.root / 'worker.tar'),
                    'worker_sha256': hashlib.sha256(worker).hexdigest(), 'preparation_module': 'module.tar',
                    'preparation_sha256': self.launch.digest(self.root / 'module.tar')}
-        (self.root / 'installation.json').write_text(json.dumps({'runtime': runtime, 'controller': 'controller/local_service.py'}))
+        (self.root / 'installation.json').write_text(json.dumps({'runtime': runtime, 'controller': 'controller/local_service.py', 'python': {'archive': 'fixture.tar'}}))
         self.args = SimpleNamespace(state=self.state, images=self.images, releases=self.root / 'releases', studio_url='http://127.0.0.1:8080', port=17424)
 
     def initialize(self):
-        with patch.object(self.launch.subprocess, 'check_output', side_effect=['orbstack\n', 'linux/arm64\n']):
-            self.launch.initialize(self.args)
+        with patch.dict('sys.modules', {'preparation_python': SimpleNamespace(unpack=lambda *_: '/fixture/python3.12')}):
+            with patch.object(self.launch.subprocess, 'check_output', side_effect=['orbstack\n', 'linux/arm64\n']):
+                self.launch.initialize(self.args)
 
     def test_restart_preserves_token_and_binds_actual_image(self):
         self.initialize()
@@ -70,6 +71,15 @@ class Installation(unittest.TestCase):
         (self.root / 'worker.tar').write_bytes(b'corrupt')
         with self.assertRaisesRegex(ValueError, 'archive differs'): self.initialize()
         self.assertEqual(list((self.state / 'config/dependency-preparation').glob('worker-*')), [])
+
+    def test_module_inventory_excludes_local_evidence(self):
+        package = load('dependency-preparation-package')
+        source = self.root / 'implementation'
+        (source / 'src/package').mkdir(parents=True)
+        for name in ['preparation.py', 'dagger.json', 'pyproject.toml', 'qualification.local.json', 'src/package/main.py']:
+            (source / name).write_text('fixture')
+        self.assertNotIn('qualification.local.json', package.implementation_files(source))
+        self.assertIn('src/package/main.py', package.implementation_files(source))
 
     def test_catalog_refreshes_image_and_starts_before_studio(self):
         package = load('dependency-preparation-package')

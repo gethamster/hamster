@@ -44,11 +44,14 @@ pub fn egress_trust(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(St
 /// writable and survives stop and start. The thread entry links the image's Rust
 /// toolchain into `RUSTUP_HOME`.
 pub const DEFAULTS: &[(&str, &str)] = &[
+    ("XDG_CACHE_HOME", "/sandbox/.cache"),
     ("CARGO_HOME", "/sandbox/.cargo"),
     ("RUSTC_WRAPPER", "/usr/bin/sccache"),
     ("SCCACHE_DIR", "/sandbox/.cache/sccache"),
     ("SCCACHE_CACHE_SIZE", "1G"),
     ("SCCACHE_BASEDIRS", "/sandbox"),
+    // Local compiler communication stays inside the writable filesystem policy.
+    ("SCCACHE_SERVER_UDS", "/sandbox/.sccache.sock"),
     ("CARGO_INCREMENTAL", "0"),
     ("PIP_CACHE_DIR", "/sandbox/.cache/pip"),
     ("PIP_FIND_LINKS", "/sandbox/.cache/pip/wheels"),

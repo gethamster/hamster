@@ -43,14 +43,14 @@ class DependencyPreparation:
         base = dag.container(platform=dagger.Platform(platform))
         base = base.import_(base_image) if base_image is not None else base.from_(request['base_image'])
         container = (base.with_user('0')
-                     .with_exec(['sh', '-ec', 'mkdir -p /sandbox && chown 1000:1000 /sandbox'])
+                     .with_exec(['sh', '-ec', 'mkdir -p /sandbox/.coding/home && chown 1000:1000 /sandbox /sandbox/.coding /sandbox/.coding/home'])
                      .with_user('1000:1000').with_workdir('/sandbox')
                      .without_entrypoint()
                      .with_directory(repository, source, owner='1000:1000')
                      .with_new_file('/opt/preparation.py', script)
                      .with_new_file('/opt/runtime.json', json.dumps(runtime))
                      .with_new_file('/opt/selection.json', json.dumps(selection))
-                     .with_env_variable('HOME', '/sandbox'))
+                     .with_env_variable('HOME', '/sandbox/.coding/home'))
         arguments = ['python3', '/opt/preparation.py', 'prepare', '--repository', repository,
                      '--runtime', '/opt/runtime.json', '--selection', '/opt/selection.json',
                      '--output', '/sandbox/.prepared-output']

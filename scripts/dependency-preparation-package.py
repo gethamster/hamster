@@ -2,6 +2,7 @@
 """Retain the installation's preparation implementation and Linux worker inputs."""
 import hashlib
 import io
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -17,6 +18,13 @@ def sha(path):
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(block)
     return value.hexdigest()
+
+
+def implementation_files(root):
+    files = ['preparation.py', 'dagger.json', 'pyproject.toml']
+    if (root / 'uv.lock').is_file(): files.append('uv.lock')
+    files.extend(p.relative_to(root).as_posix() for p in (root / 'src').rglob('*.py'))
+    return files
 
 
 def archive(root, destination, files):
@@ -35,6 +43,9 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
     """The existing retained artifact verifier binds worker checks/source/bytes."""
     if destination.exists():
         raise ValueError('Preparation resource output already exists')
+    pins = json.loads((system_source / 'distribution/dependency-preparation/sources.json').read_text())
+    if releases_commit != pins['releases']['commit']:
+        raise ValueError('Linux worker revision differs from the installation source manifest')
     dependency = inputs / 'preparation-worker'
     receipt_path = dependency / 'receipt.json'
     receipt = json.loads(receipt_path.read_bytes())
@@ -53,6 +64,8 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
     worker.with_suffix('.provenance.json').unlink()
     checkout = destination.parent / '.preparation-sre'
     identity = json.loads((sources / 'sre.json').read_bytes())
+    if identity['commit_sha'] != pins['sre']['commit']:
+        raise ValueError('Controller revision differs from the installation source manifest')
     subprocess.run(['git', 'clone', '--quiet', str(sources / 'sre.bundle'), str(checkout)], check=True)
     subprocess.run(['git', '-C', str(checkout), 'checkout', '--quiet', '--detach', identity['commit_sha']], check=True)
     actual = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
@@ -64,14 +77,22 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
         if not path.name.startswith('test_'):
             shutil.copyfile(path, controller / path.name)
     implementation = system_source / 'packages/dependency-preparation'
-    files = [p.relative_to(implementation).as_posix() for p in implementation.rglob('*')
-             if p.is_file() and '__pycache__' not in p.parts and 'tests' not in p.parts]
+    files = implementation_files(implementation)
     archive(implementation, destination / 'module.tar', files)
     shutil.copyfile(implementation / 'preparation.py', destination / 'preparation.py')
     shutil.copyfile(scripts / 'local-dependency-preparation.py', destination / 'launch.py')
     (destination / 'launch.py').chmod(0o755)
+    python_spec = importlib.util.spec_from_file_location('preparation_python', scripts / 'preparation-python.py')
+    python = importlib.util.module_from_spec(python_spec)
+    python_spec.loader.exec_module(python)
+    host = 'darwin/arm64' if platform == 'linux/arm64' else 'linux/amd64'
+    python_pin = pins['python'][host]
+    python.download(python_pin, destination / 'python.tar.gz')
+    shutil.copyfile(scripts / 'preparation-python.py', destination / 'preparation_python.py')
+
     (destination / 'installation.json').write_text(json.dumps({
         'schema_version': 1, 'controller': 'controller/local_service.py',
+        'python': {**python_pin, 'archive': 'python.tar.gz'},
         'runtime': {'platform': platform, 'engine_image': ENGINE,
                     'worker_archive': 'worker.tar', 'worker_archive_sha256': sha(destination / 'worker.tar'),
                     'worker_sha256': worker_sha, 'preparation_module': 'module.tar',
@@ -79,7 +100,7 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
         'source_inputs': {'sre': identity, 'releases': receipt['build']['source']},
     }, sort_keys=True) + '\n')
     shutil.rmtree(checkout)
-    return provenance['inputs'] + [{'sourceCommit': identity['commit_sha'], 'sourceTree': identity['tree_sha'],
+    return provenance['inputs'] + [{'path': str(destination / 'python.tar.gz'), 'sha256': python_pin['sha256'], 'bytes': python_pin['bytes'], 'uri': python_pin['uri']}, {'sourceCommit': identity['commit_sha'], 'sourceTree': identity['tree_sha'],
                                     'sha256': sha(sources / 'sre.bundle'), 'bytes': (sources / 'sre.bundle').stat().st_size, 'path': str(sources / 'sre.bundle')}]
 
 

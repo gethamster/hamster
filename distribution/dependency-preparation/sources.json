@@ -1,7 +1,31 @@
 {
   "schema_version": 1,
-  "releases": {"remote": "https://github.com/gethamster/oss-releases", "commit": "3847731a6f9b46068e0d6e2d4d99074ddd5e9075"},
-  "sre": {"remote": "https://github.com/gethamster/oss-sre", "commit": "4688a46fe621f2ec7351ca60661d4d95fb623b0e"},
+  "releases": {
+    "remote": "https://github.com/gethamster/oss-releases",
+    "commit": "9805f6d49bb346819cdc0789d6ba2987b43eb7c1"
+  },
+  "sre": {
+    "remote": "https://github.com/gethamster/oss-sre",
+    "commit": "d9d6f6fd471ff3391d77736fa58e84e13ae4f4c2"
+  },
   "rust_image": "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959",
-  "engine_image": "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
+  "engine_image": "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334",
+  "ubuntu_image": "ubuntu@sha256:076e7bf82319619f28dd0aa9c02ab34b055ad37100395b4f49a2ffba04fb5e11",
+  "python": {
+    "darwin/arm64": {
+      "uri": "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.12%2B20251014-aarch64-apple-darwin-install_only.tar.gz",
+      "sha256": "6ceba34fe78802853a30bde6f303a0a54f71f6ab07a673da34e90c0aa06c786e",
+      "bytes": 16541436
+    },
+    "linux/arm64": {
+      "uri": "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.12%2B20251014-aarch64-unknown-linux-gnu-install_only.tar.gz",
+      "sha256": "d32487b853d6f5709019a471770be5e5d3e6bd2ac507e5629e2d6825565d3e71",
+      "bytes": 79858058
+    },
+    "linux/amd64": {
+      "uri": "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.12%2B20251014-x86_64-unknown-linux-gnu-install_only.tar.gz",
+      "sha256": "1ab2b6594d1c3d76cbebea09d6bc3e6ba68d8eb3b6322080375c4cc3dd188f34",
+      "bytes": 104134579
+    }
+  }
 }

@@ -1,0 +1,13 @@
+{
+  "name": "preparation-proof",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "lodash": "4.17.21"
+  },
+  "scripts": {
+    "test": "node -e \"require('node:assert').strictEqual(require('node:fs').readFileSync('.install-proof','utf8'),process.cwd()); require('node:assert').deepStrictEqual(require('lodash').uniq([1,1,2]),[1,2])\"",
+    "postinstall": "node -e \"require('node:fs').writeFileSync('.install-proof',process.cwd())\""
+  },
+  "packageManager": "npm@11.20.0"
+}

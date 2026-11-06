@@ -202,7 +202,8 @@ async fn current_artifacts(
         }
         let status: Value = row.get("status");
         if status["result"]["outcome"]["status"] != "succeeded"
-            || !status["receipt_sha256"].as_str().is_some_and(hex) {
+            || !status["receipt_sha256"].as_str().is_some_and(hex)
+        {
             continue;
         }
         let build: String = row.get("build_id");
@@ -427,6 +428,7 @@ async fn reconcile(
             .any(|source| source.binding.repository_id == repository)
         {
             client.retire_preparation(&repository, None).await?;
+            seen.retain(|key, _| !key.starts_with(&format!("{project}/{repository}/")));
             sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1 AND repository_id=$2").bind(project).bind(repository).execute(&state.pool).await?;
         }
     }
@@ -456,7 +458,7 @@ async fn reconcile(
                     .next()
                     .unwrap_or("repository")
             );
-            let key = format!("{project}/{}/{}", source.binding.repository_id, runtime);
+            let key = format!("{project}/{}/{}/{}", source.binding.repository_id, json!(source.binding), runtime);
             if seen.get(&key) == Some(&commit) {
                 continue;
             }
@@ -543,13 +545,66 @@ async fn reconcile(
         }
     }
     let current = client.get("preparations").await?;
-    for record in current.as_array().into_iter().flatten() {
+    for upstream in current.as_array().into_iter().flatten() {
+        let mut record = upstream.clone();
+        if record["result"]["outcome"]["status"] == "failed" {
+            let cached: Option<String> = sqlx::query_scalar("SELECT status->>'logTail' FROM project_dependency_preparations WHERE project_id=$1 AND build_id=$2 LIMIT 1")
+                .bind(project).bind(record["build"]["id"].as_str().unwrap_or_default()).fetch_optional(&state.pool).await?.flatten();
+            if let Some(tail) = cached {
+                record["logTail"] = json!(tail);
+            } else if let Ok(tail) = failure_log(&client, &record).await {
+                record["logTail"] = json!(tail);
+            }
+        }
         if let Some(id) = record["build"]["id"].as_str() {
             sqlx::query("UPDATE project_dependency_preparations SET status=$3,updated_at=now() WHERE project_id=$1 AND build_id=$2")
-                .bind(project).bind(id).bind(record).execute(&state.pool).await?;
+                .bind(project).bind(id).bind(&record).execute(&state.pool).await?;
         }
     }
     Ok(())
+}
+
+async fn failure_log(client: &Client, record: &Value) -> AppResult<String> {
+    let build = record["build"]["id"].as_str().ok_or(AppError::NotFound)?;
+    let mut text = String::new();
+    for artifact in record["result"]["logs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(4)
+    {
+        let digest = artifact["sha256"]
+            .as_str()
+            .filter(|value| hex(value))
+            .ok_or(AppError::NotFound)?;
+        let expected = artifact["size"]
+            .as_u64()
+            .filter(|size| *size <= 4 * 1024 * 1024)
+            .ok_or(AppError::NotFound)?;
+        let (mut response, size) = client.artifact(build, digest).await?;
+        if size != expected {
+            return Err(AppError::NotFound);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| AppError::Internal(error.into()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > expected as usize {
+                return Err(AppError::NotFound);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        use sha2::Digest;
+        if bytes.len() != expected as usize || hex::encode(sha2::Sha256::digest(&bytes)) != digest {
+            return Err(AppError::NotFound);
+        }
+        let tail = &bytes[bytes.len().saturating_sub(16384)..];
+        text.push_str(&crate::log_redact::redact(&String::from_utf8_lossy(tail)));
+        text.push('\n');
+    }
+    Ok(text)
 }
 
 /// Polling makes source-event loss and restarts harmless. Failed projects do not

@@ -34,6 +34,8 @@ def initialize(args):
     runtime = binding['runtime'].copy()
     state = args.state / 'config/dependency-preparation'
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    import preparation_python
+    python = str(preparation_python.unpack(root / binding['python']['archive'], binding['python'], state))
     token_file = state / 'tokens.json'
     tokens = json.loads(token_file.read_text()) if token_file.exists() else {'api': secrets.token_urlsafe(32), 'preparation': secrets.token_urlsafe(32)}
     private(token_file, tokens)
@@ -75,11 +77,12 @@ def initialize(args):
     private(state / 'scopes.json', [])
     private(state / 'controller.json', {'api_url': url, 'api_token_env': 'RELEASES_API_TOKEN', 'runtime': runtime})
     private(state / 'service.json', {'releases': str(args.releases), 'controller': str(root / binding['controller']),
-                                   'studio_url': args.studio_url, 'port': args.port})
+                                   'studio_url': args.studio_url, 'port': args.port, 'python': python})
     private(state / 'studio-env.json', {
-        'STUDIO_MANAGED_RELEASES_URL': url,
+        'STUDIO_DEPENDENCY_PREPARATION_URL': url,
         'STUDIO_DEPENDENCY_PREPARATION_TOKEN': tokens['preparation'],
         'STUDIO_DEPENDENCY_PREPARATION_SCRIPT': str(root / 'preparation.py'),
+        'STUDIO_DEPENDENCY_PYTHON': python,
         'STUDIO_DEPENDENCY_RUNTIMES_JSON': json.dumps([{
             'platform': runtime['platform'], 'base_image': image,
             'implementation': runtime['preparation_sha256'], 'base_archive_sha256': runtime['base_image_sha256'], 'toolchains': {}}]),
@@ -123,7 +126,7 @@ def serve(args):
                 time.sleep(.1)
         environment['RELEASES_API_TOKEN'] = tokens['preparation']
         environment.pop('RELEASES_PREPARATION_TOKEN')
-        children.append(subprocess.Popen(['python3', config['controller'], '--config', str(state / 'controller.json'),
+        children.append(subprocess.Popen([config['python'], config['controller'], '--config', str(state / 'controller.json'),
                                          '--state', str(state / 'workers')], env=environment))
         while not stopping and all(child.poll() is None for child in children): time.sleep(.2)
         if not stopping: raise RuntimeError('Preparation service exited; supervisor will restart it')
@@ -151,7 +154,7 @@ def main():
             state.mkdir(parents=True, exist_ok=True, mode=0o700)
             private(state / 'service.json', {'unavailable': type(error).__name__, 'port': args.port})
             private(state / 'studio-env.json', {'STUDIO_DEPENDENCY_RUNTIMES_JSON': '[]'})
-            print('Dependency preparation unavailable; threads install normally. Retry installation startup after repairing its preparation resources.', file=__import__('sys').stderr)
+            print('Dependency preparation unavailable (' + str(error) + '); threads install normally. Retry installation startup after repairing its preparation resources.', file=__import__('sys').stderr)
     else: serve(args)
 
 if __name__ == '__main__': main()

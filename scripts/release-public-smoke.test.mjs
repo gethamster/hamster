@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation, agentMessageIdentity, prepareModelConnection, validateModelConnection} from './release-public-smoke.mjs';
+import {publicOrigin, validateConfig, initialInstalledProof, waitForInstalled, installedProof, sandboxProof, conversationContext, validateIdentity, observationMinimum, firstPartyMatcher, ensureProject, previewPrefix, previewOriginMatches, redactedFailure, clientWriteHeader, ensureAgentConversation, agentMessageIdentity, prepareModelConnection, validateModelConnection, validatePreparation, delegationProof, dependencyRunProof} from './release-public-smoke.mjs';
 const hash = 'a'.repeat(64);
 const config = {schema_version: 1, producer: 'gethamster/oss-system/.github/workflows/release-tracks.yml@refs/heads/main', workflow_run_id: '123', release_id: 'candidate-1', stage: 'developer-preview', manifest_digest: hash, tenant_id: 'release-test-1', installation_id: 'install-1', instance_id: 'instance-1', target: 'linux-amd64', public_url: 'https://release-test.example', identity_file: '/private/identity.json', state_file: '/private/state.json', artifacts: {studio: '1.0.0'}, artifact_digests: {studio: hash}, feature_flags: {'studio.release-details': true}, initial_track: 'general-release', initial_manifest_digest: hash, initial_evidence_uri: 'gs://test-evidence/immutable/initial.json', evidence_uri: 'gs://test-evidence/immutable/final.json', preview: {conversation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', sandbox_name: 'sandbox-1', port: 8080, body_marker: 'release-test-marker'}};
 function report() { return {status: {installed_track: config.stage, manifest_digest: hash, installed: {target: config.target, artifacts: config.artifacts}, artifact_digests: config.artifact_digests, feature_flags: config.feature_flags, phase: 'ready'}}; }
@@ -319,4 +319,33 @@ test('model setup is allowed only for the release-owned preview or early tenant'
   assert.throws(() => validateConfig({...scoped, tenant_id: 'stable-installation'}, 'prepare-model'));
   assert.throws(() => validateConfig({...scoped, stage: 'general-release', purpose: 'baseline_repair'}, 'prepare-model'));
   assert.throws(() => validateModelConnection({...modelRequest, api_key: 'not-allowed'}));
+});
+
+
+test('dependency qualification requires both source providers and exact source pins', () => {
+  const value = {platform: 'linux/arm64', timeout_seconds: 900, fixtures: ['github', 'our_git'].map(provider => ({provider, repository: 'fixtures/dependencies', branch: 'main', revision: 'a'.repeat(40)}))};
+  assert.equal(validatePreparation(value), value);
+  for (const patch of [{platform: 'darwin/arm64'}, {fixtures: [value.fixtures[0]]}, {fixtures: value.fixtures.map(item => ({...item, revision: 'main'}))}]) assert.throws(() => validatePreparation({...value, ...patch}));
+});
+test('dependency receipt requires correlated accepted native delegation', () => {
+  const delegated = structuredClone(events);
+  delegated[1].data.actions[0].toolName = 'create_thread';
+  delegated[2].data.result.toolName = 'create_thread';
+  delegated[2].data.result.output = {threadId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', scopeBinding: {revision: 'accepted'}};
+  assert.equal(delegationProof(delegated, 'marker-1').thread_id, delegated[2].data.result.output.threadId);
+  assert.equal(delegationProof(events, 'marker-1'), null);
+  delegated[2].data.result.isError = true;
+  assert.equal(delegationProof(delegated, 'marker-1'), null);
+});
+test('dependency proof requires real validation, pinned clean source and boot reuse', () => {
+  const fixture = {revision: 'a'.repeat(40)};
+  const metrics = {schema_version: 1, phase: 'warm', platform: 'linux/arm64', ecosystems: Object.fromEntries(['python', 'node', 'rust', 'go'].map(name => [name, {tests_passed: true, elapsed_ms: 1, disk_bytes: 1}]))};
+  const thread = {teamWork: {validationRuns: [{command: ['python3', 'qualification.py', '--phase', 'warm', '--platform', 'linux/arm64'], exitCode: 0, revisions: {'/sandbox/fixture': {commit: fixture.revision, dirty: false}}, generation: 1, outputTail: 'DEPENDENCY_PREPARATION_PROOF=' + JSON.stringify(metrics)}], startImages: [{generation: 1, source: 'thread-image', dependencyPreparation: {status: 'reused', preparations: [{status: 'reused', build_id: 'b'.repeat(64)}]}}]}};
+  assert.equal(dependencyRunProof(thread, fixture, 'warm', 'linux/arm64').metrics.phase, 'warm');
+  for (const patch of [{exitCode: 1}, {outputTail: 'Assistant says it passed'}, {revisions: {'/sandbox/fixture': {commit: fixture.revision, dirty: true}}}]) {
+    const changed = structuredClone(thread); Object.assign(changed.teamWork.validationRuns[0], patch);
+    assert.throws(() => dependencyRunProof(changed, fixture, 'warm', 'linux/arm64'));
+  }
+  thread.teamWork.startImages[0].dependencyPreparation.status = 'installing_normally';
+  assert.throws(() => dependencyRunProof(thread, fixture, 'warm', 'linux/arm64'));
 });

@@ -1309,5 +1309,47 @@ class RuntimeReadinessRetryTests(unittest.TestCase):
         self.assertEqual(failure.exception.code,'conflict')
         self.assertIsNone(failure.exception.condition)
 
+class PreparationQualificationTests(unittest.TestCase):
+    def test_controller_is_pinned_and_limited_to_stage_namespaces(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = root / 'tenant_service.py'
+            script.write_text('# pinned controller')
+            private = root / 'private.json'
+            private.write_text(json.dumps(dict(namespaces=['team-fixture'])))
+            context = dict(placement=dict(team_namespace='team-fixture'))
+            config = dict(dependency_preparation=dict(fixtures={}, controller=dict(
+                script=str(script), sha256=hashlib.sha256(script.read_bytes()).hexdigest(), config=str(private))))
+            command = production.preparation_controller(config, [(context, None)], root)
+            self.assertEqual(command[1], str(script))
+            private.write_text(json.dumps(dict(namespaces=['team-unrelated'])))
+            with self.assertRaisesRegex(ValueError, 'allowlist'):
+                production.preparation_controller(config, [(context, None)], root)
+            private.write_text(json.dumps(dict(namespaces=['team-fixture'], discover_tenants=True)))
+            with self.assertRaisesRegex(ValueError, 'unrelated'):
+                production.preparation_controller(config, [(context, None)], root)
+            script.write_text('# replaced')
+            with self.assertRaisesRegex(ValueError, 'pin differs'):
+                production.preparation_controller(config, [(context, None)], root)
+        with self.assertRaisesRegex(ValueError, 'requires dependency qualification'):
+            production.preparation_controller({'dependency_images': {'dependency-preparation': 'image'}}, [], Path('/tmp'))
+
+    def test_cold_gate_requires_every_browser_and_exact_owner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            context = dict(identity=dict(tenant_id='tenant'), release_id='release', digest='manifest')
+            processes, contexts = [(None, root)], [(context, None)]
+            self.assertFalse(production.cold_preparation_ready(processes, contexts))
+            marker = dict(schema_version=1, tenant_id='tenant', release_id='release', manifest_digest='manifest',
+                          fixtures=[dict(cold=dict(validation_operation_id='run1')), dict(cold=dict(validation_operation_id='run2'))])
+            path = root / 'dependency-preparation-cold.json'
+            path.write_text(json.dumps(marker))
+            self.assertTrue(production.cold_preparation_ready(processes, contexts))
+            marker['tenant_id'] = 'other'
+            path.write_text(json.dumps(marker))
+            with self.assertRaisesRegex(ValueError, 'owner changed'):
+                production.cold_preparation_ready(processes, contexts)
+
+
 if __name__ == '__main__':
     unittest.main()

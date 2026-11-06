@@ -4,6 +4,8 @@ System owns this implementation. Customer repositories supply dependency inputs;
 they do not supply a Dagger module. Studio discovers workspaces from an authorized
 source checkout. Releases runs the installation-pinned module in the same Linux
 image and `/sandbox/repos/<repository_name>` location used by a fresh thread.
+Builders use the coding process home `/sandbox/.coding/home`; cache paths are
+explicitly rooted in `/sandbox`, including `XDG_CACHE_HOME=/sandbox/.cache`.
 
 `preparation.py` uses Python 3.11 or later and the standard library. Discovery does
 not execute repository code or invoke target toolchains on the service host.
@@ -20,7 +22,8 @@ not execute repository code or invoke target toolchains on the service host.
   image's pinned defaults. Repository pins must specify full versions.
 - The Dagger `verify` and `build` functions accept `platform`, verified customer
   `source`, frozen `preparation` JSON, optional authorized `source_inputs`, and an
-  optional immutable `base_image` file. The request carries `selection` (the
+  optional immutable `base_image` file. Verification only inspects source; the
+  build function performs dependency installation once. The request carries `selection` (the
   discovery descriptor), `runtime`, `workspace`, `ecosystem`, `fingerprint`,
   `base_image`, and `implementation_sha256`. Imported image bytes are verified by
   the trusted worker against `runtime.base_archive_sha256` before invocation.
@@ -45,7 +48,10 @@ not execute repository code or invoke target toolchains on the service host.
 Artifacts are capped at 2 GiB compressed, 8 GiB expanded, and 200,000 files.
 Restoration has one 30-second deadline including validation and extraction.
 Existing cache entries are preserved; virtual environments and `node_modules`
-are never restored. Git credentials, hooks, configuration, and files outside
+are never restored. Interrupted installation rolls back only newly installed
+entries and preserves all preexisting entries. Compiler clients communicate with
+`sccache` through `/sandbox/.sccache.sock`, requiring no loopback network rule.
+Git credentials, hooks, configuration, and files outside
 allowlisted cache roots are excluded. Unsafe links, special archive entries,
 wrong roots, corruption, incompatible inputs, and interrupted preparation fall
 back to ordinary installation.

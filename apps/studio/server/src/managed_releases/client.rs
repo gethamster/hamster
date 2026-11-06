@@ -48,8 +48,12 @@ impl Client {
         else {
             return Ok(None);
         };
-        let Some(token) = preparation_token().or(token_for(org, tenant, project)?) else {
-            return Ok(None);
+        let token = match preparation_token() {
+            Some(token) => token,
+            None => match token_for(org, tenant, project)? {
+                Some(token) => token,
+                None => return Ok(None),
+            },
         };
         Self::new(&endpoint, tenant, project, &token).map(Some)
     }

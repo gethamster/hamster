@@ -94,7 +94,7 @@ network_policies:
         enforcement: enforce
   # Public package indexes and toolchain downloads, read-only and uncredentialed: a
   # thread installs a project's dependencies and the versions it pins (into /sandbox),
-  # and a snapshot is only a warm cache. Scope is by executable, not by purpose.
+  # and prepared artifacts only supply reusable caches. Scope is by executable, not by purpose.
   # OpenShell matches the resolved executable: cargo is the toolchain binary behind the
   # rustup proxy, and processes a tool starts (build scripts, proc macros, test
   # binaries, npm lifecycle scripts) inherit its access. The npm rule names node, so

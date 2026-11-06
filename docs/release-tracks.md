@@ -537,6 +537,82 @@ and native update paths, and verify its selection before and after each stage.
 Changed shared dependencies must be isolated or routed only to the test cohort;
 testing cannot replace services used by the stable installation.
 
+### Dependency-preparation qualification
+
+Candidates that change automatic dependency preparation use the existing public
+smoke with the private `dependency_preparation` configuration. When
+`dependency_images` contains `dependency-preparation`, the production test runner
+requires this configuration; it cannot silently skip the preparation proof.
+The owning interfaces are
+[`preparation_controller` and `cold_preparation_ready`](../scripts/release_production_tests.py)
+and the [public browser smoke](../scripts/release-public-smoke.mjs).
+
+The private object has exactly two fields:
+
+- `fixtures`: an object containing `platform` (`linux/arm64` or `linux/amd64`),
+  `timeout_seconds` (an integer from 60 through 1800), and `fixtures`, an array of
+  exactly two repository descriptors. Each descriptor contains `provider`
+  (`github` or `our_git`, one of each), `repository` (`owner/name`), `branch`, and
+  `revision` (the exact 40-character commit). Both repositories contain the
+  [qualification source fixture](../packages/dependency-preparation/fixtures/qualification/README.md)
+  at their root, including its lockfiles, toolchain pins, and `.gitignore`.
+- `controller`: an object containing `script` (the absolute path to the pinned
+  SRE `managed-releases/tenant_service.py`), `sha256` (that script's exact digest),
+  and `config` (the absolute path to its private runtime configuration). Keep its
+  sibling SRE modules available. That runtime configuration supplies the explicit
+  Kubernetes context and kubeconfig, worker/runtime pins, and a `namespaces`
+  allowlist equal to the enrolled stage's provisioned `team_namespace` values.
+  Qualification rejects `discover_tenants: true` and any unrelated namespace.
+  The preview stage names one namespace; the early stage names both fresh test
+  tenants. Keep repository authorization and controller credentials outside Git.
+
+The browser selects each repository through normal project Source settings and
+requests a new Delivery thread through the installed agent's accepted
+`create_thread` flow. It requires runtime-recorded validation of
+`python3 qualification.py --phase cold --platform <platform>` against the pinned,
+clean source revision. A cold thread must use the standard image and report
+ordinary installation. The runner starts its preparation controller only after
+both source fixtures have successful cold receipts in every browser in the stage.
+This prevents background builds from turning the cold observation into reuse;
+no other controller should dispatch jobs for these isolated test namespaces.
+
+The browser then waits for successful Python, Node, Rust, and Go preparations on
+the selected platform and requests a second fresh thread for the corresponding
+`--phase warm` command. Warm proof must bind the runtime validation generation to
+the standard image and successful artifact receipts. The fixture verifies native
+Python wheel reuse, offline npm installation with a checkout-local installation
+script, Rust compiler-cache hits over its Unix socket, and Go compiled-package
+reuse. Customer repositories need no preparation recipe or application Releases
+enrollment.
+
+Signed browser evidence retains `observed.dependency_preparation`, containing
+`platform` and `fixtures`. Each entry records the source descriptor and selected
+binding, project, cold and warm thread/delegation identities, runtime validation
+operation and command, clean source revisions, start-image provenance, fixture
+metrics, and preparation results. The private
+`dependency-preparation-cold.json` checkpoint also binds its release, tenant, and
+manifest digest before the controller starts. A successful smoke includes the
+`dependency-preparation` check in its existing receipt.
+
+The smoke requires lower warm `startup_to_passing_test_ms` and lower measured
+Python, Rust, and Go install/test times. Startup timing begins before the thread
+creation request and ends at runtime-recorded validation completion; cold
+`source_to_passing_test_ms` also includes Source selection. Fixture `elapsed_ms`
+measures each install/test operation, while `disk_bytes` counts allocated file
+blocks without counting hardlinks twice. Receipt `artifact_bytes` measures staged
+artifact sizes and restoration `bytes` measures expanded files; neither claims a
+separately measured network transfer. Local direct-container fixture results
+support compiler/cache correctness but do not replace these Delivery timings or
+hosted public-URL evidence. Qualify Linux ARM64 locally before the existing
+Linux AMD64 developer-preview upgrade and fresh early-release tenant sequence.
+
+The runner stops its scoped controller on success or failure. Fixture projects,
+threads, and their owned worker resources remain under the release-owned tenant
+cleanup path; preserve its receipts and verify deletion through the existing
+workflow. Preparation qualification does not add a promotion bypass: completion
+still ends after qualified early release and verified cleanup, with general
+promotion a separate decision.
+
 ### Durable test operations
 
 The SRE publisher extends the existing candidate record rather than creating a

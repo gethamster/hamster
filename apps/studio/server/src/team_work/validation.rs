@@ -138,12 +138,13 @@ fn evidence(row: &sqlx::postgres::PgRow) -> Value {
         "revisions": row.get::<Value,_>("revisions"),
         "environment": row.get::<Value,_>("environment"),
         "generation": row.get::<i64,_>("generation"),
+        "outputTail": row.get::<String,_>("output_tail"),
         "startedAt": row.get::<chrono::DateTime<chrono::Utc>,_>("started_at"),
         "finishedAt": row.get::<chrono::DateTime<chrono::Utc>,_>("finished_at"),
     })
 }
 
-const COLUMNS: &str = "operation_id,command,exit_code,missing_toolchain,revisions,environment,generation,started_at,finished_at";
+const COLUMNS: &str = "operation_id,command,exit_code,missing_toolchain,revisions,environment,generation,output_tail,started_at,finished_at";
 
 /// Every recorded run on a thread, oldest first, for status.
 pub(super) async fn list(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
