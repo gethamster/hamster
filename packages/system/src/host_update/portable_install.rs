@@ -32,6 +32,7 @@ pub(super) fn acquire(version: &str, scope: &str, staging: &Path) -> Result<Opti
         staging,
         &source,
         super::portable::PUBLIC_KEY,
+        super::portable::platform(),
     )
 }
 
@@ -41,6 +42,7 @@ fn acquire_from(
     staging: &Path,
     source: &dyn Storage,
     public_key: &str,
+    platform: &str,
 ) -> Result<Option<SignedInstall>> {
     ensure!(identifier(version), "invalid native release identity");
     validate_scope(scope)?;
@@ -49,7 +51,7 @@ fn acquire_from(
     if !source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)? {
         return Ok(None);
     }
-    let release = verified(&envelope, scope, Some(version), public_key, "darwin-arm64")?;
+    let release = verified(&envelope, scope, Some(version), public_key, platform)?;
     // Authentication and platform binding precede even staging-directory creation.
     let staging = paths::state(staging, true)?;
     let state = State::new(&staging)?;
@@ -73,16 +75,26 @@ fn acquire_from(
 }
 
 pub(super) fn directory(root: &Path, scope: &str) -> Result<Option<SignedInstall>> {
-    directory_with_key(root, scope, super::portable::PUBLIC_KEY)
+    directory_with_key(
+        root,
+        scope,
+        super::portable::PUBLIC_KEY,
+        super::portable::platform(),
+    )
 }
 
-fn directory_with_key(root: &Path, scope: &str, public_key: &str) -> Result<Option<SignedInstall>> {
+fn directory_with_key(
+    root: &Path,
+    scope: &str,
+    public_key: &str,
+    platform: &str,
+) -> Result<Option<SignedInstall>> {
     validate_scope(scope)?;
-    let manifest = paths::under(root, &format!("system-update-{scope}-darwin-arm64.json"))?;
+    let manifest = paths::under(root, &format!("system-update-{scope}-{platform}.json"))?;
     let Some(envelope) = read_regular(&manifest, MAX_MANIFEST_BYTES as u64)? else {
         return Ok(None);
     };
-    let release = verified(&envelope, scope, None, public_key, "darwin-arm64")?;
+    let release = verified(&envelope, scope, None, public_key, platform)?;
     let (_, filename) = release_asset(&release.catalog.uri)?;
     let catalog_path = paths::under(root, filename)?;
     let bytes = read_regular(&catalog_path, MAX_MANIFEST_BYTES as u64)?

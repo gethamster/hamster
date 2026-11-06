@@ -188,7 +188,7 @@ impl Host for PortableHost<'_> {
     }
 }
 
-fn platform() -> &'static str {
+pub(super) fn platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "darwin-arm64",
         ("linux", "aarch64") => "linux-arm64",

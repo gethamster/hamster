@@ -113,8 +113,15 @@ impl Storage for Fixture {
 #[test]
 fn downloads_signed_catalog_and_artifacts_without_execution() -> Result<()> {
     let fixture = Fixture::new()?;
-    let result = acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem)?
-        .context("signed install")?;
+    let result = acquire_from(
+        "v1",
+        "local",
+        &fixture.staging()?,
+        &fixture,
+        &fixture.pem,
+        "darwin-arm64",
+    )?
+    .context("signed install")?;
     assert_eq!(result.envelope, fixture.envelope()?);
     assert_eq!(fs::read(&result.catalog_path)?, fixture.catalog);
     assert_eq!(
@@ -140,7 +147,17 @@ fn absent_metadata_leaves_legacy_install_staging_untouched() -> Result<()> {
     let mut fixture = Fixture::new()?;
     fixture.objects.clear();
     let staging = fixture.staging()?;
-    assert!(acquire_from("v1", "local", &staging, &fixture, &fixture.pem)?.is_none());
+    assert!(
+        acquire_from(
+            "v1",
+            "local",
+            &staging,
+            &fixture,
+            &fixture.pem,
+            "darwin-arm64"
+        )?
+        .is_none()
+    );
     assert!(!staging.exists(), "absence must not create update state");
     Ok(())
 }
@@ -171,7 +188,15 @@ fn signature_platform_release_and_scope_fail_before_catalog_fetch() -> Result<()
         }
         let staging = fixture.staging()?;
         assert!(
-            acquire_from("v1", "local", &staging, &fixture, &fixture.pem).is_err(),
+            acquire_from(
+                "v1",
+                "local",
+                &staging,
+                &fixture,
+                &fixture.pem,
+                "darwin-arm64"
+            )
+            .is_err(),
             "reject {failure}"
         );
         assert_eq!(
@@ -199,7 +224,15 @@ fn catalog_hash_or_platform_mismatch_blocks_archive_acquisition() -> Result<()> 
         }
         fixture.refresh()?;
         assert!(
-            acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem).is_err(),
+            acquire_from(
+                "v1",
+                "local",
+                &fixture.staging()?,
+                &fixture,
+                &fixture.pem,
+                "darwin-arm64"
+            )
+            .is_err(),
             "reject {failure}"
         );
         assert_eq!(
@@ -215,15 +248,16 @@ fn catalog_hash_or_platform_mismatch_blocks_archive_acquisition() -> Result<()> 
 fn directory_verifies_signed_catalog_and_retains_original_envelope() -> Result<()> {
     let fixture = Fixture::new()?;
     let root = fixture.write_directory()?;
-    let result = directory_with_key(&root, "local", &fixture.pem)?.context("signed directory")?;
+    let result = directory_with_key(&root, "local", &fixture.pem, "darwin-arm64")?
+        .context("signed directory")?;
     assert_eq!(result.envelope, fixture.envelope()?);
     assert_eq!(
         result.catalog_path,
         root.join("system-native-local-darwin-arm64.json")
     );
-    assert!(directory_with_key(&root, "standalone", &fixture.pem)?.is_none());
+    assert!(directory_with_key(&root, "standalone", &fixture.pem, "darwin-arm64")?.is_none());
     fs::write(&result.catalog_path, b"tampered")?;
-    assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
+    assert!(directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err());
     Ok(())
 }
 
@@ -248,7 +282,7 @@ fn directory_rejects_symlinks_oversize_and_unsigned_metadata() -> Result<()> {
             _ => unreachable!(),
         }
         assert!(
-            directory_with_key(&root, "local", &fixture.pem).is_err(),
+            directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err(),
             "reject {failure}"
         );
     }
@@ -263,8 +297,8 @@ fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()>
     fixture.manifest["artifacts"]["studio"]["uri"] =
         "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
     let root = fixture.write_directory()?;
-    let result =
-        directory_with_key(&root, "local", &fixture.pem)?.context("signed R2 directory")?;
+    let result = directory_with_key(&root, "local", &fixture.pem, "darwin-arm64")?
+        .context("signed R2 directory")?;
     assert_eq!(result.envelope, fixture.envelope()?);
     assert!(
         verified(
@@ -285,7 +319,7 @@ fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()>
     )?);
     assert_eq!(bytes, b"retained archive");
     fs::write(result.catalog_path, b"tampered")?;
-    assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
+    assert!(directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err());
     Ok(())
 }
 

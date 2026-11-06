@@ -40,6 +40,7 @@ enum AssetTransport {
 
 pub(super) struct GithubStorage {
     scope: String,
+    platform: &'static str,
     mirror: Option<PathBuf>,
     transport: AssetTransport,
 }
@@ -48,6 +49,7 @@ impl GithubStorage {
     pub(super) fn public(scope: &str) -> Result<Self> {
         Ok(Self {
             transport: AssetTransport::PublicOrigin,
+            platform: super::portable::platform(),
             ..Self::new(scope, None)?
         })
     }
@@ -67,6 +69,7 @@ impl GithubStorage {
         }
         Ok(Self {
             scope: scope.into(),
+            platform: "darwin-arm64",
             mirror,
             transport: AssetTransport::GithubCli,
         })
@@ -131,7 +134,7 @@ impl GithubStorage {
     }
 }
 impl GithubStorage {
-    /// The general-release Mac target's immutable release, read from the signed
+    /// The host platform's general-release target, read from the signed
     /// public track channel instead of the private repository's release list.
     fn latest_public_release(&self) -> Result<Option<String>> {
         let mut envelope = Vec::new();
@@ -145,7 +148,7 @@ impl GithubStorage {
         }
         let payload = super::verify::verify_payload(&envelope, super::portable::PUBLIC_KEY)?;
         let tracks: serde_json::Value = serde_json::from_slice(&payload)?;
-        let target = format!("{}-darwin-arm64", self.scope);
+        let target = format!("{}-{}", self.scope, self.platform);
         let Some(uri) =
             tracks["tracks"]["general-release"]["targets"][&target]["manifest"]["uri"].as_str()
         else {
@@ -284,8 +287,8 @@ impl Storage for GithubStorage {
         }
         ensure!(identifier(release), "invalid immutable release identity");
         Ok(format!(
-            "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-darwin-arm64.json",
-            self.scope
+            "https://github.com/gethamster/system/releases/download/{release}/system-update-{}-{}.json",
+            self.scope, self.platform
         ))
     }
 
