@@ -31,13 +31,7 @@ fn every_command_is_checked_and_original_wire_bytes_are_preserved() {
 
 #[test]
 fn malformed_and_ambiguous_commands_fail_closed() {
-    for value in [
-        "push-cert",
-        "shallow not-an-id",
-        "not an update",
-        "00000000",
-        "0001",
-    ] {
+    for value in ["push-cert", "shallow not-an-id", "not an update", "0001"] {
         let bytes = if value.starts_with('0') {
             value.as_bytes().to_vec()
         } else {
@@ -198,6 +192,14 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         assert_eq!(received.lock().await.len(),3);
         let audits:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE actor_id=$1 AND action='git.push.authorized' AND data->>'outcome'='authorized_attempt'").bind(user).fetch_one(&pool).await?;
         assert_eq!(audits,2,"human attribution is retained independently of the host merger principal");
+        let response = receive_request(&state,&headers,Body::from("0000"),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("probe failed: {status}"))?;
+        let _ = axum::body::to_bytes(response.into_body(),1024).await?;
+        let calls = received.lock().await;
+        assert_eq!(calls.len(),4); assert_eq!(calls[3].1,b"0000");
+        assert_eq!(calls[3].0[header::AUTHORIZATION],"Bearer member","empty probe uses original write credential");
+        drop(calls);
+        let audits:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE actor_id=$1 AND action='git.push.authorized'").bind(user).fetch_one(&pool).await?;
+        assert_eq!(audits,2,"empty authentication probes are not push attempts");
         git_task.abort(); identity_task.abort(); Ok(())
     }).await
 }
@@ -272,4 +274,18 @@ async fn invalid_server_merger_credential_does_not_reject_the_users_credential()
         Err(StatusCode::SERVICE_UNAVAILABLE)
     );
     task.abort();
+}
+
+#[tokio::test]
+async fn empty_rpc_probe_preserves_bytes_without_requesting_merge_authority() {
+    let probe = read_commands(Body::from("0000")).await.unwrap();
+    assert_eq!(&probe.bytes[..], b"0000");
+    assert!(!probe.main);
+    assert!(probe.updates.is_empty());
+    assert!(probe.carry.is_empty());
+    assert!(
+        read_commands(Body::from("0000hidden-command"))
+            .await
+            .is_err()
+    );
 }
