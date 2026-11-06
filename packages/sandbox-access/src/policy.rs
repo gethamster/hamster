@@ -852,6 +852,29 @@ mod tests {
                 .is_err()
         );
     }
+    /// The placement crate's tag for `allow_encoded_slash` must be OpenShell's,
+    /// or the supervisor would still reject npm's `/@scope%2fname`.
+    #[test]
+    fn shipped_thread_policy_reaches_openshell_with_encoded_slash_on_npm_registries() {
+        let bytes = system_sandbox_placement_policy::SandboxPolicy::parse(include_str!(
+            "../../../apps/studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .expect("shipped thread policy")
+        .canonical();
+        let policy = crate::proto::openshell::sandbox::v1::SandboxPolicy::decode(bytes.as_slice())
+            .expect("OpenShell decodes the thread policy");
+        let allowed: BTreeSet<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_encoded_slash)
+            .map(|endpoint| endpoint.host.as_str())
+            .collect();
+        assert_eq!(
+            allowed,
+            BTreeSet::from(["registry.npmjs.org", "registry.yarnpkg.com"])
+        );
+    }
     fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(policy)
             .expect("test fixture succeeds")
