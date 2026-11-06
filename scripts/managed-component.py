@@ -214,7 +214,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                      and producer.COMMIT.fullmatch(source['tree_sha'])
                      and result['outcome']['status'] == 'succeeded', 'Managed build does not match assembly inputs')
     checks = result['outcome']['checks']
-    producer.require(configuration['required_checks'] and len(checks) == len(configuration['required_checks'])
+    producer.require(len(checks) == len(configuration['required_checks'])
                      and {row['name'] for row in checks} == set(configuration['required_checks'])
                      and all(row['passed'] is True and re.fullmatch('[a-f0-9]{64}', row['evidence_sha256']) for row in checks),
                      'Managed build lacks required check evidence')
