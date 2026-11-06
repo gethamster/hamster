@@ -1252,7 +1252,12 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         data["proposedBy"]["actor"].is_string() && data["proposedBy"]["at"].is_string(),
         "who proposed it, by name: {data}"
     );
-    assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+    assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+    assert_eq!(data["excerpt"], "Later proposal.");
+    assert_eq!(
+        data["decideWith"],
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+    );
     assert_eq!(
         data["summary"],
         "A proposal is waiting for you to accept or reject it."
@@ -1294,7 +1299,9 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         [
             "canDecide",
             "change",
+            "decideWith",
             "documentId",
+            "excerpt",
             "proposedBy",
             "readWith",
             "standing",
@@ -1368,7 +1375,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let (_, from_studio) = nth(&studio, 1).await.expect("studio requested");
     assert_eq!(from_studio["change"], "requested");
     assert_eq!(from_studio["documentId"], third.to_string());
-    assert_eq!(from_studio["untrusted"], json!(["title", "proposedBy"]));
+    assert_eq!(
+        from_studio["untrusted"],
+        json!(["title", "proposedBy", "excerpt"])
+    );
 
     // Each decision and the removal reach both, one sweep at a time.
     decide(&state, &decider, later, "accept").await?;

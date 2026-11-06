@@ -356,8 +356,49 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
             json!({"actor": status["proposedBy"]["actor"], "at": status["proposedBy"]["at"]});
         untrusted.push("proposedBy");
     }
+    // What the person is asked to decide, so the alert stands on its own: the proposal's
+    // rationale, or the start of its text.
+    if standing == "proposed"
+        && let Some(excerpt) = excerpt(document)
+    {
+        data["excerpt"] = json!(excerpt);
+        untrusted.push("excerpt");
+    }
     data["untrusted"] = json!(untrusted);
     data
+}
+
+/// Longest `excerpt`, in characters: a chat line, not the document.
+const EXCERPT_CHARS: usize = 500;
+
+/// A proposal's rationale, or its body's text when it has none, cut to `EXCERPT_CHARS`.
+fn excerpt(document: &Value) -> Option<String> {
+    let text = excerpt_text(document)?;
+    if text.chars().count() <= EXCERPT_CHARS {
+        return Some(text);
+    }
+    Some(format!(
+        "{}…",
+        text.chars().take(EXCERPT_CHARS).collect::<String>()
+    ))
+}
+
+fn excerpt_text(document: &Value) -> Option<String> {
+    let rationale = document["rationale"].as_str().map(str::trim);
+    if let Some(rationale) = rationale.filter(|r| !r.is_empty()) {
+        return Some(rationale.to_owned());
+    }
+    let content = document["content"].as_str()?;
+    let body = crate::knowledge_files::okf::split(content)
+        .map(|(_, body)| body)
+        .unwrap_or_else(|_| content.to_owned());
+    let text = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// A System MCP call as data: its tool and arguments.
@@ -395,7 +436,12 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
             "requested" => (
                 "A proposal is waiting for you to accept or reject it.",
                 read,
-                None,
+                (data["canDecide"] == true).then(|| {
+                    (
+                        "decideWith",
+                        call("update", format!("knowledge/{document}/decision?key=<key>")),
+                    )
+                }),
             ),
             "accepted" => ("The proposal was accepted.", read, None),
             "rejected" => ("The proposal was rejected.", read, None),
@@ -863,7 +909,11 @@ mod tests {
             data["proposedBy"],
             json!({"actor":"Person B","at":"2026-11-05T10:00:00Z"})
         );
-        assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+        assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+        assert_eq!(
+            data["excerpt"], "Body",
+            "what is to be decided, not the whole body"
+        );
         assert!(data.get("content").is_none(), "the body stays in the read");
         assert!(data.get("receipts").is_none());
         let listed = decision_payload(
