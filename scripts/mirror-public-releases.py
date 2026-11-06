@@ -453,6 +453,72 @@ def publish(config, plan):
         require(200 <= status < 300, f"R2 upload failed for {key}")
 
 
+def direct_preview_point(previous, current):
+    """Only a single already-public service/target point can skip the legacy mirror."""
+    if previous.get("schema_version") != current.get("schema_version"):
+        return False
+    old, new = previous.get("tracks"), current.get("tracks")
+    if not isinstance(old, dict) or not isinstance(new, dict) or "developer-preview" not in old:
+        return False
+    if set(old) != set(new) or any(old[name] != new[name] for name in old if name != "developer-preview"):
+        return False
+    before, after = old["developer-preview"], new["developer-preview"]
+    if before["feature_flags"] != after["feature_flags"]:
+        return False
+    changed = [name for name in after["components"]
+               if before["components"].get(name) != after["components"][name]]
+    targets = [name for name in after["targets"] if before["targets"].get(name) != after["targets"][name]]
+    if (set(before["components"]) != set(after["components"])
+            or set(before["targets"]) != set(after["targets"])
+            or len(changed) != 1 or len(targets) != 1):
+        return False
+    name, target = changed[0], targets[0]
+    prior, selected = before["components"][name], after["components"][name]
+    if target not in prior["artifacts"] or target not in selected.get("target_revisions", {}):
+        return False
+    expected = json.loads(json.dumps(prior))
+    expected["artifacts"][target] = selected["artifacts"][target]
+    expected.setdefault("target_revisions", {})[target] = selected["target_revisions"][target]
+    descriptor = after["targets"][target]
+    artifact_uri = selected["artifacts"][target]["uri"]
+    direct_artifact = artifact_uri.startswith(PUBLIC_ORIGIN + "/releases/components/")
+    if target == "kubernetes-linux-x86_64":
+        direct_artifact = artifact_uri.startswith("oci://")
+    return (expected == selected and descriptor["components"] == before["targets"][target]["components"]
+            and name in descriptor["components"]
+            and direct_artifact
+            and descriptor["manifest"]["uri"].startswith(PUBLIC_ORIGIN + "/releases/"))
+
+
+def publish_direct_preview(storage, catalog, payload, signature, public_key, directory):
+    uri = PUBLIC_ORIGIN + "/channels/tracks.json"
+    signature_uri = uri + ".sig"
+    current = storage.get(uri)
+    signed = storage.get(signature_uri)
+    if not current or not signed:
+        return False
+    if current[0] != payload:
+        envelope = directory / "previous-public-envelope.json"
+        envelope.write_text(json.dumps({"schema_version": 1, "key_id": "release",
+                                        "payload": base64.b64encode(current[0]).decode(),
+                                        "signature": base64.b64encode(signed[0]).decode()}))
+        previous, _, _ = verified_envelope(envelope, public_key)
+        if previous == catalog:
+            return True
+        if not direct_preview_point(previous, catalog):
+            return False
+    elif signed[0] == signature:
+        return True
+    for path, destination, data, prior in (
+        (directory / "preview.json", uri, payload, current),
+        (directory / "preview.sig", signature_uri, signature, signed),
+    ):
+        if prior[0] != data:
+            path.write_bytes(data)
+            storage.put(path, destination, prior[1])
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--envelope", type=Path)
@@ -462,6 +528,7 @@ def main():
     parser.add_argument("--install-script", type=Path, required=True)
     parser.add_argument("--manifest-dir", type=Path,
                         help="read signed Mac target manifests from DIR/TAG/NAME (or DIR/NAME) instead of downloading them")
+    parser.add_argument("--tools-dir", type=Path, help="use the direct point path for R2-native preview updates")
     parser.add_argument("--plan", action="store_true", help="validate and print the object plan without remote writes")
     args = parser.parse_args()
     require(bool(args.envelope) != args.from_accepted_channel, "choose one signed catalog source")
@@ -472,6 +539,12 @@ def main():
             envelope = Path(temporary) / "tracks.json"
             envelope.write_bytes(read_accepted_channel())
         catalog, payload, signature = verified_envelope(envelope, args.public_key)
+        if args.tools_dir and not args.plan:
+            sys.path.insert(0, str(args.tools_dir.resolve()))
+            import r2_release
+            if publish_direct_preview(r2_release.Storage(), catalog, payload, signature, args.public_key, Path(temporary)):
+                print(json.dumps({"origin": PUBLIC_ORIGIN, "publication": "direct-preview"}))
+                return
         manifests = read_target_manifests(catalog, args.manifest_dir, Path(temporary))
     plan = release_plan(catalog, payload, signature, args.public_key, args.install_script, manifests)
     if args.plan:

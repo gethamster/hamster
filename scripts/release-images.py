@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_IMAGE = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
@@ -66,6 +67,30 @@ def images(commit, models):
     }
 
 
+def changed_images(paths):
+    common = {'LICENSE', '.dockerignore', 'scripts/release-images.py'}
+    studio = json.loads((ROOT / '.dagger/studio.json').read_text())['source_paths']
+    agent = json.loads((ROOT / '.dagger/agent.json').read_text())['source_paths']
+    environment = ('sandboxes/environments', 'apps/agent', 'packages/identity',
+                   'apps/studio/server/examples/thread-minion')
+    inputs = {
+        'studio': studio,
+        'agent': agent,
+        'sandbox-access': ('packages/identity', 'packages/provider-library', 'packages/sandbox-access',
+                           'packages/sandbox-credential-relay', 'apps/agent/extensions/sandbox-network-profile',
+                           'apps/agent/extensions/sandbox-placement-policy'),
+        'sandbox-preview': ('apps/studio/web', 'packages/identity', 'packages/sandbox-access/proto',
+                            'packages/sandbox-preview'),
+        'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation'),
+        'thread-minion': environment,
+        'team-workspace': environment,
+    }
+    return {name for name, roots in inputs.items() if any(
+        path in common or any(path == root or path.startswith(root + '/') for root in roots)
+        for path in paths
+    )}
+
+
 def plan(args):
     commit = args.source_commit
     require(re.fullmatch('[0-9a-f]{40}', commit), 'Source commit must be a full lowercase SHA-1')
@@ -83,6 +108,11 @@ def plan(args):
     for value in models.values():
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value), 'Invalid model profile value')
     selected = [key for name in (SETS if args.set == 'all' else [args.set]) for key in SETS[name]]
+    if args.changed_since and set(args.changed_since) != {'0'}:
+        require(re.fullmatch('[0-9a-f]{40}', args.changed_since), 'Base commit must be a full lowercase SHA-1')
+        paths = output(['git', '-C', str(ROOT), 'diff', '--name-only', '-z', args.changed_since, commit], text=True).split('\0')
+        changed = changed_images(paths)
+        selected = [key for key in selected if key in changed]
     recipes = images(commit, models)
     matrix = [dict(key=key, image=recipes[key][0], context=recipes[key][1], reference=f'{args.registry}/{recipes[key][0]}:{tag}',
                    arguments=recipes[key][2]) for key in selected]
@@ -119,6 +149,16 @@ def bundle_context(directory):
     return context
 
 
+def tracked_context(directory, commit):
+    context = directory / 'context'
+    context.mkdir()
+    archive = directory / 'source.tar'
+    run(['git', '-C', str(ROOT), 'archive', '--output', str(archive), commit])
+    run(['tar', '-xf', str(archive), '-C', str(context)])
+    archive.unlink()
+    return context
+
+
 def repository_of(reference):
     return reference.rsplit(':', 1)[0]
 
@@ -145,21 +185,37 @@ def record(reference, commit):
     return dict(reference=pinned, tag=reference, artifact=dict(uri=uri, sha256=digest, bytes=len(data)))
 
 
+def upload_r2(publisher, directory, key, commit, reference):
+    archive = directory / (key + '.docker.tar.gz')
+    with archive.open('xb') as compressed, subprocess.Popen(
+        ['docker', 'save', reference], stdout=subprocess.PIPE
+    ) as save:
+        with save.stdout:
+            run(['gzip', '-n', '-c'], stdin=save.stdout, stdout=compressed)
+        require(save.wait() == 0, 'Docker could not export the release image')
+    receipt = json.loads(output([sys.executable, str(publisher), '--component', key,
+                                '--target', 'linux-x86_64', '--source-commit', commit,
+                                '--artifact', str(archive)], text=True))
+    print(json.dumps(receipt, sort_keys=True), flush=True)
+    return receipt
+
+
 def build(args):
     entry = json.loads(args.entry)
     commit = args.source_commit
     require(output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == commit,
             'Checkout differs from the requested source commit')
     reference = entry['reference']
-    exists = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', reference], capture_output=True)
-    require(exists.returncode != 0, 'Image tag already exists in the immutable repository; select a new tag')
     with tempfile.TemporaryDirectory(prefix='release-image-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
-        context = bundle_context(Path(temporary)) if entry['context'] == 'bundles' else ROOT
-        # A single-platform manifest, as Cloud Build pushed, whatever the daemon's image store.
-        run(['docker', 'build', '--provenance=false', '--sbom=false', *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
+        directory = Path(temporary)
+        context = bundle_context(directory) if entry['context'] == 'bundles' else tracked_context(directory, commit)
+        run(['docker', 'build', '--provenance=false', '--sbom=false', '--platform=linux/amd64',
+             *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
             cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))
+        receipt = upload_r2(args.r2_publisher, Path(temporary), entry['key'], commit, reference)
+    # Keep the registry image for the existing Kubernetes consumer after the R2 upload.
     run(['docker', 'push', '--quiet', reference])
-    result = dict(key=entry['key'], image=entry['image'], source_commit=commit, **record(reference, commit))
+    result = dict(key=entry['key'], image=entry['image'], source_commit=commit, r2=receipt, **record(reference, commit))
     Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, sort_keys=True))
 
@@ -182,8 +238,11 @@ def snapshot(args):
     run(['docker', 'pull', '--quiet', args.base])
     with tempfile.TemporaryDirectory(prefix='release-snapshot-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
         registry = Path(temporary) / 'snapshots.json'
+        repository = Path(temporary) / 'source'
+        run(['git', 'clone', '--quiet', '--shared', '--no-checkout', str(ROOT), str(repository)])
+        run(['git', '-C', str(repository), 'checkout', '--quiet', '--detach', commit])
         # ponytail: the builder needs a project only to name a template; the image is project-free.
-        run([args.system, 'snapshot', 'build', '--project', SNAPSHOT_PROJECT, '--repo', str(ROOT),
+        run([args.system, 'snapshot', 'build', '--project', SNAPSHOT_PROJECT, '--repo', str(repository),
              '--base', args.base, '--registry', str(registry)])
         entry = json.loads(registry.read_text())['snapshots'][0]
     # BuildKit cannot start FROM a bare image ID, so use the builder's local tag after
@@ -227,6 +286,7 @@ def main():
     planned.add_argument('--source-commit', required=True)
     planned.add_argument('--registry', required=True)
     planned.add_argument('--tag', default='')
+    planned.add_argument('--changed-since')
     planned.add_argument('--model-provider', required=True)
     planned.add_argument('--model-id', required=True)
     planned.add_argument('--environment-model-provider', required=True)
@@ -235,6 +295,7 @@ def main():
     built.add_argument('--entry', required=True)
     built.add_argument('--source-commit', required=True)
     built.add_argument('--output', required=True)
+    built.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted = commands.add_parser('snapshot')
     snapshotted.add_argument('--base', required=True)
     snapshotted.add_argument('--system', required=True)
