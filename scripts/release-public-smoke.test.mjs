@@ -339,13 +339,18 @@ test('dependency receipt requires correlated accepted native delegation', () => 
 });
 test('dependency proof requires real validation, pinned clean source and boot reuse', () => {
   const fixture = {revision: 'a'.repeat(40)};
-  const metrics = {schema_version: 1, phase: 'warm', platform: 'linux/arm64', ecosystems: Object.fromEntries(['python', 'node', 'rust', 'go'].map(name => [name, {tests_passed: true, elapsed_ms: 1, disk_bytes: 1}]))};
-  const thread = {teamWork: {validationRuns: [{command: ['python3', 'qualification.py', '--phase', 'warm', '--platform', 'linux/arm64'], exitCode: 0, revisions: {'/sandbox/fixture': {commit: fixture.revision, dirty: false}}, generation: 1, outputTail: 'DEPENDENCY_PREPARATION_PROOF=' + JSON.stringify(metrics)}], startImages: [{generation: 1, source: 'thread-image', dependencyPreparation: {status: 'reused', preparations: [{status: 'reused', build_id: 'b'.repeat(64)}]}}]}};
+  const metrics = {schema_version: 1, phase: 'warm', platform: 'linux/arm64', sandbox_id: 'sandbox', thread_id: 'thread', generation: 1, ecosystems: Object.fromEntries(['python', 'node', 'rust', 'go'].map(name => [name, {tests_passed: true, elapsed_ms: 1, disk_bytes: 1}]))};
+  const thread = {id: 'thread', teamWork: {validationRuns: [{command: ['python3', 'qualification.py', '--phase', 'warm', '--platform', 'linux/arm64'], exitCode: 0, revisions: {'/sandbox/fixture': {commit: fixture.revision, dirty: false}}, generation: 1, outputTail: 'DEPENDENCY_PREPARATION_PROOF=' + JSON.stringify(metrics)}], startImages: [{generation: 1, sandboxId: 'sandbox', source: 'thread-image', dependencyPreparation: {status: 'reused', preparations: [{status: 'reused', build_id: 'b'.repeat(64)}]}}]}};
   assert.equal(dependencyRunProof(thread, fixture, 'warm', 'linux/arm64').metrics.phase, 'warm');
   for (const patch of [{exitCode: 1}, {outputTail: 'Assistant says it passed'}, {revisions: {'/sandbox/fixture': {commit: fixture.revision, dirty: true}}}]) {
     const changed = structuredClone(thread); Object.assign(changed.teamWork.validationRuns[0], patch);
     assert.throws(() => dependencyRunProof(changed, fixture, 'warm', 'linux/arm64'));
   }
+  const recovered = structuredClone(thread); recovered.teamWork.validationRuns[0].generation = 2;
+  recovered.teamWork.validationRuns[0].outputTail = 'DEPENDENCY_PREPARATION_PROOF=' + JSON.stringify({...metrics, generation: 2});
+  assert.equal(dependencyRunProof(recovered, fixture, 'warm', 'linux/arm64').metrics.generation, 2);
+  const unrelated = structuredClone(thread); unrelated.teamWork.startImages[0].sandboxId = 'unrelated';
+  assert.throws(() => dependencyRunProof(unrelated, fixture, 'warm', 'linux/arm64'));
   thread.teamWork.startImages[0].dependencyPreparation.status = 'installing_normally';
   assert.throws(() => dependencyRunProof(thread, fixture, 'warm', 'linux/arm64'));
 });

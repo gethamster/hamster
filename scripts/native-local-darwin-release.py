@@ -259,6 +259,11 @@ def assemble(release):
         missing = [name for name in SANDBOX_COMPONENTS if name not in release.components]
         require(not missing, f"the sandbox overlay needs built payloads for {missing}")
         candidate = overlay.compose(current)
+    if 'studio' in release.components and (release.repository / 'packages/dependency-preparation').exists():
+        require((release.payloads / 'studio/studio/lib/dependency-preparation/installation.json').is_file(),
+                'Candidate Studio payload lacks its preparation installation resources')
+        preparation = module('native_preparation_catalog', release.repository / 'scripts/dependency-preparation-package.py')
+        preparation.configure_catalog(candidate)
     inputs_dir = release.path("mac-input")
     write_json(inputs_dir / "candidate.json", candidate)
     tracks = read_json(release.repository / "distribution/tracks.json")

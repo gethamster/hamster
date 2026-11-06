@@ -93,4 +93,34 @@ class Installation(unittest.TestCase):
         self.assertEqual(catalog['initialise'][0]['unlessExists'], 'config/sandbox/refresh-on-start')
 
 
+class CatalogInputs(unittest.TestCase):
+    def test_freezes_existing_identity_and_rejects_wrong_worker_authority(self):
+        import copy
+        wiring = load('preparation-catalog-inputs')
+        pins = {'releases': {'commit': 'a' * 40}, 'sre': {'commit': 'b' * 40}}
+        project = {'source': {'tenant_id': 'tenant', 'project_id': 'catalog'},
+                   'recipe': '.dagger/native-catalog.json', 'platform': 'darwin/arm64',
+                   'revision': 9, 'follow_artifact_inputs': True,
+                   'artifact_inputs': {'components': {'preserved': True}}}
+        detail = {'build': {'id': 'c' * 64, 'state': 'succeeded',
+            'source': {'tenant_id': 'tenant', 'project_id': 'releases-arm', 'commit_sha': 'a' * 40},
+            'configuration': {'platform': 'linux/arm64', 'required_checks': ['test']}},
+            'result': {'outcome': {'status': 'succeeded', 'checks': [{'name': 'test', 'passed': True}],
+                'artifacts': [{'name': 'releases', 'sha256': 'd' * 64, 'size': 12}]}}}
+        sre = {'tenant_id': 'tenant', 'commit_sha': 'b' * 40}
+        result = wiring.configure(project, detail, sre, pins)
+        self.assertEqual(result['source'], project['source'])
+        self.assertEqual(result['artifact_inputs']['components'], {'preserved': True})
+        self.assertEqual(result['revision'], 10)
+        self.assertFalse(result['follow_artifact_inputs'])
+        self.assertFalse(result['follow_source_inputs'])
+        for field, value in [('platform', 'linux/amd64'), ('preparation', {})]:
+            invalid = copy.deepcopy(detail)
+            invalid['build']['configuration'][field] = value
+            with self.assertRaises(ValueError): wiring.configure(project, invalid, sre, pins)
+        invalid = copy.deepcopy(detail)
+        invalid['build']['source']['tenant_id'] = 'another-tenant'
+        with self.assertRaises(ValueError): wiring.configure(project, invalid, sre, pins)
+
+
 if __name__ == '__main__': unittest.main()

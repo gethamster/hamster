@@ -44,6 +44,10 @@ def assemble(scripts, inputs, sources, selection, output):
         shared.download(selection['baseline'], envelope)
         sre = root / 'sre'
         subprocess.run(['git', 'clone', '--quiet', str(sources / 'sre.bundle'), str(sre)], check=True)
+        sre_identity = native.load(sources / 'sre.json')
+        subprocess.run(['git', '-C', str(sre), 'checkout', '--quiet', '--detach', sre_identity['commit_sha']], check=True)
+        native.require(subprocess.check_output(['git', '-C', str(sre), 'rev-parse', 'HEAD^{tree}'], text=True).strip() == sre_identity['tree_sha'],
+                       'SRE validator tree differs from frozen source input')
         sys.path.insert(0, str(sre / 'scripts'))
         baseline, _ = portable.verified_native_baseline(
             envelope, scripts.parent / 'distribution/native/release-public-key.pem', sre / 'scripts')
@@ -83,12 +87,15 @@ def assemble(scripts, inputs, sources, selection, output):
                                             if key.startswith('lib/')}
             (components / (name + '.provenance.json')).unlink()
             native.put(components / (name + '.provenance.json'), receipt)
-        if 'studio' in plan['components'] and not (inputs / 'preparation-worker').is_dir():
+        prepared_studio = (components / 'studio' / 'studio/lib/dependency-preparation/installation.json').is_file()
+        if 'studio' in plan['components'] and not prepared_studio and not (inputs / 'preparation-worker').is_dir():
             raise ValueError('Candidate Studio requires its pinned preparation-worker artifact input')
-        if (inputs / 'preparation-worker').is_dir():
+        if (inputs / 'preparation-worker').is_dir() and not prepared_studio:
             native.require('studio' in plan['components'] and 'releases' in plan['components'],
                            'Preparation assembly requires candidate Studio and Releases components')
-            system_source = scripts.parent
+            system_source = root / 'preparation-system-source'
+            subprocess.run(['git', 'clone', '--quiet', str(sources / 'source.bundle'), str(system_source)], check=True)
+            subprocess.run(['git', '-C', str(system_source), 'checkout', '--quiet', '--detach', plan['systemCommit']], check=True)
             payload = components / 'studio'
             receipt_path = components / 'studio.provenance.json'
             receipt = native.load(receipt_path)
@@ -99,6 +106,8 @@ def assemble(scripts, inputs, sources, selection, output):
             receipt['executables'] = native.platform_files(payload)
             receipt_path.unlink()
             native.put(receipt_path, receipt)
+            preparation.configure_catalog(catalog)
+        elif prepared_studio:
             preparation.configure_catalog(catalog)
         native.assemble(catalog, complete, components, output, selection['version'])
         for filename in ('system-helper.source.tar.gz', 'system-helper.cli-evidence.json'):

@@ -10,6 +10,7 @@ from native_catalog import retire_publishers
 import copy
 import gzip
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -245,9 +246,18 @@ def distribution_manifest(plan,catalog,evidence,output,version):
         "applications":copy.deepcopy(catalog["applications"]["manifest"]["applications"]),"assets":assets}
 
 
+def preparation_catalog(catalog, studio_payload):
+    if not (studio_payload / 'studio/lib/dependency-preparation/installation.json').is_file():
+        return
+    spec = importlib.util.spec_from_file_location('native_preparation_catalog', Path(__file__).with_name('dependency-preparation-package.py'))
+    package = importlib.util.module_from_spec(spec); spec.loader.exec_module(package)
+    package.configure_catalog(catalog)
+
+
 def assemble_into(reference, plan, components, output, version):
     require(plan["schemaVersion"] == 1 and plan["platform"] == PLATFORM, "Unsupported producer plan")
     catalog = architecture_paths(retire_publishers(reference))
+    preparation_catalog(catalog, components / 'studio')
     require(set(plan["components"]) == set(catalog["profile"]["artifacts"]), "Producer must cover the complete catalog")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     output.mkdir(parents=True)
@@ -330,6 +340,7 @@ def splice(baseline, name, root, receipt, output):
     require(platform_files(root) or name == "clickstack", "Component contains no measured AMD64 executable")
     require(not output.exists(), "Output already exists; reconcile rather than overwrite")
     catalog = copy.deepcopy(baseline)
+    if name == 'studio': preparation_catalog(catalog, root)
     services = {key: service for key, service in catalog["profile"]["services"].items() if service["artifact"] == name}
     with tempfile.TemporaryDirectory(prefix="native-splice-") as temporary:
         # verify_service_payloads resolves COMPONENTS/ARTIFACT; expose only this payload there.

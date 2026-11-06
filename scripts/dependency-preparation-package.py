@@ -80,15 +80,15 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
     files = implementation_files(implementation)
     archive(implementation, destination / 'module.tar', files)
     shutil.copyfile(implementation / 'preparation.py', destination / 'preparation.py')
-    shutil.copyfile(scripts / 'local-dependency-preparation.py', destination / 'launch.py')
+    shutil.copyfile(system_source / 'scripts/local-dependency-preparation.py', destination / 'launch.py')
     (destination / 'launch.py').chmod(0o755)
-    python_spec = importlib.util.spec_from_file_location('preparation_python', scripts / 'preparation-python.py')
+    python_spec = importlib.util.spec_from_file_location('preparation_python', system_source / 'scripts/preparation-python.py')
     python = importlib.util.module_from_spec(python_spec)
     python_spec.loader.exec_module(python)
     host = 'darwin/arm64' if platform == 'linux/arm64' else 'linux/amd64'
     python_pin = pins['python'][host]
     python.download(python_pin, destination / 'python.tar.gz')
-    shutil.copyfile(scripts / 'preparation-python.py', destination / 'preparation_python.py')
+    shutil.copyfile(system_source / 'scripts/preparation-python.py', destination / 'preparation_python.py')
 
     (destination / 'installation.json').write_text(json.dumps({
         'schema_version': 1, 'controller': 'controller/local_service.py',
@@ -102,6 +102,19 @@ def stage(scripts, inputs, sources, system_source, destination, platform, releas
     shutil.rmtree(checkout)
     return provenance['inputs'] + [{'path': str(destination / 'python.tar.gz'), 'sha256': python_pin['sha256'], 'bytes': python_pin['bytes'], 'uri': python_pin['uri']}, {'sourceCommit': identity['commit_sha'], 'sourceTree': identity['tree_sha'],
                                     'sha256': sha(sources / 'sre.bundle'), 'bytes': (sources / 'sre.bundle').stat().st_size, 'path': str(sources / 'sre.bundle')}]
+
+
+def stage_inputs(system_source, inputs, sources, destination, platform):
+    """Shared by owning native component builders and retained catalog assembly."""
+    if inputs is None or sources is None:
+        raise ValueError('Studio preparation requires verified artifact and source input directories')
+    scripts = system_source / 'scripts'
+    spec = importlib.util.spec_from_file_location('preparation_managed_component', scripts / 'managed-component.py')
+    managed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(managed)
+    pins = json.loads((system_source / 'distribution/dependency-preparation/sources.json').read_text())
+    return stage(scripts, Path(inputs), Path(sources), system_source, destination, platform,
+                 pins['releases']['commit'], managed)
 
 
 def configure_catalog(catalog):

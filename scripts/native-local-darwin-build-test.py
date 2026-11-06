@@ -120,6 +120,27 @@ class BuildTests(unittest.TestCase):
                 catalog=self.catalog,upstream=self.upstream,
                 upstream_archive=self.upstream_archive if component=='zitadel' else None,**kwargs)
 
+    def test_studio_preparation_is_required_and_retained_in_owning_payload(self):
+        (self.source / 'packages/dependency-preparation').mkdir(parents=True)
+        (self.source / 'packages/dependency-preparation/preparation.py').write_text('fixture')
+        scripts = self.source / 'scripts'; scripts.mkdir(exist_ok=True)
+        (scripts / 'dependency-preparation-package.py').write_text(
+            "def stage_inputs(source, inputs, sources, destination, platform):\n"
+            " assert platform == 'linux/arm64' and inputs.name == 'inputs' and sources.name == 'sources'\n"
+            " destination.mkdir(parents=True)\n"
+            " (destination / 'installation.json').write_text('{}')\n"
+            " return [{'kind': 'verified-preparation-input'}]\n")
+        subprocess.run(['git','-C',str(self.source),'add','.'],check=True)
+        subprocess.run(['git','-C',str(self.source),'commit','-qm','preparation'],check=True)
+        self.commit = builder.git(self.source, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'verified preparation'):
+            self.build('studio')
+        self.assertEqual(self.calls, [])
+        report = self.build('studio', preparation_inputs=self.root / 'inputs', preparation_sources=self.root / 'sources')
+        self.assertTrue((Path(report['payload']) / 'studio/lib/dependency-preparation/installation.json').is_file())
+        receipt = builder.assembly.load(Path(report['receipt']))
+        self.assertEqual(receipt['inputs'][-1], {'kind': 'verified-preparation-input'})
+
     def test_studio_receipt_is_consumed_by_real_complete_catalog_assembler(self):
         with patch.dict(os.environ, {'SECRET_TOKEN':'excluded','DATABASE_URL':'excluded','SCCACHE_DIR':'/private/cache','SCCACHE_CACHE_SIZE':'4G'}):
             report = self.build('studio')
