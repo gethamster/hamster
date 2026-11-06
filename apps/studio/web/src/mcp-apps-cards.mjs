@@ -369,7 +369,11 @@ const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
  * never a URL. */
 export function walkthroughFromMeta(meta) {
   const items = list(object(meta)["supabuild/walkthrough"]).map(object)
-    .map((item, index) => /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(text(item.src)) ? walkthroughImage(index, item.caption, item.side, text(item.src)) : null)
+    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the images.
+    .map((item, index) => {
+      const shown = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(text(item.src)) && walkthroughImage(index, item.caption, undefined, text(item.src));
+      return shown ? { ...shown, side: { before: "Before", after: "After" }[text(item.side)] } : null;
+    })
     .filter(Boolean);
   return { rows: walkthroughRows(items), images: items.map(item => item.image) };
 }
@@ -592,7 +596,7 @@ export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", block
  * none while a question waits for its answer or the thread hasn't started. */
 export function threadComposer(card) {
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
-  if (["queued", "running", "ready"].includes(card.work)) return { mode: "message", note: "" };
+  if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
   if (card.work === "blocked" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
   return { mode: "", note: "" };

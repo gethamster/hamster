@@ -317,7 +317,8 @@ const delivered = (sourceChange, extra = {}) => cardModel("thread", {
     scopeBinding: { scope: { title: "Green Get started button", fileId: DOC } }, ...extra,
   },
   _meta: { "supabuild/walkthrough": [
-    { caption: "Home page", side: "before", src: JPEG }, { caption: "Home page", side: "after", src: JPEG },
+    // As Studio sends them: each caption already shown with its side.
+    { caption: "Before · Home page", side: "before", src: JPEG }, { caption: "After · Home page", side: "after", src: JPEG },
     { caption: "On a phone", side: null, src: JPEG }, { caption: "Linked", src: "https://evil.example/x.png" },
   ] },
   isError: false,
@@ -375,7 +376,7 @@ test("without a change, a delivered thread keeps its pull request and preview; a
 
 test("the composer follows Studio's: an open thread's agent takes a message, a finished one asks Chief for a follow-up", () => {
   const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
-  for (const state of ["queued", "running", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
+  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
   assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
   assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });

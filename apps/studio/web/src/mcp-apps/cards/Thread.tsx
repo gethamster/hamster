@@ -3,7 +3,7 @@ import { MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Chip, Empty, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 
@@ -20,15 +20,18 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
     trailing={thread.state ? <StatusPill>{thread.state}</StatusPill> : undefined} onClick={() => void bridge.open(thread.studioUrl)} />)}</Rows>;
 }
 
-/** Reads the thread again with `show_thread` and shows what it read in place. */
+/** Reads the thread again with `show_thread` and shows what it read in place; the card it read, if any. */
 async function refresh(threadId: string) {
   const result = await bridge.callTool("show_thread", { thread_id: threadId });
-  if (cardModel("thread", result).kind === "thread") bridge.showFollowUp(result);
+  const model = cardModel("thread", result);
+  if (model.kind !== "thread") return null;
+  bridge.showFollowUp(result);
+  return model;
 }
 
 /** An approved change merges on Studio's own schedule: the card re-reads every few seconds, while visible, until the
  * change settles (merged or held) or two minutes pass. */
-const MERGE_POLL_MS = 3_000;
+const MERGE_POLL_MS = POLL_FLOOR_MS;
 const MERGE_POLL_LIMIT_MS = 120_000;
 function useMergePolling(card: ThreadCard) {
   const merging = card.change?.state === "approved" && !!card.threadId;
@@ -54,7 +57,9 @@ type ChangeAct = "submit" | "approve";
 
 /** Submit for review and Approve and merge, as the person's own Git access: one at a time, a retry of the same click
  * sends the same operation_id, and every outcome but a retryable fault re-reads the thread, which shows the change's
- * new state. A refusal that retrying can't help leaves `exit`, the change's Studio page. */
+ * new state. After a refusal the re-read settles it, as a decision card's does: a change past the clicked step (an
+ * earlier attempt landed, or someone else acted) is done; one still at that step (it moved to a new head) offers it
+ * again under a new operation. A refusal that retrying can't help leaves `exit`, the change's Studio page. */
 function useChangeActions(card: ThreadCard) {
   const { run, busy, locked, exit, notice } = useCardAction(
     key => key === "submit" ? THREAD_WORDS.submitting : THREAD_WORDS.approving,
@@ -70,9 +75,13 @@ function useChangeActions(card: ThreadCard) {
       ...(action === "approve" && change.baseSha ? { base_sha: change.baseSha } : {}) });
     const outcome = decideOutcome(result, change.studioUrl || card.studioUrl, THREAD_WORDS);
     if (outcome.done) void bridge.updateModelContext(`The person ${action === "submit" ? "submitted for review" : "approved and merged"} the change from ${fence(card.title)} on its card.`);
-    if (outcome.done || outcome.refresh) await refresh(card.threadId);
-    pending.current = outcome.retry ? operation : null;
-    return outcome;
+    const read = outcome.done || outcome.refresh ? await refresh(card.threadId) : null;
+    const settled = !outcome.done && read
+      ? changeStep(read.change).act === action ? { ...outcome, retry: true, calm: true, studioUrl: undefined } : { done: true, message: "", retry: false, refresh: false }
+      : outcome;
+    // A host refusal may have reached Studio: keep its key, so sending again replays rather than acting twice.
+    pending.current = (settled.retry && !settled.calm) || (outcome.host && !settled.done) ? operation : null;
+    return settled;
   });
   return { act, busy, locked, exit, notice };
 }
@@ -172,7 +181,8 @@ function Composer({ card }: { card: ThreadCard }) {
       void bridge.updateModelContext(`The person ${mode === "ask" ? "asked for changes to" : "messaged"} ${fence(card.title)} from its card: ${fence(message)}`);
       await refresh(card.threadId);
     }
-    pending.current = outcome.retry ? operation : null;
+    // A host refusal may have reached Studio: keep its key, so sending again replays rather than sending twice.
+    pending.current = outcome.retry || outcome.host ? operation : null;
     return outcome;
   });
   const label = mode === "ask" ? THREAD_WORDS.ask : THREAD_WORDS.message;
