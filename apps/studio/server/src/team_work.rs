@@ -15,6 +15,7 @@ mod attention;
 mod code_checkpoint;
 mod completion;
 mod recovery;
+pub(crate) mod screenshot;
 mod start_image;
 mod validation;
 
@@ -125,7 +126,7 @@ pub(crate) async fn status(
     attention["stage"] = json!(stage);
     attention["state"] = json!(shown);
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":work.as_ref().map(|r|r.get::<String,_>("progress")),"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 pub(crate) async fn external(
@@ -405,6 +406,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.validation"
                     | "team.code_checkpoint"
                     | "team.snapshot_trial"
+                    | "team.screenshot"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -444,6 +446,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.validation"
                 | "team.code_checkpoint"
                 | "team.snapshot_trial"
+                | "team.screenshot"
                 | "terminology.check"
         )
     });
@@ -478,6 +481,10 @@ pub(crate) async fn native(
         binding.as_ref().ok_or(AppError::Forbidden)?;
         return crate::snapshot_trials::thread_operation(state, thread, context.actor_id, &args)
             .await;
+    }
+    if operation == "team.screenshot" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return screenshot::save(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
