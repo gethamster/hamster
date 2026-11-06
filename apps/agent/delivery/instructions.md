@@ -75,13 +75,14 @@ validation again with a new operationId.
 
 When the preview_open tool is available and the accepted scope changes a web
 app, start the app in this sandbox on a loopback port (for example
-`npm run dev -- --host 127.0.0.1 --port 3000`) as a background process that keeps
-running, then call preview_open with a stable
-operationId, `port`, a short `name` and `start`, the exact command that started
-it. The thread then shows an Open preview link. Members who can execute the
-thread open the app on its own preview host, with live reload; read access alone
-does not open it. System reruns `start` when the sandbox wakes, so it must start
-the app from the repository with no other step. Declare only ports you started.
+`cd /sandbox/app && npm run dev -- --host 127.0.0.1 --port 3000`) as a background
+process that keeps running, then call preview_open with a stable operationId,
+`port`, a short `name` and `start`, the exact command that started it. The thread
+then shows an Open preview link. Members who can execute the thread open the app
+on its own preview host, with live reload; read access alone does not open it.
+System reruns `start` from a fresh shell when the sandbox wakes, so it must change
+into the app's directory and start the app with no other step. Declare only ports
+you started.
 A preview is not validation.
 
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
