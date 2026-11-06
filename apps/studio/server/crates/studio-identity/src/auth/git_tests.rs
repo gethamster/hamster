@@ -1,6 +1,37 @@
 use super::*;
 use axum::{Json, routing::get};
 use serde_json::json;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn git_bursts_do_not_consume_interactive_signin_budget() -> anyhow::Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = super::super::identity_tests::state(pool).await?;
+    let router = super::super::router().with_state(state);
+    let cookie = format!("rate-fixture={}", Uuid::new_v4());
+    for _ in 0..121 {
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/internal/git/authorize")
+                    .header(header::COOKIE, &cookie)
+                    .body(axum::body::Body::empty())?,
+            )
+            .await?;
+        assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+    let response = router
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/auth/session")
+                .header(header::COOKIE, cookie)
+                .body(axum::body::Body::empty())?,
+        )
+        .await?;
+    assert_ne!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
 
 fn headers(method: &str, path: &str) -> HeaderMap {
     HeaderMap::from_iter([
