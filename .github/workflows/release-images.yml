@@ -149,7 +149,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: gethamster/oss-sre
-          ref: 2e9919e55b9e9620e8fef61d9e71b73828e5b8fd
+          ref: 4efb44ee06ff403cb94fe99a0cfe70524f5963d5
           path: release-tools
           token: ${{ steps.release-tools-token.outputs.token }}
           persist-credentials: false
