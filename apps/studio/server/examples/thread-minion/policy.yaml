@@ -201,6 +201,8 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+        # A scoped package's metadata is `/@scope%2fname`; OpenShell rejects %2F unless allowed.
+        allow_encoded_slash: true
   # Yarn 2+ releases (corepack, for `packageManager`) and its registry mirror.
   yarn:
     name: yarn
@@ -218,6 +220,7 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+        allow_encoded_slash: true
   # Node versions nvm installs (curl) and the headers node-gyp builds native modules with.
   nodejs:
     name: nodejs

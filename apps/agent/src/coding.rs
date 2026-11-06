@@ -68,11 +68,21 @@ pub enum Input {
     },
     Inspect {
         attempt_id: String,
+        #[serde(default)]
+        wait_seconds: Option<u64>,
     },
     Cancel {
         operation_id: String,
         attempt_id: String,
     },
+}
+
+/// Longest an `inspect` waits for a running session to stop.
+const INSPECT_WAIT_MAX_SECS: u64 = 120;
+
+/// An inspect's wait: none by default, at most `INSPECT_WAIT_MAX_SECS`.
+fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_secs(seconds.unwrap_or(0).min(INSPECT_WAIT_MAX_SECS))
 }
 
 /// Anthropic requires an object root; the tagged enum still validates strictly.
@@ -83,6 +93,7 @@ pub fn tool_schema() -> Value {
         "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
         "prompt":{"type":"string","description":"Required for start: the coding task against /sandbox/app."},
         "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
+        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
         "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}
     }})
 }
@@ -434,13 +445,18 @@ impl Supervisor {
         let mut running = Vec::new();
         for entry in entries {
             let id = entry?.file_name().to_string_lossy().into_owned();
-            let attempt = self.attempt(&id)?;
-            let latest = self.read::<Turn>(&self.turn_path(&id, attempt.turns))?;
-            if latest.is_some_and(|turn| self.alive(&turn)) {
+            if self.attempt_running(&id)? {
                 running.push(id);
             }
         }
         Ok(running)
+    }
+
+    /// Whether the attempt's latest turn is a live process of this generation.
+    fn attempt_running(&self, id: &str) -> anyhow::Result<bool> {
+        let attempt = self.attempt(id)?;
+        let latest = self.read::<Turn>(&self.turn_path(id, attempt.turns))?;
+        Ok(latest.is_some_and(|turn| self.alive(&turn)))
     }
 
     fn command(
@@ -549,6 +565,8 @@ impl Supervisor {
             .env("IS_SANDBOX", "1")
             .env("DISABLE_AUTOUPDATER", "1")
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            // gh 2.103.2 sends telemetry by default to a host the thread policy denies.
+            .env("GH_TELEMETRY", "0")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(false);
         // Keep the provider's egress trust and proxy settings; nothing else is inherited.
@@ -928,6 +946,30 @@ impl Supervisor {
             "note":"A heartbeat or exit is liveness, not validation or delivery."}),
         )
     }
+
+    /// Wait while the session runs, checking its process every second, then inspect
+    /// once: when it stops or `wait` ends.
+    pub async fn inspect_waiting(
+        &self,
+        attempt_id: &str,
+        wait: std::time::Duration,
+    ) -> anyhow::Result<Value> {
+        let deadline = tokio::time::Instant::now() + wait;
+        // The exit watcher records the status just after the process is reaped;
+        // until then the turn reads as exited_unobserved. Give it a few ticks.
+        let mut unobserved = 0;
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline || !self.attempt_running(attempt_id)? {
+                let result = self.inspect(attempt_id)?;
+                unobserved += 1;
+                if now >= deadline || result["state"] != "exited_unobserved" || unobserved > 3 {
+                    return Ok(result);
+                }
+            }
+            tokio::time::sleep((deadline - now).min(std::time::Duration::from_secs(1))).await;
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1087,7 +1129,15 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             Some(operation_id.clone()),
             supervisor.cancel(operation_id, attempt_id).await?,
         ),
-        Input::Inspect { attempt_id } => (None, supervisor.inspect(attempt_id)?),
+        Input::Inspect {
+            attempt_id,
+            wait_seconds,
+        } => (
+            None,
+            supervisor
+                .inspect_waiting(attempt_id, inspect_wait(*wait_seconds))
+                .await?,
+        ),
     };
     record(&client, supervisor.generation, operation, &result).await?;
     // Code leaves the sandbox after every supervised step, so a replacement
@@ -1591,5 +1641,94 @@ mod tests {
             "One primary coding session is already running"
         );
         assert_eq!(s.attempt("att-a").unwrap().turns, 1);
+    }
+
+    #[tokio::test]
+    async fn inspect_waits_until_the_session_stops_or_the_wait_ends() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        let running = |id: &str, pid: u32| {
+            let attempt = Attempt {
+                attempt_id: id.into(),
+                harness: Harness::Codex,
+                native_session_id: None,
+                turns: 1,
+            };
+            s.write(&s.attempt_dir(id).join("attempt.json"), &attempt)
+                .unwrap();
+            s.write(
+                &s.turn_path(id, 1),
+                &Turn {
+                    pid: Some(pid),
+                    generation: 3,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        };
+        // A session that ends after about a second (reaped, so it is gone).
+        let mut child = std::process::Command::new("sleep")
+            .arg("1")
+            .spawn()
+            .unwrap();
+        running("att-ends", child.id());
+        // Reap it, then record the exit a little later, as the exit watcher does;
+        // the gap must not end the wait as exited_unobserved.
+        let (root, app_dir) = (dir.path().join("coding"), app.clone());
+        std::thread::spawn(move || {
+            let status = child.wait().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            let watcher = Supervisor::at(&root, &app_dir, 3);
+            let path = watcher.turn_path("att-ends", 1);
+            let mut turn = watcher.read::<Turn>(&path).unwrap().unwrap();
+            turn.exit_code = status.code();
+            watcher.write(&path, &turn).unwrap();
+        });
+        let started = Instant::now();
+        let seen = s
+            .inspect_waiting("att-ends", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(seen["state"], "idle");
+        assert_eq!(seen["exitCode"], 0);
+        assert!(started.elapsed() < Duration::from_secs(5), "returned late");
+        // A session that keeps running: the wait ends at its limit.
+        running("att-runs", std::process::id());
+        let started = Instant::now();
+        let seen = s
+            .inspect_waiting("att-runs", Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(seen["state"], "running");
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        // No wait, or zero, stays immediate; a longer wait is capped.
+        assert_eq!(inspect_wait(None), Duration::ZERO);
+        assert_eq!(inspect_wait(Some(0)), Duration::ZERO);
+        assert_eq!(inspect_wait(Some(30)), Duration::from_secs(30));
+        assert_eq!(
+            inspect_wait(Some(900)),
+            Duration::from_secs(INSPECT_WAIT_MAX_SECS)
+        );
+        let started = Instant::now();
+        let seen = s
+            .inspect_waiting("att-runs", inspect_wait(None))
+            .await
+            .unwrap();
+        assert_eq!(seen["state"], "running");
+        assert!(started.elapsed() < Duration::from_millis(500));
+        let parsed: Input = serde_json::from_value(
+            json!({"action":"inspect","attempt_id":"att-runs","wait_seconds":60}),
+        )
+        .unwrap();
+        assert!(matches!(
+            parsed,
+            Input::Inspect {
+                wait_seconds: Some(60),
+                ..
+            }
+        ));
     }
 }

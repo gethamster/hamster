@@ -18,10 +18,11 @@ FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 class BuildEnvironmentTests(unittest.TestCase):
     def test_compiler_cache_settings_survive_without_provider_credentials(self):
-        with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "OPENAI_API_KEY": "not-a-build-input"}):
+        with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "HTTPS_PROXY": "http://build-proxy:3128", "OPENAI_API_KEY": "not-a-build-input"}):
             env = package.clean_environment()
         self.assertEqual(env["SCCACHE_DIR"], "/private/cache")
         self.assertEqual(env["SCCACHE_CACHE_SIZE"], "4G")
+        self.assertEqual(env["HTTPS_PROXY"], "http://build-proxy:3128")
         self.assertNotIn("OPENAI_API_KEY", env)
 
 

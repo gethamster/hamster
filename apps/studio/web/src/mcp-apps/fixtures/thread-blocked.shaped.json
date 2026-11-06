@@ -1,0 +1,36 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5f",
+    "title": "Green Get started button on the home page",
+    "state": "running",
+    "attention": {
+      "stage": "Delivering",
+      "state": "Working",
+      "waitingFor": null
+    },
+    "progress": "",
+    "questions": [],
+    "deliveries": [
+      {
+        "id": "d-2",
+        "sequence": 2,
+        "state": "blocked",
+        "failureCode": "authority_or_session",
+        "attempts": 2
+      }
+    ],
+    "pullRequest": null,
+    "previews": [],
+    "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5f",
+    "untrusted": [
+      "title"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    }
+  }
+}

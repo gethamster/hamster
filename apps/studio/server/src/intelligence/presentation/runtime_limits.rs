@@ -2,7 +2,8 @@
 use super::*;
 use sqlx::PgConnection;
 
-fn canonical(request: &Value, session: &str) -> bool {
+/// Whether `request` is exactly the harness-minted token-limit request of `session`.
+pub(crate) fn canonical(request: &Value, session: &str) -> bool {
     let input = &request["action"]["input"];
     let Some(kind @ ("input" | "output")) = input["kind"].as_str() else {
         return false;

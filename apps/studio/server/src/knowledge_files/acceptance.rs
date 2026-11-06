@@ -6,7 +6,6 @@ use super::okf::{self, Status};
 use super::*;
 use serde_yaml::Value as Yaml;
 use sqlx::{Postgres, Transaction};
-use std::sync::Arc;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,6 +82,53 @@ pub(crate) fn strip_lifecycle(metadata: &mut serde_yaml::Mapping, keep_status: b
     stripped
 }
 
+/// What a requested decision does to a document in its current standing. A request never
+/// fails for the standing: an accept promotes reference or historical text, a reject of
+/// accepted guidance retires it, and a request the document already satisfies changes nothing.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    status: Status,
+    /// How the standing was adapted, for the receipt; `None` for the plain decision.
+    repair: Option<&'static str>,
+}
+
+impl Outcome {
+    fn of(requested: Status, current: Option<Status>) -> Option<Self> {
+        use Status::*;
+        let (status, repair) = match (requested, current) {
+            (Accepted, Some(Accepted)) => return None,
+            (Accepted, Some(Proposed)) => (Accepted, None),
+            (Accepted, None) => (Accepted, Some("promoted from reference")),
+            (Accepted, Some(_)) => (Accepted, Some("promoted from historical")),
+            (Rejected | Retired, Some(Accepted)) => (Retired, None),
+            (Rejected | Retired, Some(Proposed)) => (Rejected, None),
+            (Rejected | Retired, None) => (Rejected, Some("rejected reference text")),
+            (Rejected | Retired, Some(_)) => return None,
+            (Proposed | Superseded, _) => return None,
+        };
+        Some(Self { status, repair })
+    }
+}
+
+/// `content` without what an earlier decision wrote, so a new decision starts clean.
+fn without_lifecycle(content: &str) -> AppResult<String> {
+    let (mut metadata, body) = okf::split(content).map_err(invalid)?;
+    strip_lifecycle(&mut metadata, false);
+    okf::compose(&metadata, &body).map_err(invalid)
+}
+
+/// The decision a person's words name, as `accept`, `reject` or `retire`.
+pub(crate) fn action_named(words: &str) -> Option<&'static str> {
+    let word = words.trim().to_ascii_lowercase();
+    let word = word.trim_end_matches(['.', '!']);
+    match word {
+        "accept" | "accepted" | "approve" | "approved" | "yes" | "ok" | "promote" => Some("accept"),
+        "reject" | "rejected" | "decline" | "declined" | "no" => Some("reject"),
+        "retire" | "retired" | "withdraw" | "remove" => Some("retire"),
+        _ => None,
+    }
+}
+
 /// The longest decision rationale, in UTF-8 bytes.
 pub(crate) const RATIONALE_MAX_BYTES: usize = 4000;
 
@@ -131,10 +177,9 @@ pub(crate) async fn decide_tx(
     if let Some(prior) = sqlx::query("SELECT file_id,revision,action,result_revision FROM knowledge_file_acceptances WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
-        if prior.get::<Uuid, _>("file_id") != input.file_id
-            || prior.get::<Uuid, _>("revision") != input.revision
-            || prior.get::<String, _>("action") != input.action
-        {
+        // The same document under one key is a retry, even when the head it reviewed has
+        // since moved (often by this very decision) or the decision adapted its action.
+        if prior.get::<Uuid, _>("file_id") != input.file_id {
             return Err(AppError::Conflict("This decision operation recorded another decision.".into()));
         }
         return Ok(json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
@@ -151,19 +196,24 @@ pub(crate) async fn decide_tx(
     );
     let node = graph.nodes.get(&input.file_id).ok_or(AppError::NotFound)?;
     let current = node.concept.as_ref().and_then(|c| c.status);
-    if status == Status::Retired {
-        // Retirement withdraws accepted guidance at the reviewed revision; its
-        // bytes and receipts stay as audit history.
-        if current != Some(Status::Accepted) {
-            return Err(AppError::Conflict(
-                "Only an accepted record can be retired.".into(),
-            ));
-        }
-    } else if current.is_some_and(|s| s != Status::Proposed) {
-        return Err(AppError::Conflict(
-            "Only a proposed record can be decided; author a new proposal instead.".into(),
-        ));
-    }
+    // A decision adapts to the document's standing instead of refusing it.
+    let Some(outcome) = Outcome::of(status, current) else {
+        return Ok(
+            json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":input.revision,"superseded":[],"supersedes":null,"replayed":false,"unchanged":true}),
+        );
+    };
+    let status = outcome.status;
+    let action = match status {
+        Status::Accepted => "accept",
+        Status::Rejected => "reject",
+        _ => "retire",
+    };
+    let original =
+        normalize::repair(&node.path, &node.content).unwrap_or_else(|| node.content.clone());
+    let original = match outcome.repair {
+        Some(_) => without_lifecycle(&original)?,
+        None => original,
+    };
     let decided_at = chrono::Utc::now().to_rfc3339();
     let mut fields = if status == Status::Retired {
         vec![
@@ -186,7 +236,10 @@ pub(crate) async fn decide_tx(
         fields.iter().all(|(key, _)| LIFECYCLE_KEYS.contains(key)),
         "an import must strip every key a decision writes"
     );
-    let content = okf::with_lifecycle(&node.content, status, &fields).map_err(invalid)?;
+    let content = okf::with_lifecycle(&original, status, &fields).map_err(invalid)?;
+    let applicability = okf::parse(&content)
+        .map(|c| c.applies_to.join(","))
+        .unwrap_or_default();
     let mut upserts = vec![(node.id, node.path.clone(), content)];
     let mut superseded = Vec::new();
     if status == Status::Accepted {
@@ -209,11 +262,6 @@ pub(crate) async fn decide_tx(
             superseded.push(target.id);
         }
     }
-    let applicability = node
-        .concept
-        .as_ref()
-        .map(|c| c.applies_to.join(","))
-        .unwrap_or_default();
     let (result, _) = apply_system_tx(
         state,
         tx,
@@ -228,7 +276,7 @@ pub(crate) async fn decide_tx(
     let previous: Option<Uuid> = superseded.first().copied();
     sqlx::query("INSERT INTO knowledge_file_acceptances(id,project_id,thread_id,file_id,revision,previous_revision,applicability,actor_id,operation_id,action,result_revision,rationale,superseded,channel) VALUES($1,$2,$3,$4,$5,NULL,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(Uuid::new_v4()).bind(project).bind(thread).bind(input.file_id).bind(input.revision)
-        .bind(&applicability).bind(actor).bind(operation).bind(&input.action).bind(result)
+        .bind(&applicability).bind(actor).bind(operation).bind(action).bind(result)
         .bind(input.rationale.trim()).bind(json!(superseded)).bind(channel.as_str()).execute(&mut **tx).await?;
     if let Some(thread) = thread {
         sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1 AND file_id=$2")
@@ -238,7 +286,7 @@ pub(crate) async fn decide_tx(
             .await?;
     }
     Ok(
-        json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false}),
+        json!({"fileId":input.file_id,"action":action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false,"repaired":outcome.repair}),
     )
 }
 
@@ -248,10 +296,7 @@ pub(crate) async fn member_approval(
     state: &AppState,
     grant: &Grant,
 ) -> AppResult<Option<AppState>> {
-    let member = AppState {
-        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
-        ..state.clone()
-    };
+    let member = crate::member_state(state).await?;
     match member
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
@@ -550,4 +595,33 @@ pub(crate) async fn proposals(
         proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2}}));
     }
     Ok(json!(proposals))
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+
+    #[test]
+    fn a_decision_adapts_to_the_documents_standing() {
+        use Status::*;
+        let of = |requested, current| {
+            Outcome::of(requested, current).map(|o| (o.status, o.repair.is_some()))
+        };
+        assert_eq!(of(Accepted, Some(Proposed)), Some((Accepted, false)));
+        assert_eq!(of(Accepted, None), Some((Accepted, true)));
+        assert_eq!(of(Accepted, Some(Rejected)), Some((Accepted, true)));
+        assert_eq!(of(Accepted, Some(Accepted)), None);
+        assert_eq!(of(Rejected, Some(Accepted)), Some((Retired, false)));
+        assert_eq!(of(Retired, Some(Proposed)), Some((Rejected, false)));
+        assert_eq!(of(Rejected, Some(Rejected)), None);
+    }
+
+    #[test]
+    fn names_a_decision_in_plain_words() {
+        assert_eq!(action_named(" Accept."), Some("accept"));
+        assert_eq!(action_named("approve"), Some("accept"));
+        assert_eq!(action_named("decline"), Some("reject"));
+        assert_eq!(action_named("withdraw"), Some("retire"));
+        assert_eq!(action_named("maybe"), None);
+    }
 }

@@ -1,0 +1,212 @@
+//! PostgreSQL contract probe: a member's message from Studio's thread composer
+//! steers the thread's delivery agent under the member's own authority.
+use super::*;
+use sqlx::PgPool;
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_studio_thread_message_steers_its_delivery_agent() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("team_browser_message", 8).await?;
+    let result = exercise(&schema.pool(), "test-only".into()).await;
+    schema.drop().await?;
+    result
+}
+
+async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT origin_actor_id,text,state FROM team_deliveries WHERE thread_id=$1 AND origin_grant_id IS NULL AND origin_actor_id IS NOT NULL ORDER BY sequence",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: url,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "browser-message-contract".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let (owner, executor, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await?;
+    for (user, name) in [
+        (owner, "Owner"),
+        (executor, "Executor"),
+        (commenter, "Commenter"),
+    ] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(user)
+            .bind(name)
+            .execute(&mut *tx)
+            .await?;
+    }
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    for member in [executor, commenter] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(org)
+            .bind(member)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // An invited member may edit and execute; the commenter may only edit and comment.
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, executor)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(commenter).execute(&mut *tx).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+        .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    let (thread, conversation, discussion) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).bind(discussion).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_discussions(id,thread_id,title) VALUES($1,$2,'Palette')")
+        .bind(discussion)
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    // The delivery agent's conversation is isolated from the thread's Chief conversation.
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
+        .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','ready')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let projected = json!({"id":thread});
+    let send = |actor: Uuid, payload: Value, op: &'static str| {
+        let (state, projected) = (state.clone(), projected.clone());
+        async move {
+            crate::integrations::dispatch_human(&state, actor, &projected, "message", &payload, op)
+                .await
+        }
+    };
+
+    // A member who may execute the thread steers its delivery agent.
+    send(executor, json!({"text":"Use the blue palette."}), "steer-1").await?;
+    let queued = deliveries(pool, thread).await?;
+    assert_eq!(
+        queued,
+        [(executor, "Use the blue palette.".into(), "queued".into())]
+    );
+    let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(lifecycle, "queued", "the parked agent is woken");
+    // A retried submission is the same message, not a second one.
+    send(executor, json!({"text":"Use the blue palette."}), "steer-1").await?;
+    assert_eq!(
+        deliveries(pool, thread).await?.len(),
+        1,
+        "replay queues once"
+    );
+
+    // While the agent's question is open the composer talks to Chief, which this fixture
+    // has not configured, and queues nothing.
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'q-open','Which palette?',$3)")
+        .bind(Uuid::new_v4()).bind(thread).bind(owner).execute(pool).await?;
+    let asked = send(executor, json!({"text":"Blue."}), "steer-q").await;
+    assert!(
+        matches!(&asked, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+        "{asked:?}"
+    );
+    sqlx::query("DELETE FROM team_questions WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
+    // A member who may only comment is refused and queues nothing.
+    let refused = send(commenter, json!({"text":"Ship it as is."}), "steer-2").await;
+    assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
+    // A discussion message still goes to Chief, which this fixture has not configured,
+    // and queues no delivery.
+    let discussed = send(
+        executor,
+        json!({"text":"Which palette reads better?","resourceId":discussion}),
+        "discuss-1",
+    )
+    .await;
+    assert!(
+        matches!(&discussed, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+        "{discussed:?}"
+    );
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
+    // A message forwarded from a discussion carries its provenance and goes to Chief too,
+    // even from a member who may only comment.
+    let forwarded = send(
+        commenter,
+        json!({"text":"Which palette reads better?","provenance":{"sourceId":discussion,"destinationId":thread,"deliveryId":"forward-1"}}),
+        "forward-1",
+    )
+    .await;
+    assert!(
+        matches!(&forwarded, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+        "{forwarded:?}"
+    );
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
+    // Authority removed after the message was queued is checked again at delivery: the
+    // message is withdrawn, and neither the queue nor the thread is blocked by it.
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Executor'")
+        .bind(org).bind(executor).execute(pool).await?;
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(pool)
+        .await?;
+    let taken = dispatch_one(&state).await;
+    assert!(matches!(taken, Ok(true)), "{taken:?}");
+    let (_, _, withdrawn) = &deliveries(pool, thread).await?[0];
+    assert_eq!(
+        withdrawn, "withdrawn",
+        "a revoked member's message is not delivered"
+    );
+    let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(
+        lifecycle, "running",
+        "reconciliation reads where the thread stands"
+    );
+
+    // The owner's lapsed client grant is reported as the thread's state, never as the
+    // member's own sign-in.
+    sqlx::query("UPDATE team_work SET state='ready' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+        .bind(grant)
+        .execute(pool)
+        .await?;
+    let lapsed = send(owner, json!({"text":"Carry on."}), "steer-3").await;
+    assert!(matches!(lapsed, Err(AppError::Conflict(_))), "{lapsed:?}");
+    Ok(())
+}

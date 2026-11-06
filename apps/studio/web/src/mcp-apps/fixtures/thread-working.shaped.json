@@ -1,0 +1,37 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5d",
+    "title": "Frankfurt cutover dry run",
+    "state": "running",
+    "attention": {
+      "stage": "Running the cutover checklist",
+      "state": "Working",
+      "waitingFor": null
+    },
+    "progress": "Rollback command written and tested against the 25% step.",
+    "questions": [],
+    "deliveries": [
+      {
+        "id": "d-1",
+        "sequence": 1,
+        "state": "queued",
+        "failureCode": null,
+        "attempts": 0
+      }
+    ],
+    "pullRequest": null,
+    "previews": [],
+    "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5d",
+    "untrusted": [
+      "title",
+      "progress"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    }
+  }
+}

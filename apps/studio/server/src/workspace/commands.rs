@@ -41,6 +41,17 @@ pub(crate) async fn execute_agent(
 ) -> AppResult<Value> {
     execute_as(state, actor, id, input, CommandOrigin::Agent).await
 }
+/// The member's own command, exactly as Studio's composer sends it, from a card in their
+/// agent host. `state` must carry the member's unscoped policy (`crate::member_state`): a
+/// grant-scoped one is refused, as a browser human's dispatch is.
+pub(crate) async fn execute_member(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+) -> AppResult<Value> {
+    execute_as(state, actor, id, input, CommandOrigin::BrowserHuman).await
+}
 /// Retired Build requests may only read an already completed operation.
 /// This read-only check must precede both command reservation and upstream I/O.
 pub(crate) async fn require_recorded_build(
@@ -190,7 +201,7 @@ async fn execute_as(
         } else {
             input.action.as_str()
         };
-        let patch = if origin == CommandOrigin::BrowserHuman {
+        let dispatched = if origin == CommandOrigin::BrowserHuman {
             crate::integrations::dispatch_human(
                 state,
                 actor,
@@ -199,7 +210,7 @@ async fn execute_as(
                 &dispatched_payload,
                 &input.operation_id,
             )
-            .await?
+            .await
         } else {
             crate::integrations::delivery::dispatch(
                 state,
@@ -209,7 +220,16 @@ async fn execute_as(
                 &dispatched_payload,
                 &input.operation_id,
             )
-            .await?
+            .await
+        };
+        let patch = match dispatched {
+            Ok(patch) => patch,
+            Err(error) => {
+                if dispatched_action == "message" {
+                    mark_undelivered(state, org, actor, &input.operation_id).await;
+                }
+                return Err(error);
+            }
         };
         projection::record_backend_state(&state.pool, id, &patch).await?;
         let mut tx = state.pool.begin().await?;
@@ -277,6 +297,26 @@ fn is_external(action: &str) -> bool {
             | "finding"
             | "resolve_finding"
     )
+}
+/// The command state of a thread message that is stored in the thread but that Chief
+/// did not receive. Its result stays empty, so the same operation ID resends it.
+pub(super) const UNDELIVERED: &str = "undelivered";
+
+/// Records that the agent did not receive a stored thread message (for example, the
+/// project workspace was starting or being replaced). The thread then shows the message
+/// as not delivered, with a retry, instead of as an ordinary sent message. A failure to
+/// record this is logged; the caller still returns the delivery error.
+async fn mark_undelivered(state: &AppState, org: Uuid, actor: Uuid, operation: &str) {
+    let marked = sqlx::query("UPDATE commands SET state=$4 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND result IS NULL")
+        .bind(org)
+        .bind(actor)
+        .bind(operation)
+        .bind(UNDELIVERED)
+        .execute(&state.pool)
+        .await;
+    if let Err(error) = marked {
+        tracing::warn!(%org, %actor, operation, %error, "could not record an undelivered thread message");
+    }
 }
 fn text<'a>(p: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     let value = p[key]

@@ -222,5 +222,98 @@ class ProducerTests(unittest.TestCase):
                 self.assertEqual(producer.sha(base / "release" / name),row["sha256"])
 
 
+class SpliceTests(unittest.TestCase):
+    PACKAGE = "system-agent-0.1.0-" + producer.TARGET
+
+    def baseline(self):
+        pin = lambda name, digest: {"archive": "system-native-local-linux-x86_64-" + name + "-old.tar.gz",
+                                    "sha256": digest * 64, "bytes": 5, "sourceCommit": "b" * 40,
+                                    "platform": producer.PLATFORM}
+        artifacts = {"agent": pin("agent", "1"), "studio": pin("studio", "2"), "walgit": pin("walgit", "3")}
+        return {"completeSystem": True, "schemaVersion": 1, "profile": {"artifacts": artifacts, "services": {
+            "agent": {"artifact": "agent", "executable": self.PACKAGE + "/bin/native_package.py",
+                      "runtimeExecutable": self.PACKAGE + "/bin/system-agent", "arguments": [], "environment": {}},
+            "studio": {"artifact": "studio", "executable": "studio/bin/studio", "arguments": [], "environment": {}},
+            "walgit": {"artifact": "walgit", "executable": "bin/walgit-server", "arguments": [], "environment": {}}}},
+            "applications": {"agentPath": self.PACKAGE, "studioPath": "studio", "manifest": {
+                "version": "0.1.41", "sourceCommit": "b" * 40, "applications": {
+                    "agent": {"local": {"asset": artifacts["agent"]["archive"]}},
+                    "studio": {"asset": artifacts["studio"]["archive"]}},
+                "assets": {row["archive"]: {"sha256": row["sha256"], "bytes": 5} for row in artifacts.values()}}}}
+
+    def payload(self, base, name):
+        root = base / name
+        if name == "studio":
+            (root / "studio/bin").mkdir(parents=True)
+            (root / "studio/bin/studio").write_bytes(elf())
+            (root / "studio/bin/studio").chmod(0o755)
+        else:
+            package = root / self.PACKAGE
+            (package / "bin").mkdir(parents=True)
+            (package / "bin/system-agent").write_bytes(elf())
+            (package / "bin/native_package.py").write_text("#!/bin/sh\nexit 0\n")
+            for path in (package / "bin").iterdir():
+                path.chmod(0o755)
+            (package / "manifest.json").write_text(json.dumps({
+                "platform": {"rustTarget": producer.TARGET}, "source": {"gitCommit": PIN, "dirty": False},
+                "build": {"execution": {"profile": "local", "sandboxBackend": "process"}},
+                "artifacts": {"binarySha256": "9" * 64}, "application": {"revision": "source:new"},
+                "adamSdk": {"gitRevision": "c" * 40}}))
+        receipt = {"schemaVersion": 1, "artifact": name, "platform": producer.PLATFORM, "sourceCommit": PIN,
+                   "files": producer.inventory(root)}
+        return root, receipt
+
+    def test_studio_splice_replaces_only_studio_and_its_application_row(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base, before = Path(temporary), self.baseline()
+            root, receipt = self.payload(base, "studio")
+            catalog = producer.load(producer.splice(before, "studio", root, receipt, base / "out"))
+            studio = catalog["profile"]["artifacts"]["studio"]
+            self.assertEqual(producer.sha(base / "out" / studio["archive"]), studio["sha256"])
+            self.assertEqual(studio["sourceCommit"], PIN)
+            for name in ("agent", "walgit"):
+                self.assertEqual(catalog["profile"]["artifacts"][name], before["profile"]["artifacts"][name])
+            self.assertEqual(catalog["profile"]["services"], before["profile"]["services"])
+            row = catalog["applications"]["manifest"]["applications"]["studio"]
+            self.assertEqual(row, {"asset": studio["archive"], "sourceCommit": PIN,
+                                   "binarySha256": producer.sha(root / "studio/bin/studio")})
+            self.assertEqual(catalog["applications"]["manifest"]["applications"]["agent"],
+                             before["applications"]["manifest"]["applications"]["agent"])
+            self.assertEqual(set(catalog["applications"]["manifest"]["assets"]),
+                             {row["archive"] for row in catalog["profile"]["artifacts"].values()})
+            self.assertEqual(before, self.baseline())
+
+    def test_agent_splice_rebinds_the_local_agent_identity(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root, receipt = self.payload(base, "agent")
+            with patch.object(producer.subprocess, "run"):
+                catalog = producer.load(producer.splice(self.baseline(), "agent", root, receipt, base / "out"))
+            agent = catalog["applications"]["manifest"]["applications"]["agent"]["local"]
+            self.assertEqual(agent["asset"], catalog["profile"]["artifacts"]["agent"]["archive"])
+            self.assertEqual((agent["sourceCommit"], agent["sourceRevision"]), (PIN, "source:new"))
+            self.assertEqual(agent["execution"], {"profile": "local", "sandboxBackend": "process"})
+
+    def test_splice_rejects_changed_payloads_foreign_components_and_overwrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root, receipt = self.payload(base, "studio")
+            with self.assertRaisesRegex(ValueError, "Baseline catalog lacks"):
+                producer.splice(self.baseline(), "unknown-service", root, {**receipt, "artifact": "unknown-service"}, base / "a")
+            (root / "studio/extra").write_text("late")
+            with self.assertRaisesRegex(ValueError, "changed after production"):
+                producer.splice(self.baseline(), "studio", root, receipt, base / "b")
+            (root / "studio/extra").unlink()
+            (base / "c").mkdir()
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                producer.splice(self.baseline(), "studio", root, receipt, base / "c")
+            (root / "studio/bin/helper").write_bytes(elf())
+            (root / "studio/bin/studio").unlink()
+            with self.assertRaisesRegex(ValueError, "Missing service executable"):
+                producer.splice(self.baseline(), "studio", root, {**receipt, "files": producer.inventory(root)},
+                                base / "d")
+
+
 if __name__ == "__main__":
     unittest.main()

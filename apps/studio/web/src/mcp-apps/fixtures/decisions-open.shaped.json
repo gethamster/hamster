@@ -1,0 +1,95 @@
+{
+  "structuredContent": {
+    "revision": "r1",
+    "total": 6,
+    "canDecide": true,
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "decisions"
+    ],
+    "decisions": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000121",
+        "path": "decisions/21.md",
+        "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+        "type": "Decision",
+        "standing": "proposed",
+        "snippet": "",
+        "rationale": "The 100% step would land on the week we expect the most traffic of the year with Marcus out two days. Moving after Resolve seems safer to me.",
+        "proposedBy": {
+          "actor": "Jordan Kim",
+          "at": "2026-11-02T16:20:00Z"
+        },
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000121"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000114",
+        "path": "decisions/14.md",
+        "title": "Fall back to ingest shards when replica lags",
+        "type": "Decision",
+        "standing": "proposed",
+        "snippet": "",
+        "rationale": "For the four days around the keynote, a slower query from the shards seems better to me than a lag error on stage.",
+        "proposedBy": {
+          "actor": "Sarah Chen",
+          "at": "2026-11-03T10:05:00Z"
+        },
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000114"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000116",
+        "path": "decisions/16.md",
+        "title": "Per-tier cap on explainer spend",
+        "type": "Decision",
+        "standing": "proposed",
+        "snippet": "",
+        "rationale": "Enterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.",
+        "proposedBy": {
+          "actor": "Marcus Rodriguez",
+          "at": "2026-10-27T09:00:00Z"
+        },
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000116"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000101",
+        "path": "decisions/01.md",
+        "title": "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off",
+        "type": "Decision",
+        "standing": "accepted",
+        "snippet": "",
+        "rationale": "Pending ALTERs re-ran during every shard rebalance in the multi-region fanout and tripped query timeouts under sustained load. One moving part at a time until Frankfurt is cut over.",
+        "proposedBy": null,
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000101"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000102",
+        "path": "decisions/02.md",
+        "title": "Every cutover step names its rollback before it runs",
+        "type": "Decision",
+        "standing": "accepted",
+        "snippet": "",
+        "rationale": "If a regional routing step goes wrong we need a tested way back, not a plan written during the incident.",
+        "proposedBy": null,
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000102"
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000103",
+        "path": "decisions/03.md",
+        "title": "Cohort builder and dashboard reads run on the analytics read replica",
+        "type": "Decision",
+        "standing": "accepted",
+        "snippet": "",
+        "rationale": "Cohort queries on the ingest shards were the main source of the query timeouts customers saw this quarter.",
+        "proposedBy": null,
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000103"
+      }
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decisions",
+      "title": "Decisions"
+    }
+  }
+}

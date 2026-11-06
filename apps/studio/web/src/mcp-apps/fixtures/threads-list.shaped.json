@@ -1,0 +1,38 @@
+{
+  "structuredContent": {
+    "threads": [
+      {
+        "id": "t-1",
+        "title": "Frankfurt cutover dry run",
+        "state": "Working",
+        "stage": "Running the cutover checklist",
+        "studioUrl": "{origin}/#thread=t-1"
+      },
+      {
+        "id": "t-2",
+        "title": "Green Get started button on the home page",
+        "state": "Done",
+        "stage": "",
+        "studioUrl": "{origin}/#thread=t-2"
+      },
+      {
+        "id": "t-3",
+        "title": "Per-tier explainer cap in the billing meter",
+        "state": "Needs input",
+        "stage": "Waiting for an answer",
+        "studioUrl": "{origin}/#thread=t-3"
+      }
+    ],
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "threads"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "threads",
+      "title": "Delivery thread"
+    }
+  }
+}

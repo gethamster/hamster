@@ -139,6 +139,7 @@ fn effect(operation: &str) -> Effect {
         "threads.list"
         | "team.get"
         | "chief.get"
+        | "chief.waiting"
         | "knowledge.list"
         | "knowledge.search"
         | "knowledge.get"
@@ -155,8 +156,8 @@ fn effect(operation: &str) -> Effect {
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
-        "memory.remember" | "memory.forget" | "knowledge.create" | "webhook.save"
-        | "webhook.remove" => Effect::Records,
+        "memory.remember" | "memory.forget" | "knowledge.create" | "knowledge.decide"
+        | "webhook.save" | "webhook.remove" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -239,6 +240,7 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "team.answer",
             "chief.update",
+            "knowledge.decide",
             "webhook.save",
             "memory.remember"
         ]
@@ -492,6 +494,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Read,
+            "discovery/requests".into(),
+            None,
+            "chief.waiting",
+            json!({}),
+        ),
+        (
+            Verb::Read,
             format!("discovery/{I}/requests"),
             None,
             "chief.get",
@@ -624,6 +633,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"),
             "knowledge.create",
             json!({"operationId":"scope-1","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"}),
+        ),
+        (
+            Verb::Update,
+            format!("knowledge/{D}/decision?key=decide-1"),
+            Some("accept"),
+            "knowledge.decide",
+            json!({"operationId":"decide-1","id":D,"action":"accept"}),
         ),
         (
             Verb::Create,
@@ -1280,5 +1296,77 @@ fn every_contract_says_who_decides_alike() {
             sentence.contains("where the host offers Accept"),
             "{sentence}"
         );
+    }
+}
+
+/// A text-only host reads where a thread stands and its next step, with each link it has.
+#[test]
+fn a_thread_reads_as_its_next_step_in_words() {
+    let studio = "https://studio.example/#thread=t";
+    let review = "https://studio.example/#releases?project=p&change=submission%3As";
+    let pull = "https://github.com/acme/shop/pull/42";
+    let preview = "https://studio.example/sandbox-previews/open/t/3000";
+    let status = |state: &str, change: Value| {
+        json!({
+            "state": state, "studioUrl": studio, "pullRequest": pull,
+            "previews": [{"name":"api"},{"name":"web","url":preview}],
+            "attention": {"stage":"Delivery in progress","state":"Working"},
+            "sourceChange": change,
+        })
+    };
+    let change = |state: &str, can_review: bool, can_approve: bool| {
+        json!({"state":state,"canReview":can_review,"canApprove":can_approve,"studioUrl":review,
+            "mergeSha":"0123456789abcdef0123","blockers":["Source changed. Reconcile the thread."]})
+    };
+    let links = format!(" Pull request: {pull}. Preview: {preview}.");
+    for (status, line) in [
+        (
+            status("running", Value::Null),
+            format!("Working: Delivery in progress. Studio: {studio}"),
+        ),
+        (
+            json!({"state":"completed","studioUrl":studio,"sourceChange":null}),
+            format!("Delivered. Studio: {studio}"),
+        ),
+        (
+            status("completed", Value::Null),
+            format!("Delivered.{links} Studio: {studio}"),
+        ),
+        (
+            status("completed", change("available", true, false)),
+            format!(
+                "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}{links}"
+            ),
+        ),
+        (
+            status("completed", change("available", false, false)),
+            format!(
+                "Delivered. The change waits for someone with write access to Git to submit it: {review}{links}"
+            ),
+        ),
+        (
+            status("completed", change("pending", true, true)),
+            format!(
+                "Changes awaiting your approval — open it in Studio to approve and merge it: {review}{links}"
+            ),
+        ),
+        (
+            status("completed", change("pending", false, false)),
+            format!("Changes awaiting approval by someone with merge access: {review}{links}"),
+        ),
+        (
+            status("completed", change("approved", false, false)),
+            format!("Approved; merging now: {review}{links}"),
+        ),
+        (
+            status("completed", change("merged", false, false)),
+            format!("Merged as 0123456789ab: {review}{links}"),
+        ),
+        (
+            status("completed", change("held", false, false)),
+            format!("Needs attention: Source changed. Reconcile the thread. {review}{links}"),
+        ),
+    ] {
+        assert_eq!(thread_next_step(&status), line, "{status}");
     }
 }

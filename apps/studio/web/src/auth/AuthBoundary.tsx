@@ -2,6 +2,7 @@ import { SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { setApiSession, type Session } from '../api'
 import { Login } from './Login'
+import { LoadingPulse } from '../components/LoadingPulse'
 export type { Session } from '../api'
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
@@ -63,7 +64,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     setSession(null)
     setLoading(false)
   }, [session])
-  if (loading) return <main className="flex min-h-screen items-center justify-center"><p role="status">Loading…</p></main>
+  if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label="Loading…" /></main>
   const loginRequested = ['authRequest', 'mfa'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset)=/.test(window.location.hash)
   if (!session || loginRequested) return <Login onAuthenticated={refresh} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>

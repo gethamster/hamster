@@ -1,3 +1,6 @@
+import type { ChangeState } from "./change-labels.mjs";
+import type { WalkthroughImage } from "./walkthrough-line.mjs";
+
 export const INLINE_ROWS: number;
 export const MORE_ROWS: number;
 
@@ -44,6 +47,8 @@ export type ThreadCard = {
   title: string;
   state: string;
   stage: string;
+  /** The thread's work state as Studio stores it: queued, running, waiting, ready, blocked, completed or failed. */
+  work: string;
   waiting: string;
   actionRequired: boolean;
   progress: string;
@@ -52,7 +57,43 @@ export type ThreadCard = {
   deliveries: ThreadDelivery[];
   latestDelivery: ThreadDelivery | null;
   studioUrl: string;
+  pullRequestUrl: string;
+  /** Set only while the thread's preview opens. */
+  previewUrl: string;
+  change: SourceChange | null;
+  /** The card's one-time approvals, from widget-only `_meta`: for the change's step, and for asking on a finished
+   * thread; "" when none was given. */
+  approvals: { submit: string; approve: string; ask: string };
+  walkthrough: { rows: WalkthroughImage[][]; images: WalkthroughImage[] };
 };
+export type SourceChange = {
+  id: string;
+  /** our_git (submitted for review, then approved) or github (an open pull request, approved and merged here). */
+  provider: string;
+  state: ChangeState;
+  label: string;
+  canReview: boolean;
+  canApprove: boolean;
+  /** The person's own Git access on the project: write submits for review, merge approves. */
+  access: { review: boolean; approve: boolean };
+  repository: string;
+  branch: string;
+  baseBranch: string;
+  headSha: string;
+  /** The exact base reviewed against; approving a pull request sends it back. */
+  baseSha: string;
+  mergeSha: string;
+  blockers: string[];
+  files: { path: string; additions: number; deletions: number }[];
+  fileCount: number;
+  additions: number;
+  deletions: number;
+  project: string;
+  studioUrl: string;
+};
+export type ThreadActionKey = "submit" | "approve" | "pullRequest" | "preview" | "change" | "studio";
+export type ThreadAction = { key: ThreadActionKey; label: string; primary: boolean };
+export type ThreadComposer = { mode: "" | "message" | "ask" | "closed"; note: string };
 export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
 export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; studioUrl: string };
 export type GuidanceEntry = { id: string; title: string; why: string; studioUrl: string };
@@ -78,7 +119,25 @@ export function decisionCard(data: unknown): DecisionCard;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
 export function distinctStage(state: string, stage: string): string;
-export function threadCard(data: unknown): ThreadCard;
+export function threadCard(data: unknown, meta?: unknown): ThreadCard;
+export function walkthroughFromMeta(meta: unknown): ThreadCard["walkthrough"];
+export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;
+export const THREAD_WORDS: {
+  delivered: string; screenshots: (count: number) => string; files: (count: number, additions: number, deletions: number) => string;
+  mergingInto: (base: string) => string; mergedInto: (base: string) => string; mergedAs: (sha: string) => string;
+  submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
+  openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openInReleases: string; reviewInReleases: string;
+  needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
+  walkthrough: string; changes: string; moreFiles: (count: number) => string;
+  message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
+  send: string; sending: string; sent: string; asked: string;
+  closed: { blocked: string; failed: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
+};
+export const DELIVERY_LABELS: Record<string, string>;
+export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
+export function threadActionPlan(card: ThreadCard): ThreadAction[];
+export function threadMeta(card: ThreadCard): string;
+export function threadComposer(card: ThreadCard): ThreadComposer;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
@@ -136,10 +195,10 @@ export type DecisionFact =
   | { kind: "link"; label: string; link: DecisionLink }
   | { kind: "tags"; label: string; tags: string[] };
 export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): DecisionFact[];
-export function decideOutcome(result: ToolResultLike, studioUrl?: string): ActionOutcome;
+export function decideOutcome(result: ToolResultLike, studioUrl?: string, words?: { chatCantRun: string; refused: string }): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
 export type DecideOperation = { action: "accept" | "reject"; id: string };
-export function operationFor(pending: DecideOperation | null, action: DecideOperation["action"], mint: () => string): DecideOperation;
+export function operationFor<A extends string = DecideOperation["action"]>(pending: { action: A; id: string } | null, action: A, mint: () => string): { action: A; id: string };
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;
 export const REREAD_ON_VIEW_MS: number;
 export function rereadOnView(state: { wasOut: boolean; settling: boolean; last: number; now: number }): boolean;

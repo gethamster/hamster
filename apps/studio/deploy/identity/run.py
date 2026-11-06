@@ -180,6 +180,8 @@ def postgres(args, sql: str) -> str:
     if args.native_binary:
         private_file(args.postgres_admin_service_file)
         environment = os.environ | {"PGSERVICEFILE": str(args.postgres_admin_service_file), "PGSERVICE": "studio_identity_admin"}
+        libraries = str(args.psql.resolve().parent.parent / "lib")
+        environment["LD_LIBRARY_PATH"] = os.pathsep.join(filter(None, [libraries, environment.get("LD_LIBRARY_PATH")]))
         result = subprocess.run([str(args.psql), "-X", "-v", "ON_ERROR_STOP=1", "-At"], input=sql.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment)
         if result.returncode:
             raise RuntimeError("identity database provisioning failed; no credentials are printed")

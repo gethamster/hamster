@@ -96,7 +96,60 @@ command and records its argv, exit code, git revisions, toolchain and output tai
 through `team.validation`; a missing toolchain is recorded without running.
 `snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
 the thread's repositories at a commit the runtime resolved (committed, pushed and
-passing `system-agent recipe check`); it never changes the served snapshot. A
+passing `system-agent recipe check`); it never changes the served snapshot.
+`preview_open` (`team.preview`) records one app port that answers HTTP on the
+sandbox loopback, with the command that starts it, for the current generation
+(at most 4). Only a member with `execute` on both the project and the thread opens it, at
+`/sandbox-previews/open/{thread}/{port}` on the preview runtime; a reader sees the
+preview without a link. The runtime resolves the thread through
+`POST /internal/sandbox/preview/resolve`, which also asks to wake a suspended
+sandbox, then authorizes the `tm-` sandbox with that `port`. A request with a port
+admits only a port the current generation declared, and records the use. The
+thread's starter keeps the checks from before thread previews: their private
+conversation, the project and the thread, each for the requested action. Another
+member who can run the thread, and a starter whose conversation does not admit the
+action, get only the preview runtime's port request and, from sandbox access (which
+sends the method, and for `ForwardTcp` the port it opens), `GetSandbox` and a
+`ForwardTcp` to a declared port, each checked as `execute` on the project and on
+the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay with
+the starter's own checks. Without the method or the port, that member is refused.
+While a preview was used in the last 10 minutes, a
+`team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
+again until it is accepted. A runtime that saved no draft (a woken generation runs
+no turn) names no draft checkpoint, and Studio records the one this generation
+observed, else the one the thread last stopped with, refusing when there is
+neither. Every declaration names
+the command that starts the app, so a sleeping thread's latest previews keep their
+link, which wakes it. Its
+owner restarts those apps, the agent declares them again without a model turn, and
+that declaration ends the earlier previews. Outside a turn the runtime may call
+only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension ends
+the conversation's harness session, so every activation names the runtime's session
+by its binding, and Studio admits those three on the current generation's binding
+key alone (a turn's calls of them pass the same way). Every other capability still
+needs the conversation's current session. When any generation declared a preview,
+completion counts as preview use, so the suspension right after it is held. A
+completed thread stays suspended rather than retired while all of these hold: a
+preview was used (or the thread completed) in the last 14 days, a rolling window
+that each open and each authorize with a port renews; some generation declared a
+port; no wake has been pending for more than 15 minutes; and the starter's grant is
+unrevoked and unexpired, with a token, on an active account. Its link in Studio and
+in an assistant's `read threads/<id>` then wakes it like any sleeping thread's, with
+no model turn, but only while the starter can still execute the thread; a completed
+thread never restarts in another sandbox. When any condition fails, the lifecycle
+owner retires it and deletes its sandbox; its previews are then not found.
+Studio also suspends a completed thread its runtime left running (`idle_one`): once
+no preview was used for 70 minutes, or once a hold reaches 60 minutes, which Studio
+starts itself for a completed thread in use without one. It names the draft
+checkpoint the thread holds and never invents one: a thread with none is skipped
+once, and if it is still running a period later it is recorded lost and retired.
+Studio serves no preview traffic.
+`thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
+generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line
+plain-text caption and an optional before or after side. An item sent again at the
+same index replaces it. Studio stores it in object storage
+and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
+who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
 failed or missing-toolchain runs, and publishes
@@ -106,6 +159,15 @@ Identical retries return the same publication. No separate Discovery prompt is
 needed to put the result in team knowledge. Human acceptance and release remain
 separate operations; the result records Delivery's summary and the recorded
 validation runs, not independent approval. A sandbox filesystem is not the team's knowledge store.
+After the completion commits, Studio adds the newest generation's walkthrough to the
+pull request the summary names, as the GitHub App with a token narrowed to that
+project repository's contents and pull requests: a parentless commit of the PNGs
+under `refs/system/screenshots/<thread>` (outside branches and tags) and one marked
+Walkthrough section in the description, linking them by commit under their escaped
+captions. It does so only
+for a pull request from the thread's own `system/<short thread id>` branch in that
+repository, and a failure never touches the completion. GitHub's attachment upload
+accepts no third-party App token, so the thread itself never uploads them.
 
 Private memory is scoped to one person in one organization and is served only to a
 session whose verified audience is that person alone; it is never mounted into a

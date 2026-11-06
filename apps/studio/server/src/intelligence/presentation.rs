@@ -15,12 +15,13 @@ use axum::{
     routing::get,
 };
 pub use inputs::capture_native_inputs;
+pub(crate) use inputs::reduce_inputs;
 #[cfg(test)]
 pub(crate) use inputs::runtime_limit_smoke;
 pub(crate) use inputs::{
-    RoutedAnswer, channel_pending, channel_reply, channel_requests, eve_delivery, routed_replies,
-    routed_requests,
+    RoutedAnswer, channel_reply, channel_requests, eve_delivery, routed_replies, routed_requests,
 };
+pub(crate) use runtime_limits::canonical as canonical_session_limit;
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub(crate) use snapshots::{capture_source_snapshot, snapshot_readable, snapshot_valid};

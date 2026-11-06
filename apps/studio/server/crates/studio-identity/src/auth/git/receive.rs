@@ -1,0 +1,342 @@
+//! Inspect only receive-pack's command prelude, then stream its pack unchanged.
+use super::*;
+use axum::body::{Body, BodyDataStream, Bytes};
+use bytes::BytesMut;
+use futures::{StreamExt, stream};
+
+const MAX_PRELUDE: usize = 1024 * 1024;
+const MAX_COMMANDS: usize = 4096;
+
+pub(super) async fn receive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    match Config::from_env() {
+        Ok(config) => match receive_request(&state, &headers, body, &config, None).await {
+            Ok(response) => response,
+            Err(status) => status.into_response(),
+        },
+        Err(status) => status.into_response(),
+    }
+}
+
+async fn receive_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Body,
+    config: &Config,
+    identity: Option<&ZitadelClient>,
+) -> Result<Response, StatusCode> {
+    let headers = normalized_headers(headers)?;
+    let target = receive_target(&headers)?;
+    let client = transport()?;
+    let principal = authenticate(&client, config, &headers).await?;
+    if !principal.write {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let prelude = tokio::time::timeout(Duration::from_secs(30), read_commands(body))
+        .await
+        .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
+    let actor = authorize_verified(
+        state,
+        &headers,
+        config,
+        identity,
+        &target,
+        &principal,
+        prelude.main,
+    )
+    .await?;
+    let delegated = if prelude.main && actor.is_some() {
+        Some(merger_authorization(&client, config).await?)
+    } else {
+        None
+    };
+    if let Some(actor) = actor.filter(|_| !prelude.updates.is_empty()) {
+        audit_attempt(
+            state,
+            config,
+            &target,
+            actor,
+            &prelude.updates,
+            delegated.is_some(),
+        )
+        .await?;
+    }
+    forward(
+        &headers,
+        config,
+        target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
+        prelude,
+        delegated,
+    )
+    .await
+}
+
+fn normalized_headers(headers: &HeaderMap) -> Result<HeaderMap, StatusCode> {
+    let original = one_header(headers, "x-original-uri")?;
+    let mut result = headers.clone();
+    if !original.starts_with("/git/") {
+        let uri =
+            HeaderValue::from_str(&format!("/git{original}")).map_err(|_| StatusCode::FORBIDDEN)?;
+        result.insert("x-original-uri", uri);
+    }
+    Ok(result)
+}
+
+async fn merger_authorization(
+    client: &reqwest::Client,
+    config: &Config,
+) -> Result<HeaderValue, StatusCode> {
+    let token = config
+        .merge_authorization
+        .clone()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let headers = HeaderMap::from_iter([(header::AUTHORIZATION, token.clone())]);
+    let merger = authenticate(client, config, &headers)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !merger.write || !config.merge_services.contains(&merger.principal) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(token)
+}
+
+async fn audit_attempt(
+    state: &AppState,
+    config: &Config,
+    target: &Target,
+    actor: Uuid,
+    updates: &[serde_json::Value],
+    delegated: bool,
+) -> Result<(), StatusCode> {
+    let mut connection = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (org, project) = scope(&mut connection, config, target).await?;
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'git.push.authorized',$4)")
+        .bind(org).bind(actor).bind(project)
+        .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"outcome":"authorized_attempt"}))
+        .execute(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(())
+}
+
+fn receive_target(headers: &HeaderMap) -> Result<Target, StatusCode> {
+    let target = target(headers)?;
+    let uri: Uri = one_header(headers, "x-original-uri")?
+        .parse()
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    if one_header(headers, "x-original-method")? != "POST"
+        || target.access != Access::Write
+        || target.repository.is_none()
+        || uri.path()
+            != format!(
+                "/git/{}.git/git-receive-pack",
+                target.repository.as_deref().unwrap_or_default()
+            )
+        || uri.query().is_some()
+        || headers
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|value| value != "identity")
+        || headers
+            .get(header::CONTENT_TYPE)
+            .is_none_or(|value| value != "application/x-git-receive-pack-request")
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(target)
+}
+
+struct Prelude {
+    bytes: Bytes,
+    carry: Bytes,
+    stream: BodyDataStream,
+    main: bool,
+    updates: Vec<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct Commands {
+    bytes: BytesMut,
+    cursor: usize,
+    length: Option<usize>,
+    refs: HashSet<String>,
+    main: bool,
+    updates: Vec<serde_json::Value>,
+}
+impl Commands {
+    /// Returns the unconsumed pack bytes once the command flush packet arrives.
+    fn feed(&mut self, mut chunk: Bytes) -> Result<Option<Bytes>, StatusCode> {
+        loop {
+            let wanted = self.cursor + self.length.unwrap_or(4);
+            if wanted > MAX_PRELUDE {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            let count = (wanted - self.bytes.len()).min(chunk.len());
+            self.bytes.extend_from_slice(&chunk.split_to(count));
+            if self.bytes.len() < wanted {
+                return Ok(None);
+            }
+            if self.length.is_none() {
+                let header = std::str::from_utf8(&self.bytes[self.cursor..wanted])
+                    .map_err(|_| StatusCode::BAD_REQUEST)?;
+                let length =
+                    usize::from_str_radix(header, 16).map_err(|_| StatusCode::BAD_REQUEST)?;
+                if length == 0 {
+                    return Ok(Some(chunk));
+                }
+                if !(4..=65520).contains(&length) {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                self.length = Some(length);
+            } else {
+                let payload = &self.bytes[self.cursor + 4..wanted];
+                let parsed = command(payload, self.refs.is_empty())?;
+                if let Some((old, new, name)) = parsed {
+                    if self.refs.len() >= MAX_COMMANDS || !self.refs.insert(name.to_owned()) {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                    self.main |= name == "refs/heads/main";
+                    self.updates
+                        .push(serde_json::json!({"ref":name,"old":old,"new":new}));
+                }
+                self.cursor = wanted;
+                self.length = None;
+            }
+        }
+    }
+}
+
+fn command(payload: &[u8], first: bool) -> Result<Option<(&str, &str, &str)>, StatusCode> {
+    let payload = payload.strip_suffix(b"\n").unwrap_or(payload);
+    let command = if let Some(index) = payload.iter().position(|&b| b == 0) {
+        if !first || payload[index + 1..].contains(&0) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        &payload[..index]
+    } else {
+        payload
+    };
+    let text = std::str::from_utf8(command).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let parts: Vec<_> = text.split(' ').collect();
+    let oid = |value: &str| {
+        matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    if parts.len() == 2 && parts[0] == "shallow" && oid(parts[1]) {
+        return Ok(None);
+    }
+    if parts.len() != 3
+        || !oid(parts[0])
+        || !oid(parts[1])
+        || parts[0].len() != parts[1].len()
+        || (parts[0].bytes().all(|b| b == b'0') && parts[1].bytes().all(|b| b == b'0'))
+        || !valid_ref(parts[2])
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(Some((parts[0], parts[1], parts[2])))
+}
+
+fn valid_ref(name: &str) -> bool {
+    name.starts_with("refs/")
+        && !name.ends_with(['/', '.'])
+        && !name.contains(['\\', ' ', '~', '^', ':', '?', '*', '['])
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name.bytes().any(|b| b < 32 || b == 127)
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+async fn read_commands(body: Body) -> Result<Prelude, StatusCode> {
+    let mut input = body.into_data_stream();
+    let mut commands = Commands::default();
+    while let Some(chunk) = input.next().await {
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if let Some(carry) = commands.feed(chunk)? {
+            // Git probes chunked RPC authentication with exactly one flush packet.
+            // It carries no ref updates and must never borrow merge authority.
+            if commands.refs.is_empty() {
+                if !carry.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                while let Some(extra) = input.next().await {
+                    if !extra.map_err(|_| StatusCode::BAD_REQUEST)?.is_empty() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                }
+            }
+            return Ok(Prelude {
+                bytes: commands.bytes.freeze(),
+                carry,
+                stream: input,
+                main: commands.main,
+                updates: commands.updates,
+            });
+        }
+    }
+    Err(StatusCode::BAD_REQUEST)
+}
+
+async fn forward(
+    headers: &HeaderMap,
+    config: &Config,
+    repository: &str,
+    prelude: Prelude,
+    delegated: Option<HeaderValue>,
+) -> Result<Response, StatusCode> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(3600))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let url = config
+        .auth_url
+        .join(&format!("/{repository}.git/git-receive-pack"))
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let content = stream::iter([Ok::<_, axum::Error>(prelude.bytes), Ok(prelude.carry)])
+        .chain(prelude.stream);
+    let mut request = client.post(url).body(reqwest::Body::wrap_stream(content));
+    for name in [header::AUTHORIZATION, header::COOKIE, header::CONTENT_TYPE] {
+        if delegated.is_some() && (name == header::AUTHORIZATION || name == header::COOKIE) {
+            continue;
+        }
+        if let Some(value) = headers.get(&name) {
+            request = request.header(name, value);
+        }
+    }
+    if let Some(value) = delegated {
+        request = request.header(header::AUTHORIZATION, value);
+    }
+    if let Some(value) = headers.get("git-protocol") {
+        request = request.header("git-protocol", value);
+    }
+    let upstream = request
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let status = upstream.status();
+    let response_headers = upstream.headers().clone();
+    let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
+    *response.status_mut() = status;
+    for name in [
+        header::CONTENT_TYPE,
+        header::CACHE_CONTROL,
+        header::WWW_AUTHENTICATE,
+    ] {
+        if let Some(value) = response_headers.get(&name) {
+            response.headers_mut().insert(name, value.clone());
+        }
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+#[path = "receive_tests.rs"]
+mod tests;

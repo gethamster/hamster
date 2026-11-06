@@ -67,20 +67,6 @@ function PlatformIcon({ url }: { url: string }) {
         <circle cx="15.5" cy="12.5" r="3.5" />
       </svg>
     );
-  if (host === "slack.com" || host.endsWith(".slack.com"))
-    return (
-      <svg
-        viewBox="0 0 24 24"
-        width="20"
-        height="20"
-        aria-hidden="true"
-        stroke="currentColor"
-        strokeWidth="4"
-        strokeLinecap="round"
-      >
-        <path d="M8 3v7M3 8h1M14 3h1M14 8h7M21 14v1M16 14v7M8 21h1M3 16h7" />
-      </svg>
-    );
   return <Link2 size={18} aria-hidden="true" />;
 }
 export function ContextPanel({ thread, command, onError }: Props) {

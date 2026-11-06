@@ -24,9 +24,7 @@ where
 pub async fn dispatch(args: Box<dyn adam::ScheduleHandlerArgs>) -> anyhow::Result<()> {
     let flushes = [
         ("observations", crate::channels::observations::flush().await),
-        ("ingress", crate::channels::ingress::flush().await),
         ("deliveries", crate::channels::deliveries::flush().await),
-        ("outreach", crate::channels::outreach::flush().await),
     ];
     poll_despite_flushes(flushes, super::channels::email::poll(&*args)).await
 }

@@ -24,6 +24,14 @@ pub fn require() -> anyhow::Result<()> {
     GitHubApp::from_env().map(|_| ())
 }
 
+/// `https://github.com/<owner>/<repo>/pull/<n>` as (`owner/repo`, n).
+pub(crate) fn pull_request_number(url: &str) -> Option<(String, u64)> {
+    let (name, number) = url
+        .strip_prefix("https://github.com/")?
+        .split_once("/pull/")?;
+    Some((name.to_owned(), number.parse().ok()?))
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(

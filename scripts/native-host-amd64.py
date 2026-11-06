@@ -314,6 +314,49 @@ def assemble(reference, plan, components, output, version=None):
     return output / CATALOG
 
 
+def splice(baseline, name, root, receipt, output):
+    """Replace one enrolled artifact in a signed baseline catalog.
+
+    The new payload is archived exactly as assembly archives it; every other
+    artifact, service and application row stays as signed, so the metadata
+    producer can keep their pins byte-for-byte.
+    """
+    require(NAME.fullmatch(name) is not None, "Invalid component name")
+    artifacts = baseline["profile"]["artifacts"]
+    require(name in artifacts, "Baseline catalog lacks the component")
+    require(receipt.get("artifact") == name and receipt.get("platform") == PLATFORM
+            and COMMIT.fullmatch(receipt.get("sourceCommit", "")), "Component provenance differs: " + name)
+    require(receipt.get("files") == inventory(root), "Component changed after production: " + name)
+    require(platform_files(root) or name == "clickstack", "Component contains no measured AMD64 executable")
+    require(not output.exists(), "Output already exists; reconcile rather than overwrite")
+    catalog = copy.deepcopy(baseline)
+    services = {key: service for key, service in catalog["profile"]["services"].items() if service["artifact"] == name}
+    with tempfile.TemporaryDirectory(prefix="native-splice-") as temporary:
+        # verify_service_payloads resolves COMPONENTS/ARTIFACT; expose only this payload there.
+        (Path(temporary) / name).symlink_to(root.resolve(), target_is_directory=True)
+        verify_service_payloads({"profile": {"services": services}}, Path(temporary))
+    output.mkdir(parents=True)
+    pending = output / (name + ".pending.tar.gz")
+    archive_payload(root, pending)
+    digest = sha(pending)
+    filename = "system-native-local-linux-x86_64-" + name + "-" + digest[:16] + ".tar.gz"
+    pending.rename(output / filename)
+    artifacts = catalog["profile"]["artifacts"]
+    artifacts[name] = {"archive": filename, "sha256": digest, "bytes": (output / filename).stat().st_size,
+                       "sourceCommit": receipt["sourceCommit"], "platform": PLATFORM}
+    applications = catalog["applications"]
+    if name == "agent":
+        agent_identity(catalog, root, artifacts)
+    elif name == "studio":
+        applications["manifest"]["applications"]["studio"] = {
+            "asset": filename, "binarySha256": sha(root / applications["studioPath"] / "bin/studio"),
+            "sourceCommit": receipt["sourceCommit"]}
+    applications["manifest"]["assets"] = {row["archive"]: {"sha256": row["sha256"], "bytes": row["bytes"]}
+                                          for row in artifacts.values()}
+    put(output / CATALOG, catalog)
+    return output / CATALOG
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -334,6 +377,12 @@ def main():
     assembly.add_argument("--components", required=True)
     assembly.add_argument("--output", required=True)
     assembly.add_argument("--version", required=True, help="Explicit native-only release version; never changes Mac/ARM latest")
+    splicing = commands.add_parser("splice", help="Replace one enrolled artifact in a signed baseline catalog")
+    splicing.add_argument("--catalog", required=True, help="Catalog of the signed local-linux-x86_64 baseline")
+    splicing.add_argument("--component", required=True)
+    splicing.add_argument("--root", required=True, help="Payload root from native-host-amd64-build.py")
+    splicing.add_argument("--receipt", required=True, help="That payload's provenance receipt")
+    splicing.add_argument("--output", required=True)
     args = parser.parse_args()
     if args.command == "plan":
         overrides = {}
@@ -349,6 +398,8 @@ def main():
         require(plan["components"][args.artifact]["acquisition"] == "verified-upstream-payload",
                 "Use the owning source builder or signed release importer for applications")
         record_payload(plan, args.artifact, Path(args.root), args.output, load(args.inputs))
+    elif args.command == "splice":
+        print(splice(load(args.catalog), args.component, Path(args.root), load(args.receipt), Path(args.output)))
     else:
         plan = load(args.plan)
         require(plan["referenceCatalogSha256"] == sha(args.catalog), "Reference catalog changed")

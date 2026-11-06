@@ -53,6 +53,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors projectId={projectId} termId={view.document.id} />}
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
+      {decidable && <div className="document-history-notice" role="status"><span>Proposal waiting for your decision</span><Button variant="secondary" size="sm" onClick={() => setSection("review")}>Review and decide</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />
     </>}

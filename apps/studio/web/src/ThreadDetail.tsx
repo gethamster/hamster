@@ -2,6 +2,10 @@ import { TeamWorkSummary } from "./TeamWorkSummary";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
+import { previewPlacements } from "./preview-line.mjs";
+import { PreviewLine } from "./PreviewLine";
+import { walkthroughs } from "./walkthrough-line.mjs";
+import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { useActionFeedback } from "./components/ActionFeedback";
@@ -53,6 +57,7 @@ import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_M
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
+import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
   mentionQuery,
@@ -87,6 +92,7 @@ export function Detail({
   onCreateChild,
   onSend,
   onMessage,
+  onRetryMessage,
   onOpenRecord,
   navigationNodes,
   inbox,
@@ -113,6 +119,8 @@ export function Detail({
       destinationId?: string;
       deliveryId?: string;
       attachments?: MessageAttachment[];
+      /** Stored in the thread, but Chief did not receive it: the command to resend. */
+      undelivered?: UndeliveredMessage;
     }[];
     handoff: string;
   };
@@ -121,6 +129,8 @@ export function Detail({
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
   onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
+  /** Resends a stored message that Chief did not receive, with its original operation. */
+  onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string, updated?: Thread) => void;
   thread: Thread;
   command: ThreadCommand;
@@ -149,6 +159,18 @@ export function Detail({
     : [];
   const startImagesAt = (index: number) => startImages.filter(placed => placed.index === index)
     .map(placed => <StartImageLine key={placed.start.sandboxId} line={placed.line} start={placed.start} />);
+  // Each app preview the thread's agent declared sits at its time, like the start images.
+  const previews = conversation.id === thread.id
+    ? previewPlacements(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.previews)
+    : [];
+  const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
+    .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
+  // Each sandbox's walkthrough sits at its newest item's time, like the start images.
+  const screenshots = conversation.id === thread.id
+    ? walkthroughs(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.screenshots)
+    : [];
+  const screenshotsAt = (index: number) => screenshots.filter(placed => placed.index === index)
+    .map(placed => <WalkthroughLine key={placed.walkthrough.key} walkthrough={placed.walkthrough} />);
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -272,6 +294,13 @@ export function Detail({
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
   }
+  async function retry(message: UndeliveredMessage) {
+    if(pending)return;
+    setPending(true);
+    try { await onRetryMessage(message); setError(""); }
+    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError((error as Error).message); }
+    finally{ setPending(false); }
+  }
   async function act(action: string, next?: View) {
     if(pending)return;
     setPending(true);setSessionExpired(false);
@@ -388,6 +417,8 @@ export function Detail({
                 (m, index) => (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {startImagesAt(index)}
+                  {previewsAt(index)}
+                  {screenshotsAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText}</p>}
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
@@ -462,10 +493,18 @@ export function Detail({
                     />
                     </> : undefined}
                   </MessageBubble>
+                  {m.undelivered && (
+                    <p className="message-undelivered" role="status">
+                      Chief has not received this message.
+                      <Button variant="outline" size="sm" disabled={pending} onClick={() => void retry(m.undelivered!)}>Retry</Button>
+                    </p>
+                  )}
                   </Fragment>
                 ),
               )}
               {startImagesAt(displayedConversation.messages.length)}
+              {previewsAt(displayedConversation.messages.length)}
+              {screenshotsAt(displayedConversation.messages.length)}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>

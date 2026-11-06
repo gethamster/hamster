@@ -236,9 +236,10 @@ hold until a complete matching target is available.
 
 `distribution/tracks.json` is the versioned release catalog template for the whole
 installation. It contains `general-release`, `early-release`, and
-`developer-preview`. General release is the default. Release automation stops
-after early-release qualification and cleanup; general promotion requires a
-separate explicit decision. Track selection belongs to the installation; all of its users share the same software and boolean
+`developer-preview`. General release is the default. The operator-enabled Foundry
+controller automatically advances published builds through Early release and
+General release using the SRE publisher; the Releases workspace observes that
+policy without adding an approval gate. Track selection belongs to the installation; all of its users share the same software and boolean
 feature defaults. There are no component or per-user flag overrides in this
 contract.
 
@@ -273,6 +274,16 @@ or database downgrade. Selecting an older track retains the installed version
 until a compatible forward selection is available.
 
 ## Installation and status
+
+Studio's **Releases → System tracks** compares the published entries and shows
+automatic promotion progress and blockers through a dedicated read-only Releases
+connection. It reports the installed release separately from the selected or
+published track. Access requires the existing installation-administrator identity
+binding; a project-administrator role alone is insufficient. Configure the
+private reader as described in
+[Managed Releases](../apps/studio/docs/managed-releases.md#review-and-track-visibility).
+Selecting a project affects **Changes**, not the System track catalog. Updating
+this installation remains an **Updates** operation.
 
 Use `system update --track general-release`, `early-release`, or
 `developer-preview` to select a track. Studio Updates exposes the same choices.
@@ -441,27 +452,30 @@ probing the service does not manufacture application traffic.
 
 ## Publication and promotion
 
-The Release tracks workflow runs trusted `main` code. A component publisher
-submits a signed event naming its previous component digest, immutable new
-release, and regenerated target metadata. The workflow verifies the event and
-proposes only the developer-preview update through a protected pull request.
-Duplicate events reuse the current selection; stale conflicting events fail.
-Unchanged component artifacts are retained.
+Publish the finished service artifact directly to R2, starting with Linux x86_64.
+The trusted Foundry publisher applies a signed point identifying the service,
+target, exact artifact, and target descriptor it replaces. The other service selections, runtime
+pins, and tracks keep their current values. A stale descriptor must be rebuilt
+against the current target using the already uploaded artifact.
 
-Verified native candidate publication emits these events automatically through
-the SRE publisher. Its bounded `channels/component-events.json` outbox points
-to immutable signed event objects; the System workflow consumes it with
-read-only artifact access. Missing source-ancestry evidence or incomplete
-target coverage holds integration without discarding the published candidate.
-The source checkout can be inferred from an in-checkout artifact directory or
-supplied through the trusted publisher's `SYSTEM_COMPONENT_SOURCE_REPO` setting.
+The publisher advances the signed public channel before target and runtime
+qualification. The existing qualification evidence contract is separate from
+publication. Publish compatible readers before introducing a catalog that has
+per-runtime revisions.
 
-The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
-exact derived qualification snapshot. Its `cycle` command retains the frozen
-source and destination entries, observations, enrolled test tenants, and
-publication receipts in the existing GCS control store. The normal release path
-ends after early-release qualification and verified test-tenant cleanup. It does
-not derive or publish a general-release promotion.
+Foundry's operator-enabled managed controller uses the SRE `promote-track.py`
+publisher to advance already published entries through Early release and General
+release. It preserves each destination's feature defaults and uses the existing
+signed snapshots, conditional channel writes, and readback. Its progress record
+describes publication attempts, not qualification cohorts.
+
+The separately invoked SRE `publish-tracks.py` qualification procedure signs the
+accepted System manifest or an exact derived qualification snapshot. Its `cycle`
+command retains frozen source and destination entries, observations, enrolled
+test tenants, and publication receipts in the existing GCS control store. That
+procedure ends after early-release qualification and verified test-tenant
+cleanup; `cycle` does not derive or publish a general-release promotion. The
+qualification sections below describe that procedure.
 
 ### Completion and candidate identity
 

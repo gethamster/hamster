@@ -12,7 +12,7 @@ import { SignalList } from "./SignalList";
 import { SignalDetail } from "./SignalDetail";
 import { signalsRoute, signalsHash, signalKey, signalLabel } from "./signals.mjs";
 import type { SignalRecord, SignalView } from "./signals-types";
-import { StatusRegion } from "./components/StatusRegion";
+import { LoadingPulse } from "./components/LoadingPulse";
 import "./signals.css";
 
 export function SignalsPage({ orgId }: { orgId: string }) {
@@ -78,7 +78,7 @@ export function SignalsPage({ orgId }: { orgId: string }) {
         ]}>
         <div className="signals-results" aria-busy={loading}>
           {error && <div className="signals-feedback" role="alert"><p>{error}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button></div>}
-          {loading && <div className="signals-feedback" role="status">Loading…</div>}
+          {loading && <div className="signals-feedback"><LoadingPulse label="Loading…" /></div>}
           {empty && <EmptyList message={empty} action={data?.length && (search || environments.length || sources.length) ? { label: "Clear filters", onClick: () => { setQuery(""); setEnvironments([]); setSources([]); } } : undefined} />}
           {visible.length > 0 && <SignalList items={visible} view={view} selected={route.signal} onOpen={id => navigate(view, id)} />}
         </div>
@@ -87,8 +87,8 @@ export function SignalsPage({ orgId }: { orgId: string }) {
     <Panel id="detail" label="Signal details" hidden={!route.signal} minWidth={320}>
       {selected ? <SignalDetail key={`${base}:${view}:${route.signal}`} item={selected} view={view} base={base} onClose={close} onInference={id => navigate("inference", id)} onChanged={refresh} /> : <>
         <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
-        <StatusRegion className={loading ? "signals-feedback" : "sr-only"}>{loading && "Loading…"}</StatusRegion>
-        {!loading && <div className="signals-feedback" role="alert">This signal is unavailable for this project.</div>}
+        {loading ? <div className="signals-feedback"><LoadingPulse label="Loading…" /></div>
+          : <div className="signals-feedback" role="alert">This signal is unavailable for this project.</div>}
       </>}
     </Panel>
   </ReorderablePanels>;

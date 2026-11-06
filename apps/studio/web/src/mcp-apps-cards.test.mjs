@@ -6,6 +6,7 @@ import {
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
+  changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -279,6 +280,120 @@ test("show_thread reads team status, and the threads list", () => {
   const card = cardModel("threads", ok({ threads: [item], studioUrl: KNOWLEDGE }));
   assert.equal(card.kind, "threads");
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
+});
+
+test("a delivered thread links its pull request and open preview, and never draws the result's image blocks", () => {
+  const status = {
+    threadId: DOC, title: "Green button", attention: { state: "Done" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,
+    pullRequest: "https://github.com/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 5173, active: true, url: `${ORIGIN}/sandbox-previews/open/${DOC}/5173` }],
+  };
+  // The image blocks are the assistant's; the card draws only the widget-only walkthrough in `_meta`.
+  const delivered = cardModel("thread", { structuredContent: status, content: [{ type: "text", text: "{}" }, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" }], isError: false });
+  assert.equal(delivered.walkthrough.images.length, 0);
+  assert.equal(delivered.pullRequestUrl, "https://github.com/acme/app/pull/92");
+  assert.equal(delivered.previewUrl, `${ORIGIN}/sandbox-previews/open/${DOC}/5173`);
+  // Each action needs its URL: no preview url (stopped), another origin, or a link that isn't a pull request offers nothing.
+  const bare = cardModel("thread", ok({ ...status, pullRequest: "https://evil.example/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 4000, url: `https://evil.example/sandbox-previews/open/${DOC}/4000` }] }));
+  assert.deepEqual([bare.pullRequestUrl, bare.previewUrl], ["", ""]);
+  const sparse = cardModel("thread", ok({ threadId: DOC }));
+  assert.deepEqual([sparse.pullRequestUrl, sparse.previewUrl], ["", ""]);
+});
+
+const JPEG = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+const CHANGE_URL = id => `${ORIGIN}/#releases?project=${PROJECT}&change=${encodeURIComponent(id)}`;
+const change = (state, extra = {}) => ({
+  id: state === "available" ? `thread:${DOC}` : `submission:${OTHER}`, provider: "our_git", state, title: "Green button",
+  repository: "acme/app", branch: `threads/${DOC}`, baseBranch: "main", headSha: "a".repeat(40), baseSha: "b".repeat(40), mergeSha: null,
+  blockers: [], canReview: state === "available", canApprove: state === "pending", access: { review: true, approve: true },
+  files: [{ path: "src/Button.tsx", additions: 3, deletions: 1 }], fileCount: 1, additions: 3, deletions: 1, project: "OSS SRE",
+  studioUrl: CHANGE_URL(state === "available" ? `thread:${DOC}` : `submission:${OTHER}`), ...extra,
+});
+const delivered = (sourceChange, extra = {}) => cardModel("thread", {
+  structuredContent: {
+    threadId: DOC, title: "Green button", state: "completed", attention: { state: "Done", stage: "Execution complete" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,
+    previews: [{ port: 3000, url: `${ORIGIN}/sandbox-previews/open/${DOC}/3000` }], sourceChange,
+    scopeBinding: { scope: { title: "Green Get started button", fileId: DOC } }, ...extra,
+  },
+  _meta: { "supabuild/walkthrough": [
+    // As Studio sends them: each caption already shown with its side.
+    { caption: "Before · Home page", side: "before", src: JPEG }, { caption: "After · Home page", side: "after", src: JPEG },
+    { caption: "On a phone", side: null, src: JPEG }, { caption: "Linked", src: "https://evil.example/x.png" },
+  ] },
+  isError: false,
+});
+const plan = card => threadActionPlan(card).map(action => `${action.primary ? "*" : ""}${action.label}`);
+
+test("a delivered thread's walkthrough comes from widget-only image data, a Before / After pair on one row; never a URL", () => {
+  const card = delivered(change("available"));
+  assert.deepEqual(card.walkthrough.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
+  assert.equal(card.walkthrough.images.length, 3);
+  assert.equal(threadMeta(card), "Delivered · 3 screenshots · 1 file +3 \u22121");
+});
+
+test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
+  assert.deepEqual(plan(delivered(change("available"))), ["*Submit for review", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("pending"))), ["*Approve and merge", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("approved"))), ["*Open preview"]);
+  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open in Releases", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("merged"), { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open in Releases"]);
+  const reviewer = delivered(change("pending", { canApprove: false, access: { review: true, approve: false } }));
+  assert.deepEqual(plan(reviewer), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(delivered(change("pending", { canApprove: false, access: { review: true, approve: false }, studioUrl: "" }))), ["*Open preview", "Review in Studio"]);
+  assert.deepEqual(changeStep(reviewer.change), { act: "", note: "You can review; approving needs merge access on OSS SRE." });
+  const reader = delivered(change("available", { canReview: false, access: { review: false, approve: false } }));
+  assert.deepEqual(changeStep(reader.change), { act: "", note: "Submitting for review needs write access to Git on OSS SRE." });
+  const stale = delivered(change("pending", { canApprove: false, blockers: ["Source changed since this review was submitted. Review the new revision."] }));
+  assert.equal(changeStep(stale.change).note, "Source changed since this review was submitted. Review the new revision.");
+  assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
+  assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 screenshots · Merging into main");
+  assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 screenshots · Merged into main");
+  for (const state of ["available", "pending", "approved", "merged", "held"]) {
+    const actions = threadActionPlan(delivered(change(state)));
+    assert.ok(actions.length <= 2 && actions.filter(action => action.primary).length === 1, state);
+  }
+});
+
+test("a GitHub pull request starts awaiting approval: Approve and merge for an admin, its pull request once merged", () => {
+  const github = (state, extra = {}) => delivered(change(state, { id: "github:42:92", provider: "github", canReview: false, access: { review: false, approve: true }, ...extra }),
+    { pullRequest: "https://github.com/acme/app/pull/92" });
+  assert.deepEqual(plan(github("pending")), ["*Approve and merge", "Open preview"]);
+  assert.deepEqual(plan(github("merged")), ["*Open pull request", "Open preview"]);
+  const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
+  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Studio." });
+  const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
+  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review in Releases"]]);
+});
+
+test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
+  assert.deepEqual(plan(delivered(null, { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
+  assert.equal(delivered({ id: "x", state: "unknown" }).change, null);
+  assert.equal(delivered(change("pending", { studioUrl: "https://evil.example/#releases" })).change.studioUrl, "");
+});
+
+test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
+  const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
+  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });
+  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "", ask: "" });
+  assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "", ask: "" });
+});
+
+test("the composer follows Studio's: an open thread's agent takes a message, a finished one asks Chief for a follow-up", () => {
+  const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
+  for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
+  assert.deepEqual(at("completed"), { mode: "ask", note: "" });
+  assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
+  assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
+});
+
+test("a change action's refusal reads in the thread card's words", () => {
+  const refused = decideOutcome({ structuredContent: { error: { code: "forbidden", recovery: "You need merge access to Git on this project to approve it." } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
+  assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
+  assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
+  assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {

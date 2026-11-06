@@ -83,12 +83,13 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
     for id in deployed(selection) {
         let component = &selection.release.components[id];
         let artifact = &component.artifacts[&selection.target];
+        let (version, source_commit) = component.revision_for(&selection.target);
         let pin = pins
             .get(id)
             .context("Kubernetes target omits a required component")?;
         ensure!(
-            pin["version"] == component.version
-                && pin["source_commit"] == component.source_commit
+            pin["version"] == version
+                && pin["source_commit"] == source_commit
                 && artifact.uri.strip_prefix("oci://") == pin["image"].as_str(),
             "Kubernetes component {id} differs from track"
         );
@@ -111,7 +112,7 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
             "Kubernetes component {id} has no configured placement"
         );
         slot["image"] = pin["image"].clone();
-        slot["source_revision"] = json!(component.source_commit);
+        slot["source_revision"] = json!(source_commit);
         if id == "agent" {
             slot["application_revision"] = pin["application_revision"].clone();
             slot["native_deployment_id"] = pin["native_deployment_id"].clone();

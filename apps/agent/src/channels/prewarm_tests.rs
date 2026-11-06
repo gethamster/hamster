@@ -1,19 +1,17 @@
 use super::*;
 #[test]
 fn stateful_wrapper_uses_a_unique_non_framework_adapter_kind() {
-    for name in ["slack", "email"] {
-        let base = Arc::new(CompiledChannel::new(
-            Vec::new(),
-            adam::channel::adapter::ChannelAdapter::bare("http"),
-            None,
-            None,
-            None,
-        ));
-        let channel = attach_route(base.clone(), name);
-        assert_eq!(channel.adapter.kind, format!("system-{name}"));
-        assert_eq!(base.adapter.kind, "http");
-        assert!(channel.adapter.behavior.has_deliver());
-    }
+    let base = Arc::new(CompiledChannel::new(
+        Vec::new(),
+        adam::channel::adapter::ChannelAdapter::bare("http"),
+        None,
+        None,
+        None,
+    ));
+    let channel = attach_route(base.clone(), "email");
+    assert_eq!(channel.adapter.kind, "system-email");
+    assert_eq!(base.adapter.kind, "http");
+    assert!(channel.adapter.behavior.has_deliver());
 }
 
 fn input() -> PrewarmRequest {
@@ -63,7 +61,7 @@ fn private_requests_are_bound_to_bytes_action_channel_identity_and_expiry() {
     let body = serde_json::to_vec(&input).unwrap();
     let token = sign(&body, &input, key, 1000).unwrap();
     verify(&body, &token, "email", "prewarm", key, 1000).expect("valid prewarm proof");
-    assert!(verify(&body, &token, "slack", "prewarm", key, 1000).is_err());
+    assert!(verify(&body, &token, "unknown", "prewarm", key, 1000).is_err());
     assert!(verify(&body, &token, "email", "dispatch", key, 1000).is_err());
     assert!(verify(&body, &token, "email", "prewarm", key, 1060).is_err());
     assert!(verify(&body, &token, "email", "prewarm", key, 990).is_err());

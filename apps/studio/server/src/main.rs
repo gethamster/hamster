@@ -172,7 +172,7 @@ async fn serve() -> anyhow::Result<()> {
     let vocabulary_watch = tokio::spawn(studio::vocabulary::watch(state.clone()));
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
-    let listener = tokio::net::TcpListener::bind(config.bind).await?;
+    let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
     axum::serve(
         listener,
@@ -194,6 +194,23 @@ async fn serve() -> anyhow::Result<()> {
         poller.abort();
     }
     Ok(())
+}
+
+/// Binds Studio's listener so a replacement Studio can bind the same port
+/// before this one stops, keeping requests answered during an update.
+/// Linux only shares a SO_REUSEPORT port between sockets of the same user,
+/// so another account cannot take over Studio's traffic.
+fn bind_listener(address: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = if address.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    #[cfg(unix)]
+    socket.set_reuseport(true)?;
+    socket.bind(address)?;
+    socket.listen(1024)
 }
 
 #[cfg(unix)]

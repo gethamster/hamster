@@ -69,8 +69,9 @@ that changes.
 
 Work starts through Discovery: there is no way to create a thread, and knowledge is
 read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through the Discovery agent; accepting a proposal is a person's decision, in Studio or on
-the proposal's card where the host offers Accept. A question about what already exists is
+through the Discovery agent. When the person asks to accept, reject or retire a document,
+the agent records it with `update knowledge/<documentId>/decision`, under the person's own
+approve permission. A question about what already exists is
 answered with `search` and `read`; the contract and the handshake instructions tell agents
 to `create discovery` only when the person asks for new research, a knowledge change or
 new delivery, because each ask is an agent turn that can reach the web and write knowledge.
@@ -218,12 +219,27 @@ validation runs, deliveries, open questions and respondents; `attention.waitingF
 says what the thread needs and whether a person must act. For proposals brought to the
 thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
+A delivery agent runs unattended, so it does not wait for a person at the harness's token
+limit per session (1M input or 100k output tokens). System approves each new window until the
+session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
+progress says where the agent stopped.
+
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active.
+
+In Studio, the thread's composer steers the delivery agent the same way while the agent
+can take a message: the delivery is queued, running or waiting for a message, and no
+question is open. The message goes to the agent as text. Only a member who may comment
+on and execute the thread can send it, and their `execute` authority is checked again
+when the message is delivered: a message whose sender lost it is withdrawn, not
+delivered, and the messages after it are delivered as usual. Messages in the thread's
+discussions and documents, and messages forwarded from them, go to Chief, and so do
+messages sent while a question is open or after the delivery is blocked, completed or
+failed.
 
 ## MCP Events
 
@@ -243,7 +259,9 @@ Every payload also carries `summary`, one line Studio writes from the change and
 and, as data, the System calls for it: `readWith`, the read that returns the current state,
 and the call that acts on the change: `answerWith` for a question asked of the grant's
 member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
-for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
+for a blocked delivery. On a connection with cards, a delivered thread, or one whose change
+moved, also carries `showWith`, the `show_thread` call for its card, the only place a chat
+shows its walkthrough images; its summary names it. Each is `{tool, arguments}`. A thread question asked of a teammate
 carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
 
 Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
@@ -260,14 +278,23 @@ instructions a Studio-configured routine is given.
 - **`decision.requested`** tells a member's agent that a proposed knowledge document is
   waiting for them to accept or reject it. `requested` goes only to members who may decide
   (approve on the project, checked on their own policy at most once per sweep, and only
-  when the project's knowledge moved); an Editor's agent gets nothing. Later changes,
+  when the project's knowledge moved); an Editor's agent gets nothing. A proposal whose
+  `supabuild.deciders` names member user IDs goes only to those of them who may decide; other
+  approvers get nothing of it. Naming a member grants no approve permission. Later changes,
   `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
   no longer readable by the grant; then the payload carries no title or link), go to
   deciders who held the proposal as waiting: those sent `requested`, and those whose
-  subscription began while it was already waiting. A revised proposal is no change.
+  subscription began while it was already waiting. The member who published the proposal's
+  current content also gets them, but never `requested` for having proposed it. A revised
+  proposal is no change.
   Proposals already waiting when the subscription or Studio webhook is created are recorded
   in the same transaction that creates it, without an event, so subscribing never sends a
-  backlog; any proposal published later is sent. Studio re-lists the project's proposals
+  backlog; any proposal published later is sent. A waiting proposal whose `deciders` names
+  the member is the exception: it is not recorded, and the subscription's first sweep sends
+  its `requested`. `requested` also carries `excerpt` (the proposal's rationale or the start
+  of its text, up to 500 characters) and, when the member can decide, `decideWith`, the call
+  that records the decision. `accepted` and `rejected` carry `decidedBy` (name and time) and
+  `reason` from the newest receipt. Studio re-lists the project's proposals
   only when its knowledge moved (a publication or a decision), so a change of access alone
   shows at the next movement; one listing covers at most 500 proposals. A listed proposal
   that starts waiting is read in full before it is sent, for `proposedBy`.

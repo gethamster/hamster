@@ -223,6 +223,7 @@ mod lineage_tests {
             turn: None,
             lineage: SessionLineage::derive("session", None).unwrap(),
             external_grant: None,
+            allowed: None,
         };
         client.verify_identity(&auth, "session", &expected).unwrap();
         assert!(
@@ -270,7 +271,14 @@ pub struct StudioClient {
     turn: Option<String>,
     lineage: SessionLineage,
     external_grant: Option<String>,
+    /// `Some` for the runtime's own calls outside a model turn: only these capabilities.
+    allowed: Option<&'static [&'static str]>,
 }
+
+/// What the runtime calls outside a model turn: re-declaring restored previews, and the
+/// idle suspension with its code checkpoint. Studio admits the same ones without a session
+/// (its `team_work::minion::RUNTIME_CAPABILITIES`, whose test reads this line).
+pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
 #[derive(Serialize)]
 struct Assertion<'a> {
@@ -356,23 +364,11 @@ impl StudioClient {
                 "channel.admit"
                     | "channel.email.stage"
                     | "channel.email.ready"
-                    | "channel.dispatching"
-                    | "channel.ingress"
-                    | "channel.reconcile"
                     | "channel.context"
                     | "channel.bind"
                     | "channel.cursor"
                     | "channel.reject"
                     | "channel.deliveries"
-                    | "channel.authorize"
-                    | "channel.reply"
-                    | "channel.pending"
-                    | "notification.bind"
-                    | "notification.claim"
-                    | "notification.authorize"
-                    | "notification.complete"
-                    | "notification.lookup"
-                    | "notification.reply"
                     | "budget.policy"
                     | "budget.reserve"
                     | "budget.settle"
@@ -520,23 +516,7 @@ impl StudioClient {
             !session_id.is_empty() && session_id.len() <= 256,
             "Invalid session identity"
         );
-        let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
-        let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
-        let private = base.scheme() == "http"
-            && base.host_str().is_some_and(|host| {
-                matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-                    || (local && host == "host.docker.internal")
-                    || host.ends_with(".svc.cluster.local")
-            });
-        anyhow::ensure!(
-            (base.scheme() == "https" || private)
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.path() == "/"
-                && base.query().is_none()
-                && base.fragment().is_none(),
-            "Invalid Studio service URL"
-        );
+        let base = tools_url()?;
         let external_grant = match auth.attributes.get("studio_external_grant_id") {
             Some(AuthAttributeValue::One(value)) => {
                 uuid::Uuid::parse_str(value)?;
@@ -555,7 +535,51 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive(session_id, None)?,
             external_grant,
+            allowed: None,
         })
+    }
+
+    /// The thread conversation's scope the owner placed in this generation's boot, for
+    /// runtime calls outside any turn, so limited to [`RUNTIME_CAPABILITIES`]. Studio
+    /// checks it against the binding's own record.
+    pub fn from_minion_session(scope: &crate::minion::Session) -> anyhow::Result<Self> {
+        Ok(Self {
+            http: crate::client_transport::scoped()?,
+            base: tools_url()?,
+            organization: scope.organization_id.to_string(),
+            conversation: scope.conversation_id.to_string(),
+            actor: scope.actor_id.to_string(),
+            session: scope.session_id.clone(),
+            turn: None,
+            lineage: SessionLineage::derive(&scope.session_id, None)?,
+            external_grant: Some(scope.external_grant_id.to_string()),
+            allowed: Some(RUNTIME_CAPABILITIES),
+        })
+    }
+
+    /// This client limited to [`RUNTIME_CAPABILITIES`], for calls outside a model turn.
+    pub fn runtime_only(self) -> Self {
+        Self {
+            allowed: Some(RUNTIME_CAPABILITIES),
+            ..self
+        }
+    }
+
+    /// A client for tests that never reach Studio.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            http: crate::client_transport::scoped().unwrap(),
+            base: "http://localhost/".parse().unwrap(),
+            organization: "org".into(),
+            conversation: "conversation".into(),
+            actor: "actor".into(),
+            session: "session".into(),
+            turn: None,
+            lineage: SessionLineage::derive("session", None).unwrap(),
+            external_grant: None,
+            allowed: None,
+        }
     }
 
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
@@ -568,6 +592,11 @@ impl StudioClient {
         anyhow::ensure!(
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
+        );
+        anyhow::ensure!(
+            self.allowed
+                .is_none_or(|allowed| allowed.contains(&capability)),
+            "{capability} is not available to the runtime outside a model turn"
         );
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
@@ -644,21 +673,105 @@ impl StudioClient {
             bytes.len() <= 2 * 1024 * 1024,
             "Capability response exceeded context limit"
         );
-        let result: Value = serde_json::from_slice(&bytes)?;
-        if !status.is_success() {
-            let message = result
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Capability was denied or unavailable");
-            return Err(CapabilityError {
-                capability: capability.to_owned(),
-                status,
-                message: message.to_owned(),
-            }
-            .into());
-        }
-        Ok(result)
+        capability_result(capability, status, &bytes)
     }
+}
+
+/// A refusal keeps its status even without a JSON body: the sandbox relay answers a
+/// callback it could not deliver in time with an empty 504.
+fn capability_result(
+    capability: &str,
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+) -> anyhow::Result<Value> {
+    if status.is_success() {
+        return Ok(serde_json::from_slice(bytes)?);
+    }
+    let message = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
+    Err(CapabilityError {
+        capability: capability.to_owned(),
+        status,
+        message,
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod capability_result_tests {
+    use super::{CapabilityError, capability_result};
+    use reqwest::StatusCode;
+
+    #[test]
+    fn an_empty_relay_timeout_reports_its_status_not_a_parse_error() {
+        let error = capability_result("team.progress", StatusCode::GATEWAY_TIMEOUT, b"")
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+        assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(
+            error
+                .to_string()
+                .contains("team.progress 504 Gateway Timeout")
+        );
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_message_and_a_success_its_body() {
+        let error = capability_result("team.get", StatusCode::FORBIDDEN, br#"{"error":"no"}"#)
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+        assert_eq!(error.message, "no");
+        let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
+        assert_eq!(ok["ok"], true);
+    }
+}
+
+#[cfg(test)]
+mod runtime_scope_tests {
+    use super::{RUNTIME_CAPABILITIES, StudioClient};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_runtime_client_refuses_every_other_capability_before_calling_studio() {
+        let client = StudioClient::for_tests().runtime_only();
+        for capability in ["knowledge.read", "knowledge.publish", "team.get", "context"] {
+            let error = client.execute(capability, json!({})).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains("outside a model turn"),
+                "{capability} must be refused locally, got: {error:#}"
+            );
+        }
+        assert_eq!(
+            RUNTIME_CAPABILITIES,
+            ["team.preview", "team.code_checkpoint", "team.suspend"]
+        );
+    }
+}
+
+/// Studio's tool endpoint: HTTPS, or plain HTTP only to a private host.
+fn tools_url() -> anyhow::Result<url::Url> {
+    let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
+    let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    let private = base.scheme() == "http"
+        && base.host_str().is_some_and(|host| {
+            matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                || (local && host == "host.docker.internal")
+                || host.ends_with(".svc.cluster.local")
+        });
+    anyhow::ensure!(
+        (base.scheme() == "https" || private)
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.path() == "/"
+            && base.query().is_none()
+            && base.fragment().is_none(),
+        "Invalid Studio service URL"
+    );
+    Ok(base)
 }
 
 #[cfg(test)]
@@ -723,7 +836,7 @@ mod runtime_affinity_tests {
                 .is_err()
         );
         assert!(
-            new.require_broker_result("channel.reply", &accepted)
+            new.require_broker_result("channel.bind", &accepted)
                 .is_err()
         );
         assert!(

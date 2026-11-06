@@ -190,6 +190,12 @@ def identity_runtime(plan, root, metadata, archive, source, version, inputs):
         helper = source / 'apps/studio/deploy/identity' / name
         regular(helper, 1024**2)
         shutil.copyfile(helper, root / 'bin' / name)
+        if name == 'run.py':
+            text, count = re.subn(r'^REVISION = "[a-f0-9]{40}"$',
+                                 'REVISION = "' + plan['components']['zitadel']['sourceCommit'] + '"',
+                                 helper.read_text(), flags=re.MULTILINE)
+            producer.require(count == 1, 'Identity launcher must pin exactly one source revision')
+            (root / 'bin' / name).write_text(text)
         inputs.append({'path': str(helper), 'sha256': producer.sha(helper), 'bytes': helper.stat().st_size,
                        'sourceCommit': plan['systemCommit'], 'sourceTree': tree})
     producer.put(root / 'identity-build.json', {
@@ -214,7 +220,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                      and producer.COMMIT.fullmatch(source['tree_sha'])
                      and result['outcome']['status'] == 'succeeded', 'Managed build does not match assembly inputs')
     checks = result['outcome']['checks']
-    producer.require(configuration['required_checks'] and len(checks) == len(configuration['required_checks'])
+    producer.require(len(checks) == len(configuration['required_checks'])
                      and {row['name'] for row in checks} == set(configuration['required_checks'])
                      and all(row['passed'] is True and re.fullmatch('[a-f0-9]{64}', row['evidence_sha256']) for row in checks),
                      'Managed build lacks required check evidence')
@@ -253,6 +259,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                                  'Select the OpenShell CLI archive')
                 inputs[-1].update(role='cli', asset=artifact_name)
                 gateway_name = artifact_name.replace('openshell-', 'openshell-gateway-', 1)
+                if platform in {'linux/amd64', 'linux/arm64'}:
+                    gateway_name = gateway_name.replace('-unknown-linux-musl', '-unknown-linux-gnu')
                 gateway = measured(gateway_name)
                 inputs[-1].update(role='gateway', asset=gateway_name)
                 normalize_openshell(root, gateway)

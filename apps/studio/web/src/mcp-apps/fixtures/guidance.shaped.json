@@ -1,0 +1,42 @@
+{
+  "structuredContent": {
+    "applicableDecisions": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000102",
+        "title": "Every cutover step names its rollback before it runs",
+        "rationale": "If a regional routing step goes wrong we need a tested way back, not a plan written during the incident."
+      },
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000101",
+        "title": "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off",
+        "rationale": "Pending ALTERs re-ran during every shard rebalance in the multi-region fanout and tripped query timeouts under sustained load. One moving part at a time until Frankfurt is cut over."
+      }
+    ],
+    "method": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000122",
+        "title": "Cutover step checklist",
+        "rationale": "The June 14 step went ahead without a written rollback and it took 40 minutes to get back."
+      }
+    ],
+    "openProposals": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000121",
+        "title": "Hold EU-Frankfurt at the 25% step through Resolve week"
+      }
+    ],
+    "openQuestions": [],
+    "selection": {
+      "complete": true,
+      "unresolved": []
+    },
+    "studioUrl": "{origin}/#knowledge&project={project}"
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "guidance",
+      "title": "Guidance"
+    }
+  }
+}

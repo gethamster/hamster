@@ -1,5 +1,5 @@
 //! Durable MCP Events subscriptions and the state each one last observed.
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -31,8 +31,17 @@ pub struct New<'a> {
     pub url: &'a str,
     pub secret: &'a str,
     pub expires_at: Option<DateTime<Utc>>,
-    /// The states a new subscription starts from, as (resource, key), recorded without delivery.
-    pub seen: &'a [(Uuid, String)],
+    /// The states a new subscription starts from, recorded without delivery.
+    pub seen: &'a Seen,
+}
+
+/// What a new `decision.requested` subscription starts from: the states it records without
+/// delivery, as (resource, key), and whether a proposal waits for this member by name. Those
+/// are left out of `keys`, and the subscription's first sweep sends them.
+#[derive(Default)]
+pub struct Seen {
+    pub keys: Vec<(Uuid, String)>,
+    pub owed: bool,
 }
 
 /// Create or refresh. A new subscription records `seen` in the same transaction; a refresh
@@ -70,12 +79,21 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
 async fn record_seen(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     subscription: &str,
-    seen: &[(Uuid, String)],
+    seen: &Seen,
 ) -> AppResult<()> {
-    if seen.is_empty() {
+    // A proposal that names this member is owed: the first sweep starts from the beginning,
+    // so it lists the waiting proposals and sends the ones not recorded here.
+    if seen.owed {
+        sqlx::query("UPDATE mcp_event_subscriptions SET observed_through='epoch' WHERE id=$1")
+            .bind(subscription)
+            .execute(&mut **tx)
+            .await?;
+    }
+    if seen.keys.is_empty() {
         return Ok(());
     }
     let (resources, keys): (Vec<Uuid>, Vec<&str>) = seen
+        .keys
         .iter()
         .map(|(resource, key)| (*resource, key.as_str()))
         .unzip();
@@ -194,8 +212,8 @@ pub struct StudioWebhook<'a> {
     pub auth_header: Option<&'a str>,
     pub secret: &'a str,
     pub events: &'a [&'a str],
-    /// The states its `decision.requested` subscription starts from, recorded without delivery.
-    pub seen: &'a [(Uuid, String)],
+    /// What its `decision.requested` subscription starts from.
+    pub seen: &'a Seen,
 }
 
 /// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with
@@ -211,6 +229,13 @@ pub async fn replace_studio(
         .bind(format!("mcp-event-subscriptions:{grant_id}"))
         .execute(&mut *tx)
         .await?;
+    // Reconnect moves the webhook to the new grant in the transaction that revokes this one.
+    // The row lock orders a call still running on the old grant against that move.
+    sqlx::query("SELECT 1 FROM agent_connections WHERE id=$1 AND revoked_at IS NULL FOR SHARE")
+        .bind(grant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
     sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'")
         .bind(grant_id)
         .execute(&mut *tx)
@@ -373,15 +398,15 @@ pub async fn changed_invocations(
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in the grant's project whose stored team-work state changed since
-/// `since`, oldest change first.
+/// Delivery threads in the grant's project whose stored team-work state, or whose Our Git
+/// submission (submitted, approved, merged or held), changed since `since`, oldest change first.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 ORDER BY updated_at LIMIT $5")
+    Ok(sqlx::query_as("SELECT thread_id,max(updated_at) AS updated_at FROM (SELECT thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY thread_id ORDER BY max(updated_at) LIMIT $5")
         .bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
 }

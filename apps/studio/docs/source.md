@@ -4,15 +4,77 @@ Studio owns repository connections and immutable thread repository bindings.
 Managed Releases remains optional and does not authorize source access.
 
 In Settings, **Instance → Integrations** manages shared GitHub App connections.
-Each project's settings group follows Instance, with Source, Releases, and
-Variables and secrets. Organization → Projects manages the projects themselves.
-Those pages apply directly to the project named by the group; their links retain
-that project when opened or reloaded.
+The **Project** section follows Instance: its switcher picks one project, and
+Source, Sandbox snapshot, and Variables and secrets apply to that project.
+Members who cannot administer the organization see only Sandbox snapshot.
+Organization → Projects manages the projects themselves. Project page links
+(`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports the
 connection's revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
+
+## Git permissions
+
+Git access uses Studio's normal role and project grants. In **Settings →
+Organization → Roles**, select **Read Git**, **Write Git**, or **Merge Git**
+when defining a role. Assign the role to a person or group in **Access**.
+Organization grants inherit into projects; explicit denials, grant expiration,
+and suspended membership apply to Git as they do to other project operations.
+
+| Permission | Operations |
+| --- | --- |
+| Read Git | Clone, fetch, browse repository content, and read Source changes |
+| Write Git | Push branches permitted by the Git host and submit changes for review |
+| Merge Git | Push fast-forward updates to `main` and approve reviewed Source changes or imported revisions |
+
+Grant Read Git alongside Write Git and Merge Git when a person needs the full
+workflow. A person with both Write Git and Merge Git can push a fast-forward
+update directly to `main`, without creating a Studio thread. Every push checks
+the current project grants; a multi-ref push that includes `main` requires Merge
+Git before any ref is forwarded. Branch-only pushes require Write Git.
+Force-pushes, branch deletion, and protected tag rewrites remain prohibited by
+the Git host. GitHub retains its existing authorization.
+
+Direct pushes do not create a Source approval record. Review the imported
+revision through Source before using it with managed Releases.
+
+ZITADEL remains the identity and tenant-membership authority. Fine-grained Git
+permissions remain in Studio's role model. Each human Git authorization checks
+the current verified ZITADEL identity and Studio grant, including revocation;
+an email-domain allowlist alone does not grant project access.
+
+The Git edge must apply [the authorization configuration](../deploy/git-access.nginx.conf)
+to every repository route. Adapt its two private loopback ports to the
+installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
+`/_auth/me` URL and `STUDIO_BOOTSTRAP_ORGANIZATION_ID` to the owning organization.
+`STUDIO_GIT_SERVICE_PRINCIPALS_JSON` explicitly lists existing installation
+service principals whose Git credentials retain their host-level authority.
+Never put human email addresses in that list. The edge forwards the original
+credential to Studio, which verifies it with the private Git service rather
+than trusting caller-supplied identity headers. Keep the Git service private so
+clients cannot bypass the edge. Authorization failures deny the operation.
+
+The receive-pack route also passes through Studio, which reads only the bounded
+Git command prelude and streams the pack unchanged. Configure the existing
+`STUDIO_OUR_GIT_MERGE_TOKEN` and list its authenticated service principal in
+`STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON`. This separate service list names
+installation principals allowed to merge, not people. Keep the host's `main`
+update rule restricted to those merger services and remove human bypass lists.
+An authorized human `main` push uses that merger credential only after the
+current Write Git and Merge Git checks. Studio records the human actor and ref
+commands as an authorized attempt; the Git receive result determines whether
+the push actually succeeded. Other host protections still evaluate normally.
+The merger principal must not bypass protected refs beyond `main`.
+
+Install the receive-pack proxy before any broader canonical-repository nginx
+regex; route both URL families through it. Keep request buffering disabled.
+Compressed receive-pack bodies and malformed or oversized command preludes
+are rejected; the Git pack itself is streamed.
+
+Upgrading does not expand existing roles or grant Git access automatically.
+An organization administrator assigns the desired role to existing members.
 
 ## Our Git enrollment
 
@@ -77,8 +139,9 @@ branch, then submit its full commit SHA in Source settings. The API is
 Source verifies the advertised head and that it includes the current base, and
 freezes the base, head, and tree. `GET` on the same collection lists submissions;
 `GET .../submissions/{id}` shows the frozen diff. Approve with
-`POST .../submissions/{id}/approve` and the exact `headSha`. All operations require
-project organization administration; a delivery push does not approve itself.
+`POST .../submissions/{id}/approve` and the exact `headSha`. Reading requires
+Read Git, submission requires Write Git, and approval requires Merge Git on
+the project. A delivery push does not approve itself.
 
 Studio's persistent Source worker records a deterministic merge identity before
 pushing. It checks the expected base atomically and leaves changed inputs held

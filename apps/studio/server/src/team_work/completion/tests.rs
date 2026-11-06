@@ -195,7 +195,26 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&state.pool)
         .await?;
+    // The agent declared a preview in this generation.
+    sqlx::query("UPDATE team_delivery_bindings SET preview_ports='{3000}' WHERE id=$1")
+        .bind(binding)
+        .execute(&state.pool)
+        .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
+    // Completion counts as preview use, so the suspension right after it is held and
+    // the delivered link still opens.
+    let (live, _) = super::super::minion::active(state, binding).await?;
+    let mut held = state.pool.begin().await?;
+    assert!(
+        super::super::minion::request_suspension(
+            &mut held,
+            &live,
+            &json!({"operationId":"after-completion","generation":2,"draftCheckpoint":"a".repeat(64)})
+        )
+        .await?,
+        "a suspension after completion is held"
+    );
+    held.rollback().await?;
     let reconciled: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 AND generation=2",
     )
@@ -401,4 +420,25 @@ async fn refuses_unrecorded_or_failed_validation(
     assert_ne!(status["state"], "completed");
     assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(2));
     Ok(())
+}
+
+#[test]
+fn the_pull_request_is_the_summary_link_to_a_project_repository() {
+    let repositories = ["acme/shop".to_owned()];
+    let summary = "Opened https://github.com/evil/shop/pull/9 by mistake, then https://github.com/Acme/Shop/pull/42.";
+    assert_eq!(
+        pull_request(summary, &repositories).as_deref(),
+        Some("https://github.com/acme/shop/pull/42"),
+        "the project's own repository, as Studio names it"
+    );
+    for other in [
+        "https://github.com/evil/shop/pull/9",
+        "https://github.com/acme/shop/pull/12345678901",
+        "https://github.com/acme/shop/issues/42",
+        "http://github.com/acme/shop/pull/42",
+        "https://github.com.evil/acme/shop/pull/42",
+        "",
+    ] {
+        assert_eq!(pull_request(other, &repositories), None, "{other}");
+    }
 }

@@ -6,6 +6,7 @@ import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button } from "./components/ui/button";
+import { LoadingPulse } from "./components/LoadingPulse";
 
 type SharedDocumentValue = {
   title: string;
@@ -49,7 +50,7 @@ export function SharedDocument({ documentId }: { documentId: string }) {
           <PanelContentHeader title={displayTitle(document)} />
           <p className="artifact-source">{document.path} · revision {document.knowledgeRevision.slice(0, 8)}</p>
           <MarkdownView content={document.content} omitTitle={document.title ?? undefined} />
-        </div> : <p role="status">Opening document…</p>}
+        </div> : <LoadingPulse label="Opening document…" />}
       </PageContent>
     </PageShell>
   </div>;

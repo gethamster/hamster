@@ -1,0 +1,939 @@
+//! Thread previews: the current generation's agent declares ports, members who can
+//! run the thread open them, their use holds suspension, and a wake restores them.
+use super::*;
+use crate::team_work::preview::{list, record, resolve};
+
+pub(super) const START: &str = "cd /sandbox/app && npm run dev";
+
+/// The contract thread at its first, active generation.
+#[derive(Clone, Copy)]
+pub(super) struct Thread {
+    pub org: Uuid,
+    pub actor: Uuid,
+    pub project: Uuid,
+    pub thread: Uuid,
+    pub conversation: Uuid,
+    pub grant: Uuid,
+    pub binding: Uuid,
+}
+
+fn declare(port: i64, operation: &str) -> Value {
+    json!({"operationId":operation,"port":port,"name":"web","start":START})
+}
+
+async fn authorize(
+    state: &AppState,
+    t: &Thread,
+    member: Uuid,
+    port: Option<u16>,
+) -> AppResult<Value> {
+    let mut input = json!({"tenant_id":"contract","actor_id":member,"organization_id":t.org,
+        "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+        "action":"execute","sandbox_ref":"tm-contract","external_grant_id":null});
+    if let Some(port) = port {
+        input["port"] = json!(port);
+    }
+    crate::integrations::sandbox_access::authorize_member(state, "contract", input).await
+}
+
+/// `team.preview`'s record in its own committed transaction. The execute check and thread
+/// lock around it in the shared operation path are covered through `call` below.
+async fn open(
+    state: &AppState,
+    binding: &crate::team_work::minion::Binding,
+    args: &Value,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    let preview = record(&mut tx, binding, args).await?;
+    tx.commit().await?;
+    Ok(preview)
+}
+
+/// Each listed preview as `(generation, port, active, canOpen)`, oldest first.
+async fn cards(
+    state: &AppState,
+    t: &Thread,
+    member: Uuid,
+) -> anyhow::Result<Vec<(i64, i64, bool, bool)>> {
+    Ok(list(state, member, t.org, t.thread)
+        .await?
+        .iter()
+        .map(|p| {
+            (
+                p["generation"].as_i64().unwrap_or(0),
+                p["port"].as_i64().unwrap_or(0),
+                p["active"] == true,
+                p["canOpen"] == true,
+            )
+        })
+        .collect())
+}
+
+/// Declares, lists, authorizes, resolves and holds; returns the member who can run
+/// the thread without having started it.
+pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> anyhow::Result<Uuid> {
+    let (gen1, _) = active(state, t.binding).await?;
+    let opened = open(state, &gen1, &declare(3000, "p-1"))
+        .await
+        .map_err(|error| anyhow::anyhow!("the agent declares a preview: {error:?}"))?;
+    assert_eq!(
+        (
+            &opened["preview"]["active"],
+            &opened["preview"]["start"],
+            &opened["preview"]["sandboxId"]
+        ),
+        (&json!(true), &json!(START), &json!("tm-contract"))
+    );
+    assert_eq!(
+        open(state, &gen1, &declare(3000, "p-1")).await?["preview"]["at"],
+        opened["preview"]["at"],
+        "an operation replays its declaration"
+    );
+    assert!(matches!(
+        open(
+            state,
+            &gen1,
+            &json!({"operationId":"p-1","port":3000,"name":"api","start":START})
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    assert_eq!(
+        open(state, &gen1, &declare(3000, "p-2")).await?["preview"]["operationId"],
+        "p-1",
+        "one preview per generation and port"
+    );
+    for invalid in [
+        declare(80, "p-3"),
+        declare(18785, "p-3"),
+        json!({"operationId":"p-3","port":3005,"name":"web","start":"npm run dev\nrm -rf /"}),
+        json!({"operationId":"p-3","port":3005,"name":"Web","start":START}),
+        json!({"operationId":"p-3","port":3005,"name":"web"}),
+        json!({"operationId":"p-3","port":3005,"name":"web","start":null}),
+    ] {
+        assert!(matches!(
+            open(state, &gen1, &invalid).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    open(
+        state,
+        &gen1,
+        &json!({"operationId":"p-4","port":3001,"name":"api","start":START}),
+    )
+    .await?;
+    for port in 3002..=3003 {
+        open(state, &gen1, &declare(port, &format!("p-{port}"))).await?;
+    }
+    assert!(matches!(
+        open(state, &gen1, &declare(3004, "p-5")).await,
+        Err(AppError::Conflict(_))
+    ));
+    let ports: Vec<i64> =
+        sqlx::query_scalar("SELECT preview_ports FROM team_delivery_bindings WHERE id=$1")
+            .bind(t.binding)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(ports, [3000, 3001, 3002, 3003]);
+
+    // A second member who can run the project's threads, a project reader, a member
+    // with a grant on this thread alone, a member of another project, someone
+    // outside the organization, and the owner of another organization.
+    let other_project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Elsewhere','elsewhere')")
+        .bind(other_project)
+        .bind(t.org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other_project).bind(t.org).bind(t.actor).execute(pool).await?;
+    let [runner, reader, thread_only, elsewhere, outsider, foreign] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    for (user, grant) in [
+        (runner, Some(("Executor", t.project))),
+        (reader, Some(("Viewer", t.project))),
+        (thread_only, Some(("Executor", t.thread))),
+        (elsewhere, Some(("Executor", other_project))),
+        (outsider, None),
+        (foreign, None),
+    ] {
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Preview member')")
+            .bind(user)
+            .execute(pool)
+            .await?;
+        if let Some((role, resource)) = grant {
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(t.org)
+                .bind(user)
+                .execute(pool)
+                .await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+                .bind(Uuid::new_v4()).bind(t.org).bind(resource).bind(user).bind(role).execute(pool).await?;
+        }
+    }
+    // `bootstrap_org` joins the installation's one workspace, so build the other
+    // organization by hand: its member runs everything in it.
+    let foreign_org = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Foreign','foreign')")
+        .bind(foreign_org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+        .bind(foreign_org)
+        .bind(foreign)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(foreign_org)
+        .bind(foreign)
+        .execute(pool)
+        .await?;
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Foreign runner',ARRAY['read','execute'])")
+        .bind(role).bind(foreign_org).execute(pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+        .bind(Uuid::new_v4()).bind(foreign_org).bind(foreign).bind(role).execute(pool).await?;
+    assert!(
+        state
+            .authz
+            .check(foreign, foreign_org, foreign_org, "execute")
+            .await
+            .is_ok(),
+        "the other organization's member runs it"
+    );
+    assert!(
+        state
+            .authz
+            .check(thread_only, t.org, t.thread, "execute")
+            .await
+            .is_ok(),
+        "a grant on the thread alone does run the thread"
+    );
+    let seen = list(state, runner, t.org, t.thread).await?;
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0]["canOpen"], true);
+    assert!(
+        seen[0].get("start").is_none(),
+        "the start command stays the agent's"
+    );
+    let seen = Box::pin(status(state, reader, t.org, t.thread))
+        .await
+        .map_err(|error| anyhow::anyhow!("a reader reads the thread: {error:?}"))?;
+    assert_eq!(
+        (
+            &seen["previews"][0]["active"],
+            &seen["previews"][0]["canOpen"]
+        ),
+        (&json!(true), &json!(false)),
+        "a reader sees the preview without a link"
+    );
+    assert_eq!(
+        list(state, thread_only, t.org, t.thread).await?[0]["canOpen"],
+        false,
+        "the card offers only what sandbox access admits"
+    );
+
+    // A delivered thread's conversation carries its execution project, and sandbox
+    // access names the sandbox by its provider UUID.
+    sqlx::query("UPDATE agent_conversations SET execution_tenant='contract',execution_project='contract' WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    let provider_id = |id: String| {
+        sqlx::query("WITH b AS (UPDATE team_delivery_bindings SET sandbox_id=$2 WHERE id=$1) UPDATE team_delivery_environments SET sandbox_id=$2 WHERE thread_id=$3")
+            .bind(t.binding).bind(id).bind(t.thread)
+    };
+    provider_id(Uuid::new_v4().to_string())
+        .execute(pool)
+        .await?;
+    let admitted = authorize(state, t, runner, Some(3000))
+        .await
+        .map_err(|error| anyhow::anyhow!("a runner opens a declared port: {error:?}"))?;
+    assert_eq!(
+        (
+            &admitted["resource_id"],
+            &admitted["owner_binding"]["binding_id"]
+        ),
+        (&json!(t.thread), &json!(t.binding)),
+        "a member who can run the thread, not only its starter"
+    );
+    let used: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT last_preview_at FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert!(used.is_some(), "an authorization with a port records use");
+    // Sandbox access asks with the method, its action and no port: the preview's
+    // provenance `GetSandbox` is a read and its `ForwardTcp` an execute. Those are
+    // the only methods a member who did not start the thread gets; every other one
+    // stays with its starter's conversation, which `team.start` makes private and
+    // owned by the starter (`conversations::ensure_isolated`).
+    sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    let mut tx = pool.begin().await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, t.org, t.conversation, t.actor)
+        .await?;
+    tx.commit().await?;
+    // Sandbox access names the port a `ForwardTcp` opens; these open the declared 3000.
+    let forward = |member: Uuid, action: &str, method: Option<&str>, port: Option<u16>| {
+        crate::integrations::sandbox_access::authorize_member(
+            state,
+            "contract",
+            json!({"tenant_id":"contract","actor_id":member,"organization_id":t.org,
+                "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null,"method":method,
+                "forward_port":port}),
+        )
+    };
+    let ask = |member: Uuid, action: &str, method: Option<&str>| {
+        forward(
+            member,
+            action,
+            method,
+            (method == Some("ForwardTcp")).then_some(3000),
+        )
+    };
+    let mut admitted = vec![
+        (runner, "read", Some("GetSandbox")),
+        (runner, "execute", Some("ForwardTcp")),
+    ];
+    // The starter is unchanged: every read and execute method, and an older sandbox
+    // access that sends none.
+    for (action, method) in [
+        ("read", Some("GetSandbox")),
+        ("read", Some("GetSandboxPolicyStatus")),
+        ("execute", Some("ForwardTcp")),
+        ("execute", Some("ExecSandbox")),
+        ("execute", Some("CreateSshSession")),
+        ("execute", Some("UpdateConfig")),
+        ("execute", Some("StartSandbox")),
+        ("execute", Some("StopSandbox")),
+        ("read", None),
+        ("execute", None),
+    ] {
+        admitted.push((t.actor, action, method));
+    }
+    for (member, action, method) in admitted {
+        ask(member, action, method).await.map_err(|error| {
+            anyhow::anyhow!("{member}'s {action} {method:?} is admitted: {error:?}")
+        })?;
+    }
+    for (action, method) in [
+        ("execute", Some("ExecSandbox")),
+        ("execute", Some("ExecSandboxInteractive")),
+        ("execute", Some("CreateSshSession")),
+        ("execute", Some("UpdateConfig")),
+        ("execute", Some("StartSandbox")),
+        ("execute", Some("StopSandbox")),
+        ("read", Some("GetSandboxPolicyStatus")),
+        ("create", Some("CreateSandbox")),
+        ("delete", Some("DeleteSandbox")),
+        // An older sandbox access that sends no method fails closed.
+        ("read", None),
+        ("execute", None),
+    ] {
+        assert!(
+            ask(runner, action, method).await.is_err(),
+            "a runner who did not start the thread is refused {action} {method:?}"
+        );
+    }
+    // A forward from a member who did not start the thread reaches only a declared
+    // port: never the agent's own, another listener, or a target without a port.
+    for port in [Some(18785), Some(4000), None] {
+        assert!(
+            forward(runner, "execute", Some("ForwardTcp"), port)
+                .await
+                .is_err(),
+            "a runner who did not start the thread is refused a forward to {port:?}"
+        );
+    }
+    // Every preview request reaches here through sandbox access, so a thread sandbox's
+    // reads share the organization's revision lock: another shared holder never blocks
+    // them, while revocation, which takes it exclusively, still waits for them.
+    let mut held = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(t.org)
+        .execute(&mut *held)
+        .await?;
+    for (member, action, method) in [
+        (runner, "execute", Some("ForwardTcp")),
+        (runner, "read", Some("GetSandbox")),
+        (t.actor, "execute", Some("ExecSandbox")),
+    ] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ask(member, action, method),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("{member}'s {method:?} waits on a shared lock"))?
+        .map_err(|error| anyhow::anyhow!("{member}'s {method:?} is admitted: {error:?}"))?;
+    }
+    held.rollback().await?;
+    // The starter's decisions are main's: a read stays a read where they no longer
+    // run the project, and a member granted the starter's conversation still did not
+    // start the thread.
+    let no_run = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'No running',ARRAY['execute'])")
+        .bind(no_run).bind(t.org).execute(pool).await?;
+    let [denied, shared] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+        .bind(denied).bind(t.org).bind(t.project).bind(t.actor).bind(no_run).execute(pool).await?;
+    ask(t.actor, "read", Some("GetSandbox"))
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("a starter who no longer runs the project reads: {error:?}")
+        })?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Executor'")
+        .bind(shared).bind(t.org).bind(t.conversation).bind(runner).execute(pool).await?;
+    assert!(
+        ask(runner, "execute", Some("ExecSandbox")).await.is_err(),
+        "a runner granted the starter's conversation is refused ExecSandbox"
+    );
+    sqlx::query(
+        "WITH g AS (DELETE FROM authz_grants WHERE id=ANY($1)) DELETE FROM authz_roles WHERE id=$2",
+    )
+    .bind([denied, shared])
+    .bind(no_run)
+    .execute(pool)
+    .await?;
+    authorize(state, t, runner, Some(3000))
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("the preview runtime opens a declared port for a runner: {error:?}")
+        })?;
+    sqlx::query("UPDATE resources SET private=false WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    authorize(state, t, t.actor, Some(3001))
+        .await
+        .map_err(|error| anyhow::anyhow!("the starter opens a declared port: {error:?}"))?;
+    for (member, port, why) in [
+        (runner, Some(18785), "the agent's own port"),
+        (runner, Some(4000), "an undeclared port"),
+        (reader, Some(3000), "a project reader"),
+        (reader, None, "a project reader's connection"),
+        (
+            thread_only,
+            Some(3000),
+            "a grant on the thread without the project",
+        ),
+        (elsewhere, Some(3000), "a member of another project"),
+        (outsider, Some(3000), "someone outside the organization"),
+        (foreign, Some(3000), "another organization's owner"),
+    ] {
+        assert!(
+            authorize(state, t, member, port).await.is_err(),
+            "{why} is refused"
+        );
+    }
+    // Reading the project and running the thread is not enough, whatever action is asked.
+    let viewer = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(viewer).bind(t.org).bind(t.project).bind(thread_only).execute(pool).await?;
+    for port in [Some(3000), None] {
+        let mut input = json!({"tenant_id":"contract","actor_id":thread_only,"organization_id":t.org,
+            "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+            "action":"read","sandbox_ref":"tm-contract","external_grant_id":null});
+        if let Some(port) = port {
+            input["port"] = json!(port);
+        }
+        assert!(
+            crate::integrations::sandbox_access::authorize_member(state, "contract", input)
+                .await
+                .is_err(),
+            "a project reader who runs the thread is refused a read ({port:?})"
+        );
+    }
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(viewer)
+        .execute(pool)
+        .await?;
+    // The organization, tenant, conversation and sandbox name must all be this thread's.
+    let base = json!({"tenant_id":"contract","actor_id":runner,"organization_id":t.org,
+        "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+        "action":"execute","sandbox_ref":"tm-contract","external_grant_id":null,"port":3000});
+    for (field, value, tenant, why) in [
+        (
+            "organization_id",
+            json!(foreign_org),
+            "contract",
+            "another organization",
+        ),
+        (
+            "tenant_id",
+            json!("elsewhere"),
+            "contract",
+            "another tenant in the request",
+        ),
+        (
+            "tenant_id",
+            json!("contract"),
+            "elsewhere",
+            "another access tenant",
+        ),
+        (
+            "conversation_id",
+            json!(Uuid::new_v4()),
+            "contract",
+            "another conversation",
+        ),
+        (
+            "sandbox_ref",
+            json!("tm-contract-2"),
+            "contract",
+            "another sandbox name",
+        ),
+    ] {
+        let mut input = base.clone();
+        input[field] = value;
+        assert!(
+            crate::integrations::sandbox_access::authorize_member(state, tenant, input)
+                .await
+                .is_err(),
+            "{why} is refused"
+        );
+    }
+    let mut foreign_input = base.clone();
+    foreign_input["actor_id"] = json!(foreign);
+    foreign_input["organization_id"] = json!(foreign_org);
+    assert!(
+        crate::integrations::sandbox_access::authorize_member(state, "contract", foreign_input)
+            .await
+            .is_err(),
+        "another organization's owner naming their own organization is refused"
+    );
+    provider_id("sandbox-a".into()).execute(pool).await?;
+
+    let resolved = resolve(state, runner, t.thread, 3000)
+        .await
+        .map_err(|error| anyhow::anyhow!("a runner resolves a preview: {error:?}"))?;
+    assert_eq!(
+        resolved,
+        json!({"organization_id":t.org,"conversation_id":t.conversation,"sandbox_name":"tm-contract","ready":true})
+    );
+    for (member, port) in [
+        (reader, 3000),
+        (thread_only, 3000),
+        (elsewhere, 3000),
+        (outsider, 3000),
+        (foreign, 3000),
+        (runner, 4000),
+    ] {
+        assert!(matches!(
+            resolve(state, member, t.thread, port).await,
+            Err(AppError::NotFound)
+        ));
+    }
+    // The later workspace sweep counts this organization's projects.
+    sqlx::query("WITH g AS (DELETE FROM authz_grants WHERE resource_id=$1), r AS (DELETE FROM resources WHERE id=$1) DELETE FROM projects WHERE id=$1")
+        .bind(other_project)
+        .execute(pool)
+        .await?;
+
+    // The hold: used a minute ago holds; 11 minutes ago, or a hold past 60 minutes, does not.
+    let request =
+        json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":"a".repeat(64)});
+    let used = |minutes: i32, held: i32| {
+        sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now()-make_interval(mins=>$2),preview_hold_started_at=CASE WHEN $3>0 THEN now()-make_interval(mins=>$3) END WHERE thread_id=$1")
+            .bind(t.thread).bind(minutes).bind(held)
+    };
+    let mut tx = pool.begin().await?;
+    used(1, 0).execute(&mut *tx).await?;
+    assert!(request_suspension(&mut tx, &gen1, &request).await?);
+    assert!(request_suspension(&mut tx, &gen1, &request).await?);
+    let (phase, recorded): (String, bool) = sqlx::query_as("SELECT phase,EXISTS(SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id) FROM team_delivery_environments e WHERE thread_id=$1")
+        .bind(t.thread).fetch_one(&mut *tx).await?;
+    assert_eq!(
+        (phase.as_str(), recorded),
+        ("active", false),
+        "a hold records nothing"
+    );
+    tx.rollback().await?;
+    for (minutes, held) in [(11, 0), (1, 61)] {
+        let mut tx = pool.begin().await?;
+        used(minutes, held).execute(&mut *tx).await?;
+        assert!(
+            !request_suspension(&mut tx, &gen1, &request).await?,
+            "released after {minutes} min idle, {held} min held"
+        );
+        tx.rollback().await?;
+    }
+    // While held, the runtime has reported suspending, but the workspace reads as
+    // held for the preview, not as pausing.
+    let observed: Option<Value> =
+        sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
+            .bind(t.thread)
+            .fetch_one(pool)
+            .await?;
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(json!({"phase":"suspending","generation":1}))
+        .execute(pool)
+        .await?;
+    used(1, 1).execute(pool).await?;
+    let workspace = &Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"];
+    assert_eq!(
+        (&workspace["phase"], &workspace["previewHeld"]),
+        (&json!("suspending"), &json!(true))
+    );
+    used(11, 0).execute(pool).await?;
+    assert_eq!(
+        Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"]["previewHeld"],
+        false
+    );
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(observed)
+        .execute(pool)
+        .await?;
+    Ok(runner)
+}
+
+/// Generation 1's cards while no later generation has declared: every preview names
+/// its start command, so all of them open, and a wake restarts them all.
+const SLEEPING: [(i64, i64, bool, bool); 4] = [
+    (1, 3000, true, true),
+    (1, 3001, true, true),
+    (1, 3002, true, true),
+    (1, 3003, true, true),
+];
+
+/// A sleeping thread keeps its previews' links, and opening one asks for one wake,
+/// like a delivery. A completed thread's stay the same while it is retained: idle
+/// under 14 days, never lost. Then it retires and its previews stop.
+pub(super) async fn woken(
+    state: &AppState,
+    pool: &PgPool,
+    t: &Thread,
+    runner: Uuid,
+) -> anyhow::Result<()> {
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING,
+        "a suspended thread keeps every preview's link"
+    );
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3004).await,
+            Err(AppError::NotFound)
+        ),
+        "a port no generation declared is not found"
+    );
+    // A woken thread declares its previews and suspends again as its starter, so a
+    // starter without an active grant leaves nothing to open and nothing to wake.
+    let expires: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE agent_connections n SET expires_at=now()-interval '1 minute' FROM agent_connections o WHERE n.id=$1 AND o.id=n.id RETURNING o.expires_at",
+    )
+    .bind(t.grant)
+    .fetch_one(pool)
+    .await?;
+    let ended = SLEEPING.map(|(generation, port, ..)| (generation, port, false, false));
+    assert_eq!(cards(state, t, runner).await?, ended);
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3000).await,
+            Err(AppError::NotFound)
+        ),
+        "a member's open does not wake a thread its starter can no longer run"
+    );
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("stop", "suspended")
+    );
+    sqlx::query("UPDATE agent_connections SET expires_at=$2 WHERE id=$1")
+        .bind(t.grant)
+        .bind(expires)
+        .execute(pool)
+        .await?;
+    let last_use = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_preview_at FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(t.thread)
+        .fetch_one(pool)
+        .await
+    };
+    let before = last_use().await?;
+    // Pointing at the link wakes the sandbox, but only an open counts as use.
+    let pointed = crate::team_work::preview::locate(state, runner, t.thread, 3000, false).await?;
+    assert_eq!(pointed["ready"], false);
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended")
+    );
+    assert_eq!(last_use().await?, before, "pointing is not use");
+    let resolved = resolve(state, runner, t.thread, 3000).await?;
+    assert_eq!(resolved["ready"], false);
+    assert!(last_use().await? > before, "opening is use");
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    let lifecycle: String = sqlx::query_scalar(
+        "UPDATE team_work w SET state='completed' FROM team_work o WHERE w.thread_id=$1 AND o.thread_id=w.thread_id RETURNING o.state",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("stop", "suspended"),
+        "a completed thread used within 14 days stays stopped, not retired"
+    );
+    sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+        .bind(t.grant)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "retention ends with the starter's grant"
+    );
+    sqlx::query("UPDATE agent_connections SET revoked_at=NULL WHERE id=$1")
+        .bind(t.grant)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE users SET active=false WHERE id=$1")
+        .bind(t.actor)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "and with its starter's account"
+    );
+    sqlx::query("UPDATE users SET active=true WHERE id=$1")
+        .bind(t.actor)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING,
+        "a retained thread keeps every preview's link"
+    );
+    let resolved = resolve(state, runner, t.thread, 3000).await?;
+    assert_eq!(resolved["ready"], false);
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended"),
+        "opening a retained thread's preview wakes it"
+    );
+    let replaced = json!({"action":"activate","threadId":t.thread,"generation":2,"sandboxId":"sandbox-elsewhere",
+        "sandboxName":"tm-contract","routeUrl":"http://127.0.0.1:18816/sandboxes/tm-contract/"});
+    assert!(
+        matches!(
+            lifecycle_action(state, &replaced).await,
+            Err(AppError::Conflict(_))
+        ),
+        "a completed thread never continues in another sandbox"
+    );
+    let continued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%'",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(continued, 0, "and queues no continuation");
+    // Its sandbox cannot come back (the owner may not create another one), so a wake
+    // still pending after 15 minutes retires it instead of waking it forever.
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '16 minutes' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    resolve(state, runner, t.thread, 3000).await.ok();
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "a wake that never lands retires the thread, however often it is opened"
+    );
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING.map(|(generation, port, ..)| (generation, port, false, false))
+    );
+    let used: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE team_delivery_environments SET wake_requested_at=NULL,last_preview_at=now()-interval '15 days' WHERE thread_id=$1 RETURNING last_preview_at+interval '15 days'",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    let stopped = SLEEPING.map(|(generation, port, ..)| (generation, port, false, false));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        stopped,
+        "after 14 days idle its previews have stopped"
+    );
+    assert!(matches!(
+        resolve(state, runner, t.thread, 3000).await,
+        Err(AppError::NotFound)
+    ));
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "and the owner deletes its sandbox"
+    );
+    sqlx::query(
+        "UPDATE team_delivery_environments SET phase='lost',last_preview_at=$2 WHERE thread_id=$1",
+    )
+    .bind(t.thread)
+    .bind(used)
+    .execute(pool)
+    .await?;
+    assert_eq!(cards(state, t, runner).await?, stopped);
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "lost"),
+        "a lost completed thread retires"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(lifecycle)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The owner restarts every preview of the latest generation. Those stay open until
+/// the new generation's agent declares again.
+pub(super) async fn restored(
+    state: &AppState,
+    t: &Thread,
+    runner: Uuid,
+    activation: &Value,
+) -> anyhow::Result<()> {
+    assert_eq!(
+        activation["previews"],
+        json!(
+            [(3000, "web"), (3001, "api"), (3002, "web"), (3003, "web")]
+                .map(|(port, name)| json!({"port":port,"name":name,"start":START}))
+        )
+    );
+    assert_eq!(
+        activation["session"],
+        json!({"organizationId":t.org,"actorId":t.actor,
+        "externalGrantId":t.grant,"sessionId":activation["bindingId"]}),
+        "the runtime's session is named by its binding, not the harness session"
+    );
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING,
+        "the waking generation has not declared yet"
+    );
+    let resolved = resolve(state, runner, t.thread, 3000).await?;
+    assert_eq!(
+        (&resolved["ready"], &resolved["sandbox_name"]),
+        (&json!(false), &json!("tm-contract")),
+        "a waking preview is starting, not refused"
+    );
+    let b2: Uuid = serde_json::from_value(activation["bindingId"].clone())?;
+    let (gen2, _) = active(state, b2).await?;
+    open(state, &gen2, &declare(3000, "p-wake"))
+        .await
+        .map_err(|error| anyhow::anyhow!("the woken agent declares again: {error:?}"))?;
+    let mut superseded = SLEEPING
+        .map(|(generation, port, ..)| (generation, port, false, false))
+        .to_vec();
+    superseded.push((gen2.generation, 3000, true, true));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        superseded,
+        "a later declaration supersedes the earlier generation's previews"
+    );
+    Ok(())
+}
+
+/// The runtime after a wake. Reading the transcript ends the session the old sandbox
+/// held (`sandbox_replaced`), yet the woken generation still declares its restored
+/// previews and asks to suspend outside any turn, on its own binding key. Nothing else
+/// is admitted that way, and the previous generation's key is refused.
+pub(super) async fn runtime_after_wake(
+    state: &AppState,
+    pool: &PgPool,
+    t: &Thread,
+    k1: &str,
+    winner: &Value,
+    bearer: &str,
+) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+    let app = crate::router(state.clone());
+    let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
+    let k2 = winner["key"].as_str().unwrap();
+    // The runtime signs with the session its activation named.
+    let session = winner["session"]["sessionId"].as_str().unwrap();
+    let call = |binding: Uuid, key: &str, capability: &str, arguments: &Value| {
+        let request = axum::http::Request::post(format!(
+            "/internal/agent/conversations/{}/operations",
+            t.conversation
+        ))
+        .header("content-type", "application/json")
+        .header(
+            "x-adam-tool-assertion",
+            signed(key, t.org, t.conversation, t.actor, t.grant, session),
+        )
+        .header("authorization", format!("Bearer {bearer}"))
+        .header(BINDING_HEADER, binding.to_string())
+        .body(axum::body::Body::from(
+            json!({"capability":capability,"arguments":arguments}).to_string(),
+        ))
+        .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(request).await.map(|r| r.status()) }
+    };
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    // SAFETY: this ignored contract test runs alone in its own process invocation.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SANDBOX_PREVIEW_URL",
+            "http://sandbox-preview.contract",
+        )
+    };
+    let declared = declare(3000, "p-wake");
+    // A generation that does not match is refused by the handler, after authority.
+    let suspend = json!({"operationId":"runtime-suspend","generation":winner["generation"].as_i64().unwrap() + 1,
+        "draftCheckpoint":"a".repeat(64)});
+    assert_eq!(
+        call(b2, k2, "team.preview", &declared).await?,
+        StatusCode::OK,
+        "the woken generation declares its restored preview"
+    );
+    assert_eq!(
+        call(b2, k2, "team.suspend", &suspend).await?,
+        StatusCode::CONFLICT,
+        "the woken generation's suspension reaches its handler"
+    );
+    for capability in ["team.get", "team.progress", "knowledge.read"] {
+        assert_eq!(
+            call(b2, k2, capability, &json!({})).await?,
+            StatusCode::FORBIDDEN,
+            "{capability} still needs the conversation's current session"
+        );
+    }
+    for (binding, label) in [(t.binding, "its own binding"), (b2, "the current binding")] {
+        for (capability, arguments) in [("team.preview", &declared), ("team.suspend", &suspend)] {
+            let status = call(binding, k1, capability, arguments).await?;
+            assert!(
+                matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+                "generation 1's key on {label} is refused for {capability}: {status}"
+            );
+        }
+    }
+    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='minion-session' WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { Dialog } from "@base-ui/react/dialog";
-import { FileText, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { FileText } from "lucide-react";
 import { isImage, typeLabel } from "../attachments.mjs";
+import { ImageLightbox } from "./ImageLightbox";
 import "./message-attachments.css";
 
 export type MessageAttachment = { id: string; name: string; mediaType: string; size: number };
@@ -35,16 +34,6 @@ export function MessageAttachments({ files }: { files: MessageAttachment[] }) {
         </span>
       </a>)}
     </div>}
-    <Dialog.Root open={!!open} onOpenChange={value => { if (!value) setOpen(null); }}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="attachment-lightbox-backdrop" />
-        <Dialog.Popup className="attachment-lightbox" aria-label={open?.name}>
-          {open && <img src={fileUrl(open.id)} alt={open.name} />}
-          <Dialog.Close render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label="Close image">
-            <X size={20} aria-hidden="true" />
-          </Dialog.Close>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <ImageLightbox image={open && { src: fileUrl(open.id), name: open.name }} onClose={() => setOpen(null)} />
   </div>;
 }

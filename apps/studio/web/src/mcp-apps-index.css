@@ -1,0 +1,170 @@
+/* Studio's MCP Apps index (McpAppsIndex.tsx). Studio's tokens only. Each card is bare: the host's chrome, frame and
+   fonts are drawn by ChatGPT and Claude, not here. */
+.mcp-app-card-frame {
+  display: block;
+  border: 0;
+  background: transparent;
+}
+
+.mcp-index-scroll {
+  overflow-x: auto;
+  padding-bottom: var(--space-6);
+}
+
+/* The journey: a channel column, then one track per step. Cards are drawn at 360 and scaled to half into the track. */
+.mcp-index-journey {
+  display: grid;
+  /* As wide as its tracks, so the sticky marks column can follow the scroll all the way to the right end. */
+  width: max-content;
+  gap: var(--space-4) var(--space-6);
+  align-items: start;
+}
+/* The journey scrolls in its own area, its step row pinned on top and its marks column on the left; each paints the
+   page's surface over the gap beside it, so cards slide under them cleanly. */
+.mcp-index-journey-scroll {
+  max-height: 75vh;
+  overflow: auto;
+}
+.mcp-index-corner,
+.mcp-index-step,
+.mcp-index-marks {
+  position: sticky;
+  z-index: 1;
+  background: var(--surface-panel);
+}
+.mcp-index-corner {
+  top: 0;
+  left: 0;
+  z-index: 2;
+  align-self: stretch;
+  box-shadow: var(--space-6) 0 0 var(--surface-panel);
+}
+.mcp-index-step {
+  top: 0;
+  box-shadow: calc(-1 * var(--space-6)) 0 0 var(--surface-panel);
+  margin: 0;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+/* The connector: each step's rule, with a chevron in the gap into the next step. */
+.mcp-index-step + .mcp-index-step::before {
+  content: "›";
+  position: absolute;
+  bottom: calc(-0.5lh - 1px);
+  left: calc(-1 * var(--space-6));
+  width: var(--space-6);
+  text-align: center;
+  color: var(--text-muted);
+}
+/* A channel's marks, on the first line of its row's cells. */
+.mcp-index-marks {
+  left: 0;
+  align-self: stretch;
+  box-shadow: var(--space-6) 0 0 var(--surface-panel);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-index-journey-card {
+  display: block;
+  zoom: 0.5;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+/* The frame takes no clicks of its own: the whole card opens its surface. */
+.mcp-index-journey-card iframe {
+  pointer-events: none;
+}
+.mcp-index-bubble,
+.mcp-index-gap {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-index-bubble {
+  background: var(--muted);
+}
+.mcp-index-gap {
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
+}
+/* Where the row's mark already says what arrives: the journey's thread runs through. */
+.mcp-index-line {
+  align-self: center;
+  border-top: 1px solid var(--border);
+}
+
+/* An open surface: its states as one row of cards, the linked one marked by its label. */
+.mcp-index-panel {
+  margin-top: var(--space-6);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.mcp-index-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  margin-bottom: var(--space-4);
+}
+.mcp-index-toolbar h2 {
+  margin: 0;
+  font: var(--font-section-heading);
+}
+.mcp-index-toolbar > :last-child {
+  margin-inline-start: auto;
+}
+.mcp-index-states {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-6);
+}
+.mcp-index-states figure {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.mcp-index-states figcaption button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+.mcp-index-states [data-selected] figcaption button {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+.mcp-index-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mcp-index-sections {
+  display: grid;
+  gap: var(--space-8);
+  max-width: 64rem;
+  padding-bottom: var(--space-8);
+}
+.mcp-index-sections a {
+  color: inherit;
+}

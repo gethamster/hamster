@@ -454,8 +454,8 @@ impl Live {
     }
 }
 
-/// Harness events in a session stream body, redacted; control frames and a trailing partial
-/// line (a read cut at the size bound) are skipped.
+/// Harness events in a session stream body, redacted and storable; control frames and a
+/// trailing partial line (a read cut at the size bound) are skipped.
 fn complete_events(bytes: &[u8]) -> Vec<Value> {
     let complete = match bytes.iter().rposition(|b| *b == b'\n') {
         Some(end) => &bytes[..end],
@@ -467,7 +467,30 @@ fn complete_events(bytes: &[u8]) -> Vec<Value> {
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .filter(|event| event.get("$eve").is_none())
         .map(crate::intelligence::outbound_connections::redact_event)
+        .map(|mut event| {
+            replace_nul(&mut event);
+            event
+        })
         .collect()
+}
+
+/// Postgres `jsonb` cannot hold U+0000, which tool output can carry (for example a binary
+/// file printed by `head`). Each one becomes U+FFFD, so the event remains storable.
+fn replace_nul(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{FFFD}"),
+        Value::Array(values) => values.iter_mut().for_each(replace_nul),
+        Value::Object(fields) => {
+            if fields.keys().any(|key| key.contains('\0')) {
+                *fields = std::mem::take(fields)
+                    .into_iter()
+                    .map(|(key, value)| (key.replace('\0', "\u{FFFD}"), value))
+                    .collect();
+            }
+            fields.values_mut().for_each(replace_nul);
+        }
+        _ => {}
+    }
 }
 
 /// A page of stored history, oldest first, and the cursor of the page before it.
@@ -693,6 +716,16 @@ mod tests {
         let events = complete_events(body);
         assert!(events[0]["data"].get("authorization").is_none());
         assert_eq!(events[0]["data"]["provider"], "github");
+    }
+
+    #[test]
+    fn replaces_nul_that_jsonb_cannot_store() {
+        let body = b"{\"type\":\"tool.completed\",\"data\":{\"output\":{\"stdout\":\"ico\\u0000\\u0001\",\"a\\u0000\":[\"\\u0000\"]}}}\n";
+        let events = complete_events(body);
+        assert_eq!(
+            events[0]["data"]["output"],
+            json!({"stdout":"ico\u{FFFD}\u{1}","a\u{FFFD}":["\u{FFFD}"]})
+        );
     }
 
     #[test]

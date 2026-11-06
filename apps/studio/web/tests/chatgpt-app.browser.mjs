@@ -3,7 +3,7 @@
 // list, and every card rendered in an MCP Apps host across states, themes, widths and host shapes
 // (ChatGPT's, claude.ai's with its style variables, and Claude Desktop's results without
 // structuredContent). Never mock auth or the server.
-// The only non-live tool results are the files in chatgpt-host/fixtures (`*.shaped.json`, written
+// The only non-live tool results are the files in src/mcp-apps/fixtures (`*.shaped.json`, written
 // to the server's exact result shapes for states a live run can't produce on demand) and the
 // capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
 //
@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { CARD_WORDS } from '../src/mcp-apps-cards.mjs';
+import { shapedResult } from '../src/mcp-apps-fixtures.mjs';
 
 const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
 const email = process.env.STUDIO_LOGIN_EMAIL;
@@ -31,7 +32,7 @@ assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
 // `--only=decision,thread` runs just those card variants of the grid; `accept` runs the card-action steps (decide, stale,
-// host refusal, outage and scroll-back re-read) and
+// host refusal, outage and scroll-back re-read), `change` (and `thread`) the thread card's Submit and Approve steps, and
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
@@ -44,7 +45,8 @@ const work = join(tmpdir(), 'supabuild-chatgpt');
 const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
 const recorded = join(work, 'recorded');
 const hostRoot = fileURLToPath(new URL('./chatgpt-host', import.meta.url));
-const fixtures = join(hostRoot, 'fixtures');
+// Shared with Studio's MCP Apps index, which renders the same results in the real view.
+const fixtures = fileURLToPath(new URL('../src/mcp-apps/fixtures', import.meta.url));
 const hostDist = join(work, 'harness-host');
 
 const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -58,6 +60,14 @@ const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 /** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
 const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
 const DECIDE_TOOL = 'decide_proposal';
+// The card's own actions: hidden from the model, callable only by the card.
+const APP_ONLY_TOOLS = [DECIDE_TOOL, 'submit_change', 'approve_change', 'ask_for_changes'];
+function appOnly(tools, host) {
+  for (const name of APP_ONLY_TOOLS) {
+    assert.deepEqual(tools.find(tool => tool.name === name)?._meta?.ui?.visibility, ['app'], `${name} is app-only for ${host}.`);
+  }
+  return tools.filter(tool => !APP_ONLY_TOOLS.includes(tool.name));
+}
 const CARD_META = 'supabuild/card';
 const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175, scratch: 4176 };
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
@@ -342,11 +352,8 @@ async function startHost(tokens, project) {
     if (name) {
       const file = [join(fixtures, name), join(recorded, name)].find(existsSync);
       if (!file) return void res.writeHead(404).end();
-      const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
-      // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
-      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
-      // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift.
-      result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }];
+      const walkthrough = JSON.parse(await readFile(join(fixtures, 'walkthrough.json'), 'utf8'));
+      const result = shapedResult(await readFile(file, 'utf8'), { origin, project: project.id, walkthrough });
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
     await sendFile(res, hostDist, path === '/' ? '/index.html' : path);
@@ -367,11 +374,10 @@ async function startHost(tokens, project) {
 
 /** Checks the ChatGPT surface and returns each card tool's title, by name. */
 async function checkSurface(token) {
-  const { tools } = await rpc(token, 'tools/list');
-  const decide = tools.find(tool => tool.name === DECIDE_TOOL);
-  assert.deepEqual(decide?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only.`);
-  const cards = tools.filter(tool => tool !== decide && tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => tool !== decide && !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
+  const { tools: listed } = await rpc(token, 'tools/list');
+  const tools = appOnly(listed, 'ChatGPT');
+  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
   assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
@@ -429,13 +435,12 @@ async function recordCapture(token) {
   return { args, haveWorking: existsSync(workingFile) };
 }
 
-/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only decide tool, and the
+/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
-  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI && tool.name !== DECIDE_TOOL);
+  const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
   assert.equal(cards.length, 6, 'A Claude connection adds six card tools.');
-  assert.deepEqual(tools.find(tool => tool.name === DECIDE_TOOL)?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only for Claude.`);
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');
@@ -445,10 +450,13 @@ async function checkClaudeSurface(token) {
 // ---------- The grid ----------
 
 // `narrow` is the 320 px floor Claude asks cards to work at: inline, the host page's 16 px margins leave the frame's
-// content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport.
+// content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport. `w360`, `w768`
+// and `w1440` are the phone, tablet and desktop windows the thread card's change review is checked at.
 const VIEWPORTS = {
-  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 }, w680: { width: 680, height: 900 }, w320: { width: 320, height: 844 } },
-  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 } },
+  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 }, w680: { width: 680, height: 900 }, w320: { width: 320, height: 844 },
+    w360: { width: 360, height: 800 }, w768: { width: 768, height: 1024 }, w1440: { width: 1440, height: 900 } },
+  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 },
+    w360: { width: 360, height: 800 }, w768: { width: 768, height: 1024 }, w1440: { width: 1440, height: 900 } },
 };
 
 function viewFrame(page) {
@@ -722,8 +730,15 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
+    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image the result carries no widget-only walkthrough for');
+    if (cell.images) check(await frame.locator('img').count() === cell.images, `${await frame.locator('img').count()} images, not the walkthrough's ${cell.images}`);
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
+    }
+    // An inline card keeps a way into Studio: without Open in Studio in its actions, its title links there.
+    if (cell.titleLink) {
+      const titles = await frame.locator('.mcp-apps-heading a[href]').evaluateAll(links => links.map(link => link.getAttribute('href')));
+      check(titles.length === 1 && titles[0].startsWith(`${origin}/`), `the title doesn't open Studio, and no action does: ${titles.join(', ')}`);
     }
     if (mode === 'inline') {
       check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
@@ -843,6 +858,25 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
+      // A delivered thread without a Source change (its work is a GitHub pull request) and no widget-only walkthrough:
+      // its pull request, then its open preview, and its title opens Studio.
+      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, titleLink: true, actions: ['Open pull request', 'Open preview'] },
+      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
+      // fullscreen, the walkthrough at full size (a Before / After pair and one more), the change and the composer.
+      ...[
+        ['available', ['Submit for review', 'Open preview'], /Changes available/],
+        ['pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],
+        ['merging', ['Open preview'], /Merging into main/],
+        ['merged', ['Open in Releases', 'Open preview'], /Merged into main/],
+        ['held', ['Open in Releases'], /Reconcile the thread/],
+        ['no-merge-access', ['Open preview', 'Review in Releases'], /approving needs merge access on Tessera cards/],
+        // A GitHub pull request is open on delivery, so it starts awaiting approval: no Submit step.
+        ['github-pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],
+      ].flatMap(([change, actions, expectText]) => [
+        { state: `change-${change}`, result: `thread-change-${change}.shaped`, widths: ['w360', 'w768', 'w1440'], expectText, images: 3, titleLink: true, actions },
+        { state: `change-${change}-fullscreen`, mode: 'fullscreen', result: `thread-change-${change}.shaped`, widths: ['w360', 'w768', 'w1440'], expectText, images: 3, actions },
+      ]),
       { state: 'error', args: { thread_id: random } },
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [
@@ -960,6 +994,48 @@ async function hostRejectsDecide(browser, token) {
   const read = await callTool(token, 'read', { path: `knowledge/${id}` });
   assert.equal(read.structuredContent?.document?.standing, 'proposed', 'The rejected call never reached Studio.');
   return id;
+}
+
+/** The thread card's own change actions, with the host answering them from fixtures: Submit for review sends the
+ * change's head with the card's one-time approval, and the card re-reads to Awaiting approval. Approve and merge is
+ * first refused as expired: the card says so calmly, re-reads and keeps the button, and the next click sends the
+ * pending change's approval and base and leaves it approved. Returns the tool calls the card made. */
+async function changeFromCard(browser) {
+  const read = async name => JSON.parse(await readFile(join(fixtures, `${name}.shaped.json`), 'utf8'));
+  const [available, pending] = [await read('thread-change-available'), await read('thread-change-pending')];
+  const [live, submitted] = [available.structuredContent.sourceChange, pending.structuredContent.sourceChange];
+  const result = structuredContent => ({ structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }], isError: false });
+  const receipt = state => result({ changeId: submitted.id, state, headSha: submitted.headSha, mergeSha: null, studioUrl: submitted.studioUrl });
+  const expired = result({ error: { code: 'conflict', status: 409, message: "This card's approval expired.", recovery: 'This card was open too long. Try again.', retryable: false } });
+  const replies = {
+    submit_change: [receipt('pending')],
+    approve_change: [expired, receipt('approved')],
+    show_thread: ['thread-change-pending.shaped', 'thread-change-pending.shaped', ...Array(30).fill('thread-change-merging.shaped')],
+  };
+  let calls = [];
+  await withPages(browser, 1, 'change-from-card', async page => {
+    const frame = await openView(page, new URLSearchParams({ tool: 'show_thread', args: JSON.stringify({ thread_id: available.structuredContent.threadId }), theme: 'light', mode: 'inline', mcp: 'seeded', result: 'thread-change-available.shaped', replies: JSON.stringify(replies) }));
+    const button = name => frame.locator('[data-actions]').getByRole('button', { name, exact: true });
+    await button('Submit for review').click({ timeout: 10_000 });
+    const approve = button('Approve and merge');
+    await approve.waitFor({ timeout: 30_000 });
+    await approve.click({ timeout: 10_000 });
+    await frame.getByRole('status').filter({ hasText: 'This card was open too long. Try again.' }).waitFor({ timeout: 30_000 });
+    assert.equal(await frame.getByRole('alert').count(), 0, 'An expired approval is a notice, not an error.');
+    assert.equal(await approve.getAttribute('aria-disabled'), null, 'Approve and merge stays usable after an expired approval.');
+    await approve.click({ timeout: 10_000 });
+    await frame.getByText('Merging into main', { exact: false }).first().waitFor({ timeout: 30_000 });
+    calls = JSON.parse(await page.locator('#host-calls').textContent());
+  });
+  const acts = calls.filter(call => call.name !== 'show_thread');
+  assert.deepEqual(acts.map(call => call.name), ['submit_change', 'approve_change', 'approve_change'], JSON.stringify(calls));
+  const [submit, refused, approved] = acts.map(call => call.arguments);
+  assert.deepEqual([submit.change_id, submit.head_sha, submit.approval], [live.id, live.headSha, available._meta['supabuild/approval'].submit_change]);
+  assert.deepEqual([approved.change_id, approved.head_sha, approved.base_sha, approved.approval],
+    [submitted.id, submitted.headSha, submitted.baseSha, pending._meta['supabuild/approval'].approve_change]);
+  assert.notEqual(refused.operation_id, approved.operation_id, 'After the re-read, approving is a new operation.');
+  assert.ok(calls.findIndex(call => call.name === 'show_thread') > calls.findIndex(call => call.name === 'submit_change'), 'The card re-reads after submitting.');
+  return calls.map(call => call.name);
 }
 
 /** A brief outage: the host rejects the decide call and the card's re-read too. The card says Studio couldn't be
@@ -1424,6 +1500,9 @@ try {
       assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
       if (!only || only.includes('touch')) {
         console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
+      }
+      if (!only || only.includes('thread') || only.includes('change')) {
+        console.log(JSON.stringify({ step: 'submit and approve a change from its thread card', calls: await changeFromCard(browser) }));
       }
       if (!only || only.includes('accept')) {
         const accepted = await acceptFromCard(browser, scratchToken);

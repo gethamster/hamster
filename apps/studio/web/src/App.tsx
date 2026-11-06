@@ -17,7 +17,7 @@ import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
@@ -25,13 +25,15 @@ import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { filterThreads } from "./threads.mjs";
-import { request, post, command as apiCommand, operationId } from "./api";
+import { request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
 import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
+import { navigateReleases } from "./release-changes";
 import { isSignalsHash } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
@@ -41,6 +43,9 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
+// The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
+const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
+const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
 type Thread = any;
 type ThreadKind = "goal" | "initiative" | "work";
 
@@ -56,17 +61,22 @@ export default function App() {
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   const [emails, setEmails] = useState(() => window.location.hash === "#email");
+  const [designIndex, setDesignIndex] = useState(() => isIndexHash(window.location.hash));
   useEffect(() => {
     const route = () => {
       const parameters = new URLSearchParams(window.location.hash.slice(1));
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
       setEmails(window.location.hash === "#email");
+      setDesignIndex(isIndexHash(window.location.hash));
     };
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (emails) return <EmailConfirmations />;
+  // The MCP Apps index is for the installation's own team, never its customers: without the session's grant the
+  // link opens the workspace, as any unknown link does.
+  if (designIndex && session.designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
@@ -254,7 +264,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") window.location.hash = `releases?project=${encodeURIComponent(id)}`; }}
+        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -278,7 +288,7 @@ function WorkspaceApp() {
         creating={creating}
         onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
         signalsActive={section === "Signals"}
-        onReleases={session.organizations.find(org => org.id === orgId)?.canManageOrganization ? () => { window.location.hash = "releases"; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = "releases"; } : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
@@ -377,7 +387,7 @@ function WorkspaceApp() {
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
-              {loading && <p role="status">Loading threads…</p>}
+              {loading && <LoadingPulse label="Loading threads…" />}
               {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
               {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
@@ -423,6 +433,7 @@ function WorkspaceApp() {
                   if (discussion) openThread(discussion.id);
                 }}
                 onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
+                onRetryMessage={async message => { const next=await resendCommand(thread.id,message); itemsRef.current=itemsRef.current.map(item=>item.id===next.id?next:item); setItems(itemsRef.current); }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}

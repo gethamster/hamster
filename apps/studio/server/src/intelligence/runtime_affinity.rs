@@ -200,18 +200,6 @@ pub(crate) async fn require_channel_admission(state: &AppState, args: &Value) ->
     Ok(())
 }
 
-pub(crate) async fn matches_conversation_in_tx(
-    conn: &mut PgConnection,
-    args: &Value,
-    org: Uuid,
-    id: Uuid,
-) -> AppResult<bool> {
-    match (caller(args, org), conversation_in_tx(conn, org, id).await) {
-        (Ok(a), Ok(p)) => Aliases::configured()?.matches(org, &p, &a),
-        (Err(AppError::Forbidden), _) | (_, Err(AppError::Forbidden)) => Ok(false),
-        (Err(e), _) | (_, Err(e)) => Err(e),
-    }
-}
 pub(crate) fn conversation_selector(
     alias: &str,
     owner_param: usize,

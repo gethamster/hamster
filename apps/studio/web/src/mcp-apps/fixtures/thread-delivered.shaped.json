@@ -1,0 +1,54 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "title": "Green Get started button on the home page",
+    "state": "completed",
+    "attention": {
+      "stage": "Execution complete",
+      "state": "Done",
+      "waitingFor": null
+    },
+    "progress": "Validation ran npm run lint and npm run build (both passed). The walkthrough shows the button before and after; the web preview is open on port 3000. Pull request https://github.com/acme/tessera-app/pull/92 is open.",
+    "questions": [],
+    "deliveries": [
+      {
+        "id": "c72ee7cc-8255-405f-b2c8-10ea9386c93c",
+        "sequence": 1,
+        "state": "delivered",
+        "failureCode": null,
+        "attempts": 1
+      }
+    ],
+    "pullRequest": "https://github.com/acme/tessera-app/pull/92",
+    "previews": [
+      {
+        "port": 3000,
+        "name": "web",
+        "generation": 2,
+        "active": true,
+        "canOpen": true,
+        "url": "{origin}/sandbox-previews/open/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c/3000"
+      }
+    ],
+    "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "untrusted": [
+      "title",
+      "results",
+      "progress",
+      "pullRequest",
+      "questions",
+      "validationRuns",
+      "recovery",
+      "screenshots"
+    ]
+  },
+  "content": [
+    {
+      "type": "image",
+      "data": "/9j/4AAQSkZJRg==",
+      "mimeType": "image/jpeg"
+    }
+  ],
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "thread", "title": "Delivery thread" } }
+}

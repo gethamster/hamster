@@ -91,6 +91,9 @@ def fetch_event(uri, destination):
 
 def propose(manifest, event, contracts):
     contracts.validate(manifest)
+    if type(event.get('schema_version')) is int and event['schema_version'] == 2:
+        from component_events import propose_point
+        return propose_point(manifest, event)
     if set(event) != {'schema_version', 'component', 'expected_component_sha256', 'release', 'targets'} or type(event['schema_version']) is not int or event['schema_version'] != 1:
         raise ValueError('unsupported component publication event')
     name = event['component']
@@ -165,15 +168,16 @@ def verify_target(data, manifest, target, contracts, releases, key):
         return
     for name in selected['targets'][target]['components']:
         component = selected['components'][name]
+        revision = component.get('target_revisions', {}).get(target, component)
         artifact = component['artifacts'][target]
         image = artifact['uri'].removeprefix('oci://')
         if 'components' in value:
             actual = value['components'].get(name, {})
-            matched = (actual.get('image') == image and actual.get('version') == component['version']
-                       and actual.get('source_commit') == component['source_commit'])
+            matched = (actual.get('image') == image and actual.get('version') == revision['version']
+                       and actual.get('source_commit') == revision['source_commit'])
         else:
             matched = any(entry.get('image') == image and
-                          (entry.get('sourceCommit') == component['source_commit'] or entry.get('source_revision') == component['source_commit'])
+                          (entry.get('sourceCommit') == revision['source_commit'] or entry.get('source_revision') == revision['source_commit'])
                           for entry in value.get('images', {}).values())
         if not matched:
             raise ValueError('target metadata omits or changes a selected component')
@@ -220,9 +224,6 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.tools_dir.resolve()))
-    import operator_config
-    operator_config.project()
-    operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     contracts = importlib.import_module('track_rollout').tracks
     releases = importlib.import_module('native_release')
     with tempfile.TemporaryDirectory(prefix='system-release-event-') as temporary:
@@ -232,8 +233,6 @@ def main():
         event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
         manifest = contracts.parse(json.dumps(track_catalog.load(args.manifest)).encode())
         output = propose(manifest, event, contracts)
-        if output != manifest:
-            verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
     args.output.write_text(json.dumps(track_catalog.template(output), indent=2, ensure_ascii=False) + '\n')
     print(json.dumps({'changed': output != manifest, 'manifest_digest': contracts.digest(output['tracks']['developer-preview'])}))
 

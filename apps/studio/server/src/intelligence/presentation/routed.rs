@@ -191,7 +191,7 @@ pub(crate) async fn routed_requests(
             .await?
             .is_none()
         {
-            // The question alone, as a Slack teammate DM shows it: never its tool-call input.
+            // The question alone: never its tool-call input.
             let request: Value = row.get("native_request");
             requests.push(json!({"requestId":request["requestId"],"kind":request["kind"],"prompt":request["prompt"],"options":request["options"],"allowFreeform":freeform_allowed(&request)}));
         }

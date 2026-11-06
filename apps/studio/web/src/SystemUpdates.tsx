@@ -5,6 +5,7 @@ import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
+import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 
 type Schedule = { enabled: boolean; minute_utc: number };
@@ -116,7 +117,7 @@ export function SystemUpdates() {
   const time = `${String(Math.floor(schedule.minute_utc / 60)).padStart(2, '0')}:${String(schedule.minute_utc % 60).padStart(2, '0')}`;
   return <section className="grid w-full min-w-0 gap-5">
     <PanelContentHeader title="Updates" />
-    {loading && <p role="status">Loading update status…</p>}
+    {loading && <LoadingPulse label="Loading update status…" />}
     {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
     {report && <>
       {supports('track') ? <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>

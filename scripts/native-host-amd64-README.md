@@ -147,6 +147,26 @@ that file to `package-distribution.py --cli-archive TARGET=PATH` and select
 The existing distribution producer rechecks the source, archive, member hashes,
 license, and target headers. This path never invokes the helper compiler.
 
+### Single-component releases
+
+To release one System-owned component (`agent`, `studio` or `system-helper`)
+against the signed local-linux-x86_64 baseline, build only that component with
+`native-host-amd64-build.py`, then splice it into the baseline catalog:
+
+```sh
+python3 scripts/native-host-amd64.py splice \
+  --catalog /inputs/signed-baseline/system-native-local-linux-x86_64.json \
+  --component agent --root /out/components/agent \
+  --receipt /out/components/agent.provenance.json --output /out/agent-release
+```
+
+The new payload is archived exactly as `assemble` archives it. Only that
+artifact, its application row and the embedded asset list change, so
+`portable-native-release.py --platform linux-x86_64 --native-baseline` keeps
+every other pin byte-for-byte. The receipt's file inventory must still match
+the payload, and every service that runs the component must find its
+executable.
+
 ### Managed Agent source inputs
 
 `scripts/managed-agent.py` consumes the controller-verified `source.bundle` and

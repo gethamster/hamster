@@ -1,0 +1,68 @@
+{
+  "structuredContent": {
+    "revision": "44444444-4444-4444-8444-444444444444",
+    "document": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000115",
+      "path": "decisions/15.md",
+      "title": "Flat $400 cap on explainer spend per customer",
+      "type": "Decision",
+      "standing": "historical",
+      "rationale": "We need a ceiling before the 25% step multiplies the explainer's model spend.",
+      "appliesTo": [
+        "anomaly-detection"
+      ],
+      "content": "---\nsupabuild:\n  status: superseded\n---\n# Flat $400 cap on explainer spend per customer\n\nOwner: Marcus Rodriguez, Platform + Ingest.\n\nAt $400 for a customer, the explainer stops writing explanations until the next month.",
+      "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000115"
+    },
+    "links": {
+      "outgoing": [
+        {
+          "rel": "constrained_by",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000105",
+            "title": "Anomaly model moves 5%, 25%, 100% on false-positive rate",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        }
+      ],
+      "backlinks": [
+        {
+          "rel": "supersedes",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000116",
+            "title": "Per-tier cap on explainer spend",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        }
+      ]
+    },
+    "receipts": [
+      {
+        "id": "r-15",
+        "action": "accept",
+        "actor": "Marcus Rodriguez",
+        "at": "2026-09-02T10:00:00Z",
+        "channel": "studio",
+        "rationale": ""
+      }
+    ],
+    "proposedBy": null,
+    "canDecide": false,
+    "untrusted": [
+      "document",
+      "links",
+      "receipts"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decision",
+      "title": "Decision"
+    }
+  }
+}

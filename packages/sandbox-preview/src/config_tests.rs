@@ -341,6 +341,7 @@ fn owner_previews_require_an_exact_enrolled_image_template_and_version() {
         conversation: uuid::Uuid::new_v4(),
         sandbox: "owner-work".into(),
         port: 8080,
+        thread: None,
         owner_binding: None,
     };
     for pin in &pins {
@@ -612,6 +613,8 @@ fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
         "https://studio-internal.team-tenant-a.svc.cluster.local"
     );
     assert_eq!(tenant.snapshot_prefixes, ["registry.test/oss/snapshots"]);
+    assert!(tenant.runs_threads());
+    assert_eq!(config.preview_domain, "tryhamster.io");
     let mut override_source = TenantSource::new("https://tenant-a.tryhamster.dev");
     override_source.env.insert(
         "SANDBOX_PREVIEW_SNAPSHOT_REGISTRY",
@@ -628,17 +631,71 @@ fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
     );
 }
 
+/// A dashboard-created team: a `p` + 18 hex resource id as tenant id, and the
+/// member-chosen slug as host label (the live `jeremiah` tenant's shape).
 #[test]
-fn the_tenant_env_source_rejects_cohort_ids_missing_owners_and_foreign_origins() {
+fn the_tenant_env_source_takes_its_origin_from_the_host_label() {
+    let mut source = TenantSource::new("https://jeremiah.tryhamster.dev");
+    source.env.insert(
+        "SYSTEM_AGENT_OPENSHELL_WORKSPACE",
+        "p52d401b86519366142".into(),
+    );
+    let config = source
+        .load()
+        .expect("a label that differs from the tenant id");
+    assert!(
+        config
+            .tenant("p52d401b86519366142.tryhamster.dev")
+            .is_none()
+    );
+    let tenant = config
+        .tenant("jeremiah.tryhamster.dev")
+        .expect("label origin");
+    assert_eq!(tenant.origin, "https://jeremiah.tryhamster.dev");
+    assert_eq!(tenant.id, "p52d401b86519366142");
+    assert_eq!(tenant.workspace, "p52d401b86519366142");
+    assert_eq!(
+        tenant.studio_origin,
+        "https://studio-internal.team-p52d401b86519366142.svc.cluster.local"
+    );
+    assert_eq!(config.preview_host_prefix, "pv-p52d401b86519366142");
+    assert_eq!(config.preview_domain, "tryhamster.io");
+    let host = format!("pv-p52d401b86519366142-{}.tryhamster.io", "0".repeat(32));
+    assert!(crate::policy::preview_host(
+        &host,
+        &config.preview_domain,
+        &config.preview_host_prefix
+    ));
+    assert!(
+        host.split('.')
+            .next()
+            .is_some_and(|label| label.len() <= 63)
+    );
+}
+
+#[test]
+fn the_tenant_env_source_starts_without_a_thread_owner_and_refuses_thread_images() {
     let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
     source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
-    let error = source.load().err().expect("no owner workloads").to_string();
-    assert!(error.contains("thread-minion"), "{error}");
+    let config = source.load().expect("no owner workloads");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    assert!(tenant.snapshot_prefixes.is_empty());
+    assert!(!tenant.runs_threads());
     source.env.insert(
         "SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS",
         json!([owner_pin("team-workspace", "d", "4")]).to_string(),
     );
-    assert!(source.load().is_err(), "a workspace owner alone");
+    let config = source.load().expect("a workspace owner alone");
+    assert!(
+        !config
+            .tenant("tenant-a.tryhamster.dev")
+            .expect("tenant")
+            .runs_threads()
+    );
+}
+
+#[test]
+fn the_tenant_env_source_rejects_cohort_ids_the_preview_domain_and_foreign_origins() {
     let changes: [(&str, Option<&str>); 8] = [
         ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", Some("r012345abcdef")),
         (
@@ -666,13 +723,45 @@ fn the_tenant_env_source_rejects_cohort_ids_missing_owners_and_foreign_origins()
         };
         assert!(source.load().is_err(), "{key}={value:?}");
     }
+    let error = TenantSource::new("https://tenant-a.tryhamster.io")
+        .load()
+        .err()
+        .expect("a tenant on the preview domain")
+        .to_string();
+    assert!(error.contains("preview domain"), "{error}");
     for issuer in [
-        "https://jeremiah.tryhamster.dev",
+        "https://tryhamster.io",
         "https://pv-tenant-a.tryhamster.dev",
+        "https://pv.tryhamster.dev",
+        "https://team.tenant-a.tryhamster.dev",
+        "https://-tenant.tryhamster.dev",
         "https://tenant-a.example.test",
     ] {
         assert!(TenantSource::new(issuer).load().is_err(), "{issuer}");
     }
+}
+
+#[test]
+fn a_file_config_previews_on_its_own_domain() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let value = input(directory.path());
+    let config = load(directory.path(), &value).expect("hosted file");
+    assert_eq!(config.preview_domain, "tryhamster.dev");
+    let mut cohort = value.clone();
+    cohort["preview_host_prefix"] = json!("pv-r012345abcdef");
+    cohort["access_origin"] = json!("https://sandbox-access-r012345abcdef.internal.tryhamster.dev");
+    assert_eq!(
+        load(directory.path(), &cohort)
+            .expect("cohort")
+            .preview_domain,
+        "tryhamster.dev"
+    );
+    let mut chosen = value;
+    chosen["preview_domain"] = json!("tryhamster.io");
+    assert!(
+        load(directory.path(), &chosen).is_err(),
+        "only the tenant-env source sets a preview domain"
+    );
 }
 
 #[test]
@@ -781,6 +870,7 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
         conversation: uuid::Uuid::new_v4(),
         sandbox: "tm-thread".into(),
         port: 5173,
+        thread: Some(uuid::Uuid::new_v4()),
         owner_binding: Some(OwnerBinding {
             binding_id: uuid::Uuid::new_v4(),
             generation: 3,
@@ -875,4 +965,75 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
             "{why}"
         );
     }
+}
+
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Load the tenant source and return what it logged.
+fn load_logged(source: &TenantSource) -> (anyhow::Result<Config>, String) {
+    // One process-wide logger that writes only for a capturing thread. A scoped logger
+    // races other tests that reach the same warning with none: one of them can cache
+    // the callsite as uninterested after this test rebuilt it, and the warning is lost.
+    static LOGGER: std::sync::Once = std::sync::Once::new();
+    LOGGER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| LogWriter)
+                .with_ansi(false)
+                .finish(),
+        )
+        .expect("test logger");
+    });
+    tracing::callsite::rebuild_interest_cache();
+    CAPTURED.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+    let result = source.load();
+    let logs = CAPTURED.with(|captured| captured.borrow_mut().take().unwrap_or_default());
+    (result, String::from_utf8(logs).expect("UTF-8 log"))
+}
+struct LogWriter;
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURED.with(|captured| {
+            if let Some(logs) = captured.borrow_mut().as_mut() {
+                logs.extend_from_slice(bytes);
+            }
+        });
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_thread_warning_follows_whether_thread_previews_can_run() {
+    let mut source = TenantSource::new("https://tenant-a.tryhamster.dev");
+    source.env.remove("SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS");
+    let (config, logs) = load_logged(&source);
+    assert!(
+        !config
+            .expect("no owner")
+            .tenants
+            .values()
+            .any(|t| t.runs_threads())
+    );
+    assert!(logs.contains("thread previews will be refused"), "{logs}");
+    source.env.insert(
+        "SANDBOX_PREVIEW_SNAPSHOT_REGISTRY",
+        "registry.example/team/snapshots".into(),
+    );
+    let (config, logs) = load_logged(&source);
+    assert!(
+        config
+            .expect("registry")
+            .tenants
+            .values()
+            .all(|t| t.runs_threads())
+    );
+    assert!(
+        !logs.contains("thread previews will be refused"),
+        "a snapshot registry lets threads run: {logs}"
+    );
 }

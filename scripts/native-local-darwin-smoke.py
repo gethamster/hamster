@@ -152,8 +152,9 @@ def verify(args):
     for name in sorted(names):
         component, selected = entry["components"][name], native["artifacts"][name]
         expected = component["artifacts"][TARGET]
-        require(selected["version"] == component["version"]
-                and selected["source_commit"] == component["source_commit"]
+        revision = component.get("target_revisions", {}).get(TARGET, component)
+        require(selected["version"] == revision["version"]
+                and selected["source_commit"] == revision["source_commit"]
                 and all(selected[key] == expected[key] for key in ["uri", "sha256", "bytes"]),
                 "native component differs from frozen root")
         archive = checked_asset(args.mirror, selected)

@@ -1,0 +1,71 @@
+{
+  "structuredContent": {
+    "revision": "44444444-4444-4444-8444-444444444444",
+    "document": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000121",
+      "path": "decisions/21.md",
+      "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+      "type": "Decision",
+      "standing": "accepted",
+      "rationale": "The 100% step would land on the week we expect the most traffic of the year with Marcus out two days. Moving after Resolve seems safer to me.",
+      "appliesTo": [
+        "frankfurt-cutover",
+        "ingest-gateway"
+      ],
+      "content": "---\nsupabuild:\n  status: accepted\n---\n# Hold EU-Frankfurt at the 25% step through Resolve week\n\nOwner: Jordan Kim, SDK + Reliability.\n\n- EU-Frankfurt stays at 25% until Friday Nov 13. The earliest 100% step is Tuesday Nov 17.\n- Marcus runs the 100% step and I sign off on the go.\n\nWhat it costs:\n\n1. The DDL freeze stays on at least two more weeks.\n2. EU customers keep the split routing a bit longer.",
+      "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000121"
+    },
+    "links": {
+      "outgoing": [
+        {
+          "rel": "constrained_by",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000102",
+            "title": "Every cutover step names its rollback before it runs",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        },
+        {
+          "rel": "references",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000101",
+            "title": "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        }
+      ],
+      "backlinks": []
+    },
+    "receipts": [
+      {
+        "id": "r-21",
+        "action": "accept",
+        "actor": "Marcus Rodriguez",
+        "at": "2026-11-06T15:10:00Z",
+        "channel": "mcp-app",
+        "rationale": ""
+      }
+    ],
+    "proposedBy": {
+      "actor": "Jordan Kim",
+      "at": "2026-11-02T16:20:00Z"
+    },
+    "canDecide": false,
+    "untrusted": [
+      "document",
+      "links",
+      "receipts"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decision",
+      "title": "Decision"
+    }
+  }
+}

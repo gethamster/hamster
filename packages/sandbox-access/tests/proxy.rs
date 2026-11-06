@@ -418,7 +418,7 @@ pub(crate) async fn fixture() -> Fixture {
     }
 }
 
-fn mint(state: &ServerState, subject: &str) -> String {
+pub(crate) fn mint(state: &ServerState, subject: &str) -> String {
     let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
     header.kid = Some("test".into());
     let now = std::time::SystemTime::now()

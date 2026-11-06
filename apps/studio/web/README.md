@@ -43,3 +43,18 @@ version selection, and navigation interactions under `src`. Keep authority and
 validation in the owning API, while presenting pending, unavailable, and denied
 states accurately. A local UI test does not prove sign-in, tenant isolation,
 model execution, sandbox execution, or a completed release.
+
+## MCP Apps index
+
+`#dev/components` shows the MCP Apps journey across channels: every card is drawn
+by the real view bundle in an in-page MCP Apps host from the fixtures in
+`src/mcp-apps/fixtures` (the card harness serves the same files). Clicking a card
+opens its surface's states in place;
+`#dev/components?surface=…&state=…&mode=…&theme=…&width=…` links to one,
+and `?view=rules` shows the house rules. `src/mcp-apps-index.mjs` is the one
+registry of surfaces, states, the journey, rules and deviations. The view must be
+built (`npm run build`) for Studio to serve it.
+
+Only members of an organization listed in the server's
+`STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids) see it;
+unset, nobody does.

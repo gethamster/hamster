@@ -1,0 +1,16 @@
+{
+  "structuredContent": {
+    "threads": [],
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "threads"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "threads",
+      "title": "Delivery thread"
+    }
+  }
+}

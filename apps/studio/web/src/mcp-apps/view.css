@@ -196,14 +196,6 @@ html:has(.mcp-apps-card) {
 .mcp-apps-full .mcp-apps-title {
   font: var(--font-section-heading);
 }
-.mcp-apps-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  margin: 0;
-  color: var(--text-secondary);
-}
 .mcp-apps-section {
   grid-template-columns: minmax(0, 1fr);
   display: grid;
@@ -636,6 +628,122 @@ button.mcp-apps-chip {
 }
 .mcp-apps-title .mcp-apps-title-link:is(:hover, :focus-visible) {
   text-decoration: underline;
+}
+
+/* A delivered thread's walkthrough inline: up to three thumbnails in one row sharing the card's width in equal columns,
+   each a 16:10 crop of its image's top at the chips' radius, edged as Studio's walkthrough edges its images. A single
+   image keeps to half a wide card. "+N" sits on the last thumbnail's corner. With fullscreen the strip is one control
+   that opens the gallery. */
+.mcp-apps-strip {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--sb-chip-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.mcp-apps-strip[data-count="1"] {
+  width: min(100%, max(50%, 16rem));
+}
+button.mcp-apps-strip {
+  cursor: zoom-in;
+}
+button.mcp-apps-strip:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.mcp-apps-thumb {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--sb-chip-radius);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+  background: var(--hover-solid);
+  object-fit: cover;
+  object-position: top;
+}
+.mcp-apps-thumb-more {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  padding: 0 var(--space-1_5);
+  border-radius: var(--sb-chip-radius);
+  outline: 1px solid var(--border);
+  background: var(--hover-solid);
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* Fullscreen's walkthrough: each image at the column's width, whole, with its caption under it as Studio's
+   walkthrough captions it; a Before / After pair shares the row. */
+.mcp-apps-gallery {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.mcp-apps-gallery-row {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  align-items: start;
+  gap: var(--space-3);
+}
+.mcp-apps-gallery-row[data-pair] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.mcp-apps-gallery-row figure {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  gap: var(--space-1_5);
+  margin: 0;
+}
+.mcp-apps-gallery-row img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+  background: var(--hover-solid);
+}
+/* A single image keeps its own proportions: a phone-sized capture stands at a readable height, not the column's width. */
+.mcp-apps-gallery-row:not([data-pair]) img {
+  width: auto;
+  max-width: 100%;
+  max-height: 36rem;
+}
+.mcp-apps-gallery-row figcaption {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+/* A change's files: the path, its added and removed lines muted at the row's end. */
+.mcp-apps-files {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mcp-apps-files > li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.mcp-apps-file-path {
+  min-width: 0;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  overflow-wrap: anywhere;
 }
 
 /* Touch screens get 44px buttons; icon-only buttons are as wide as they are tall. Links sit in running text and

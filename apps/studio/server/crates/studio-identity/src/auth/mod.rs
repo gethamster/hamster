@@ -2,6 +2,7 @@
 //! Google credentials and opaque browser sessions never reach the harness.
 pub mod agents;
 pub mod federation;
+mod git;
 mod google;
 pub mod identity;
 pub mod identity_admin;
@@ -210,6 +211,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/smoke", post(smoke))
         .route("/auth/local", get(local_link::redeem))
         .layer(axum::middleware::from_fn(limits::middleware))
+        .merge(git::router().layer(axum::middleware::from_fn(limits::git)))
         .layer(axum::middleware::from_fn(no_store))
 }
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -556,10 +558,30 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,
     };
+    let design_index = design_index(
+        studio_core::env::var("STUDIO_DESIGN_INDEX_ORGANIZATIONS")
+            .ok()
+            .as_deref(),
+        &organizations,
+    );
     Ok(response(
         StatusCode::OK,
-        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode}),
+        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"designIndex":design_index,"federationMode":state.config.federation.mode}),
     ))
+}
+/// Whether the person sees Studio's MCP Apps index (`#dev/components`): a member of an organization in `listed`, the
+/// installation's `STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids). Unset or unreadable, nobody
+/// does, so an installation shows it only to the team that configures it, never to its customers.
+fn design_index(listed: Option<&str>, organizations: &[Value]) -> bool {
+    let listed: Vec<Uuid> = listed
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default();
+    organizations.iter().any(|organization| {
+        organization["id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| listed.contains(&id))
+    })
 }
 async fn logout(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     sqlx::query("DELETE FROM browser_sessions WHERE id=$1 AND user_id=$2")
@@ -766,6 +788,19 @@ mod tests {
             "/oauth/authorize?client_id=dcr_x".to_owned(),
         ] {
             assert!(!ok(&rejected), "{rejected}");
+        }
+    }
+
+    #[test]
+    fn design_index_needs_membership_in_a_listed_organization() {
+        let team = "0193c1a2-7b4e-7c3d-9f00-1234567890ab";
+        let member = [serde_json::json!({"id": team, "canManageOrganization": false})];
+        let listed = format!(r#"["{team}"]"#);
+        assert!(super::design_index(Some(&listed), &member));
+        let customer = [serde_json::json!({"id": "0193c1a2-7b4e-7c3d-9f00-000000000000"})];
+        assert!(!super::design_index(Some(&listed), &customer));
+        for unset in [None, Some(""), Some("not json"), Some("[]")] {
+            assert!(!super::design_index(unset, &member), "{unset:?}");
         }
     }
 }

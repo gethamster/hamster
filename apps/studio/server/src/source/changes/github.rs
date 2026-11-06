@@ -1,0 +1,665 @@
+use super::{AppError, AppResult, ApprovalInput, Change, stale};
+use crate::{AppState, github::GitHubApp};
+use futures::{StreamExt, stream};
+use reqwest::Method;
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+
+#[derive(sqlx::FromRow)]
+struct Repository {
+    repository_id: i64,
+    installation_id: i64,
+    full_name: String,
+    branch: String,
+}
+
+async fn repositories(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Repository>> {
+    Ok(sqlx::query_as("SELECT repository_id,installation_id,full_name,COALESCE(base_branch,default_branch) AS branch FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$2 AND selected) ORDER BY repository_id LIMIT 10")
+        .bind(org).bind(project).fetch_all(&state.pool).await?)
+}
+
+async fn selected(state: &AppState, org: Uuid, project: Uuid, id: i64) -> AppResult<Repository> {
+    repositories(state, org, project)
+        .await?
+        .into_iter()
+        .find(|r| r.repository_id == id)
+        .ok_or(AppError::NotFound)
+}
+
+/// The change a thread's pull request is, `(repositoryId, number)`, when its URL
+/// (`https://github.com/<owner>/<repo>/pull/<n>`) names one of the project's selected
+/// repositories.
+pub(super) async fn pull_request(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    url: &str,
+) -> AppResult<Option<(i64, u64)>> {
+    let Some((full_name, number)) =
+        crate::github::pull_request_number(url).filter(|(_, number)| *number > 0)
+    else {
+        return Ok(None);
+    };
+    Ok(repositories(state, org, project)
+        .await?
+        .into_iter()
+        .find(|repository| repository.full_name.eq_ignore_ascii_case(&full_name))
+        .map(|repository| (repository.repository_id, number)))
+}
+
+fn repo_path(repository: &Repository) -> String {
+    format!("/repos/{}", repository.full_name)
+}
+
+pub(super) async fn list(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
+    let repositories = repositories(state, org, project).await?;
+    if repositories.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let app = GitHubApp::configured()?;
+    let results = stream::iter(repositories)
+        .map(|repository| async move {
+            let result = list_repository(app, &repository).await;
+            (repository.full_name, result)
+        })
+        .buffer_unordered(3)
+        .collect::<Vec<_>>()
+        .await;
+    let mut changes = Vec::new();
+    let mut errors = Vec::new();
+    for (name, result) in results {
+        match result {
+            Ok(items) => changes.extend(items),
+            Err(_) => errors.push(format!(
+                "Changes for {name} could not be loaded. Check the GitHub connection and refresh."
+            )),
+        }
+    }
+    Ok((changes, errors))
+}
+
+async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<Vec<Change>> {
+    let token = app
+        .review_token(
+            repository.installation_id as u64,
+            repository.repository_id as u64,
+            false,
+        )
+        .await?;
+    let write = app
+        .can_review_and_merge(repository.installation_id as u64)
+        .await?;
+    let path = format!(
+        "{}/pulls?state=all&sort=updated&direction=desc&per_page=50&base={}",
+        repo_path(repository),
+        crate::github::app::urlencode(&repository.branch)
+    );
+    let rows = app.review_request(Method::GET, &path, &token, None).await?;
+    Ok(rows
+        .as_array()
+        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid changes.".into()))?
+        .iter()
+        .filter(|row| valid_pr(row, repository))
+        .map(|row| project(row, repository, write))
+        .collect())
+}
+
+fn valid_pr(row: &Value, repository: &Repository) -> bool {
+    row["base"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+        && row["base"]["ref"].as_str() == Some(&repository.branch)
+        && row["number"].as_u64().is_some_and(|number| number > 0)
+        && oid(row["head"]["sha"].as_str().unwrap_or_default())
+}
+
+fn oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn project(row: &Value, repository: &Repository, write: bool) -> Change {
+    let merged = !row["merged_at"].is_null() || row["merged"] == true;
+    let state = if merged {
+        "merged"
+    } else if row["state"] == "closed" {
+        "closed"
+    } else if row["draft"] == true {
+        "draft"
+    } else {
+        "pending"
+    };
+    let mut blockers = Vec::new();
+    if !write && state == "pending" {
+        blockers.push("The connected GitHub App needs pull-request and contents write permission to approve and merge.".into());
+    }
+    if row["draft"] == true {
+        blockers.push("This pull request is still a draft.".into());
+    }
+    if row["mergeable"] == false {
+        blockers.push("Resolve the merge conflict before approving this change.".into());
+    }
+    Change {
+        id: format!(
+            "github:{}:{}",
+            repository.repository_id,
+            row["number"].as_u64().unwrap_or_default()
+        ),
+        provider: "github".into(),
+        title: row["title"].as_str().unwrap_or("Pull request").into(),
+        repository_id: repository.repository_id.to_string(),
+        repository: repository.full_name.clone(),
+        branch: row["head"]["ref"].as_str().unwrap_or_default().into(),
+        base_branch: repository.branch.clone(),
+        head_sha: row["head"]["sha"].as_str().unwrap_or_default().into(),
+        base_sha: row["base"]["sha"].as_str().map(str::to_owned),
+        thread_id: None,
+        url: row["html_url"]
+            .as_str()
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_owned),
+        author: row["user"]["login"].as_str().map(str::to_owned),
+        state: state.into(),
+        merge_sha: if merged {
+            row["merge_commit_sha"].as_str().map(str::to_owned)
+        } else {
+            None
+        },
+        can_review: true,
+        can_approve: write && state == "pending" && blockers.is_empty(),
+        blockers,
+        checks: Vec::new(),
+        files: None,
+        diff: None,
+    }
+}
+
+async fn read_pr(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+) -> AppResult<Value> {
+    let row = app
+        .review_request(
+            Method::GET,
+            &format!("{}/pulls/{number}", repo_path(repository)),
+            token,
+            None,
+        )
+        .await?;
+    if !valid_pr(&row, repository) {
+        return Err(AppError::NotFound);
+    }
+    Ok(row)
+}
+
+pub(super) async fn detail(
+    state: &AppState,
+    org: Uuid,
+    project_id: Uuid,
+    id: i64,
+    number: u64,
+    details: bool,
+) -> AppResult<Change> {
+    let repository = selected(state, org, project_id, id).await?;
+    let app = GitHubApp::configured()?;
+    let token = app
+        .review_token(repository.installation_id as u64, id as u64, false)
+        .await?;
+    let row = read_pr(app, &repository, number, &token).await?;
+    let write = app
+        .can_review_and_merge(repository.installation_id as u64)
+        .await?;
+    let mut change = project(&row, &repository, write);
+    if details {
+        attach_details(app, &repository, number, &token, &mut change).await?;
+    }
+    Ok(change)
+}
+
+pub(super) async fn accepted(
+    state: &AppState,
+    org: Uuid,
+    project_id: Uuid,
+    mut change: Change,
+) -> AppResult<Change> {
+    let id = change
+        .repository_id
+        .parse()
+        .map_err(|_| AppError::NotFound)?;
+    let repository = selected(state, org, project_id, id).await?;
+    let app = GitHubApp::configured()?;
+    let token = app
+        .review_token(repository.installation_id as u64, id as u64, false)
+        .await?;
+    let value = app
+        .review_request(
+            Method::GET,
+            &format!("{}/commits/{}", repo_path(&repository), change.head_sha),
+            &token,
+            None,
+        )
+        .await?;
+    if value["sha"] != change.head_sha {
+        return Err(stale());
+    }
+    if let Some(title) = value["commit"]["message"]
+        .as_str()
+        .and_then(|message| message.lines().next())
+    {
+        change.title = title.into();
+    }
+    change.files = Some(project_files(&value["files"])?);
+    change.author = value["author"]["login"].as_str().map(str::to_owned);
+    change.url = value["html_url"]
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_owned);
+    Ok(change)
+}
+
+fn project_files(files: &Value) -> AppResult<Vec<Value>> {
+    Ok(files.as_array().ok_or_else(||AppError::Unavailable("GitHub returned invalid files.".into()))?.iter().map(|file|json!({"path":file["filename"],"status":file["status"],"additions":file["additions"],"deletions":file["deletions"],"patch":file["patch"]})).collect())
+}
+
+async fn attach_details(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    change: &mut Change,
+) -> AppResult<()> {
+    let path = repo_path(repository);
+    let files_path = format!("{path}/pulls/{number}/files?per_page=100");
+    let checks_path = format!("{path}/commits/{}/check-runs?per_page=100", change.head_sha);
+    let statuses_path = format!("{path}/commits/{}/status?per_page=100", change.head_sha);
+    let (files, checks, statuses) = tokio::join!(
+        app.review_request(Method::GET, &files_path, token, None),
+        app.review_request(Method::GET, &checks_path, token, None),
+        app.review_request(Method::GET, &statuses_path, token, None)
+    );
+    change.files = Some(project_files(&files?)?);
+    let check_result = match (checks, statuses) {
+        (Ok(checks), Ok(statuses)) => apply_checks(change, &checks, &statuses),
+        _ => Err(AppError::Unavailable(
+            "GitHub check results are unavailable.".into(),
+        )),
+    };
+    if check_result.is_err() {
+        change.can_approve = false;
+        change.blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
+        change.checks = vec![json!({"name":"GitHub checks","state":"pending"})];
+    }
+    // GitHub's file endpoint follows the PR head. Never return it beside a stale identity.
+    let current = read_pr(app, repository, number, token).await?;
+    if current["head"]["sha"] != json!(change.head_sha)
+        || current["base"]["sha"] != json!(change.base_sha)
+    {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+fn apply_checks(change: &mut Change, checks: &Value, statuses: &Value) -> AppResult<()> {
+    let check_runs = checks["check_runs"]
+        .as_array()
+        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid check results.".into()))?;
+    let commit_statuses = statuses["statuses"]
+        .as_array()
+        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid commit statuses.".into()))?;
+    let mut projected = check_runs
+        .iter()
+        .map(|check| {
+            let state = if check["status"] != "completed" {
+                "pending"
+            } else if matches!(
+                check["conclusion"].as_str(),
+                Some("success" | "neutral" | "skipped")
+            ) {
+                "passed"
+            } else {
+                "failed"
+            };
+            json!({"name":check["name"],"state":state})
+        })
+        .collect::<Vec<_>>();
+    projected.extend(commit_statuses.iter().map(|status|json!({"name":status["context"],"state":match status["state"].as_str(){Some("success")=>"passed",Some("failure"|"error")=>"failed",_=>"pending"}})));
+    change.checks = projected;
+    if change.checks.iter().any(|check| check["state"] != "passed") {
+        change
+            .blockers
+            .push("Wait for the current revision's checks to pass.".into());
+        change.can_approve = false;
+    }
+    if checks["total_count"].as_u64().unwrap_or(0) > 100
+        || statuses["total_count"].as_u64().unwrap_or(0) > 100
+        || change.files.as_ref().is_some_and(|f| f.len() == 100)
+    {
+        change.blockers.push(
+            "This change exceeds the review limit. Review all files and checks on GitHub.".into(),
+        );
+        change.can_approve = false;
+    }
+    Ok(())
+}
+
+fn method(metadata: &Value, requested: Option<&str>) -> AppResult<String> {
+    let options = [
+        ("squash", "allow_squash_merge"),
+        ("merge", "allow_merge_commit"),
+        ("rebase", "allow_rebase_merge"),
+    ];
+    options
+        .into_iter()
+        .find(|(name, flag)| {
+            requested.is_none_or(|value| value == *name) && metadata[*flag] == true
+        })
+        .map(|(name, _)| name.into())
+        .ok_or_else(|| {
+            AppError::Conflict("No permitted merge method is available for this repository.".into())
+        })
+}
+
+pub(super) async fn approve(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project_id: Uuid,
+    id: i64,
+    number: u64,
+    input: ApprovalInput,
+) -> AppResult<Change> {
+    let repository = selected(state, org, project_id, id).await?;
+    let app = GitHubApp::configured()?;
+    let token = app
+        .review_token(repository.installation_id as u64, id as u64, true)
+        .await?;
+    approve_with(
+        Review {
+            state,
+            actor,
+            org,
+            project_id,
+            repository: &repository,
+            number,
+            app,
+            token: &token,
+        },
+        input,
+    )
+    .await
+}
+
+struct Review<'a> {
+    state: &'a AppState,
+    actor: Uuid,
+    org: Uuid,
+    project_id: Uuid,
+    repository: &'a Repository,
+    number: u64,
+    app: &'a GitHubApp,
+    token: &'a str,
+}
+
+async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Change> {
+    let Review {
+        state,
+        actor,
+        org,
+        project_id,
+        repository,
+        number,
+        app,
+        token,
+    } = context;
+    let id = repository.repository_id;
+    let base = input
+        .base_sha
+        .as_deref()
+        .filter(|value| oid(value))
+        .ok_or_else(stale)?;
+    if !oid(&input.head_sha) {
+        return Err(stale());
+    }
+    let metadata = app
+        .review_request(Method::GET, &repo_path(repository), token, None)
+        .await?;
+    let merge_method = method(&metadata, input.merge_method.as_deref())?;
+    let change_id = format!("github:{id}:{number}");
+    sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
+        .bind(input.operation_id).bind(project_id).bind(actor).bind(&change_id).bind(&input.head_sha).bind(base).bind(&merge_method).execute(&state.pool).await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
+        .await?;
+    // Hold the selected source and connection through the external operation.
+    // Configuration changes take an exclusive project lock before switching sources.
+    let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
+        .bind(project_id).bind(org).bind(id).bind(repository.installation_id).fetch_optional(&mut *tx).await?;
+    if selected.is_none() {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("source-review:{project_id}:{change_id}"))
+        .execute(&mut *tx)
+        .await?;
+    let operation = sqlx::query("SELECT * FROM source_review_operations WHERE id=$1 FOR UPDATE")
+        .bind(input.operation_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if operation.get::<Uuid, _>("project_id") != project_id
+        || operation.get::<Uuid, _>("actor_id") != actor
+        || operation.get::<String, _>("change_id") != change_id
+        || operation.get::<String, _>("head_sha") != input.head_sha
+        || operation.get::<String, _>("base_sha") != base
+        || operation.get::<String, _>("merge_method") != merge_method
+    {
+        return Err(AppError::Conflict(
+            "The approval operation was already used for different inputs.".into(),
+        ));
+    }
+    let current = read_pr(app, repository, number, token).await?;
+    if current["merged"] == true {
+        if current["head"]["sha"] != input.head_sha {
+            return Err(stale());
+        }
+        finish(
+            &mut tx,
+            input.operation_id,
+            current["merge_commit_sha"].as_str(),
+        )
+        .await?;
+        tx.commit().await?;
+        record_merge(state, project_id, repository, app, token, &current).await?;
+        return Ok(project(&current, repository, true));
+    }
+    if current["head"]["sha"] != input.head_sha || current["base"]["sha"] != base {
+        return Err(stale());
+    }
+    let mut change = project(&current, repository, true);
+    attach_details(app, repository, number, token, &mut change).await?;
+    if !change.can_approve {
+        return Err(AppError::Conflict(change.blockers.join(" ")));
+    }
+    let marker = format!("Studio approval {} by {}", input.operation_id, actor);
+    ensure_review(app, repository, number, token, &input.head_sha, &marker).await?;
+    sqlx::query(
+        "UPDATE source_review_operations SET stage='reviewed',updated_at=now() WHERE id=$1",
+    )
+    .bind(input.operation_id)
+    .execute(&mut *tx)
+    .await?;
+    // Re-read immediately before the guarded merge. GitHub remains the branch-policy authority.
+    let current = read_pr(app, repository, number, token).await?;
+    if current["head"]["sha"] != input.head_sha || current["base"]["sha"] != base {
+        return Err(stale());
+    }
+    let merged = app
+        .review_request(
+            Method::PUT,
+            &format!("{}/pulls/{number}/merge", repo_path(repository)),
+            token,
+            Some(&json!({"sha":input.head_sha,"merge_method":merge_method})),
+        )
+        .await?;
+    if merged["merged"] != true {
+        return Err(AppError::Conflict(
+            "GitHub has not merged this change. Refresh its required reviews and checks.".into(),
+        ));
+    }
+    finish(&mut tx, input.operation_id, merged["sha"].as_str()).await?;
+    crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
+    tx.commit().await?;
+    let result = read_pr(app, repository, number, token).await?;
+    record_merge(state, project_id, repository, app, token, &result).await?;
+    Ok(project(&result, repository, true))
+}
+
+async fn record_merge(
+    state: &AppState,
+    project_id: Uuid,
+    repository: &Repository,
+    app: &GitHubApp,
+    token: &str,
+    pull: &Value,
+) -> AppResult<()> {
+    let commit = pull["merge_commit_sha"]
+        .as_str()
+        .filter(|value| oid(value))
+        .ok_or_else(stale)?;
+    let merged_at = pull["merged_at"]
+        .as_str()
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .ok_or_else(stale)?
+        .with_timezone(&chrono::Utc);
+    let object = app
+        .review_request(
+            Method::GET,
+            &format!("{}/git/commits/{commit}", repo_path(repository)),
+            token,
+            None,
+        )
+        .await?;
+    let tree = object["tree"]["sha"]
+        .as_str()
+        .filter(|value| oid(value))
+        .ok_or_else(stale)?;
+    if object["sha"] != commit {
+        return Err(stale());
+    }
+    let _ = crate::source::revisions::record(
+        &state.pool,
+        project_id,
+        &crate::source::revisions::Observation {
+            provider: crate::source::Provider::Github,
+            repository_id: repository.repository_id.to_string(),
+            branch_ref: format!("refs/heads/{}", repository.branch),
+            commit_sha: commit.into(),
+            tree_sha: tree.into(),
+            approval_reference: format!("github:{}", pull["number"].as_u64().ok_or_else(stale)?),
+            merged_at,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn finish(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    sha: Option<&str>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,updated_at=now() WHERE id=$1").bind(id).bind(sha).execute(&mut **tx).await?;
+    Ok(())
+}
+
+async fn ensure_review(
+    app: &GitHubApp,
+    repository: &Repository,
+    number: u64,
+    token: &str,
+    head: &str,
+    marker: &str,
+) -> AppResult<()> {
+    let path = format!("{}/pulls/{number}/reviews", repo_path(repository));
+    // The stable marker reconciles a lost review response before another write.
+    for page in 1..=10 {
+        let reviews = app
+            .review_request(
+                Method::GET,
+                &format!("{path}?per_page=100&page={page}"),
+                token,
+                None,
+            )
+            .await?;
+        let reviews = reviews
+            .as_array()
+            .ok_or_else(|| AppError::Unavailable("GitHub returned invalid reviews.".into()))?;
+        if reviews.iter().any(|r| {
+            r["commit_id"] == head
+                && r["state"] == "APPROVED"
+                && r["body"] == marker
+                && r["user"]["login"] == format!("{}[bot]", app.slug)
+        }) {
+            return Ok(());
+        }
+        if reviews.len() < 100 {
+            app.review_request(
+                Method::POST,
+                &path,
+                token,
+                Some(&json!({"commit_id":head,"event":"APPROVE","body":marker})),
+            )
+            .await?;
+            return Ok(());
+        }
+    }
+    Err(AppError::Conflict(
+        "This pull request has too many reviews to safely reconcile. Review it on GitHub.".into(),
+    ))
+}
+
+#[cfg(test)]
+#[path = "github_tests.rs"]
+mod integration_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_merge_method_respects_repository_policy() {
+        assert_eq!(
+            method(
+                &json!({"allow_squash_merge":true,"allow_merge_commit":true}),
+                None
+            )
+            .unwrap(),
+            "squash"
+        );
+        assert_eq!(
+            method(&json!({"allow_rebase_merge":true}), None).unwrap(),
+            "rebase"
+        );
+        assert!(method(&json!({"allow_rebase_merge":true}), Some("merge")).is_err());
+    }
+    #[test]
+    fn source_identity_and_capability_guard_actions() {
+        let repo = Repository {
+            repository_id: 9,
+            installation_id: 1,
+            full_name: "owner/repo".into(),
+            branch: "main".into(),
+        };
+        let row = json!({"number":7,"head":{"sha":"a".repeat(40),"ref":"change"},"base":{"repo":{"id":9},"ref":"main"},"state":"open","draft":false});
+        assert!(valid_pr(&row, &repo));
+        assert!(!project(&row, &repo, false).can_approve);
+        assert!(project(&row, &repo, true).can_approve);
+        let mut other = row;
+        other["base"]["repo"]["id"] = json!(10);
+        assert!(!valid_pr(&other, &repo));
+    }
+}

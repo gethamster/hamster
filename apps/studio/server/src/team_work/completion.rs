@@ -23,6 +23,26 @@ pub(super) async fn results(
     Ok(results)
 }
 
+/// The pull request the Delivery agent's summary links last, when it is in one of the
+/// project's GitHub repositories (`full_name`s): the agent includes its URL, and only a
+/// linked repository's pull request becomes the thread's `pullRequest`.
+pub(super) fn pull_request(summary: &str, repositories: &[String]) -> Option<String> {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",
+        )
+        .expect("pull request pattern")
+    });
+    LINK.captures_iter(summary)
+        .filter_map(|link| {
+            let repository = repositories
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(&link[1]))?;
+            Some(format!("https://github.com/{repository}/pull/{}", &link[2]))
+        })
+        .last()
+}
+
 pub(super) async fn complete(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -167,6 +187,12 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
+    // Completion counts as preview use: the delivered preview's link holds the
+    // suspension that follows, and the thread's retention runs from it.
+    sqlx::query("UPDATE team_delivery_environments e SET last_preview_at=now() WHERE e.thread_id=$1 AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0)")
+        .bind(binding.thread)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

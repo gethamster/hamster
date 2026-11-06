@@ -23,7 +23,7 @@ fn tools_json() -> Vec<Value> {
         .collect()
 }
 
-fn conforms(card: Card, result: &Value) -> Result<(), String> {
+pub(super) fn conforms(card: Card, result: &Value) -> Result<(), String> {
     let validator = jsonschema::validator_for(&card.output_schema()).unwrap();
     let issues: Vec<String> = validator
         .iter_errors(&result["structuredContent"])
@@ -542,6 +542,42 @@ fn decide_fixtures_match_decided() {
     assert_eq!(committed, built, "the fixtures should be:\n{built:#}");
 }
 
+/// The view's document with Studio's own origin, which Studio's MCP Apps index hosts: a change to
+/// `shell` fails until `web/src/mcp-apps/view-shell.html` matches it.
+#[test]
+fn view_shell_matches_the_index_copy() {
+    let committed = include_str!("../../../../web/src/mcp-apps/view-shell.html");
+    let built = shell("");
+    assert_eq!(committed.trim_end(), built, "the shell should be:\n{built}");
+}
+
+/// Every card result Studio's MCP Apps index shows (`web/src/mcp-apps/fixtures`) has the required fields of the card
+/// tool it names, so a fixture can't drift from what the server sends. Only refusals and the shared walkthrough name
+/// no card.
+#[test]
+fn index_fixtures_fit_their_card_schemas() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/src/mcp-apps/fixtures");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "walkthrough.json" || name.starts_with("refusal-") {
+            continue;
+        }
+        let result: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let title = result["_meta"][CARD_META]["title"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: names no card"));
+        let card = Card::ALL
+            .into_iter()
+            .find(|card| card.title() == title)
+            .unwrap_or_else(|| panic!("{}: no card titled {title}", path.display()));
+        conforms(card, &result).unwrap_or_else(|issues| panic!("{}: {issues}", path.display()));
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked} fixtures checked");
+}
+
 #[test]
 fn decide_proposal_is_app_only() {
     let tool = serde_json::to_value(decide_definition()).unwrap();
@@ -602,6 +638,159 @@ fn decide_proposal_is_app_only() {
         assert_eq!(
             refusal["structuredContent"]["error"]["code"], "invalid_input",
             "{refused}"
+        );
+    }
+}
+
+/// The change actions are app-only like `decide_proposal`: no model reads them, no
+/// `openai/*` key names them, and each receipt and refusal fits its own outputSchema, with the
+/// card's recovery wording.
+#[test]
+fn change_actions_are_app_only_and_fit_their_output_schema() {
+    use crate::error::AppError;
+    let model_text: Vec<&str> = [
+        crate::system_mcp::server::INSTRUCTIONS,
+        ROUTING,
+        tools::ONTOLOGY,
+    ]
+    .into_iter()
+    .chain(Card::ALL.into_iter().map(Card::description))
+    .collect();
+    let id = Uuid::new_v4();
+    let head = "a".repeat(40);
+    for action in ChangeAction::ALL {
+        let tool = serde_json::to_value(action.definition()).unwrap();
+        assert_eq!(tool["name"], action.name());
+        assert_eq!(
+            tool["_meta"],
+            json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}}),
+            "{}",
+            action.name()
+        );
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        for text in &model_text {
+            assert!(!text.contains(action.name()), "{text}");
+        }
+        let validator = jsonschema::validator_for(&tool["outputSchema"]).unwrap();
+        let fits = |result: &Value| {
+            let issues: Vec<String> = validator
+                .iter_errors(&result["structuredContent"])
+                .map(|e| e.to_string())
+                .collect();
+            assert!(issues.is_empty(), "{issues:?} in {result}");
+        };
+        let receipt = match action {
+            ChangeAction::AskForChanges => {
+                json!({"threadId": id, "sent": true, "studioUrl": "https://studio.example/#thread=x"})
+            }
+            _ => {
+                json!({"changeId": format!("submission:{id}"), "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": "https://studio.example/#releases"})
+            }
+        };
+        let done = action.outcome(Ok(receipt));
+        assert_eq!(done["isError"], false, "{done}");
+        fits(&done);
+        let recovery = |error: AppError| {
+            let refused = action.outcome(Err(error));
+            fits(&refused);
+            (
+                refused["isError"].clone(),
+                refused["structuredContent"]["error"]["recovery"].clone(),
+            )
+        };
+        let forbidden = match action {
+            ChangeAction::Submit => "You need write access to Git on this project to submit it.",
+            ChangeAction::Approve => "You need merge access to Git on this project to approve it.",
+            ChangeAction::AskForChanges => "You need comment access on this thread.",
+        };
+        let conflict = match action {
+            ChangeAction::AskForChanges => "That message conflicts with an earlier one. Try again.",
+            _ => "This change moved since you looked. Review it again.",
+        };
+        assert_eq!(
+            recovery(AppError::Forbidden),
+            (json!(false), json!(forbidden))
+        );
+        assert_eq!(
+            recovery(AppError::Conflict("Moved.".into())),
+            (json!(false), json!(conflict))
+        );
+        // An approval that only ran out of time says so, not that the change moved.
+        assert_eq!(
+            recovery(AppError::Conflict(approvals::EXPIRED.into())),
+            (
+                json!(false),
+                json!("This card was open too long. Try again.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::NotFound),
+            (
+                json!(false),
+                json!("This change is gone or already handled.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::Unavailable("storage".into())),
+            (
+                json!(true),
+                json!("Studio couldn't confirm this. Check the change before trying again.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::Invalid("No.".into())),
+            (
+                json!(false),
+                json!("Studio couldn't do that. Review it in Studio.")
+            )
+        );
+        let invalid = action.request(&json!({"extra": 1})).err().unwrap();
+        assert_eq!(invalid["isError"], false, "{invalid}");
+        assert_eq!(
+            invalid["structuredContent"]["error"]["code"],
+            "invalid_input"
+        );
+        fits(&invalid);
+    }
+    let op = Uuid::new_v4();
+    assert!(matches!(
+        ChangeAction::Submit.request(&json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "a"})),
+        Ok(ChangeRequest::Review { operation, approval, .. }) if operation == op && approval == "a"
+    ));
+    for refused in [
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": "abc", "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": "x", "approval": "a"}),
+        // Only the card has an approval.
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "x".repeat(65)}),
+    ] {
+        assert!(ChangeAction::Submit.request(&refused).is_err(), "{refused}");
+    }
+    assert!(
+        ChangeAction::Approve
+            .request(&json!({"change_id": format!("submission:{id}"), "head_sha": "b".repeat(64), "operation_id": op, "approval": "a"}))
+            .is_ok()
+    );
+    for refused in [
+        json!({"change_id": "submission:../x", "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op}),
+    ] {
+        assert!(
+            ChangeAction::Approve.request(&refused).is_err(),
+            "{refused}"
+        );
+    }
+    assert!(matches!(
+        ChangeAction::AskForChanges.request(&json!({"thread_id": id, "message": "Make it blue.", "operation_id": op, "approval": "a"})),
+        Ok(ChangeRequest::Ask { thread, .. }) if thread == id
+    ));
+    for message in [String::new(), "x".repeat(4001)] {
+        assert!(
+            ChangeAction::AskForChanges
+                .request(&json!({"thread_id": id, "message": message, "operation_id": op, "approval": "a"}))
+                .is_err()
         );
     }
 }
@@ -706,13 +895,16 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 14);
+    assert_eq!(listed.len(), 17);
     assert_eq!(
         listed[7..13],
         tools_json()[..],
         "the SDK passes every card field through"
     );
     assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[14..].iter().zip(ChangeAction::ALL) {
+        assert_eq!(listed, &serde_json::to_value(action.definition())?);
+    }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
     let resources = resources["result"]["resources"].as_array().unwrap().clone();
     assert_eq!(resources.len(), 2);
@@ -759,8 +951,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 14, "{listed}");
+    assert_eq!(names.len(), 17, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
+    for action in ChangeAction::ALL {
+        assert!(names.contains(&action.name()), "{listed}");
+    }
     let handshake = rpc(claude(), "initialize", initialize.clone()).await?;
     assert_eq!(
         handshake["result"]["instructions"],
@@ -776,7 +971,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
-        assert!(tools.iter().all(|tool| tool["name"] != DECIDE), "{kind}");
+        assert!(
+            tools.iter().all(|tool| tool["name"] != DECIDE
+                && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),
+            "{kind}"
+        );
         let handshake = rpc(grant_for(client), "initialize", initialize.clone()).await?;
         assert_eq!(
             handshake["result"]["instructions"],
@@ -793,6 +992,17 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .await?;
         assert_eq!(decide["error"]["code"], -32602, "{kind}: {decide}");
         assert_eq!(decide["error"]["message"], tools::unknown_tool(DECIDE));
+        for action in ChangeAction::ALL {
+            let refused = call_as(
+                state.clone(),
+                grant_for(client),
+                None,
+                action.name(),
+                json!({}),
+            )
+            .await?;
+            assert_eq!(refused["error"]["code"], -32602, "{kind}: {refused}");
+        }
     }
 
     let other = || grant_for("claude-code");
@@ -939,7 +1149,11 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
 
 /// A member's grant as a ChatGPT connection: its connection's client registered only
 /// ChatGPT's callback.
-async fn as_chatgpt(pool: &sqlx::PgPool, grant: &mut Grant, client: &str) -> anyhow::Result<()> {
+pub(super) async fn as_chatgpt(
+    pool: &sqlx::PgPool,
+    grant: &mut Grant,
+    client: &str,
+) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,'ChatGPT',$2,now()+interval '1 day') ON CONFLICT DO NOTHING")
         .bind(client)
         .bind(vec![agent_access::CHATGPT_REDIRECT_URI])
@@ -1085,6 +1299,282 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "one thread, one title"
     );
     assert_eq!(listed["structuredContent"]["studioUrl"], page);
+
+    // A delivered thread gives its pull request and, after the status text, its newest
+    // walkthrough, each image after its caption; only to a member who can read it.
+    let storage = crate::knowledge_files::Storage::configured()?;
+    let png = |shade: u8| {
+        let shot = image::RgbImage::from_pixel(1440, 900, image::Rgb([shade; 3]));
+        let mut bytes = Vec::new();
+        shot.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )?;
+        anyhow::Ok(bytes)
+    };
+    // `work` makes one thread per member.
+    let single_owner = member(&state, "Single").await?;
+    let bare_owner = member(&state, "Bare").await?;
+    let (single, _) = work(&pool, &single_owner).await?;
+    let (bare, _) = work(&pool, &bare_owner).await?;
+    let shot = |index: u64, side: &str, generation: i64, object: Value| {
+        json!({"id":Uuid::new_v4(),"index":index,"kind":"image","caption":format!("{side} view"),
+            "side":side,"generation":generation,"object":object})
+    };
+    for (org, shot_thread, generation, index, side, shade) in [
+        (owner.org_id, thread, 1, 0, "before", 10),
+        (owner.org_id, thread, 2, 0, "before", 200),
+        (owner.org_id, thread, 2, 1, "after", 240),
+        (single_owner.org_id, single, 1, 1, "after", 200),
+    ] {
+        let object = storage
+            .put(
+                &format!("threads/{shot_thread}/screenshots/{generation}-{index}"),
+                png(shade)?,
+            )
+            .await?;
+        sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
+            .bind(org).bind(shot_thread)
+            .bind(shot(index, side, generation, serde_json::to_value(object)?))
+            .execute(&pool).await?;
+    }
+    // The single thread's Before is gone from storage: its After still stands alone.
+    let mut lost = serde_json::to_value(
+        storage
+            .put(&format!("threads/{single}/screenshots/lost"), png(10)?)
+            .await?,
+    )?;
+    lost["key"] = json!(format!("threads/{single}/screenshots/missing"));
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
+        .bind(single_owner.org_id).bind(single)
+        .bind(shot(0, "before", 1, lost))
+        .execute(&pool).await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
+        .bind(owner.org_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,1,'acme/shop','main')")
+        .bind(owner.project_id).bind(owner.org_id).execute(&pool).await?;
+    let read =
+        |grant: &Grant, id: Uuid| call(grant, "read", json!({"path": format!("threads/{id}")}));
+    let images = |result: &Value| -> Vec<image::RgbImage> {
+        use base64::Engine;
+        result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] == "image")
+            .map(|item| {
+                assert_eq!(item["mimeType"], "image/jpeg");
+                let jpeg = base64::engine::general_purpose::STANDARD
+                    .decode(item["data"].as_str().unwrap())
+                    .unwrap();
+                image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg)
+                    .unwrap()
+                    .to_rgb8()
+            })
+            .collect()
+    };
+    assert!(
+        images(&read(&single_owner, single).await?).is_empty(),
+        "a thread still working shows no images"
+    );
+    // The delivered thread's sandbox is still up, serving the app its agent declared.
+    let sandbox = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-delivered')")
+        .bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-delivered','http://127.0.0.1:1/','{3000}')")
+        .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.preview',$3)")
+        .bind(owner.org_id).bind(thread)
+        .bind(json!({"port":3000,"name":"web","start":"npm run dev","generation":1,"operationId":"p-1"}))
+        .execute(&pool).await?;
+    sqlx::query("UPDATE team_work SET state='completed',progress='Opened https://github.com/acme/shop/pull/42 with the CSV export.' WHERE thread_id = ANY($1)")
+        .bind(vec![thread, single, bare]).execute(&pool).await?;
+    for delivered in [
+        read(&owner, thread).await?,
+        call(&owner, "show_thread", json!({"thread_id": thread})).await?,
+    ] {
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        let status = &delivered["structuredContent"];
+        assert_eq!(
+            status["pullRequest"],
+            "https://github.com/acme/shop/pull/42"
+        );
+        // Its walkthrough items carry no URL a model could render as an image; the card draws them.
+        let shots = status["screenshots"].as_array().unwrap();
+        assert_eq!(shots.len(), 3);
+        assert!(
+            shots.iter().all(|shot| shot.get("url").is_none()),
+            "{shots:?}"
+        );
+        assert!(
+            !delivered.to_string().contains("/screenshots/"),
+            "{delivered}"
+        );
+        // Its app preview links where it opens now: the delivered thread's sandbox runs.
+        assert_eq!(
+            status["previews"][0]["url"],
+            format!(
+                "{}/sandbox-previews/open/{thread}/3000",
+                state.config.origin().trim_end_matches('/')
+            ),
+            "{status}"
+        );
+        let resolved = crate::team_work::preview::resolve(&state, owner.actor_id, thread, 3000)
+            .await
+            .map_err(|error| anyhow::anyhow!("the delivered preview resolves: {error:?}"))?;
+        assert_eq!(
+            (&resolved["sandbox_name"], &resolved["ready"]),
+            (&json!("tm-delivered"), &json!(true))
+        );
+        // claude.ai keeps about 150,000 characters of a tool result; a card's widget-only
+        // `_meta` is not the model's.
+        let mut model = delivered.clone();
+        model.as_object_mut().unwrap().remove("_meta");
+        let size = model.to_string().len();
+        assert!(size < 150_000, "{size} characters");
+        let [before, after] = images(&delivered)
+            .try_into()
+            .unwrap_or_else(|_| panic!("the newest generation's two images: {delivered}"));
+        // Each 1440×900 shot whole, at 1024 wide, never stitched or labelled in its pixels.
+        assert_eq!(
+            (before.dimensions(), after.dimensions()),
+            ((1024, 640), (1024, 640))
+        );
+        assert!(
+            before.get_pixel(100, 200).0[0] > 150,
+            "the newest generation's Before, not the first one's"
+        );
+        let content = delivered["content"].as_array().unwrap();
+        let kinds: Vec<&str> = content
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["text", "text", "text", "image", "text", "image"]);
+        let next = content[1]["text"].as_str().unwrap();
+        assert!(
+            next.starts_with(
+                "Delivered. Pull request: https://github.com/acme/shop/pull/42. Preview: "
+            ) && next.ends_with(&format!(
+                "Studio: {}",
+                status["studioUrl"].as_str().unwrap()
+            )),
+            "the next step in words, after the JSON: {next}"
+        );
+        assert_eq!(
+            (&content[2]["text"], &content[4]["text"]),
+            (
+                &json!(
+                    "Walkthrough image 1 of 2, captioned by the delivery agent: \"Before · before view\""
+                ),
+                &json!(
+                    "Walkthrough image 2 of 2, captioned by the delivery agent: \"After · after view\""
+                )
+            ),
+            "each image follows its caption"
+        );
+        // Only the card carries the same images for its own view, never as a link.
+        match delivered["_meta"][WALKTHROUGH_META].as_array() {
+            Some(shown) => {
+                assert_eq!(delivered["_meta"][CARD_META]["kind"], "thread");
+                let sides: Vec<(&Value, &Value)> = shown
+                    .iter()
+                    .map(|shot| (&shot["caption"], &shot["side"]))
+                    .collect();
+                assert_eq!(
+                    sides,
+                    [
+                        (&json!("Before · before view"), &json!("before")),
+                        (&json!("After · after view"), &json!("after"))
+                    ]
+                );
+                for (shot, image) in shown.iter().zip([3, 5]) {
+                    assert_eq!(
+                        shot["src"].as_str().unwrap(),
+                        format!(
+                            "data:image/jpeg;base64,{}",
+                            content[image]["data"].as_str().unwrap()
+                        )
+                    );
+                }
+            }
+            None => assert!(delivered.get("_meta").is_none(), "a read has no card"),
+        }
+    }
+    // Asleep, it keeps the link while it is retained: opening it wakes the sandbox.
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let retained = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    let retained = &retained["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&retained["active"], retained["url"].is_string()),
+        (&json!(true), true),
+        "{retained}"
+    );
+    // Idle 14 days, it links only where its running generation declared the app.
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=2,last_preview_at=now()-interval '15 days' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let stale = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    let stale = &stale["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&stale["port"], &stale["active"], stale.get("url")),
+        (&json!(3000), &json!(false), None),
+        "{stale}"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET generation=1 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let shown = read(&single_owner, single).await?;
+    let [after] = images(&shown)
+        .try_into()
+        .unwrap_or_else(|_| panic!("one image"));
+    assert_eq!(
+        after.dimensions(),
+        (1024, 640),
+        "the After stands alone when the Before can't be read"
+    );
+    // A status that leaves too little room for the image keeps its text alone: grown so the
+    // text fits the cap and the text with the caption and image would not. The status holds
+    // it twice.
+    let added = 2 + shown["content"][2].to_string().len() + shown["content"][3].to_string().len();
+    let text = shown.to_string().len() - added;
+    let grow = (150_000 - text - added / 2) / 2;
+    sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
+        .bind(single)
+        .bind("x".repeat(grow))
+        .execute(&pool)
+        .await?;
+    let long = read(&single_owner, single).await?;
+    let size = long.to_string().len();
+    assert!(
+        images(&long).is_empty() && size < 150_000,
+        "{size} characters"
+    );
+    let bare_status = read(&bare_owner, bare).await?;
+    assert!(
+        images(&bare_status).is_empty() && bare_status["content"].as_array().unwrap().len() == 2,
+        "no screenshots, text only"
+    );
+    let refused = read(&outsider, thread).await?;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(images(&refused).is_empty());
+    assert!(
+        matches!(
+            crate::team_work::screenshot::walkthrough(
+                &state,
+                outsider.actor_id,
+                owner.org_id,
+                thread
+            )
+            .await,
+            Err(crate::error::AppError::NotFound)
+        ),
+        "a non-reader gets no images"
+    );
 
     // One thread gives one answer: a new thread still shaping its idea, with no team work,
     // and the delegated one, read as the list's row and as a status.
@@ -1339,7 +1829,7 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'operationId'=$2",
     )
     .bind(DECIDE_AUDIT)
-    .bind(format!("{DECIDE_KEY_PREFIX}{operation}"))
+    .bind(format!("{CARD_KEY_PREFIX}{operation}"))
     .fetch_one(&pool)
     .await?;
     assert_eq!(audited, 2, "each call is audited");

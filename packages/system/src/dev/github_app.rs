@@ -101,7 +101,8 @@ pub fn manifest(options: &Options) -> Value {
         // No webhook: System polls nothing and receives no events. GitHub rejects a
         // manifest whose hook URL is not on the public Internet, even an inactive one,
         // so a local-only App (`--local`, origin localhost) failed to create.
-        "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+        // Approving a pull request in Studio needs its checks and commit statuses read.
+        "default_permissions": {"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"},
         "default_events": [],
     })
 }
@@ -280,7 +281,7 @@ mod tests {
         assert!(!local_only.to_string().contains("/webhook"));
         assert_eq!(
             manifest["default_permissions"],
-            json!({"contents": "write", "pull_requests": "write", "metadata": "read"})
+            json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
         );
         assert!(Options::parse(&[], local.clone()).unwrap().includes(&local));
         assert!(Options::parse(&["--origin", "http://studio.example.test"], local).is_err());

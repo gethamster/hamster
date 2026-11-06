@@ -66,19 +66,24 @@ def validate_metadata(value, selected, target):
     required = selected['targets'][target]['components']
     require(len(required) == len(set(required)) and set(value['components']) == set(required),
             'component set differs from root')
+    def revision_for(name):
+        component = selected['components'][name]
+        return component.get('target_revisions', {}).get(target, component)
+
     if 'studio' in required:
         require(distribution.get('applications', {}).get('studio', {}).get('sourceCommit')
-                == selected['components']['studio']['source_commit'], 'Studio application source differs from root')
+                == revision_for('studio')['source_commit'], 'Studio application source differs from root')
     if 'agent' in required:
         scopes = distribution.get('applications', {}).get('agent', {})
         require(isinstance(scopes, dict) and scopes and all(
-            isinstance(scope, dict) and scope.get('sourceCommit') == selected['components']['agent']['source_commit']
+            isinstance(scope, dict) and scope.get('sourceCommit') == revision_for('agent')['source_commit']
             for scope in scopes.values()), 'Agent application source differs from root')
     claims, count = {}, 0
     for name, binding in value['components'].items():
         require(set(binding) == {'version', 'source_commit', 'artifact', 'placements'}, 'invalid component binding')
         component = selected['components'][name]
-        require(binding['version'] == component['version'] and binding['source_commit'] == component['source_commit']
+        revision = revision_for(name)
+        require(binding['version'] == revision['version'] and binding['source_commit'] == revision['source_commit']
                 and binding['artifact'] == component['artifacts'][target], 'component binding differs from root')
         require(binding['artifact']['uri'].endswith('.tar.gz')
                 and not binding['artifact']['uri'].startswith('oci:'), 'component requires an archive')

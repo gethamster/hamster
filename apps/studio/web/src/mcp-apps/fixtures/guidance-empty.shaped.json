@@ -1,0 +1,20 @@
+{
+  "structuredContent": {
+    "applicableDecisions": [],
+    "method": [],
+    "openProposals": [],
+    "openQuestions": [],
+    "selection": {
+      "complete": true,
+      "unresolved": []
+    },
+    "studioUrl": "{origin}/#knowledge&project={project}"
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "guidance",
+      "title": "Guidance"
+    }
+  }
+}

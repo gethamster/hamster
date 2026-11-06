@@ -5,6 +5,7 @@ import { PageShell } from './components/PageShell';
 import { PageContent } from './components/PageContent';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { Button } from './components/ui/button';
+import { LoadingPulse } from './components/LoadingPulse';
 import { resumeResponse, validResponseOperation, approvalEvidence, approvalLabel, reconcileResponse, responseFinished, decisionDetails, mayRespond, parseDecisionRequest, responseIdentity, validDecisionId, type DecisionResponse, type DecisionView } from './decision-request.mjs';
 
 export function DecisionRequest({ decisionId }: { decisionId: string }) {
@@ -81,7 +82,7 @@ export function DecisionRequest({ decisionId }: { decisionId: string }) {
   return <div className="app-shell"><PageShell screenKey={`decision:${decisionId}`}><PageContent spacing="responsive">
     <PanelContentHeader title={title}/>
     {(error || recovery.error) && <p role="alert">{recovery.error || error}</p>}
-    {!view ? error ? validDecisionId(decisionId) && <Button variant="outline" onClick={()=>setAttempt(v=>v+1)}>Try again</Button> : <p role="status">Opening decision request…</p> : <div className="flex flex-col gap-5">
+    {!view ? error ? validDecisionId(decisionId) && <Button variant="outline" onClick={()=>setAttempt(v=>v+1)}>Try again</Button> : <LoadingPulse label="Opening decision request…" /> : <div className="flex flex-col gap-5">
       <dl className="grid gap-3">{(view.action==='accept' && evidence?.ready ? evidence.details : [...decisionDetails(view),...(view.action==='release' ? evidence?.details || [] : [])]).map(([label,value])=><div key={label}><dt className="text-sm text-muted-foreground">{label}</dt><dd className="break-words whitespace-pre-wrap">{value}</dd></div>)}</dl>
       {evidence?.document && <section aria-label="Frozen revision"><h2 className="text-lg font-medium">{evidence.document.title}</h2><div className="whitespace-pre-wrap break-words">{evidence.document.body}</div></section>}
       {view.state==='pending' && !evidence?.ready && <p role="alert">The frozen revision evidence is unavailable. Approval is disabled.</p>}

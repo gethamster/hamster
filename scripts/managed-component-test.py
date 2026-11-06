@@ -90,6 +90,7 @@ class ManagedComponentTests(unittest.TestCase):
             helpers.mkdir(parents=True)
             for name in ('run.py', 'authorization.py'):
                 (helpers / name).write_text('# reviewed ' + name)
+            (helpers / 'run.py').write_text('REVISION = "' + 'b' * 40 + '"\n')
             def git(*args):
                 return subprocess.check_output(['git', '-C', str(source), *args], text=True).strip()
             git('init', '-q')
@@ -115,7 +116,8 @@ class ManagedComponentTests(unittest.TestCase):
             self.assertEqual(identity['binarySha256'], managed.producer.sha(root / 'bin/zitadel'))
             self.assertEqual(identity['upstreamCommit'], 'a' * 40)
             self.assertEqual({row['sourceCommit'] for row in inputs}, {plan['systemCommit']})
-            self.assertEqual((root / 'bin/run.py').read_bytes(), (helpers / 'run.py').read_bytes())
+            self.assertEqual((root / 'bin/run.py').read_text(), 'REVISION = "' + 'a' * 40 + '"\n')
+            self.assertEqual((helpers / 'run.py').read_text(), 'REVISION = "' + 'b' * 40 + '"\n')
             metadata['loopbackOnly'] = False
             with self.assertRaisesRegex(ValueError, 'owning build metadata'):
                 managed.identity_runtime(plan, root, metadata, archive, source, '4.20.0-system.3', [])

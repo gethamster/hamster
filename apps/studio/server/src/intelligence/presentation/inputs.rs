@@ -46,7 +46,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
-        let private=routed.as_ref().is_some_and(|routed|routed.private);
+        let private=routed.is_some();
         let mut scoped=if private {routed::private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
@@ -166,7 +166,8 @@ fn native_request_event<'a>(events: &'a [Value], request_id: &str) -> AppResult<
         .ok_or(AppError::NotFound)
 }
 
-fn reduce_inputs(events: &[Value]) -> AppResult<(BTreeMap<String, Value>, Vec<String>)> {
+/// Pending native input requests by ID, and the IDs resolved, from a conversation's events.
+pub(crate) fn reduce_inputs(events: &[Value]) -> AppResult<(BTreeMap<String, Value>, Vec<String>)> {
     let mut pending = BTreeMap::new();
     let mut resolved = vec![];
     for event in events {
@@ -833,21 +834,6 @@ pub(crate) async fn channel_reply(
     .await?;
     result["sessionId"] = json!(conversation.session);
     Ok(result)
-}
-
-pub(crate) async fn channel_pending(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
-    let conversation = conversations::load(state, actor, id, "read").await?;
-    let mut context = browser_context(
-        state,
-        actor,
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
-    capture_native_inputs(state, &context).await?;
-    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved')").bind(id).bind(&conversation.session).fetch_one(&state.pool).await?;
-    Ok(json!({"pending":pending,"sessionId":conversation.session}))
 }
 
 /// The harness's unresolved input requests for a conversation, exactly as it emitted them.

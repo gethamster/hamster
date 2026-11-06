@@ -609,8 +609,7 @@ CREATE TABLE public.authz_roles (
     org_id uuid NOT NULL,
     name text NOT NULL,
     actions text[] NOT NULL,
-    builtin boolean DEFAULT false NOT NULL,
-    CONSTRAINT authz_roles_actions_check CHECK (((cardinality(actions) > 0) AND (actions <@ ARRAY['read'::text, 'create'::text, 'comment'::text, 'edit'::text, 'review'::text, 'approve'::text, 'execute'::text, 'release'::text, 'manage_access'::text, 'manage_org'::text, 'delegate'::text])))
+    builtin boolean DEFAULT false NOT NULL
 );
 
 --
@@ -1125,8 +1124,7 @@ CREATE TABLE public.intelligence_channel_bindings (
     created_by uuid NOT NULL,
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    email_confirmation_epoch bigint DEFAULT 1 NOT NULL,
-    CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['slack'::text, 'email'::text])))
+    email_confirmation_epoch bigint DEFAULT 1 NOT NULL
 );
 
 --
@@ -1178,7 +1176,6 @@ CREATE TABLE public.intelligence_connection_requests (
     expires_at timestamp with time zone DEFAULT (now() + '1 day'::interval) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_connection_requests_ownership_check CHECK ((ownership = ANY (ARRAY['personal'::text, 'organization'::text]))),
-    CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'slack'::text, 'email'::text]))),
     CONSTRAINT intelligence_connection_requests_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'authorized'::text, 'denied'::text, 'expired'::text])))
 );
 
@@ -1621,6 +1618,21 @@ CREATE TABLE public.local_credentials (
     active boolean DEFAULT true NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT local_credentials_username_check CHECK ((username ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text))
+);
+
+--
+-- Name: mcp_card_approvals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_card_approvals (
+    approval_hash bytea NOT NULL,
+    actor_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    action text NOT NULL,
+    change_id text NOT NULL,
+    head_sha text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    operation_id uuid
 );
 
 --
@@ -2325,6 +2337,26 @@ CREATE TABLE public.source_merged_revisions (
 );
 
 --
+-- Name: source_review_operations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_review_operations (
+    id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    change_id text NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    merge_method text NOT NULL,
+    stage text DEFAULT 'pending'::text NOT NULL,
+    merge_sha text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
+    CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
+);
+
+--
 -- Name: source_submissions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2480,6 +2512,7 @@ CREATE TABLE public.team_delivery_bindings (
     revoked_at timestamp with time zone,
     revoke_reason text,
     variables_snapshot jsonb,
+    preview_ports bigint[] DEFAULT '{}'::bigint[] NOT NULL,
     CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -2501,6 +2534,8 @@ CREATE TABLE public.team_delivery_environments (
     lost_reason text,
     provider_revision bigint DEFAULT 1 NOT NULL,
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
+    last_preview_at timestamp with time zone,
+    preview_hold_started_at timestamp with time zone,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -3143,6 +3178,13 @@ ALTER TABLE ONLY public.authz_invalidation_outbox
     ADD CONSTRAINT authz_invalidation_outbox_pkey PRIMARY KEY (id);
 
 --
+-- Name: authz_roles authz_roles_actions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.authz_roles
+    ADD CONSTRAINT authz_roles_actions_check CHECK (((cardinality(actions) > 0) AND (actions <@ ARRAY['read'::text, 'create'::text, 'comment'::text, 'edit'::text, 'review'::text, 'approve'::text, 'execute'::text, 'release'::text, 'git_read'::text, 'git_write'::text, 'git_merge'::text, 'manage_access'::text, 'manage_org'::text, 'delegate'::text]))) NOT VALID;
+
+--
 -- Name: authz_roles authz_roles_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3486,6 +3528,13 @@ ALTER TABLE ONLY public.intelligence_channel_bindings
     ADD CONSTRAINT intelligence_channel_bindings_pkey PRIMARY KEY (id);
 
 --
+-- Name: intelligence_channel_bindings intelligence_channel_bindings_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_bindings
+    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = 'email'::text)) NOT VALID;
+
+--
 -- Name: intelligence_channel_cursors intelligence_channel_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3512,6 +3561,13 @@ ALTER TABLE ONLY public.intelligence_connection_requests
 
 ALTER TABLE ONLY public.intelligence_connection_requests
     ADD CONSTRAINT intelligence_connection_requests_pkey PRIMARY KEY (id);
+
+--
+-- Name: intelligence_connection_requests intelligence_connection_requests_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_connection_requests
+    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text]))) NOT VALID;
 
 --
 -- Name: intelligence_context_sources intelligence_context_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -3764,6 +3820,20 @@ ALTER TABLE ONLY public.local_credentials
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
+
+--
+-- Name: mcp_card_approvals mcp_card_approvals_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_card_approvals
+    ADD CONSTRAINT mcp_card_approvals_action_check CHECK ((action = ANY (ARRAY['submit_change'::text, 'approve_change'::text, 'ask_for_changes'::text]))) NOT VALID;
+
+--
+-- Name: mcp_card_approvals mcp_card_approvals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_card_approvals
+    ADD CONSTRAINT mcp_card_approvals_pkey PRIMARY KEY (approval_hash);
 
 --
 -- Name: mcp_event_observations mcp_event_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4181,6 +4251,13 @@ ALTER TABLE ONLY public.source_merged_revisions
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
+
+--
+-- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_pkey PRIMARY KEY (id);
 
 --
 -- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4705,6 +4782,12 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 --
 
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
+
+--
+-- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_card_approvals_expires_at ON public.mcp_card_approvals USING btree (expires_at);
 
 --
 -- Name: mcp_event_subscriptions_grant; Type: INDEX; Schema: public; Owner: -
@@ -6638,6 +6721,20 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_review_operations source_review_operations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: source_review_operations source_review_operations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_review_operations
+    ADD CONSTRAINT source_review_operations_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: source_submissions source_submissions_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

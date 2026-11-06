@@ -6,6 +6,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { SettingsStatus } from './components/SettingsSection';
 import { Input } from './components/ui/input';
+import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
 import {
   connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
@@ -47,7 +48,7 @@ export function GitHubAccount() {
     <PanelContentHeader title="Source" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+    {!data && !error && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description="Not configured" />}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
@@ -120,7 +121,7 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
     {!hideHeader && <PanelContentHeader title="GitHub" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+    {!data && !error && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description="Not configured" />}
     {data?.configured && <>
       {!projectId && <>

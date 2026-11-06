@@ -6,7 +6,7 @@ use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
     observe::{
         DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
-        invocation_payload, thread_payload,
+        invocation_payload, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -17,7 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::external_agents,
     knowledge_files::{self, acceptance},
-    system_mcp::links,
+    system_mcp::{links, mcp_apps},
     webhooks::{Delivery, Secret, Sender},
 };
 use chrono::{DateTime, Utc};
@@ -249,9 +249,15 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
+    // A connection with cards shows a delivered thread, or one whose change moved, on its card.
+    let cards = offer.name == THREAD_UPDATED
+        && !changed.is_empty()
+        && mcp_apps::enabled(state, grant)
+            .await
+            .is_some_and(|host| mcp_apps::cards(&host));
     let mut complete = true;
     for (resource, at, read) in changed {
-        let status = match read {
+        let mut status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
             None => {
@@ -267,7 +273,27 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
-        let observed = K::of(&status);
+        // A thread's payload carries the preview links its read tool gives.
+        if offer.name == THREAD_UPDATED {
+            links::annotate(
+                offer.operation,
+                &mut status,
+                state.config.origin(),
+                grant.project_id,
+            );
+        }
+        let mut observed = K::of(&status);
+        // A thread whose change couldn't be read this time keeps the change it last recorded:
+        // its change reads neither as gone nor, next time, as news, and the thread's own
+        // events still go out. The cursor moves on: a change that moves while it can't be
+        // read is shown on the card and in Studio, but not announced.
+        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+            tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+            let last = store::previous(&state.pool, &subscription.id, resource).await?;
+            let key = serde_json::to_value(&observed).map_err(anyhow::Error::from)?;
+            observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
+                .map_err(anyhow::Error::from)?;
+        }
         if progress_held(state, subscription, resource, &observed, now).await? {
             continue;
         }
@@ -282,6 +308,9 @@ pub(super) async fn observe<K: Observed>(
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             describe(&subscription.event, change, &mut data, grant.actor_id);
+            if cards {
+                with_card(&subscription.event, change, &mut data);
+            }
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",
@@ -329,6 +358,22 @@ fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Change
     )
 }
 
+/// A thread's observed key with the change (`source`) of the key it last recorded, or none
+/// when nothing was recorded: for a thread whose change couldn't be read this time.
+pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
+    let source = last
+        .and_then(|last| serde_json::from_str::<Value>(&last).ok())
+        .map(|last| last["source"].clone())
+        .filter(Value::is_string);
+    if let Some(key) = key.as_object_mut() {
+        match source {
+            Some(source) => key.insert("source".into(), source),
+            None => key.remove("source"),
+        };
+    }
+    key
+}
+
 /// What a `decision.requested` subscription observes this sweep, by document, each status
 /// carrying the member's `decider`. Nothing while no knowledge in the project moved, or while
 /// a member who cannot decide has no proposal on record. Otherwise the grant's listed
@@ -359,15 +404,13 @@ async fn decision_statuses(
         .await?
         .into_iter()
         .collect();
-    // Only a key that was waiting can turn into `accepted`, `rejected` or `withdrawn`.
+    // Only a key that involved this member can turn into `accepted`, `rejected` or `withdrawn`.
+    // A member who cannot decide still lists proposals: they may have proposed one.
     let recorded: BTreeSet<Uuid> = keys
         .iter()
-        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.waiting()))
+        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.involved()))
         .map(|(resource, _)| *resource)
         .collect();
-    if !decider && recorded.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
     let mut statuses = current(state, grant, only).await?;
     for resource in recorded {
         if let std::collections::btree_map::Entry::Vacant(entry) = statuses.entry(resource) {
@@ -375,7 +418,8 @@ async fn decision_statuses(
         }
     }
     for status in statuses.values_mut() {
-        status["decider"] = json!(decider);
+        status["decider"] = json!(decider && named(status, grant));
+        status["proposer"] = json!(proposed_by(status, grant));
     }
     statuses.retain(|resource, status| {
         let key = serde_json::to_string(&DecisionKey::of(status)).ok();
@@ -385,7 +429,7 @@ async fn decision_statuses(
     for (resource, status) in statuses.iter_mut() {
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
             let read = document(state, grant, *resource).await;
-            read_in_full(status, read, decider, *resource);
+            read_in_full(status, read, *resource);
         }
     }
     Ok(Some(
@@ -398,16 +442,14 @@ async fn decision_statuses(
 
 /// A listed proposal's full read replaces its listed status. A failed read keeps the listed
 /// status, sent without `proposedBy`, rather than hold every event of the subscription.
-pub(super) fn read_in_full(
-    status: &mut Value,
-    read: AppResult<Value>,
-    decider: bool,
-    resource: Uuid,
-) {
+pub(super) fn read_in_full(status: &mut Value, read: AppResult<Value>, resource: Uuid) {
     match read {
         Ok(read) => {
+            // The listing already decided this member's part in it.
+            let (decider, proposer) = (status["decider"].clone(), status["proposer"].clone());
             *status = read;
-            status["decider"] = json!(decider);
+            status["decider"] = decider;
+            status["proposer"] = proposer;
         }
         Err(error) => {
             tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
@@ -483,6 +525,27 @@ async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<
     }
 }
 
+/// Whether a proposal asks this member to decide: it names no deciders (every approver), or
+/// names them. A proposal that names others is not this member's request, so it stays quiet.
+fn named(status: &Value, grant: &Grant) -> bool {
+    let deciders = status["document"]["deciders"].as_array();
+    deciders.is_none_or(|ids| {
+        ids.is_empty()
+            || ids
+                .iter()
+                .any(|id| id.as_str() == Some(grant.actor_id.to_string().as_str()))
+    })
+}
+
+/// Whether this member published the proposal's current content. A listed proposal carries
+/// it on the document, a read one beside it.
+fn proposed_by(status: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    [&status["document"]["proposedBy"], &status["proposedBy"]]
+        .iter()
+        .any(|by| by["actorId"].as_str() == Some(me.as_str()))
+}
+
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
 /// grant can read now, recorded with the subscription and without delivery, so proposals
 /// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
@@ -491,24 +554,38 @@ pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
     only: Option<Uuid>,
-) -> AppResult<Vec<(Uuid, String)>> {
+) -> AppResult<store::Seen> {
+    let mut seen = store::Seen::default();
     // Nothing published yet: nothing to list, and no object storage to ask.
     if knowledge_files::head(state, grant.project_id)
         .await?
         .is_none()
     {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
     if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
-    let mut seen = Vec::new();
     for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
-        status["decider"] = json!(true);
+        status["decider"] = json!(named(&status, grant));
+        status["proposer"] = json!(proposed_by(&status, grant));
+        // Asked of this member by name: sent once the subscription exists, not recorded.
+        if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
+            seen.owed = true;
+            continue;
+        }
         let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
-        seen.push((resource, key));
+        seen.keys.push((resource, key));
     }
     Ok(seen)
+}
+
+/// Whether the proposal names this member among its deciders (not merely names none).
+fn asks_by_name(status: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    status["document"]["deciders"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(me.as_str())))
 }
 
 /// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after

@@ -1,0 +1,38 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "title": "Frankfurt cutover dry run",
+    "state": "waiting",
+    "attention": {
+      "stage": "Waiting for an answer",
+      "state": "Needs input",
+      "waitingFor": {
+        "message": "Which abort threshold should the 100% step use: the 25% step's, or a tighter one?",
+        "actionRequired": true
+      }
+    },
+    "progress": "",
+    "questions": [
+      {
+        "id": "q-1",
+        "question": "Which abort threshold should the 100% step use: the 25% step's, or a tighter one?",
+        "answer": ""
+      }
+    ],
+    "deliveries": [],
+    "pullRequest": null,
+    "previews": [],
+    "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5e",
+    "untrusted": [
+      "title",
+      "questions"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    }
+  }
+}

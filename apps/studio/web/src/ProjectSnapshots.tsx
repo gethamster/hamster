@@ -4,10 +4,10 @@ import { useAuth } from "./auth/AuthBoundary";
 import { ApiError, post, request } from "./api";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
-import { PanelContentHeader } from "./components/PanelContentHeader";
-import { PillPicker } from "./components/PillPicker";
+import { ProjectSettings, type ProjectSettingsProps } from "./components/ProjectSettings";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
+import { LoadingPulse } from "./components/LoadingPulse";
 import {
   PROVIDER_LABEL, RUNTIME_LABEL, TRIGGER_LABEL, builderProblem, canRebuild, describeSnapshot, describeSources, nextPollDelay, pendingSince, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested,
   type SnapshotRecord, type SnapshotRuntime, type SnapshotState, type SourceContribution,
@@ -21,19 +21,10 @@ import "./project-snapshots.css";
 type Listing = { snapshots: SnapshotRecord[]; runtimes?: SnapshotRuntime[] | null; permissions?: { rebuild?: boolean } };
 const base = (org: string, project: string) => `/api/v1/organizations/${org}/projects/${project}/snapshots`;
 
-export function ProjectSnapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
-  const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId);
-  const [selected, setSelected] = useState(projectId);
-  const current = projects.find(project => project.id === selected) ?? projects[0];
-  return <section className="grid gap-5" aria-label="Sandbox snapshot">
-    <PanelContentHeader title="Sandbox snapshot" />
-    {current ? <>
-      <PillPicker ariaLabel="Project" variant="field" value={current.id} onChange={setSelected}
-        options={projects.map(project => ({ value: project.id, label: project.name }))} />
-      <Snapshots key={`${orgId}:${current.id}`} orgId={orgId} projectId={current.id} />
-    </> : <p className="text-sm text-muted-foreground">Create a project to see its sandbox snapshot.</p>}
-  </section>;
+export function ProjectSnapshots(props: ProjectSettingsProps) {
+  return <ProjectSettings {...props} title="Sandbox snapshot" empty="No project available">
+    {projectId => <Snapshots orgId={props.orgId} projectId={projectId} />}
+  </ProjectSettings>;
 }
 
 function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
@@ -118,7 +109,7 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
     }
   }
 
-  if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
+  if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <LoadingPulse label="Loading…" />;
   const shown = shownRuntimes(records, reported);
   const failed = records.some(record => describeSnapshot(record).kind === "failed");
   // Nothing to build from: no Rebuild, and the page points at Source settings instead.

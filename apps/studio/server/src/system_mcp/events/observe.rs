@@ -161,6 +161,11 @@ pub struct ThreadKey {
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
+    /// Where the thread's change stands once it is in review: an Our Git submission pending,
+    /// approved, merged or held, or a pull request merged (one already open was never
+    /// submitted here). Empty before that, and for a live branch no one submitted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 impl ThreadKey {
@@ -179,6 +184,21 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
+            source: {
+                let change = &status["sourceChange"];
+                let id = change["id"].as_str().unwrap_or_default();
+                match change["state"].as_str() {
+                    Some(state @ ("pending" | "approved" | "merged" | "held"))
+                        if id.starts_with("submission:") =>
+                    {
+                        state.to_owned()
+                    }
+                    Some(state @ ("approved" | "merged" | "held")) if id.starts_with("github:") => {
+                        state.to_owned()
+                    }
+                    _ => String::new(),
+                }
+            },
         }
     }
 
@@ -189,6 +209,7 @@ impl ThreadKey {
             questions: Vec::new(),
             results: 0,
             progress: String::new(),
+            source: String::new(),
         };
         let before = previous.unwrap_or(&queued);
         let mut out = Vec::new();
@@ -202,6 +223,15 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                _ => {}
+            }
+        }
+        if now.source != before.source {
+            match now.source.as_str() {
+                "pending" => out.push("submitted"),
+                "approved" => out.push("approved"),
+                "merged" => out.push("merged"),
+                "held" => out.push("held"),
                 _ => {}
             }
         }
@@ -249,7 +279,7 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|d| d["state"] != "delivered")
+        .filter(|d| d["state"] != "delivered" && d["state"] != "withdrawn")
         .cloned()
         .collect();
     let mut data = json!({
@@ -261,11 +291,42 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "results": results,
         "deliveries": deliveries,
     });
+    if status["pullRequest"].is_string() {
+        data["pullRequest"] = status["pullRequest"].clone();
+    }
+    // Each preview the member can open, as `links::annotate` linked it. Walkthrough images are
+    // never links: the thread's card shows them.
+    let previews: Vec<Value> = status["previews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["url"].is_string())
+        .map(|item| {
+            let mut linked = json!({"url": item["url"]});
+            if !item["name"].is_null() {
+                linked["name"] = item["name"].clone();
+            }
+            linked
+        })
+        .collect();
+    if !previews.is_empty() {
+        data["previews"] = json!(previews);
+    }
     let carried: Vec<&str> = THREAD_UNTRUSTED
         .into_iter()
         .filter(|field| data.get(field).is_some())
         .collect();
     data["untrusted"] = json!(carried);
+    // The change's identity, state and links, without its title or branch: none of it is an
+    // agent's or a person's text.
+    let change = &status["sourceChange"];
+    if change.is_object() {
+        data["sourceChange"] = json!({
+            "id": change["id"], "state": change["state"], "headSha": change["headSha"],
+            "mergeSha": change["mergeSha"], "canApprove": change["canApprove"],
+            "studioUrl": change["studioUrl"],
+        });
+    }
     if cut {
         data["progressTruncated"] = json!(true);
     }
@@ -282,6 +343,10 @@ pub struct DecisionKey {
     pub standing: String,
     /// Whether the member may accept or reject proposals.
     pub decider: bool,
+    /// Whether the member published the proposal's current content: told the outcome, never
+    /// asked to decide it by this flag alone.
+    #[serde(default)]
+    pub proposer: bool,
 }
 
 impl DecisionKey {
@@ -294,6 +359,7 @@ impl DecisionKey {
                 .unwrap_or(GONE)
                 .to_owned(),
             decider: status["decider"] == true,
+            proposer: status["proposer"] == true,
         }
     }
 
@@ -301,19 +367,23 @@ impl DecisionKey {
         self.standing == "proposed" && self.decider
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it; then, only
-    /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
-    /// `withdrawn` (removed, unreadable, or no longer proposed).
+    /// Waiting for this member's decision, or proposed by them: either way they hear how it ends.
+    pub(super) fn involved(&self) -> bool {
+        self.standing == "proposed" && (self.decider || self.proposer)
+    }
+
+    /// `requested` when a proposal starts waiting for a member who may decide it; then, for
+    /// that member and for the member who proposed it, `accepted`, `rejected` (a rejected
+    /// proposal is historical) or `withdrawn` (removed, unreadable, or no longer proposed).
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
-        let was_waiting = previous.is_some_and(Self::waiting);
         if now.waiting() {
-            return if was_waiting {
+            return if previous.is_some_and(Self::waiting) {
                 Vec::new()
             } else {
                 vec!["requested"]
             };
         }
-        if !was_waiting {
+        if now.involved() || !previous.is_some_and(Self::involved) {
             return Vec::new();
         }
         match now.standing.as_str() {
@@ -347,8 +417,64 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
             json!({"actor": status["proposedBy"]["actor"], "at": status["proposedBy"]["at"]});
         untrusted.push("proposedBy");
     }
+    // What the person is asked to decide, so the alert stands on its own: the proposal's
+    // rationale, or the start of its text.
+    if standing == "proposed"
+        && let Some(excerpt) = excerpt(document)
+    {
+        data["excerpt"] = json!(excerpt);
+        untrusted.push("excerpt");
+    }
+    // Who settled it and why, from the newest receipt, so the outcome stands on its own.
+    if matches!(change, "accepted" | "rejected")
+        && let Some(receipt) = status["receipts"].as_array().and_then(|r| r.first())
+    {
+        data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
+        untrusted.push("decidedBy");
+        if let Some(reason) = receipt["rationale"]
+            .as_str()
+            .filter(|r| !r.trim().is_empty())
+        {
+            data["reason"] = json!(cut(reason.trim()));
+            untrusted.push("reason");
+        }
+    }
     data["untrusted"] = json!(untrusted);
     data
+}
+
+/// Longest `excerpt`, in characters: a chat line, not the document.
+const EXCERPT_CHARS: usize = 500;
+
+/// A proposal's rationale, or its body's text when it has none, cut to `EXCERPT_CHARS`.
+fn excerpt(document: &Value) -> Option<String> {
+    excerpt_text(document).map(|text| cut(&text))
+}
+
+/// `text` cut to `EXCERPT_CHARS`, marked with … when cut.
+fn cut(text: &str) -> String {
+    if text.chars().count() <= EXCERPT_CHARS {
+        return text.to_owned();
+    }
+    format!("{}…", text.chars().take(EXCERPT_CHARS).collect::<String>())
+}
+
+fn excerpt_text(document: &Value) -> Option<String> {
+    let rationale = document["rationale"].as_str().map(str::trim);
+    if let Some(rationale) = rationale.filter(|r| !r.is_empty()) {
+        return Some(rationale.to_owned());
+    }
+    let content = document["content"].as_str()?;
+    let body = crate::knowledge_files::okf::split(content)
+        .map(|(_, body)| body)
+        .unwrap_or_else(|_| content.to_owned());
+    let text = body
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// A System MCP call as data: its tool and arguments.
@@ -371,6 +497,25 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     }
 }
 
+/// For a connection with cards: a thread that delivered or whose change moved also gets
+/// `showWith`, the `show_thread` call for its card, the only place a chat shows its
+/// walkthrough images, and its summary names it, as a fact.
+pub fn with_card(event: &str, change: &str, data: &mut Value) {
+    if event != super::THREAD_UPDATED
+        || !matches!(
+            change,
+            "completed" | "submitted" | "approved" | "merged" | "held"
+        )
+    {
+        return;
+    }
+    let summary = data["summary"].as_str().unwrap_or_default();
+    data["summary"] = json!(format!(
+        "{summary} Its card, with the walkthrough images and the change, is showWith."
+    ));
+    data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
+}
+
 type Facts = (&'static str, String, Option<(&'static str, Value)>);
 
 fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
@@ -386,7 +531,12 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
             "requested" => (
                 "A proposal is waiting for you to accept or reject it.",
                 read,
-                None,
+                (data["canDecide"] == true).then(|| {
+                    (
+                        "decideWith",
+                        call("update", format!("knowledge/{document}/decision?key=<key>")),
+                    )
+                }),
             ),
             "accepted" => ("The proposal was accepted.", read, None),
             "rejected" => ("The proposal was rejected.", read, None),
@@ -478,7 +628,33 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
         ),
-        "completed" => ("A delivery thread completed.", read, None),
+        "completed" => (
+            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough images.",
+            read,
+            None,
+        ),
+        // Approval is the person's own, on the card or in Studio: no call acts on a change.
+        "submitted" if data["sourceChange"]["canApprove"] == true => (
+            "A delivery thread's change is awaiting your approval.",
+            read,
+            None,
+        ),
+        "submitted" => (
+            "A delivery thread's change is awaiting approval.",
+            read,
+            None,
+        ),
+        "approved" => (
+            "A delivery thread's change was approved and is merging.",
+            read,
+            None,
+        ),
+        "merged" => ("A delivery thread's change was merged.", read, None),
+        "held" => (
+            "A delivery thread's change needs attention before it can merge.",
+            read,
+            None,
+        ),
         _ => ("A delivery thread failed.", read, None),
     }
 }
@@ -723,6 +899,208 @@ mod tests {
         assert!(ThreadKey::changes(Some(&ready), &queued).is_empty());
     }
 
+    fn delivered(change: Option<(&str, bool)>) -> Value {
+        let mut status = thread("completed", json!([]), 1);
+        status["threadId"] = json!(uuid::Uuid::nil());
+        status["sourceChange"] = match change {
+            Some((state, can_approve)) => json!({
+                "id": "submission:s", "state": state, "title": "Fix login",
+                "branch": "threads/t", "headSha": "a", "mergeSha": (state == "merged").then_some("m"),
+                "canApprove": can_approve, "studioUrl": "https://studio.example/#releases",
+            }),
+            None => Value::Null,
+        };
+        status
+    }
+
+    /// A delivered thread's change is news each time it moves once submitted: submitted,
+    /// approved, merged or held. A live change no one submitted is not.
+    #[test]
+    fn a_thread_change_is_news_once_submitted() {
+        let done = ThreadKey::of(&delivered(None));
+        let available = ThreadKey::of(&delivered(Some(("available", false))));
+        assert_eq!(available, done, "an unsubmitted change is no news");
+        let mut previous = done;
+        for (state, change) in [
+            ("pending", "submitted"),
+            ("approved", "approved"),
+            ("merged", "merged"),
+        ] {
+            let now = ThreadKey::of(&delivered(Some((state, false))));
+            assert_eq!(ThreadKey::changes(Some(&previous), &now), vec![change]);
+            assert!(ThreadKey::changes(Some(&now), &now).is_empty());
+            previous = now;
+        }
+        let pending = ThreadKey::of(&delivered(Some(("pending", false))));
+        let held = ThreadKey::of(&delivered(Some(("held", false))));
+        assert_eq!(ThreadKey::changes(Some(&pending), &held), vec!["held"]);
+        assert_eq!(
+            ThreadKey::changes(None, &held),
+            vec!["completed", "held"],
+            "first seen: the thread's state, then its change"
+        );
+        let stored: ThreadKey =
+            serde_json::from_str(r#"{"state":"completed","questions":[],"results":1}"#).unwrap();
+        assert_eq!(
+            stored,
+            ThreadKey::of(&delivered(None)),
+            "keys stored before source"
+        );
+        // A pull request was open before Studio saw it: no submitted, and closing it is no news.
+        let pull = |state: &str| {
+            let mut status = delivered(Some((state, true)));
+            status["sourceChange"]["id"] = json!("github:9:42");
+            ThreadKey::of(&status)
+        };
+        let done = ThreadKey::of(&delivered(None));
+        assert!(ThreadKey::changes(Some(&done), &pull("pending")).is_empty());
+        assert!(ThreadKey::changes(Some(&pull("pending")), &pull("closed")).is_empty());
+        assert_eq!(
+            ThreadKey::changes(Some(&pull("pending")), &pull("merged")),
+            vec!["merged"]
+        );
+        // A live branch no one submitted is never news, merged or held by its own Git history.
+        for state in ["available", "merged", "held"] {
+            let mut status = delivered(Some((state, false)));
+            status["sourceChange"]["id"] = json!("thread:t");
+            assert_eq!(ThreadKey::of(&status), done, "{state}");
+        }
+        assert!(
+            !serde_json::to_string(&ThreadKey::of(&delivered(None)))
+                .unwrap()
+                .contains("source")
+        );
+    }
+
+    /// On a connection with cards, a delivered thread, or one whose change moved, is shown on
+    /// its card; other changes, and decisions, keep their plain facts.
+    #[test]
+    fn a_delivered_thread_event_offers_its_card() {
+        let (me, thread) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for change in ["completed", "submitted", "approved", "merged", "held"] {
+            let mut data = json!({"threadId": thread, "questions": []});
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            with_card(super::super::THREAD_UPDATED, change, &mut data);
+            assert_eq!(
+                data["showWith"],
+                json!({"tool":"show_thread","arguments":{"thread_id":thread}}),
+                "{change}"
+            );
+            assert!(
+                data["summary"].as_str().unwrap().ends_with(
+                    "Its card, with the walkthrough images and the change, is showWith."
+                )
+            );
+            assert_eq!(data["readWith"]["tool"], "read", "{change}");
+        }
+        for (event, change) in [
+            (super::super::THREAD_UPDATED, "progress"),
+            (super::super::THREAD_UPDATED, "failed"),
+            (super::super::DECISION_REQUESTED, "requested"),
+        ] {
+            let mut data = json!({"threadId": thread, "documentId": thread, "questions": []});
+            describe(event, change, &mut data, me);
+            let before = data.clone();
+            with_card(event, change, &mut data);
+            assert_eq!(data, before, "{event} {change}");
+        }
+    }
+
+    /// A thread whose change couldn't be read keeps the change it last recorded, so the
+    /// thread's own events still go out and the change is neither gone nor news again.
+    #[test]
+    fn an_unreadable_change_keeps_the_last_one() {
+        use crate::system_mcp::events::sweep::with_last_source;
+        let keep = |unread: &Value, last: Option<&ThreadKey>| -> ThreadKey {
+            let key = serde_json::to_value(ThreadKey::of(unread)).unwrap();
+            let last = last.map(|last| serde_json::to_string(last).unwrap());
+            serde_json::from_value(with_last_source(key, last)).unwrap()
+        };
+        let pending = ThreadKey::of(&delivered(Some(("pending", true))));
+        let mut unread = delivered(None);
+        unread["state"] = json!("failed");
+        let now = keep(&unread, Some(&pending));
+        assert_eq!(now.source, "pending");
+        assert_eq!(ThreadKey::changes(Some(&pending), &now), vec!["failed"]);
+        assert_eq!(
+            ThreadKey::changes(
+                Some(&now),
+                &ThreadKey::of(&delivered(Some(("pending", true))))
+            ),
+            vec!["completed"],
+            "read again, the change is no news"
+        );
+        assert_eq!(
+            keep(&delivered(None), None),
+            ThreadKey::of(&delivered(None))
+        );
+    }
+
+    /// The payload names the change and its link, without its title or branch; the summary says
+    /// what happened and names no call that acts on it.
+    #[test]
+    fn change_events_carry_the_change_and_plain_facts() {
+        let me = uuid::Uuid::new_v4();
+        let thread = uuid::Uuid::nil();
+        let read = json!({"tool":"read","arguments":{"path":format!("threads/{thread}")}});
+        for (state, can_approve, change, summary) in [
+            (
+                "pending",
+                true,
+                "submitted",
+                "A delivery thread's change is awaiting your approval.",
+            ),
+            (
+                "pending",
+                false,
+                "submitted",
+                "A delivery thread's change is awaiting approval.",
+            ),
+            (
+                "approved",
+                false,
+                "approved",
+                "A delivery thread's change was approved and is merging.",
+            ),
+            (
+                "merged",
+                false,
+                "merged",
+                "A delivery thread's change was merged.",
+            ),
+            (
+                "held",
+                false,
+                "held",
+                "A delivery thread's change needs attention before it can merge.",
+            ),
+        ] {
+            let mut data = thread_payload(change, &delivered(Some((state, can_approve))));
+            assert_eq!(
+                data["sourceChange"],
+                json!({"id":"submission:s","state":state,"headSha":"a","mergeSha":(state == "merged").then_some("m"),"canApprove":can_approve,"studioUrl":"https://studio.example/#releases"})
+            );
+            assert!(
+                !data["untrusted"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("sourceChange")),
+                "{data}"
+            );
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            assert_eq!(data["summary"], summary);
+            assert_eq!(data["readWith"], read);
+            for acting in ["answerWith", "messageWith", "retryWith", "decideWith"] {
+                assert!(data.get(acting).is_none(), "{acting}: {data}");
+            }
+        }
+        assert!(
+            thread_payload("completed", &delivered(None))
+                .get("sourceChange")
+                .is_none()
+        );
+    }
+
     #[test]
     fn thread_payloads_carry_what_a_client_acts_on() {
         let long = "q".repeat(TEXT_LIMIT + 1);
@@ -746,6 +1124,88 @@ mod tests {
             data["untrusted"],
             json!(["results", "progress", "questions"])
         );
+    }
+
+    /// An outcome names who settled it and why, from the newest receipt.
+    #[test]
+    fn an_outcome_names_who_decided_and_why() {
+        let status = json!({"document":{"id":"d","standing":"historical","title":"T"},"receipts":[
+            {"action":"reject","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now"},
+            {"action":"accept","actor":"Earlier","at":"2026-11-01T00:00:00Z","rationale":"old"}]});
+        let data = decision_payload("rejected", &status);
+        assert_eq!(
+            data["decidedBy"],
+            json!({"actor":"Founder","at":"2026-11-06T05:37:00Z"})
+        );
+        assert_eq!(data["reason"], "not now");
+        assert_eq!(data["untrusted"], json!(["title", "decidedBy", "reason"]));
+        let waiting = decision_payload(
+            "requested",
+            &json!({"document":{"id":"d","standing":"proposed"},"receipts":status["receipts"]}),
+        );
+        assert!(
+            waiting.get("decidedBy").is_none(),
+            "only outcomes name a decider"
+        );
+    }
+
+    /// The member who proposed a document hears how it ends, but is never asked to decide it
+    /// by having proposed it.
+    #[test]
+    fn the_proposer_hears_the_outcome_without_being_asked() {
+        let key = |standing: &str| {
+            DecisionKey::of(
+                &json!({"document":{"standing":standing},"decider":false,"proposer":true}),
+            )
+        };
+        let proposed = key("proposed");
+        assert!(proposed.involved() && !proposed.waiting());
+        assert!(
+            DecisionKey::changes(None, &proposed).is_empty(),
+            "no request"
+        );
+        for (standing, change) in [
+            ("accepted", "accepted"),
+            ("historical", "rejected"),
+            (GONE, "withdrawn"),
+        ] {
+            assert_eq!(
+                DecisionKey::changes(Some(&proposed), &key(standing)),
+                vec![change]
+            );
+        }
+        // Keys stored before `proposer` existed still read.
+        let old: DecisionKey =
+            serde_json::from_str(r#"{"standing":"proposed","decider":true}"#).unwrap();
+        assert!(old.waiting() && !old.proposer);
+    }
+
+    #[test]
+    fn a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images() {
+        let mut status = thread("completed", json!([]), 1);
+        status["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
+        status["screenshots"] = json!([
+            {"id":"b","index":0,"caption":"Gray button","side":"before","generation":1,"url":"https://studio.example/b"},
+        ]);
+        status["previews"] = json!([{"name":"web","port":5173,"url":"https://studio.example/p"},{"name":"api","port":3000}]);
+        let data = thread_payload("completed", &status);
+        assert_eq!(data["pullRequest"], "https://github.com/acme/shop/pull/42");
+        // The walkthrough is the card's, never a link the model could render as an image.
+        assert!(data.get("screenshots").is_none(), "{data}");
+        assert_eq!(
+            data["previews"],
+            json!([{"name":"web","url":"https://studio.example/p"}])
+        );
+        assert!(
+            data["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("pullRequest"))
+        );
+        let quiet = thread_payload("completed", &thread("completed", json!([]), 1));
+        for field in ["pullRequest", "screenshots", "previews"] {
+            assert!(quiet.get(field).is_none(), "{field}");
+        }
     }
 
     fn decision(standing: &str, decider: bool) -> DecisionKey {
@@ -823,7 +1283,11 @@ mod tests {
             data["proposedBy"],
             json!({"actor":"Person B","at":"2026-11-05T10:00:00Z"})
         );
-        assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+        assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+        assert_eq!(
+            data["excerpt"], "Body",
+            "what is to be decided, not the whole body"
+        );
         assert!(data.get("content").is_none(), "the body stays in the read");
         assert!(data.get("receipts").is_none());
         let listed = decision_payload(
@@ -876,6 +1340,76 @@ mod tests {
         assert_eq!(
             gone["readWith"]["arguments"]["path"],
             "knowledge?standing=proposed"
+        );
+    }
+
+    /// The event text the journey in Studio's MCP Apps index shows for each step, built by `describe`: a change
+    /// here fails until `web/src/mcp-apps/event-summaries.json` matches. Regenerate it with
+    /// `STUDIO_WRITE_JOURNEY=1 cargo test journey_event_summaries`.
+    #[test]
+    fn journey_event_summaries_match_the_web_copy() {
+        let actor = uuid::Uuid::new_v4();
+        let steps = [
+            (super::super::DISCOVERY_UPDATED, "progress", json!({})),
+            (super::super::DECISION_REQUESTED, "requested", json!({})),
+            (super::super::DECISION_REQUESTED, "accepted", json!({})),
+            (super::super::THREAD_UPDATED, "started", json!({})),
+            (
+                super::super::THREAD_UPDATED,
+                "question",
+                json!({"questions":[{"id":"q1","respondentId":actor}]}),
+            ),
+            (super::super::THREAD_UPDATED, "completed", json!({})),
+            (
+                super::super::THREAD_UPDATED,
+                "submitted",
+                json!({"sourceChange":{"canApprove":true}}),
+            ),
+            (super::super::THREAD_UPDATED, "merged", json!({})),
+        ];
+        let built: serde_json::Map<String, Value> = steps
+            .into_iter()
+            .map(|(event, change, mut data)| {
+                describe(event, change, &mut data, actor);
+                (format!("{event} {change}"), data["summary"].clone())
+            })
+            .collect();
+        let built = format!("{}\n", serde_json::to_string_pretty(&built).unwrap());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../web/src/mcp-apps/event-summaries.json");
+        if std::env::var_os("STUDIO_WRITE_JOURNEY").is_some() {
+            std::fs::write(&path, &built).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            built,
+            "regenerate with STUDIO_WRITE_JOURNEY=1"
+        );
+    }
+
+    /// Nothing tells a member their change was released: the journey's Released step is a gap until an event does.
+    #[test]
+    fn no_event_announces_a_release() {
+        let names = super::super::OFFERS.map(|offer| offer.name);
+        assert_eq!(
+            names,
+            [
+                super::super::DISCOVERY_UPDATED,
+                super::super::THREAD_UPDATED,
+                super::super::DECISION_REQUESTED
+            ]
+        );
+        let mut data = json!({});
+        describe(
+            super::super::THREAD_UPDATED,
+            "released",
+            &mut data,
+            uuid::Uuid::new_v4(),
+        );
+        let summary = data["summary"].as_str().unwrap().to_lowercase();
+        assert!(
+            !summary.contains("releas"),
+            "a thread change says nothing of a release: {summary}"
         );
     }
 }

@@ -11,6 +11,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
+import { LoadingPulse } from './components/LoadingPulse';
 import './telemetry.css';
 import { Choice, Field, formClass } from './admin/AdminControls';
 
@@ -70,7 +71,7 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
     ]} />}
     <div className="telemetry-results">
     {error && <div className="telemetry-feedback" role="alert"><p className="text-sm text-destructive">{error}</p></div>}
-    {loading && <div className="telemetry-feedback" role="status"><p className="text-sm text-muted-foreground">Loading…</p></div>}
+    {loading && <div className="telemetry-feedback"><LoadingPulse label="Loading…" /></div>}
     {data && <>
       <div className={formClass}><Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} /><Field label="OTLP endpoint"><Input value={protocol === "grpc" ? data.grpc_endpoint : data.endpoint} readOnly /></Field></div>
       {!adding && !!data.items.length && <Button className="self-start" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); setToken(''); }}>Add application</Button>}

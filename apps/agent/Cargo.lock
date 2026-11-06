@@ -176,41 +176,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "adam-channel-slack"
-version = "0.1.30"
-source = "git+https://github.com/gethamster/adam.git?rev=e80e0f11666539fc51ce999662c6070df11f51ed#e80e0f11666539fc51ce999662c6070df11f51ed"
-dependencies = [
- "adam-catalog",
- "adam-channel",
- "adam-channel-auth",
- "adam-context",
- "adam-definitions",
- "adam-protocol",
- "adam-tasks",
- "async-trait",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "futures",
- "hex",
- "hmac 0.12.1",
- "http",
- "parking_lot",
- "percent-encoding",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "adam-compiler"
 version = "0.1.30"
 source = "git+https://github.com/gethamster/adam.git?rev=e80e0f11666539fc51ce999662c6070df11f51ed#e80e0f11666539fc51ce999662c6070df11f51ed"
@@ -5569,7 +5534,6 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
- "adam-channel-slack",
  "adam-connections",
  "adam-harness",
  "adam-oauth",

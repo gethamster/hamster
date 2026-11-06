@@ -10,6 +10,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
+import { LoadingPulse } from './components/LoadingPulse';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
@@ -98,7 +99,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></div>
     </form>}
-    {!records && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+    {!records && !error && <LoadingPulse label="Loading…" />}
     {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}

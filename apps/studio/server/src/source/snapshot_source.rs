@@ -134,8 +134,10 @@ impl SnapshotSource {
         }
     }
 
-    /// Whether `commit` has a snapshot recipe. Only GitHub is checked without a
-    /// clone; an Our Git project starts with a member rebuild or a merge.
+    /// Whether `commit` (the default branch tip) has a snapshot recipe. GitHub
+    /// is asked by API; Our Git is read one commit deep with Studio's merge
+    /// token. A failed read is an error, not "no recipe": the poll does not mark
+    /// the tip as seen and checks it again at the next poll.
     pub(crate) async fn has_recipe(&self, commit: &str) -> AppResult<bool> {
         match self.binding.provider {
             Provider::Github => {
@@ -149,8 +151,25 @@ impl SnapshotSource {
                 )
                 .await
             }
-            Provider::OurGit => Ok(false),
+            Provider::OurGit => self.our_git_has_recipe(commit).await,
         }
+    }
+
+    async fn our_git_has_recipe(&self, commit: &str) -> AppResult<bool> {
+        let remote = self
+            .binding
+            .remote
+            .as_deref()
+            .ok_or_else(|| AppError::Unavailable("Our Git has no remote.".into()))?;
+        let authorization = format!("Bearer {}", super::git::our_git_token()?);
+        bundle::has_file(
+            remote,
+            Some(&authorization),
+            &self.binding.base_branch,
+            commit,
+            RECIPE,
+        )
+        .await
     }
 
     /// A bundle of `commit` (else the default branch tip), fetched with

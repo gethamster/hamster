@@ -5,6 +5,7 @@ pub mod fences;
 pub mod identity;
 pub mod limits;
 pub mod network_profile;
+mod owner_workloads;
 pub mod policy;
 mod power;
 pub mod project_snapshot;
@@ -120,6 +121,7 @@ pub fn router(app: App) -> Router {
             post(snapshot_push::upload).layer(axum::extract::DefaultBodyLimit::disable()),
         )
         .route("/v1/owner/thread-image", get(thread_image::download))
+        .route("/v1/owner/workloads", post(owner_workloads::refresh))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
         .with_state(app)
 }
