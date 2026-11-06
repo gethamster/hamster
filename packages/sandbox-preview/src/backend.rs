@@ -41,6 +41,9 @@ pub(crate) struct OwnerBinding {
     pub generation: u64,
     pub sandbox_id: Uuid,
     pub workload_template: String,
+    /// The project whose template placed a thread sandbox; it scopes the
+    /// recorded snapshot images that sandbox may run.
+    pub project_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -283,6 +286,7 @@ impl Backend for LiveBackend {
             owner.binding_id.is_nil()
                 || owner.sandbox_id.is_nil()
                 || owner.generation == 0
+                || owner.project_id.is_some_and(|project| project.is_nil())
                 || !matches!(
                     owner.workload_template.as_str(),
                     "thread-minion" | "team-workspace"
@@ -344,34 +348,44 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
         .ok()
         .filter(|id| !id.is_nil())
         .ok_or_else(Error::denied)?;
+    let image = sandbox
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.template.as_ref())
+        .map(|template| template.image.as_str());
+    let provenance = sandbox.created_from_workload_template.as_ref();
+    let enrolled = image.zip(provenance).is_some_and(|(image, provenance)| {
+        tenant.workload_matches(image, &provenance.name, &provenance.resource_version)
+    });
+    let placed = match &target.owner_binding {
+        // UUID equality pins the sandbox; provenance pins what it runs.
+        Some(owner) => {
+            id == owner.sandbox_id
+                && match provenance {
+                    Some(provenance) if provenance.name == owner.workload_template => enrolled,
+                    // A thread sandbox placed from its project's template
+                    // (`snap-<first 14 hex>`, Access's rule) carries that name and a
+                    // per-project version instead.
+                    Some(provenance) if owner.workload_template == "thread-minion" => {
+                        image.zip(owner.project_id).is_some_and(|(image, project)| {
+                            provenance.name
+                                == format!("snap-{}", &project.simple().to_string()[..14])
+                                && tenant.project_image_matches(image, project)
+                        })
+                    }
+                    _ => false,
+                }
+        }
+        None => {
+            enrolled
+                && meta.labels.get("system.horde.sh/conversation")
+                    == Some(&target.conversation.to_string())
+        }
+    };
     if meta.name != target.sandbox
         || meta.workspace != tenant.workspace
         || meta.deletion_time.is_some()
-        || match &target.owner_binding {
-            Some(owner) => {
-                id != owner.sandbox_id
-                    || sandbox
-                        .created_from_workload_template
-                        .as_ref()
-                        .is_none_or(|provenance| provenance.name != owner.workload_template)
-            }
-            None => {
-                meta.labels.get("system.horde.sh/conversation")
-                    != Some(&target.conversation.to_string())
-            }
-        }
-        || !sandbox
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.template.as_ref())
-            .zip(sandbox.created_from_workload_template.as_ref())
-            .is_some_and(|(workload, provenance)| {
-                tenant.workload_matches(
-                    &workload.image,
-                    &provenance.name,
-                    &provenance.resource_version,
-                )
-            })
+        || !placed
         || sandbox
             .status
             .as_ref()

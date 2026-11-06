@@ -287,6 +287,145 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!((routed.binding, routed.key.as_str()), (b1, k1.as_str()));
     assert_eq!(routed.url, "http://127.0.0.1:18810/sandboxes/tm-contract/");
 
+    // Screenshots: the current generation's agent sends a before and an after PNG;
+    // Studio stores it and serves it only to thread readers.
+    let (gen1, _) = active(&state, b1)
+        .await
+        .map_err(|error| anyhow::anyhow!("active binding: {error:?}"))?;
+    let delivery = crate::intelligence::ExecutionContext {
+        organization_id: org,
+        actor_id: actor,
+        initiating_actor_id: actor,
+        conversation_id: Some(conversation),
+        audience: vec![actor],
+        project_id: Some(project),
+        resource_id: Some(thread),
+        policy_revision: 0,
+        external_grant_id: Some(grant),
+        capabilities: vec![],
+    };
+    let owner = crate::auth::CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    let outsider = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')")
+        .bind(outsider)
+        .execute(pool)
+        .await?;
+    let outsider = crate::auth::CurrentUser {
+        user_id: outsider,
+        session_id: Uuid::new_v4(),
+    };
+    let png = |fill: u8, len: usize| {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(len, fill);
+        bytes
+    };
+    let shoot = |label: &str, operation: &str, bytes: &[u8]| {
+        use base64::Engine;
+        json!({"operationId":operation,"label":label,
+            "data":base64::engine::general_purpose::STANDARD.encode(bytes)})
+    };
+    let before = png(1, 4096);
+    let saved =
+        super::super::screenshot::save(&state, &delivery, &gen1, &shoot("before", "s-1", &before))
+            .await
+            .map_err(|error| anyhow::anyhow!("the agent sends a before screenshot: {error:?}"))?;
+    let id: Uuid = saved["screenshot"]["id"].as_str().unwrap().parse()?;
+    assert_eq!(
+        saved["screenshot"]["path"],
+        format!("/api/v1/threads/{thread}/screenshots/{id}")
+    );
+    assert!(saved["screenshot"].get("object").is_none());
+    let replay = super::super::screenshot::save(
+        &state,
+        &delivery,
+        &gen1,
+        &shoot("before", "s-1", &png(2, 4096)),
+    )
+    .await?;
+    assert_eq!(
+        replay["screenshot"]["id"], saved["screenshot"]["id"],
+        "a retry returns the stored screenshot"
+    );
+    assert!(matches!(
+        super::super::screenshot::save(&state, &delivery, &gen1, &shoot("before", "s-2", &before))
+            .await,
+        Err(AppError::Conflict(_))
+    ));
+    for refused in [
+        shoot(
+            "after",
+            "s-3",
+            &png(3, super::super::screenshot::MAX_BYTES + 1),
+        ),
+        shoot("after", "s-3", b"GIF89a not a png"),
+    ] {
+        assert!(matches!(
+            super::super::screenshot::save(&state, &delivery, &gen1, &refused).await,
+            Err(AppError::Invalid(_))
+        ));
+    }
+    let after = png(4, super::super::screenshot::MAX_BYTES);
+    super::super::screenshot::save(&state, &delivery, &gen1, &shoot("after", "s-4", &after))
+        .await?;
+    let shown = status(&state, actor, org, thread).await?;
+    let labels: Vec<&str> = shown["screenshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|shot| shot["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["before", "after"]);
+    let events = crate::workspace::events(
+        axum::extract::State(state.clone()),
+        owner,
+        axum::extract::Path(thread),
+        axum::extract::Query(serde_json::from_value(json!({}))?),
+    )
+    .await?
+    .0;
+    let shots: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["action"] == "thread.screenshot")
+        .collect();
+    assert_eq!(shots.len(), 2);
+    assert!(
+        shots
+            .iter()
+            .all(|event| event["data"].get("object").is_none()),
+        "the thread's events never carry the storage reference"
+    );
+    let fetch = |user: crate::auth::CurrentUser, shot: Uuid| {
+        let state = state.clone();
+        async move {
+            super::super::screenshot::download(
+                axum::extract::State(state),
+                user,
+                axum::extract::Path((thread, shot)),
+            )
+            .await
+        }
+    };
+    let response = fetch(owner, id)
+        .await
+        .map_err(|error| anyhow::anyhow!("a thread reader fetches a screenshot: {error:?}"))?;
+    assert_eq!(response.headers()["content-type"], "image/png");
+    let served = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+    assert_eq!(
+        served.as_ref(),
+        before.as_slice(),
+        "the stored bytes, exactly"
+    );
+    for (user, shot) in [(outsider, id), (owner, Uuid::new_v4())] {
+        assert!(
+            matches!(fetch(user, shot).await, Err(AppError::NotFound)),
+            "a non-reader or an unknown screenshot learns nothing"
+        );
+    }
     // Callback verification: only the binding's derived key, for its own conversation.
     let verify = |token: String, binding: Option<Uuid>, id: Uuid| {
         let state = state.clone();

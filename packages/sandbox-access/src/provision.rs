@@ -158,7 +158,10 @@ pub async fn enroll(
     headers: HeaderMap,
     Json(input): Json<Enrollment>,
 ) -> Result<axum::response::Response, ApiError> {
-    let _permit = app.limits.admit("platform-provisioner").await?;
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
@@ -375,7 +378,10 @@ pub async fn remove(
     Query(input): Query<Deletion>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let _permit = app.limits.admit("platform-provisioner").await?;
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
@@ -488,7 +494,10 @@ pub async fn verify_removed(
     Path(tenant): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let _permit = app.limits.admit("platform-provisioner").await?;
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     app.identity
         .provisioner(&app.config, &app.http, &headers)
         .await?;
@@ -557,7 +566,10 @@ async fn idle_workspace(
     headers: &HeaderMap,
     tenant: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    let _permit = app.limits.admit("platform-provisioner").await?;
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     app.identity
         .provisioner(&app.config, &app.http, headers)
         .await?;

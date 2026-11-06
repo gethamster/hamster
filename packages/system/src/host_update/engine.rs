@@ -41,6 +41,11 @@ pub trait Host {
         );
         self.apply(catalog, services)
     }
+    /// A user-facing reason this installation cannot take the signed catalog yet.
+    /// Checked before anything is downloaded or stopped.
+    fn hold(&self, _catalog: &Value) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn quiesce(&self) -> Result<()>;
     fn resume(&self) -> Result<Value>;
     fn cleanup(&self, _retained: &std::collections::BTreeSet<String>) -> Result<()> {

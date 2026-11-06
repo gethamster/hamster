@@ -74,8 +74,46 @@ authority and does not change federation, conversation or sandbox-UUID checks.
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
 `https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.
-Only that exact prefix is accepted by the public listener and control page; tenant
-origins remain unchanged. Standalone installations retain the `pv` prefix.
+A single-tenant deployment uses `pv-<tenant id>` (an id of at most 27 bytes, so
+`pv-<id>-<32 hex>` fits one DNS label) and must enroll exactly that one tenant
+with the shared Access origin. Only the configured prefix is accepted by the
+public listener; tenant origins remain unchanged. Standalone installations
+retain the `pv` prefix.
+
+Thread sandboxes placed from a project template carry that template's name in
+their provenance. For a `thread-minion` owner binding the preview then accepts
+only an enrolled `thread-minion` image or the project's recorded snapshot
+`<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`, with `project_id` from the
+owner binding. The prefix is the optional top-level `snapshot_registry` (same
+rule as Access) or, by default, derived from each enrolled `thread-minion` image
+as Access derives it: `…/oss-foundry/dashboard/thread-minion` gives
+`…/oss-foundry/snapshots`.
+
+### Tenant namespace source
+
+With `SANDBOX_PREVIEW_CONFIG` unset and `SANDBOX_PREVIEW_SOURCE=tenant-env`, the
+service builds one hosted `tryhamster.dev` tenant from env, with prefix
+`pv-<tenant id>` and preview hosts on `domain`. No new Secret is needed, but the
+preview pod must be given these inputs: the tuple and owner keys come from the
+tenant's `native-env` Secret (this source requires the tenant manager to write
+`SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` there from Access's owner workloads;
+that writer lives outside this repo), the runtime identity and `platform-ca` are
+the mounts the native agent uses, and the rest are literals in the pod spec:
+
+| Variable | Use |
+| --- | --- |
+| `SYSTEM_AGENT_OPENSHELL_WORKSPACE` | Tenant id and workspace; prefix becomes `pv-<id>`; an `r<12 hex>` id is rejected |
+| `SYSTEM_AGENT_OPENSHELL_ENDPOINT` | Access origin; must be `https://sandbox-access.internal.tryhamster.dev` |
+| `SYSTEM_AGENT_OPENSHELL_CA_FILE` | Access CA PEM (a public ConfigMap file) |
+| `SYSTEM_AGENT_OPENSHELL_IMAGE`, `_WORKLOAD_TEMPLATE`, `_WORKLOAD_TEMPLATE_VERSION` | Native workload tuple |
+| `SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE`, `_DOCKER_WORKLOAD_TEMPLATE`, `_DOCKER_WORKLOAD_TEMPLATE_VERSION` | Optional Docker tuple, all or none |
+| `SYSTEM_AGENT_OPENSHELL_OWNER_WORKLOADS` | JSON owner tuples; must include `thread-minion` |
+| `SYSTEM_SERVICE_IDENTITY_FILE` | Runtime identity; its issuer must be the tenant origin `https://<tenant id>.tryhamster.dev` |
+| `SANDBOX_PREVIEW_STUDIO_CA_FILE` | Studio CA PEM |
+| `SANDBOX_PREVIEW_SNAPSHOT_REGISTRY` | Optional snapshot prefix override |
+
+Studio is `https://studio-internal.team-<id>.svc.cluster.local`. Every rule above
+applies; `check-config` validates either source.
 
 Unknown fields, unsupported origins, invalid template identities and credential
 reuse across tenants fail startup. The service accepts at most 128 tenants and

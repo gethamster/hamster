@@ -132,6 +132,9 @@ impl Host for PortableHost<'_> {
     fn health(&self) -> Result<Value> {
         updates::health(self.state, self.scope)
     }
+    fn hold(&self, catalog: &Value) -> Result<Option<String>> {
+        updates::hold(self.state, catalog)
+    }
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
         let report = updates::apply(
             self.state,
@@ -620,6 +623,13 @@ fn run_with_key(args: &[String], public_key: &str) -> Result<Value> {
     let state = paths::state(&options.state, false)?;
     // Verify that this is a native installation before acquiring or creating update state.
     updates::installed(&state, &options.scope)?;
+    // An unadopted installation from before local sandbox access can never reach the
+    // current release; say why instead of asking for an adoption.
+    if !paths::under(&state, CONFIG_FILE)?.exists()
+        && let Some(reason) = updates::legacy_hold(&state, &options.scope)?
+    {
+        anyhow::bail!(reason);
+    }
     let source = match options.mirror.clone() {
         Some(root) => GithubStorage::new(&options.scope, Some(root))?,
         None => GithubStorage::public(&options.scope)?,

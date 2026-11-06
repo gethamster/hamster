@@ -608,11 +608,13 @@ mod tests {
         let mut read = request(actor, conversation, thread_ref.clone(), None);
         read.action = "read".into();
         let admitted = authorize_request(&pool, &authz, "tenant-a", read).await?;
-        assert_eq!(admitted["owner_binding"]["binding_id"], json!(binding));
-        assert_eq!(admitted["owner_binding"]["sandbox_id"], json!(sandbox));
         assert_eq!(
-            admitted["owner_binding"]["workload_template"],
-            "thread-minion"
+            admitted["owner_binding"],
+            json!({
+                "binding_id":binding, "generation":1, "sandbox_id":sandbox,
+                "workload_template":"thread-minion", "project_id":project
+            }),
+            "a thread binding names the thread's project"
         );
         sqlx::query(
             "UPDATE team_delivery_bindings SET state='revoked',revoked_at=now() WHERE id=$1",
@@ -777,12 +779,12 @@ mod tests {
             .await?
             .json()
             .await?;
-        assert_eq!(owned["owner_binding"]["binding_id"], json!(owner_id));
-        assert_eq!(owned["owner_binding"]["sandbox_id"], json!(sandbox_id));
-        assert_eq!(owned["owner_binding"]["generation"], 1);
         assert_eq!(
-            owned["owner_binding"]["workload_template"],
-            "team-workspace"
+            owned["owner_binding"],
+            json!({
+                "binding_id":owner_id, "generation":1, "sandbox_id":sandbox_id,
+                "workload_template":"team-workspace", "project_id":project
+            })
         );
         request["actor_id"] = json!(Uuid::new_v4());
         assert_eq!(

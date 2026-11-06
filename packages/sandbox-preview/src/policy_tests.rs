@@ -120,3 +120,31 @@ fn cohort_hosts_match_only_the_configured_prefix() {
         assert!(!preview_host(&host, "tryhamster.dev", "pv-r012345abcdef"));
     }
 }
+
+#[test]
+fn tenant_prefixes_fit_one_dns_label_and_cohorts_stay_distinct() {
+    let longest = format!("pv-{}", "a".repeat(27));
+    assert!(preview_prefix(&longest));
+    assert_eq!(format!("{longest}-{}", "0".repeat(32)).len(), 63);
+    let host = format!("{longest}-{}.tryhamster.dev", "0".repeat(32));
+    assert!(preview_host(&host, "tryhamster.dev", &longest));
+    assert!(!preview_host(&host, "tryhamster.dev", "pv"));
+    for good in ["pv", "pv-tenant-a", "pv-p0123456789abcdef01", "pv-rabc"] {
+        assert!(preview_prefix(good), "{good}");
+        assert_eq!(cohort_suffix(good), None, "{good}");
+    }
+    assert_eq!(cohort_suffix("pv-r012345abcdef"), Some("012345abcdef"));
+    for bad in [
+        format!("pv-{}", "a".repeat(28)),
+        "pv-".into(),
+        "pv--".into(),
+        "pv--a".into(),
+        "pv-a-".into(),
+        "pv-Tenant".into(),
+        "pv-a.b".into(),
+        "pvx".into(),
+        "pv_a".into(),
+    ] {
+        assert!(!preview_prefix(&bad), "{bad}");
+    }
+}

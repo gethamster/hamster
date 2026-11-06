@@ -169,6 +169,7 @@ jobs:
       - run: python3 scripts/portable-native-release-test.py
       - run: python3 scripts/native-local-darwin-test.py
       - run: python3 scripts/native-local-darwin-build-test.py
+      - run: python3 scripts/native-local-darwin-release-test.py
       - run: python3 scripts/track_catalog_test.py
       - run: python3 scripts/native-local-darwin-smoke-test.py
   system-runtime:
