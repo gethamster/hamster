@@ -6,6 +6,8 @@ pub(crate) mod commands;
 pub use commands::{Command, execute as execute_command};
 mod projection;
 mod reviews;
+#[cfg(test)]
+mod undelivered_message_smoke;
 
 use crate::{
     AppState,

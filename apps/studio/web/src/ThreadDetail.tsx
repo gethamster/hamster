@@ -57,6 +57,7 @@ import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_M
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { createThread } from "./workflow.mjs";
+import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
   mentionQuery,
@@ -91,6 +92,7 @@ export function Detail({
   onCreateChild,
   onSend,
   onMessage,
+  onRetryMessage,
   onOpenRecord,
   navigationNodes,
   inbox,
@@ -117,6 +119,8 @@ export function Detail({
       destinationId?: string;
       deliveryId?: string;
       attachments?: MessageAttachment[];
+      /** Stored in the thread, but Chief did not receive it: the command to resend. */
+      undelivered?: UndeliveredMessage;
     }[];
     handoff: string;
   };
@@ -125,6 +129,8 @@ export function Detail({
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
   onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
+  /** Resends a stored message that Chief did not receive, with its original operation. */
+  onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string, updated?: Thread) => void;
   thread: Thread;
   command: ThreadCommand;
@@ -287,6 +293,13 @@ export function Detail({
     }
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
+  }
+  async function retry(message: UndeliveredMessage) {
+    if(pending)return;
+    setPending(true);
+    try { await onRetryMessage(message); setError(""); }
+    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError((error as Error).message); }
+    finally{ setPending(false); }
   }
   async function act(action: string, next?: View) {
     if(pending)return;
@@ -480,6 +493,12 @@ export function Detail({
                     />
                     </> : undefined}
                   </MessageBubble>
+                  {m.undelivered && (
+                    <p className="message-undelivered" role="status">
+                      Chief has not received this message.
+                      <Button variant="outline" size="sm" disabled={pending} onClick={() => void retry(m.undelivered!)}>Retry</Button>
+                    </p>
+                  )}
                   </Fragment>
                 ),
               )}

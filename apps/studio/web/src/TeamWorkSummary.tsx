@@ -7,6 +7,7 @@ import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { recoveryNotice } from "./recovery-notice.mjs";
+import { workSummaryText } from "./work-summary-text.mjs";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
@@ -46,6 +47,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     finally { setPending(false); }
   }
   const notice = recoveryNotice(work?.recovery);
+  const summary = workSummaryText(work);
   if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
@@ -53,7 +55,8 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
       {work?.workspace && <p>{work.workspace.phase === "suspended" ? "Workspace paused · private draft saved" : work.workspace.phase === "suspending" ? "Saving draft and pausing workspace…" : "Workspace available"}</p>}
       {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
-      {work?.state && (work.attention?.stage || work.progress) && <MarkdownView compact content={[work.attention?.stage, work.progress].filter(Boolean).join(" · ")} />}
+      {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
+      {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
