@@ -275,6 +275,28 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
             "{why} is refused"
         );
     }
+    // Reading the project and running the thread is not enough, whatever action is asked.
+    let viewer = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(viewer).bind(t.org).bind(t.project).bind(thread_only).execute(pool).await?;
+    for port in [Some(3000), None] {
+        let mut input = json!({"tenant_id":"contract","actor_id":thread_only,"organization_id":t.org,
+            "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+            "action":"read","sandbox_ref":"tm-contract","external_grant_id":null});
+        if let Some(port) = port {
+            input["port"] = json!(port);
+        }
+        assert!(
+            crate::integrations::sandbox_access::authorize_member(state, "contract", input)
+                .await
+                .is_err(),
+            "a project reader who runs the thread is refused a read ({port:?})"
+        );
+    }
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(viewer)
+        .execute(pool)
+        .await?;
     // The organization, tenant, conversation and sandbox name must all be this thread's.
     let base = json!({"tenant_id":"contract","actor_id":runner,"organization_id":t.org,
         "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,

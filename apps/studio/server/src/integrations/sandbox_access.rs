@@ -481,7 +481,7 @@ async fn authorize_request(
                 input.actor_id,
                 input.organization_id,
                 project,
-                action,
+                if thread { "execute" } else { action },
             )
             .await?;
     }
