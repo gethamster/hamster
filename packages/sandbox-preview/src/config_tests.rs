@@ -967,27 +967,39 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
     }
 }
 
+thread_local! {
+    static CAPTURED: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Load the tenant source and return what it logged.
 fn load_logged(source: &TenantSource) -> (anyhow::Result<Config>, String) {
-    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || LogWriter(writer.clone()))
-        .with_ansi(false)
-        .finish();
-    // Other tests reach the same warning with no logger; rebuild the callsite
-    // interest so this logger is not skipped.
-    let result = tracing::subscriber::with_default(subscriber, || {
-        tracing::callsite::rebuild_interest_cache();
-        source.load()
+    // One process-wide logger that writes only for a capturing thread. A scoped logger
+    // races other tests that reach the same warning with none: one of them can cache
+    // the callsite as uninterested after this test rebuilt it, and the warning is lost.
+    static LOGGER: std::sync::Once = std::sync::Once::new();
+    LOGGER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| LogWriter)
+                .with_ansi(false)
+                .finish(),
+        )
+        .expect("test logger");
     });
-    let text = String::from_utf8(logs.lock().expect("log lock").clone()).expect("UTF-8 log");
-    (result, text)
+    tracing::callsite::rebuild_interest_cache();
+    CAPTURED.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+    let result = source.load();
+    let logs = CAPTURED.with(|captured| captured.borrow_mut().take().unwrap_or_default());
+    (result, String::from_utf8(logs).expect("UTF-8 log"))
 }
-struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+struct LogWriter;
 impl std::io::Write for LogWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(bytes);
+        CAPTURED.with(|captured| {
+            if let Some(logs) = captured.borrow_mut().as_mut() {
+                logs.extend_from_slice(bytes);
+            }
+        });
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
