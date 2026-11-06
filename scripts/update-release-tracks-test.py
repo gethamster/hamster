@@ -74,6 +74,34 @@ class PublicationTests(unittest.TestCase):
         for target in self.event['targets'].values():
             target['manifest']['sha256'] = 'c' * 64
 
+    def test_linux_point_keeps_other_components_runtimes_and_tracks(self):
+        target = 'kubernetes-linux-x86_64'
+        preview = self.manifest['tracks']['developer-preview']
+        prior = preview['components']['studio']
+        event = {
+            'schema_version': 2, 'component': 'studio', 'target': target,
+            'expected_point_sha256': tracks.digest({
+                'revision': {key: prior[key] for key in ('version', 'source_commit')},
+                'artifact': prior['artifacts'][target],
+            }),
+            'expected_manifest_sha256': preview['targets'][target]['manifest']['sha256'],
+            'revision': {key: self.component[key] for key in ('version', 'source_commit')},
+            'artifact': self.component['artifacts'][target],
+            'descriptor': self.event['targets'][target],
+        }
+        updated = proposal.propose(self.manifest, event, tracks)
+        expected = copy.deepcopy(self.manifest)
+        entry = expected['tracks']['developer-preview']
+        entry['components']['studio']['artifacts'][target] = event['artifact']
+        entry['components']['studio']['target_revisions'] = {target: event['revision']}
+        entry['targets'][target] = event['descriptor']
+        for key in ('generation', 'release_id'):
+            entry[key] = updated['tracks']['developer-preview'][key]
+        self.assertEqual(updated, expected)
+        self.assertEqual(proposal.propose(updated, event, tracks), updated)
+        with self.assertRaisesRegex(ValueError, 'descriptor changed'):
+            proposal.propose(self.manifest, dict(event, expected_manifest_sha256='0' * 64), tracks)
+
     def test_private_target_metadata_is_mirrored_only_after_verification(self):
         target = 'kubernetes-linux-x86_64'
         selected = self.manifest['tracks']['developer-preview']
