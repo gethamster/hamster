@@ -497,7 +497,7 @@ export const THREAD_WORDS = {
   send: "Send",
   sending: "Sending…",
   sent: "Sent to the thread.",
-  asked: "Asked for changes. Chief is starting a follow-up thread.",
+  asked: "Chief has your request.",
   closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. Open it in Studio to retry it." },
   answerFirst: "To answer a question, reply in this chat.",
   chatCantRun: "This chat couldn’t run that. Review it in Studio.",
