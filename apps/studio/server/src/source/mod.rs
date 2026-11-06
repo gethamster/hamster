@@ -18,6 +18,7 @@ mod revisions;
 mod selection;
 mod snapshot_source;
 pub(crate) use snapshot_source::{RECIPE, SnapshotSource, dependency_bundle, project_sources};
+mod changes;
 mod status;
 mod submissions;
 pub(crate) use bindings::thread_repositories;
@@ -31,6 +32,10 @@ use axum::{
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes", get(changes::list))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports/{commit}", get(imports::review))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports", post(imports::approve))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/installation", post(our_git::enroll_installation))

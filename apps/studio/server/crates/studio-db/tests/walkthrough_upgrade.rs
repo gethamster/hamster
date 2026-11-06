@@ -15,7 +15,7 @@ async fn before_and_after_screenshots_become_walkthrough_items() -> anyhow::Resu
             migrations: Cow::Owned(
                 studio_db::MIGRATOR
                     .iter()
-                    .filter(|m| m.version < 109)
+                    .filter(|m| m.version < 110)
                     .cloned()
                     .collect(),
             ),

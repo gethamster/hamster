@@ -1,6 +1,7 @@
 //! Installation administration forwards fixed requests to the owning update controller.
 pub mod features;
 mod kubernetes;
+mod releases;
 mod wire;
 use crate::{
     AppState,
@@ -16,6 +17,11 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/system/updates", get(status).post(submit))
         .route("/api/v1/system/features", get(effective_features))
         .route("/api/v1/system/release-details", get(release_details))
+        .route("/api/v1/system/releases", get(releases::overview))
+        .route(
+            "/api/v1/system/releases/candidates/{digest}",
+            get(releases::candidate),
+        )
 }
 async fn authorize(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     let issuer = crate::auth::identity::IdentityConfig::from_env()?

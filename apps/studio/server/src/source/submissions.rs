@@ -17,9 +17,9 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Input {
-    operation_id: Uuid,
-    thread_id: Uuid,
-    head_sha: String,
+    pub(super) operation_id: Uuid,
+    pub(super) thread_id: Uuid,
+    pub(super) head_sha: String,
 }
 
 pub(super) async fn repository(
@@ -134,7 +134,7 @@ pub(super) async fn submit(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Approval {
-    head_sha: String,
+    pub(super) head_sha: String,
 }
 pub(super) async fn approve(
     State(state): State<AppState>,
