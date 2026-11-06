@@ -138,7 +138,6 @@ jobs:
           service_account: ${{ vars.SYSTEM_RELEASE_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@v2
       - name: Prepare authoritative R2 publication
-        if: env.SYSTEM_RELEASE_ORIGIN == 'https://dl.tryhamster.dev'
         run: |
           python3 -m venv "$RUNNER_TEMP/release-storage"
           "$RUNNER_TEMP/release-storage/bin/pip" install -r release-tools/scripts/release-requirements.txt
@@ -250,10 +249,11 @@ jobs:
           PYDIAG
   mirror:
     # Same workflow file as promotion so the existing workload-identity trust continues to match.
-    # Explicit repair shares the channel writer’s concurrency group.
+    # Detached-signature repair is only for installations using GCS as authority.
     if: >-
       github.repository == 'gethamster/oss-system' &&
       github.ref == 'refs/heads/main' &&
+      vars.SYSTEM_RELEASE_ORIGIN != 'https://dl.tryhamster.dev' &&
       github.event_name == 'workflow_dispatch' && (inputs.mirror_only == true || inputs.mirror_only == 'true')
     concurrency:
       group: system-release-tracks

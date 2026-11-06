@@ -484,7 +484,8 @@ def main():
                 result = json.loads(output)
                 published = result.get('published') is True
                 if published and not public_published:
-                    publish_public_mirror(envelope, key, tools)
+                    if operator_config.release_prefix() != 'https://dl.tryhamster.dev':
+                        publish_public_mirror(envelope, key, tools)
                     public_published = True
                     pending = pending_component(root, tools)
                     if pending:
