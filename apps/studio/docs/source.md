@@ -26,12 +26,19 @@ and suspended membership apply to Git as they do to other project operations.
 | Permission | Operations |
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
-| Write Git | Push branches and submit changes for review |
-| Merge Git | Approve reviewed Source changes and imported revisions |
+| Write Git | Push branches permitted by the Git host and submit changes for review |
+| Merge Git | Push fast-forward updates to `main` and approve reviewed Source changes or imported revisions |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
-workflow. Merge Git uses Source's reviewed merge path; it does not bypass the
-Git host's branch protections. GitHub retains its existing authorization.
+workflow. A person with both Write Git and Merge Git can push a fast-forward
+update directly to `main`, without creating a Studio thread. Every push checks
+the current project grants; a multi-ref push that includes `main` requires Merge
+Git before any ref is forwarded. Branch-only pushes require Write Git.
+Force-pushes, branch deletion, and protected tag rewrites remain prohibited by
+the Git host. GitHub retains its existing authorization.
+
+Direct pushes do not create a Source approval record. Review the imported
+revision through Source before using it with managed Releases.
 
 ZITADEL remains the identity and tenant-membership authority. Fine-grained Git
 permissions remain in Studio's role model. Each human Git authorization checks
@@ -48,6 +55,23 @@ Never put human email addresses in that list. The edge forwards the original
 credential to Studio, which verifies it with the private Git service rather
 than trusting caller-supplied identity headers. Keep the Git service private so
 clients cannot bypass the edge. Authorization failures deny the operation.
+
+The receive-pack route also passes through Studio, which reads only the bounded
+Git command prelude and streams the pack unchanged. Configure the existing
+`STUDIO_OUR_GIT_MERGE_TOKEN` and list its authenticated service principal in
+`STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON`. This separate service list names
+installation principals allowed to merge, not people. Keep the host's `main`
+update rule restricted to those merger services and remove human bypass lists.
+An authorized human `main` push uses that merger credential only after the
+current Write Git and Merge Git checks. Studio records the human actor and ref
+commands as an authorized attempt; the Git receive result determines whether
+the push actually succeeded. Other host protections still evaluate normally.
+The merger principal must not bypass protected refs beyond `main`.
+
+Install the receive-pack proxy before any broader canonical-repository nginx
+regex; route both URL families through it. Keep request buffering disabled.
+Compressed receive-pack bodies and malformed or oversized command preludes
+are rejected; the Git pack itself is streamed.
 
 Upgrading does not expand existing roles or grant Git access automatically.
 An organization administrator assigns the desired role to existing members.

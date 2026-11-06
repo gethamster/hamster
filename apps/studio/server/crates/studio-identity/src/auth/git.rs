@@ -1,4 +1,5 @@
 //! Verify Git credentials with their issuer before applying Studio project roles.
+mod receive;
 use super::{identity::ZitadelClient, tenant_roles};
 use crate::{AppState, error::AppError};
 use axum::{
@@ -6,7 +7,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde::Deserialize;
 use sqlx::Row;
@@ -14,12 +15,16 @@ use std::{collections::HashSet, time::Duration};
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new().route("/internal/git/authorize", get(authorize))
+    Router::new()
+        .route("/internal/git/authorize", get(authorize))
+        .route("/internal/git/receive-pack", post(receive::receive))
 }
 
 struct Config {
     auth_url: url::Url,
     services: HashSet<String>,
+    merge_services: HashSet<String>,
+    merge_authorization: Option<HeaderValue>,
     organization: Option<Uuid>,
 }
 impl Config {
@@ -28,10 +33,24 @@ impl Config {
             std::env::var("STUDIO_GIT_AUTH_URL").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let services =
             std::env::var("STUDIO_GIT_SERVICE_PRINCIPALS_JSON").unwrap_or_else(|_| "[]".into());
+        let merge_services = std::env::var("STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON")
+            .unwrap_or_else(|_| "[]".into());
+        let merge_authorization = std::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
+            .ok()
+            .map(|value| {
+                let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                header.set_sensitive(true);
+                Ok::<_, StatusCode>(header)
+            })
+            .transpose()?;
         Ok(Self {
             auth_url: auth_url_checked(&auth_url)?,
             services: serde_json::from_str(&services)
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            merge_services: serde_json::from_str(&merge_services)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            merge_authorization,
             organization: std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
                 .ok()
                 .and_then(|value| Uuid::parse_str(&value).ok())
@@ -360,11 +379,28 @@ async fn authorize_request(
     let target = target(headers)?;
     let client = transport()?;
     let principal = authenticate(&client, config, headers).await?;
+    authorize_verified(state, headers, config, identity, &target, &principal, false)
+        .await
+        .map(|_| ())
+}
+
+async fn authorize_verified(
+    state: &AppState,
+    headers: &HeaderMap,
+    config: &Config,
+    identity: Option<&ZitadelClient>,
+    target: &Target,
+    principal: &Principal,
+    require_merge: bool,
+) -> Result<Option<Uuid>, StatusCode> {
     if target.access != Access::Read && !principal.write {
         return Err(StatusCode::FORBIDDEN);
     }
     if config.services.contains(&principal.principal) {
-        return Ok(());
+        if require_merge && !config.merge_services.contains(&principal.principal) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        return Ok(None);
     }
     if target.access == Access::Admin {
         return Err(StatusCode::FORBIDDEN);
@@ -378,7 +414,7 @@ async fn authorize_request(
         }
     };
     let repositories = if target.repository.is_none() {
-        listed_repositories(&client, config, headers).await?
+        listed_repositories(&transport()?, config, headers).await?
     } else {
         Vec::new()
     };
@@ -387,10 +423,12 @@ async fn authorize_request(
         identity,
         config,
         &principal.principal,
-        &target,
+        target,
         &repositories,
+        require_merge,
     )
     .await
+    .map(Some)
 }
 
 fn unavailable(_: AppError) -> StatusCode {
@@ -404,7 +442,8 @@ async fn authorize_human(
     email: &str,
     target: &Target,
     listed: &[String],
-) -> Result<(), StatusCode> {
+    require_merge: bool,
+) -> Result<Uuid, StatusCode> {
     let users = sqlx::query("SELECT u.id,e.subject FROM users u JOIN external_identities e ON e.user_id=u.id WHERE u.active AND e.issuer=$1 AND lower(u.email)=lower($2)")
         .bind(&identity.config.issuer).bind(email).fetch_all(&state.pool).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if users.len() != 1 {
@@ -454,6 +493,9 @@ async fn authorize_human(
             "git_read"
         },
     )];
+    if require_merge {
+        targets.push((scope(&mut transaction, config, target).await?, "git_merge"));
+    }
     for repository in listed {
         let target = Target {
             repository: Some(repository.clone()),
@@ -478,7 +520,7 @@ async fn authorize_human(
         .commit()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(())
+    Ok(user)
 }
 
 async fn scope(

@@ -276,7 +276,8 @@ pub struct StudioClient {
 }
 
 /// What the runtime calls outside a model turn: re-declaring restored previews, and the
-/// idle suspension with its code checkpoint.
+/// idle suspension with its code checkpoint. Studio admits the same ones without a session
+/// (its `team_work::minion::RUNTIME_CAPABILITIES`, whose test reads this line).
 pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
 #[derive(Serialize)]
