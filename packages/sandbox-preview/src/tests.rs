@@ -38,6 +38,8 @@ pub(crate) struct Fake {
     pub waking: AtomicU32,
     /// Serve `APP` instead of echoing the path, for the browser proof.
     pub app: AtomicBool,
+    /// How long each authorize takes, as a real Studio round trip does.
+    pub authorize_delay: Mutex<std::time::Duration>,
     pub authorized: AtomicBool,
     pub active: AtomicBool,
     pub stalled: AtomicBool,
@@ -103,6 +105,8 @@ impl Backend for Fake {
         _: &config::Tenant,
         target: &Target,
     ) -> Result<Option<backend::OwnerBinding>> {
+        let delay = *self.authorize_delay.lock().expect("fixture lock");
+        tokio::time::sleep(delay).await;
         self.calls
             .lock()
             .expect("fixture lock")
@@ -266,6 +270,7 @@ pub(crate) fn fixture() -> Fixture {
         thread,
         waking: AtomicU32::new(0),
         app: AtomicBool::new(false),
+        authorize_delay: Default::default(),
         authorized: AtomicBool::new(true),
         active: AtomicBool::new(true),
         stalled: AtomicBool::new(false),
@@ -1036,4 +1041,31 @@ async fn wake_polls_spend_their_own_window_and_leave_launches_room() {
     let launch = json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
     let response = control(&f, "/sandbox-previews/launch", launch).await;
     assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_studio_still_revokes_an_open_stream_within_one_lease_and_a_tick() {
+    let f = fixture();
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    let delay = std::time::Duration::from_secs(2);
+    *f.backend.authorize_delay.lock().expect("fixture lock") = delay;
+    f.backend.stalled.store(true, Ordering::SeqCst);
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/"))
+        .await
+        .expect("HTTP");
+    let body = tokio::spawn(async move { to_bytes(response.into_body(), 100).await });
+    // Let the first lease check run (it finishes after the delay), then revoke
+    // just after it renewed.
+    tokio::time::sleep(state::LEASE + delay + std::time::Duration::from_secs(1)).await;
+    assert!(!body.is_finished(), "access still holds");
+    f.backend.authorized.store(false, Ordering::SeqCst);
+    tokio::time::sleep(state::LEASE + state::LEASE / 4 + delay + std::time::Duration::from_secs(1))
+        .await;
+    assert!(
+        body.is_finished(),
+        "a revoked stream closes within one lease, one watch tick and one check"
+    );
+    assert!(body.await.expect("body task").is_err());
 }

@@ -420,14 +420,16 @@ async fn lease(app: &App, grant: &Grant) -> Result<()> {
 /// session is not checked; its next request checks first.
 fn watch(app: App, grant: Arc<Grant>) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(LEASE);
+        // A check renews when it finishes, so a fixed 20 s grid would skip every
+        // other tick; a finer grid re-checks as soon as the lease is due.
+        let mut interval = tokio::time::interval(LEASE / 4);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         interval.tick().await;
         loop {
             tokio::select! {
                 _=grant.cancel.cancelled()=>break,
                 _=tokio::time::sleep_until(grant.expires())=>if grant.expired() {grant.cancel.cancel();break;},
-                _=interval.tick()=>if grant.take_activity() && lease(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
+                _=interval.tick()=>if grant.lease_due() && grant.take_activity() && lease(&app,&grant).await.is_err() {grant.cancel.cancel();break;}
             }
         }
         app.reap();
