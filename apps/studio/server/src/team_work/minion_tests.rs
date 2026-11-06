@@ -301,8 +301,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!((routed.binding, routed.key.as_str()), (b1, k1.as_str()));
     assert_eq!(routed.url, "http://127.0.0.1:18810/sandboxes/tm-contract/");
 
-    // Screenshots: the current generation's agent sends a before and an after PNG;
-    // Studio stores it and serves it only to thread readers.
+    // Walkthrough: the current generation's agent sends captioned PNGs by index; Studio
+    // stores each and serves it only to thread readers, and a retake replaces its index.
     let (gen1, _) = active(&state, b1)
         .await
         .map_err(|error| anyhow::anyhow!("active binding: {error:?}"))?;
@@ -336,45 +336,49 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         bytes.resize(len, fill);
         bytes
     };
-    let shoot = |label: &str, operation: &str, bytes: &[u8]| {
+    let shoot = |index: u64, operation: &str, bytes: &[u8]| {
         use base64::Engine;
-        json!({"operationId":operation,"label":label,
+        json!({"operationId":operation,"index":index,"kind":"image","caption":format!("Item {index}"),
             "data":base64::engine::general_purpose::STANDARD.encode(bytes)})
     };
     let before = png(1, 4096);
-    let saved =
-        super::super::screenshot::save(&state, &delivery, &gen1, &shoot("before", "s-1", &before))
-            .await
-            .map_err(|error| anyhow::anyhow!("the agent sends a before screenshot: {error:?}"))?;
+    let mut paired = shoot(0, "s-1", &before);
+    paired["side"] = json!("before");
+    let saved = super::super::screenshot::save(&state, &delivery, &gen1, &paired)
+        .await
+        .map_err(|error| anyhow::anyhow!("the agent sends a walkthrough item: {error:?}"))?;
     let id: Uuid = saved["screenshot"]["id"].as_str().unwrap().parse()?;
     assert_eq!(
         saved["screenshot"]["path"],
         format!("/api/v1/threads/{thread}/screenshots/{id}")
     );
+    assert_eq!(
+        (
+            &saved["screenshot"]["side"],
+            &saved["screenshot"]["caption"]
+        ),
+        (&json!("before"), &json!("Item 0"))
+    );
     assert!(saved["screenshot"].get("object").is_none());
-    let replay = super::super::screenshot::save(
-        &state,
-        &delivery,
-        &gen1,
-        &shoot("before", "s-1", &png(2, 4096)),
-    )
-    .await?;
+    let replay =
+        super::super::screenshot::save(&state, &delivery, &gen1, &shoot(0, "s-1", &png(2, 4096)))
+            .await?;
     assert_eq!(
         replay["screenshot"]["id"], saved["screenshot"]["id"],
-        "a retry returns the stored screenshot"
+        "a retry returns the stored item"
     );
-    assert!(matches!(
-        super::super::screenshot::save(&state, &delivery, &gen1, &shoot("before", "s-2", &before))
-            .await,
-        Err(AppError::Conflict(_))
-    ));
-    for refused in [
-        shoot(
-            "after",
-            "s-3",
-            &png(3, super::super::screenshot::MAX_BYTES + 1),
+    assert!(
+        matches!(
+            super::super::screenshot::save(&state, &delivery, &gen1, &shoot(1, "s-1", &before))
+                .await,
+            Err(AppError::Conflict(_))
         ),
-        shoot("after", "s-3", b"GIF89a not a png"),
+        "one operation is one item"
+    );
+    for refused in [
+        shoot(1, "s-3", &png(3, super::super::screenshot::MAX_BYTES + 1)),
+        shoot(1, "s-3", b"GIF89a not a png"),
+        shoot(8, "s-3", &before),
     ] {
         assert!(matches!(
             super::super::screenshot::save(&state, &delivery, &gen1, &refused).await,
@@ -382,16 +386,27 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         ));
     }
     let after = png(4, super::super::screenshot::MAX_BYTES);
-    super::super::screenshot::save(&state, &delivery, &gen1, &shoot("after", "s-4", &after))
-        .await?;
+    for (index, operation) in [(2, "s-4"), (1, "s-5"), (2, "s-6")] {
+        super::super::screenshot::save(&state, &delivery, &gen1, &shoot(index, operation, &after))
+            .await?;
+    }
     let shown = status(&state, actor, org, thread).await?;
-    let labels: Vec<&str> = shown["screenshots"]
+    let items: Vec<(u64, &str)> = shown["screenshots"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|shot| shot["label"].as_str().unwrap())
+        .map(|shot| {
+            (
+                shot["index"].as_u64().unwrap(),
+                shot["operationId"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(labels, ["before", "after"]);
+    assert_eq!(
+        items,
+        [(0, "s-1"), (1, "s-5"), (2, "s-6")],
+        "in index order, the retake in place of the first item at 2"
+    );
     let events = crate::workspace::events(
         axum::extract::State(state.clone()),
         owner,
@@ -406,7 +421,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .iter()
         .filter(|event| event["action"] == "thread.screenshot")
         .collect();
-    assert_eq!(shots.len(), 2);
+    assert_eq!(shots.len(), 4, "the history keeps a replaced item too");
     assert!(
         shots
             .iter()

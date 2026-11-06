@@ -67,7 +67,7 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     }
     let files: Vec<(String, &[u8])> = shots
         .iter()
-        .map(|(label, png)| (format!("{label}.png"), png.as_slice()))
+        .map(|(item, png)| (format!("{}.png", item["index"]), png.as_slice()))
         .collect();
     let files: Vec<(&str, &[u8])> = files
         .iter()
@@ -84,15 +84,15 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         .await?;
     let images: Vec<(&str, String)> = shots
         .iter()
-        .map(|(label, _)| {
-            let shown = if *label == "before" {
+        .map(|(item, _)| {
+            let shown = if item["side"] == "before" {
                 "Before"
             } else {
                 "After"
             };
             (
                 shown,
-                app.file_url(&full_name, &commit, &format!("{label}.png")),
+                app.file_url(&full_name, &commit, &format!("{}.png", item["index"])),
             )
         })
         .collect();

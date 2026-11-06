@@ -1103,21 +1103,25 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let bare_owner = member(&state, "Bare").await?;
     let (single, _) = work(&pool, &single_owner).await?;
     let (bare, _) = work(&pool, &bare_owner).await?;
-    for (org, shot_thread, generation, label, shade) in [
-        (owner.org_id, thread, 1, "before", 10),
-        (owner.org_id, thread, 2, "before", 200),
-        (owner.org_id, thread, 2, "after", 240),
-        (single_owner.org_id, single, 1, "after", 200),
+    let shot = |index: u64, side: &str, generation: i64, object: Value| {
+        json!({"id":Uuid::new_v4(),"index":index,"kind":"image","caption":format!("{side} view"),
+            "side":side,"generation":generation,"object":object})
+    };
+    for (org, shot_thread, generation, index, side, shade) in [
+        (owner.org_id, thread, 1, 0, "before", 10),
+        (owner.org_id, thread, 2, 0, "before", 200),
+        (owner.org_id, thread, 2, 1, "after", 240),
+        (single_owner.org_id, single, 1, 1, "after", 200),
     ] {
         let object = storage
             .put(
-                &format!("threads/{shot_thread}/screenshots/{generation}-{label}"),
+                &format!("threads/{shot_thread}/screenshots/{generation}-{index}"),
                 png(shade)?,
             )
             .await?;
         sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
             .bind(org).bind(shot_thread)
-            .bind(json!({"id":Uuid::new_v4(),"label":label,"generation":generation,"object":object}))
+            .bind(shot(index, side, generation, serde_json::to_value(object)?))
             .execute(&pool).await?;
     }
     // The single thread's Before is gone from storage: its After still stands alone.
@@ -1129,7 +1133,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     lost["key"] = json!(format!("threads/{single}/screenshots/missing"));
     sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
         .bind(single_owner.org_id).bind(single)
-        .bind(json!({"id":Uuid::new_v4(),"label":"before","generation":1,"object":lost}))
+        .bind(shot(0, "before", 1, lost))
         .execute(&pool).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
         .bind(owner.org_id).execute(&pool).await?;

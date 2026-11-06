@@ -435,7 +435,7 @@ pub async fn native_tools(
             "thread_screenshot",
             "team.screenshot",
             Collaboration,
-            "Attach a screenshot of the app this thread changes to the thread: label before (the base commit) or after (the final commit), both of the same page. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. Members who can read the thread see the pair. One before and one after per sandbox; a retry with the same operationId returns the same screenshot. A screenshot is not validation or delivery."
+            "Add one image to the thread's walkthrough: the screenshots you choose to show what this change does, in order. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

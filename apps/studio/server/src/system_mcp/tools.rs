@@ -641,7 +641,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 7] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 8] = [
     "title",
     "results",
     "progress",
@@ -649,6 +649,7 @@ pub(super) const THREAD_UNTRUSTED: [&str; 7] = [
     "questions",
     "validationRuns",
     "recovery",
+    "screenshots",
 ];
 
 /// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.

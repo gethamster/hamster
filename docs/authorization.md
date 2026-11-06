@@ -144,8 +144,10 @@ starts itself for a completed thread in use without one. It names the draft
 checkpoint the thread holds and never invents one: a thread with none is skipped
 once, and if it is still running a period later it is recorded lost and retired.
 Studio serves no preview traffic.
-`thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
-before or after, for the current generation; Studio stores it in object storage
+`thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
+generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line
+plain-text caption and an optional before or after side. An item sent again at the
+same index replaces it. Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
 who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
