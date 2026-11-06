@@ -476,6 +476,7 @@ def main():
                                   'baseline_digest': record['baseline_repair']['entry_digest']}))
                 return
             published = False
+            public_published = False
             attempt, smokes = 0, 0
             while attempt < args.observations:
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
@@ -486,6 +487,9 @@ def main():
                 print(output, flush=True)
                 result = json.loads(output)
                 published = result.get('published') is True
+                if published and not public_published:
+                    publish_public_mirror(envelope, key)
+                    public_published = True
                 if result.get('status') == 'smoke-required':
                     smoke_candidate(proposal, result, key, tools, root, commit, repository)
                     proposal.unlink()
@@ -523,7 +527,6 @@ def main():
             if published:
                 result['publication_uri'] = operator_config.release_prefix() + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
-                publish_public_mirror(envelope, key)
                 result['public_mirror'] = 'https://dl.tryhamster.dev'
         print(json.dumps(result))
 
