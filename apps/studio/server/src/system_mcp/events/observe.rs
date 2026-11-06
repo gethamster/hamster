@@ -958,6 +958,36 @@ mod tests {
         );
     }
 
+    /// A thread whose change couldn't be read keeps the change it last recorded, so the
+    /// thread's own events still go out and the change is neither gone nor news again.
+    #[test]
+    fn an_unreadable_change_keeps_the_last_one() {
+        use crate::system_mcp::events::sweep::with_last_source;
+        let keep = |unread: &Value, last: Option<&ThreadKey>| -> ThreadKey {
+            let key = serde_json::to_value(ThreadKey::of(unread)).unwrap();
+            let last = last.map(|last| serde_json::to_string(last).unwrap());
+            serde_json::from_value(with_last_source(key, last)).unwrap()
+        };
+        let pending = ThreadKey::of(&delivered(Some(("pending", true))));
+        let mut unread = delivered(None);
+        unread["state"] = json!("failed");
+        let now = keep(&unread, Some(&pending));
+        assert_eq!(now.source, "pending");
+        assert_eq!(ThreadKey::changes(Some(&pending), &now), vec!["failed"]);
+        assert_eq!(
+            ThreadKey::changes(
+                Some(&now),
+                &ThreadKey::of(&delivered(Some(("pending", true))))
+            ),
+            vec!["completed"],
+            "read again, the change is no news"
+        );
+        assert_eq!(
+            keep(&delivered(None), None),
+            ThreadKey::of(&delivered(None))
+        );
+    }
+
     /// The payload names the change and its link, without its title or branch; the summary says
     /// what happened and names no call that acts on it.
     #[test]

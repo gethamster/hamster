@@ -20,9 +20,12 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
     trailing={thread.state ? <StatusPill>{thread.state}</StatusPill> : undefined} onClick={() => void bridge.open(thread.studioUrl)} />)}</Rows>;
 }
 
-/** Reads the thread again with `show_thread` and shows what it read in place; the card it read, if any. */
+/** Reads the thread again with `show_thread` and shows what it read in place; the card it read, if any. A read whose
+ * change Studio couldn't read this time (`sourceChangeUnavailable`) keeps the card as it is, so a merge keeps polling
+ * and a refusal isn't taken for a step already done. */
 async function refresh(threadId: string) {
   const result = await bridge.callTool("show_thread", { thread_id: threadId });
+  if ((result?.structuredContent as { sourceChangeUnavailable?: boolean } | undefined)?.sourceChangeUnavailable === true) return null;
   const model = cardModel("thread", result);
   if (model.kind !== "thread") return null;
   bridge.showFollowUp(result);

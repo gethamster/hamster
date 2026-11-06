@@ -267,13 +267,6 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
-        // A thread whose change couldn't be read this time isn't recorded: its change would
-        // read as gone. The next sweep reads it again.
-        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
-            tracing::warn!(%resource, "MCP Events thread change read pending");
-            complete = false;
-            continue;
-        }
         // A thread's payload carries the screenshot and preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(
@@ -283,7 +276,16 @@ pub(super) async fn observe<K: Observed>(
                 grant.project_id,
             );
         }
-        let observed = K::of(&status);
+        let mut observed = K::of(&status);
+        // A thread whose change couldn't be read this time keeps the change it last recorded:
+        // its change reads neither as gone nor, next time, as news, and the rest still moves.
+        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+            tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+            let last = store::previous(&state.pool, &subscription.id, resource).await?;
+            let key = serde_json::to_value(&observed).map_err(anyhow::Error::from)?;
+            observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
+                .map_err(anyhow::Error::from)?;
+        }
         if progress_held(state, subscription, resource, &observed, now).await? {
             continue;
         }
@@ -343,6 +345,22 @@ fn paged(changed: Vec<(Uuid, DateTime<Utc>)>, now: DateTime<Utc>) -> (Vec<Change
         changed.into_iter().map(|(id, at)| (id, at, None)).collect(),
         through,
     )
+}
+
+/// A thread's observed key with the change (`source`) of the key it last recorded, or none
+/// when nothing was recorded: for a thread whose change couldn't be read this time.
+pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
+    let source = last
+        .and_then(|last| serde_json::from_str::<Value>(&last).ok())
+        .map(|last| last["source"].clone())
+        .filter(Value::is_string);
+    if let Some(key) = key.as_object_mut() {
+        match source {
+            Some(source) => key.insert("source".into(), source),
+            None => key.remove("source"),
+        };
+    }
+    key
 }
 
 /// What a `decision.requested` subscription observes this sweep, by document, each status

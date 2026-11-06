@@ -681,7 +681,7 @@ impl Kind {
                     "questions": array(),
                     "deliveries": array(),
                     "recovery": {},
-                    "sourceChange": {"type":["object","null"],"description":"The thread's Our Git change, when the member can read Git here: its state, exact revision, changed files and what the member may do"},
+                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the member can read Git here, or the GitHub pull request its delivery opened when they administer the organization. Its state, exact revision, changed files and what the member may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),
                 }),

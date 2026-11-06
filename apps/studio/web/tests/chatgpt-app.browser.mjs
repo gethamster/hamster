@@ -58,6 +58,14 @@ const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 /** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
 const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
 const DECIDE_TOOL = 'decide_proposal';
+// The card's own actions: hidden from the model, callable only by the card.
+const APP_ONLY_TOOLS = [DECIDE_TOOL, 'submit_change', 'approve_change', 'ask_for_changes'];
+function appOnly(tools, host) {
+  for (const name of APP_ONLY_TOOLS) {
+    assert.deepEqual(tools.find(tool => tool.name === name)?._meta?.ui?.visibility, ['app'], `${name} is app-only for ${host}.`);
+  }
+  return tools.filter(tool => !APP_ONLY_TOOLS.includes(tool.name));
+}
 const CARD_META = 'supabuild/card';
 const PORTS = { seeded: 4171, host: 4172, sandbox: 4173, empty: 4174, claude: 4175, scratch: 4176 };
 const ORIGINS = Object.fromEntries(Object.entries(PORTS).map(([name, port]) => [name, `http://localhost:${port}`]));
@@ -370,11 +378,10 @@ async function startHost(tokens, project) {
 
 /** Checks the ChatGPT surface and returns each card tool's title, by name. */
 async function checkSurface(token) {
-  const { tools } = await rpc(token, 'tools/list');
-  const decide = tools.find(tool => tool.name === DECIDE_TOOL);
-  assert.deepEqual(decide?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only.`);
-  const cards = tools.filter(tool => tool !== decide && tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => tool !== decide && !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
+  const { tools: listed } = await rpc(token, 'tools/list');
+  const tools = appOnly(listed, 'ChatGPT');
+  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
   assert.equal(cards.length, 6, 'A ChatGPT connection adds six card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
@@ -432,13 +439,12 @@ async function recordCapture(token) {
   return { args, haveWorking: existsSync(workingFile) };
 }
 
-/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only decide tool, and the
+/** A Claude connection is pinned by its callback: it gets the six card tools and the app-only card actions, and the
  * view without ChatGPT's ui.domain, whose format Claude doesn't share. */
 async function checkClaudeSurface(token) {
   const { tools } = await rpc(token, 'tools/list');
-  const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI && tool.name !== DECIDE_TOOL);
+  const cards = appOnly(tools, 'Claude').filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
   assert.equal(cards.length, 6, 'A Claude connection adds six card tools.');
-  assert.deepEqual(tools.find(tool => tool.name === DECIDE_TOOL)?._meta?.ui?.visibility, ['app'], `${DECIDE_TOOL} is app-only for Claude.`);
   const { contents } = await rpc(token, 'resources/read', { uri: VIEW_URI });
   // Studio names its origin as ui.domain only for ChatGPT, and only over https; Claude keeps its default sandbox.
   if (origin.startsWith('https://')) assert.equal(contents[0]._meta.ui.domain, undefined, 'Claude gets its default sandbox domain.');
