@@ -157,8 +157,8 @@ fn effect(operation: &str) -> Effect {
         "team.answer" | "chief.update" | "release.approve" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
-        "memory.remember" | "memory.forget" | "knowledge.create" | "webhook.save"
-        | "webhook.remove" => Effect::Records,
+        "memory.remember" | "memory.forget" | "knowledge.create" | "knowledge.decide"
+        | "webhook.save" | "webhook.remove" => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -242,6 +242,7 @@ fn search_and_read_split_queries_from_lookups() {
             "release.approve",
             "team.answer",
             "chief.update",
+            "knowledge.decide",
             "webhook.save",
             "memory.remember"
         ]
@@ -648,6 +649,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"),
             "knowledge.create",
             json!({"operationId":"scope-1","path":"scopes/saved-carts.md","content":"---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n"}),
+        ),
+        (
+            Verb::Update,
+            format!("knowledge/{D}/decision?key=decide-1"),
+            Some("accept"),
+            "knowledge.decide",
+            json!({"operationId":"decide-1","id":D,"action":"accept"}),
         ),
         (
             Verb::Create,

@@ -18,21 +18,9 @@ const CAPABILITIES: &[&str] = &[
     "budget.policy",
     "budget.reserve",
     "budget.settle",
-    "notification.lookup",
-    "notification.bind",
-    "notification.claim",
-    "notification.authorize",
-    "notification.complete",
-    "notification.reply",
     "channel.admit",
     "channel.email.stage",
     "channel.email.ready",
-    "channel.dispatching",
-    "channel.ingress",
-    "channel.reconcile",
-    "channel.authorize",
-    "channel.reply",
-    "channel.pending",
     "channel.context",
     "channel.cursor",
     "channel.reject",
@@ -204,16 +192,6 @@ async fn enqueue(state: &AppState, mut args: Value) -> AppResult<Value> {
         return Err(AppError::Forbidden);
     }
     match channel["provider"].as_str() {
-        Some("slack") => {
-            let workspace = channel["providerWorkspace"]
-                .as_str()
-                .ok_or(AppError::Forbidden)?;
-            let channel_id = c::text(&input.payload, "channelId", 100)?;
-            let ts = c::text(&input.payload, "threadTs", 100)?;
-            if key != format!("{workspace}:{channel_id}:{ts}") {
-                return Err(AppError::Forbidden);
-            }
-        }
         Some("email") => {
             let recipient = c::text(&input.payload, "recipient", 300)?;
             let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND connection_id=$2 AND thread_key=$3 AND direction='inbox' AND payload->>'externalMemberId'=$4 AND payload->>'conversationId'=$5)").bind(context.organization_id).bind(connection).bind(key).bind(recipient).bind(context.conversation_id.map(|v|v.to_string())).fetch_one(&state.pool).await?;
@@ -477,30 +455,20 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
         .await?;
     }
     // Runtime metadata is a transport assertion, never a semantic operation argument.
-    if !operation.starts_with("notification.")
-        && !matches!(
-            operation,
-            "channel.admit"
-                | "channel.email.stage"
-                | "channel.email.ready"
-                | "channel.reject"
-                | "channel.bind"
-                | "channel.reconcile"
-                | "channel.ingress"
-                | "channel.deliveries"
-        )
-        && !(operation == "event.complete" && args.get("scope").is_none())
+    if !matches!(
+        operation,
+        "channel.admit"
+            | "channel.email.stage"
+            | "channel.email.ready"
+            | "channel.reject"
+            | "channel.bind"
+            | "channel.deliveries"
+    ) && !(operation == "event.complete" && args.get("scope").is_none())
         && let Some(map) = args.as_object_mut()
     {
         map.remove("_runtimeOwner");
     }
     match operation {
-        "notification.lookup"
-        | "notification.bind"
-        | "notification.claim"
-        | "notification.authorize"
-        | "notification.complete"
-        | "notification.reply" => super::outreach::broker(state, operation, args).await,
         "model.selection" => {
             let (scoped, context) = super::budgets::scoped(state, &args["scope"]).await?;
             crate::provider_models::native(
@@ -549,21 +517,6 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
                 &profile,
             )?;
             Ok(result)
-        }
-        "channel.dispatching" => channels::ingress_recovery::dispatching(state, args).await,
-        "channel.ingress" => channels::ingress_recovery::scan(state, &args).await,
-        "channel.reconcile" => channels::ingress_recovery::reconcile(state, &args).await,
-        "channel.authorize" => {
-            session_context(state, &args["scope"]).await?;
-            channels::authorize_slack(state, &args).await
-        }
-        "channel.reply" => {
-            args["pendingOnly"] = json!(false);
-            channels::reply_slack(state, &args).await
-        }
-        "channel.pending" => {
-            args["pendingOnly"] = json!(true);
-            channels::reply_slack(state, &args).await
         }
         "channel.reject" => {
             super::runtime_affinity::require_channel_admission(state, &args).await?;

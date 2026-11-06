@@ -191,10 +191,7 @@ fn verify_as(
         input.channel == channel && input.operation_id == claims.operation_id,
         "Prewarm operation mismatch"
     );
-    ensure!(
-        matches!(channel, "slack" | "email"),
-        "Unknown native channel"
-    );
+    ensure!(channel == "email", "Unknown native channel");
     ensure!(
         !input.operation_id.is_empty()
             && input.operation_id.len() <= 256
@@ -322,17 +319,6 @@ async fn handle(
     )
     .await?;
     if action == "dispatch" {
-        if name == "slack" {
-            return super::ingress::dispatch(
-                &session,
-                &input.operation_id,
-                input.auth,
-                input.message.context("Dispatch input is required")?,
-                input.context,
-                Value::Object(binding),
-            )
-            .await;
-        }
         let result = session
             .send(
                 input.message.context("Dispatch input is required")?,

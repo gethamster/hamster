@@ -3,19 +3,16 @@ pub mod backend;
 pub mod deliveries;
 pub mod email;
 pub mod email_transport;
-pub mod ingress;
 pub mod observations;
 pub mod outreach;
 pub mod prewarm;
-pub mod slack;
-mod slack_audience;
 
 use adam::HookContext;
 use adam_protocol::StreamEvent;
 use adam_protocol::UserContent;
 use serde_json::json;
 
-/// Text a person wrote, arriving on a channel the Eve parser does not see (Slack, email).
+/// Text a person wrote, arriving on a channel the Eve parser does not see (email).
 /// Like Eve input, it cannot carry the reserved tag that marks Studio's context.
 pub(crate) fn member_text(text: &str) -> String {
     let UserContent::Text(text) =
