@@ -1645,6 +1645,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { backstopped(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { nul_history(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
     Ok(())
 }
 
@@ -1952,6 +1957,61 @@ async fn unstalled(
     assert!(
         row(threads[2]).await?.2,
         "the next thread is still observed"
+    );
+    Ok(())
+}
+
+/// A tool result can print raw bytes, such as `head` of a binary file. Postgres `jsonb`
+/// cannot hold U+0000, yet its history is copied and its finished turn observed.
+async fn nul_history(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let events = [
+        json!({"type":"turn.started","meta":{"id":"nul-1"}}),
+        json!({"type":"tool.completed","meta":{"id":"nul-2"},"data":{"output":{"stdout":"==> src/app/favicon.ico <==\n\u{0}\u{0}\u{1}\u{0}","stderr":""}}}),
+        json!({"type":"turn.completed","meta":{"id":"nul-3"}}),
+        json!({"type":"session.waiting","meta":{"id":"nul-4"}}),
+    ];
+    let body = events.iter().map(|e| format!("{e}\n")).collect::<String>();
+    let harness = axum::Router::new().route(
+        "/sandboxes/tm-nul/eve/v1/session/minion-session/stream",
+        axum::routing::get(move || std::future::ready(body.clone())),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, harness).await;
+    });
+    let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+    // A started thread's conversation carries the organization's execution profile.
+    sqlx::query("UPDATE agent_conversations SET execution_tenant='contract',execution_project='contract',runtime_url='http://127.0.0.1:1/',application_revision='contract-revision' WHERE thread_id=$1")
+        .bind(thread).execute(pool).await?;
+    // Oldest of every suspension, so this scenario's thread is observed first.
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,$2,'tm-nul',now()-interval '30 days')")
+        .bind(thread).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-nul',$4,'{3000}')")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string())
+        .bind(format!("http://127.0.0.1:{port}/sandboxes/tm-nul/")).execute(pool).await?;
+    let reconciled = reconcile_one(state).await;
+    server.abort();
+    assert!(reconciled?, "the thread is observed");
+    let (phase, work): (String, String) = sqlx::query_as("SELECT e.phase,w.state FROM team_delivery_environments e JOIN team_work w USING(thread_id) WHERE thread_id=$1")
+        .bind(thread).fetch_one(pool).await?;
+    assert_eq!(
+        (phase.as_str(), work.as_str()),
+        ("quiesced", "ready"),
+        "a finished turn quiesces"
+    );
+    let stdout: String = sqlx::query_scalar("SELECT e.event->'data'->'output'->>'stdout' FROM conversation_events e JOIN team_work w USING(conversation_id) WHERE w.thread_id=$1 AND e.event->>'type'='tool.completed'")
+        .bind(thread).fetch_one(pool).await?;
+    assert_eq!(
+        stdout,
+        "==> src/app/favicon.ico <==\n\u{FFFD}\u{FFFD}\u{1}\u{FFFD}"
     );
     Ok(())
 }
