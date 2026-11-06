@@ -1844,9 +1844,8 @@ async fn unstalled(
         "an unreadable history waits behind the rest"
     );
     let _ = reconcile_one(state).await;
-    assert_eq!(
+    assert!(
         row(threads[2]).await?.2,
-        true,
         "the next thread is still observed"
     );
     Ok(())
