@@ -1365,9 +1365,10 @@ mod tests {
             &mut data,
             uuid::Uuid::new_v4(),
         );
-        assert_eq!(
-            data["summary"], "A delivery thread failed.",
-            "a thread change says nothing of a release"
+        let summary = data["summary"].as_str().unwrap().to_lowercase();
+        assert!(
+            !summary.contains("releas"),
+            "a thread change says nothing of a release: {summary}"
         );
     }
 }

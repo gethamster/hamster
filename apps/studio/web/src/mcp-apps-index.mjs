@@ -3,17 +3,16 @@
 // registry, so a state is data handed to the real view, never a second copy of a card. Fixture names are files in
 // src/mcp-apps/fixtures, the results the card harness (tests/chatgpt-app.browser.mjs) serves too.
 
-/** The controls every view shares, each with its default first. Width is the card frame's, in CSS pixels. */
+/** The controls, each with its default first: theme for the whole page; display and width for an open surface's
+ * cards (the journey always draws inline at 360). Width is the card frame's, in CSS pixels. */
 export const AXES = {
-  host: [["chatgpt", "ChatGPT"], ["claude", "Claude"]],
   mode: [["inline", "Inline"], ["fullscreen", "Fullscreen"]],
   theme: [["light", "Light"], ["dark", "Dark"]],
   width: [["360", "360"], ["768", "768"], ["1440", "1440"]],
 };
 
-/** Where each rule comes from. `principles` is the house's compiled design principles; `#N` cites one of them. */
+/** Repo files the rules' tables name. */
 export const SOURCES = {
-  principles: "design-principles.md (Supabuild / oss-system Studio + MCP Apps cards, 2026-11-06)",
   css: "apps/studio/web/src/mcp-apps/view.css",
   words: "apps/studio/web/src/mcp-apps-cards.mjs (CARD_WORDS) and knowledge.mjs",
 };
@@ -31,25 +30,26 @@ export const LINEAR = [
   { id: "grid", rule: "Align everything to one grid; it is felt, not noticed.", quote: "I also spent time aligning labels, icons, and buttons, both vertically and horizontally in the sidebar and tabs.", url: "https://linear.app/now/how-we-redesigned-the-linear-ui" },
 ];
 
-/** The rules every card answers to. `why` is the reason the rule exists; `source` where it was decided. */
+/** The rules every card answers to. `why` is the reason the rule exists; `source` is the repo code or doc that holds it. */
 export const RULES = [
-  { id: "match", rule: "Match Studio; never invent a new look.", why: "The card is a surface of the same product, so it reuses Studio’s components, words, avatar, pills and chips. Hosts supply only color and font.", source: "principles #1, #19" },
-  { id: "pill", rule: "The status pill sits beside the title, on its first line.", why: "State is the first question a card answers, so it reads with the title, not under it. At 480px and narrower it drops to its own line so a longer state doesn’t change the card’s height.", source: "principles #3; view.css .mcp-apps-heading", linear: "state" },
-  { id: "pills", rule: "Pills and affordances carry the information, not prose.", why: "A sentence like “waiting for a person to review” repeats what a pill says in fewer words.", source: "principles #2", linear: "decoration" },
-  { id: "expand", rule: "Expand is a small icon button at the top right, on the title’s first line.", why: "It is a way into more detail, not an action on the object, so it never sits in the button row.", source: "principles #4; shared.tsx ExpandButton", linear: "disclosure" },
-  { id: "actions", rule: "At most two actions inline, primary first.", why: "A card answers one job; a third button means the card is doing two.", source: "principles #5; shared.tsx Actions (max = 2)", linear: "place" },
-  { id: "primary", rule: "One filled primary; any other action is outline.", why: "Two filled buttons compete for the same click.", source: "principles #6; view.css .mcp-apps-primary / .mcp-apps-secondary", linear: "weight" },
-  { id: "shapes", rule: "Buttons are pills; chips and tags are not.", why: "A chip’s full title may wrap to two lines, and a pill would make a lozenge.", source: "principles #7; view.css --sb-button-radius, --sb-chip-radius" },
-  { id: "chips", rule: "One meaning-carrying relation chip inline; the rest fold into +N.", why: "The relation that changes how to read the card is worth a slot; the others are detail.", source: "principles #8, #9; Decision.tsx ChipRow" },
-  { id: "byline", rule: "The person is a byline at the action row’s end, not a chip.", why: "The person isn’t interactive, so they shouldn’t look like a control.", source: "principles #10, #11" },
-  { id: "density", rule: "Inline: at most 4–5 data points in three blocks, no nested scroll, no drill-in.", why: "Hosts show cards inside a conversation; more than that is a page, and pages are fullscreen.", source: "principles #12, #28", linear: "disclosure" },
-  { id: "gap", rule: "One block gap (--space-3) between stacked blocks; --space-4 card padding.", why: "Equal gaps make blocks read as one card; text blocks trim their leading so the gaps measure equal.", source: "principles #13; view.css .mcp-apps-card", linear: "grid" },
-  { id: "type", rule: "Title follows the host’s type; two weights inline; no underline at rest.", why: "The card sits in the host’s conversation, so its heading matches the host’s.", source: "principles #14; view.css --sb-title" },
-  { id: "scale", rule: "One text scale on tokens, a 4px grid, no raw px, text at least 12px.", why: "Mismatched sizes read as two products.", source: "principles #15" },
-  { id: "words", rule: "Sentence case, plain words, one vocabulary from one source.", why: "The same thing gets the same word in the pill, the button, the byline and Studio’s Activity.", source: "principles #26; mcp-apps-cards.mjs CARD_WORDS", linear: "words" },
-  { id: "images", rule: "No images inside a card; raw images go to the assistant.", why: "The assistant shows images itself; a card that embeds them crowds out its job.", source: "principles #22" },
-  { id: "filler", rule: "No fake affordances, empty containers or helper text that repeats the heading.", why: "Every element must do work.", source: "principles #18", linear: "decoration" },
-  { id: "targets", rule: "Targets at least 24px for a pointer and 44px on touch.", why: "Host accessibility guidelines bind under the house look.", source: "principles #28; view.css --sb-icon" },
+  { id: "match", rule: "Match Studio; never invent a new look.", why: "The card is a surface of the same product, so it reuses Studio’s components, words, avatar, pills and chips. Hosts supply only color and font.", source: "cards/shared.tsx (Studio’s Button, StatusPill, ListRow, PersonAvatar)" },
+  { id: "host", rule: "Host chrome and fonts come from ChatGPT and Claude, not from us.", why: "Each host draws its own frame, titles and expand, and loads its own typefaces; the view only maps the style variables it is sent.", source: "mcp-apps/bridge.ts applyHostContext" },
+  { id: "pill", rule: "The status pill sits beside the title, on its first line.", why: "State is the first question a card answers, so it reads with the title, not under it. At 480px and narrower it drops to its own line so a longer state doesn’t change the card’s height.", source: "view.css .mcp-apps-heading", linear: "state" },
+  { id: "pills", rule: "Pills and affordances carry the information, not prose.", why: "A sentence like “waiting for a person to review” repeats what a pill says in fewer words.", source: "cards/shared.tsx Heading", linear: "decoration" },
+  { id: "expand", rule: "Expand is a small icon button at the top right, on the title’s first line.", why: "It is a way into more detail, not an action on the object, so it never sits in the button row.", source: "cards/shared.tsx ExpandButton", linear: "disclosure" },
+  { id: "actions", rule: "At most two actions inline, primary first.", why: "A card answers one job; a third button means the card is doing two.", source: "cards/shared.tsx Actions (max = 2)", linear: "place" },
+  { id: "primary", rule: "One filled primary; any other action is outline.", why: "Two filled buttons compete for the same click.", source: "view.css .mcp-apps-primary / .mcp-apps-secondary", linear: "weight" },
+  { id: "shapes", rule: "Buttons are pills; chips and tags are not.", why: "A chip’s full title may wrap to two lines, and a pill would make a lozenge.", source: "view.css --sb-button-radius, --sb-chip-radius" },
+  { id: "chips", rule: "One meaning-carrying relation chip inline; the rest fold into +N.", why: "The relation that changes how to read the card is worth a slot; the others are detail.", source: "cards/Decision.tsx ChipRow" },
+  { id: "byline", rule: "The person is a byline at the action row’s end, not a chip.", why: "The person isn’t interactive, so they shouldn’t look like a control.", source: "cards/Decision.tsx Byline" },
+  { id: "density", rule: "Inline: at most 4–5 data points in three blocks, no nested scroll, no drill-in.", why: "Hosts show cards inside a conversation; more than that is a page, and pages are fullscreen.", source: "cards/Decision.tsx Compact; view.css (an inline card never scrolls)", linear: "disclosure" },
+  { id: "gap", rule: "One block gap (--space-3) between stacked blocks; --space-4 card padding.", why: "Equal gaps make blocks read as one card; text blocks trim their leading so the gaps measure equal.", source: "view.css .mcp-apps-card", linear: "grid" },
+  { id: "type", rule: "Title follows the host’s type; two weights inline; no underline at rest.", why: "The card sits in the host’s conversation, so its heading matches the host’s.", source: "view.css --sb-title" },
+  { id: "scale", rule: "One text scale on tokens, a 4px grid, no raw px, text at least 12px.", why: "Mismatched sizes read as two products.", source: "src/index.css --space-*, --text-*" },
+  { id: "words", rule: "Sentence case, plain words, one vocabulary from one source.", why: "The same thing gets the same word in the pill, the button, the byline and Studio’s Activity.", source: "mcp-apps-cards.mjs CARD_WORDS, THREAD_WORDS", linear: "words" },
+  { id: "images", rule: "Images live in the card as widget-only data, never as a URL for the model.", why: "A private image URL shows as unverified in ChatGPT, and a link leaks to anyone a chat is shared with.", source: "server system_mcp/server.rs with_walkthrough; mcp_apps.rs WALKTHROUGH_META" },
+  { id: "filler", rule: "No fake affordances, empty containers or helper text that repeats the heading.", why: "Every element must do work.", source: ".agents/skills/interface-design/SKILL.md", linear: "decoration" },
+  { id: "targets", rule: "Targets at least 24px for a pointer and 44px on touch.", why: "Host accessibility guidelines bind under the house look.", source: "view.css --sb-icon" },
 ];
 
 /** The inline card's slots, top to bottom. Every card fills them in this order and leaves out what it doesn't need. */
@@ -79,7 +79,7 @@ export const TOKENS = [
 export const DISCLOSURE = {
   inline: ["Title and status", "One reason line", "One relation chip", "At most two actions"],
   fullscreen: ["Host title and Open in Studio in a top bar", "Labelled facts (who, applies to, superseded by)", "Why, the full body, every relation, the activity", "Accept and Reject in a footer outside the scroll"],
-  source: "principles, Card anatomy and Fullscreen; Decision.tsx DecisionDetail",
+  source: "cards/Decision.tsx Compact and DecisionDetail",
 };
 
 /** One word for one thing across every card. `where` names the cards that use it. */
@@ -94,7 +94,7 @@ export const VOCABULARY = [
   { kind: "Action", word: "Show more · Show all", meaning: "More rows inline, or every row fullscreen", where: "decisions, threads, guidance" },
 ];
 
-/** What the house hasn't decided. Each stays open until Jeremiah decides it. */
+/** What the house hasn't decided. Each stays open until the product owner decides it. */
 export const OPEN_DECISIONS = [
   { id: "eyebrow", question: "Does a card carry an eyebrow or source line above its title (“Decision · Tessera”)?", today: "No card has one; the host names the app." },
   { id: "list-title", question: "Do list cards (decisions, threads, guidance) get a heading row with a title?", today: "Only a find result has one; the others start with their rows." },
@@ -226,7 +226,7 @@ export const SURFACES = [
 ];
 
 /** The journey across hosts: one column per step, one row per channel. A cell is the real card at that step (`card`:
- * surface/state, drawn in the page's host), the event a channel receives (`event`: its text is generated from the
+ * surface/state, the same bare card ChatGPT and Claude show), the event a channel receives (`event`: its text is generated from the
  * server's event summaries into mcp-apps/event-summaries.json), a gap (`gap`), or null where the row's note already
  * says it. A gap or note names the server test that proves it (`test`: file and function), so closing a gap fails
  * that test and the cell changes in the same change. One cell, Grok Bot's attachments, is host behaviour no test here
@@ -257,7 +257,7 @@ export const JOURNEY = {
   ],
 };
 
-/** The view a hash names (`#dev/components?surface=…&state=…&host=…`), or null when the hash isn't the index's.
+/** The view a hash names (`#dev/components?surface=…&state=…&theme=…`), or null when the hash isn't the index's.
  * Unknown values fall back to their defaults, an unknown surface to none, and an unknown state to the surface's first. */
 export function parseIndexHash(hash) {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -267,7 +267,7 @@ export function parseIndexHash(hash) {
   const surface = SURFACES.find(item => item.id === params.get("surface"));
   const state = surface && (surface.states.find(item => item.id === params.get("state")) ?? surface.states[0]);
   return { surface: surface?.id ?? "", state: state?.id ?? "", rules: params.get("view") === "rules",
-    host: pick("host"), mode: pick("mode"), theme: pick("theme"), width: pick("width") };
+    mode: pick("mode"), theme: pick("theme"), width: pick("width") };
 }
 
 /** The hash for a view, leaving out every control at its default, so a shared link is as short as it can be. */

@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { AppBridge, PostMessageTransport, type McpUiDisplayMode } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import { hostChrome, hostStyles, type HostShape } from "./mcp-apps-hosts";
 import { shapedResult } from "./mcp-apps-fixtures.mjs";
 import type { IndexState, Surface } from "./mcp-apps-index.mjs";
 import decidedText from "./mcp-apps-decide-fixtures.json?raw";
@@ -32,7 +31,7 @@ function answer(state: IndexState, name: string): Promise<CallToolResult> {
   return Promise.resolve(fixture(reply));
 }
 
-/** Clicks the card's button whose label starts with `label`, once it shows. */
+/** Clicks the card's button whose label starts with `label`, once it shows; a card that never shows it is an error. */
 async function click(frame: HTMLIFrameElement, label: string, live: () => boolean) {
   const until = Date.now() + ACT_WAIT_MS;
   while (live() && Date.now() < until) {
@@ -40,15 +39,17 @@ async function click(frame: HTMLIFrameElement, label: string, live: () => boolea
     if (button) { button.click(); return; }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  if (live()) throw new Error(`The card shows no “${label}” button to click`);
 }
 
 /**
  * One MCP Apps card, drawn by the real view in a frame this component hosts as an MCP Apps host would: the host
- * context (theme, display mode, Claude's style variables), the tool's input and its fixture result, and answers to the
- * card's own tool calls. A state's `act` clicks the card's own button, so states like Accepting are the card's.
+ * context (theme and display mode, no host styling), the tool's input and its fixture result, and answers to the
+ * card's own tool calls. A state's `act` clicks the card's own button, so states like Accepting are the card's. The
+ * card is bare: host chrome and fonts are ChatGPT's and Claude's to draw, not ours.
  */
-export function McpAppCard({ surface, state, host, mode, theme, width, fullHeight }: {
-  surface: Surface; state: IndexState; host: HostShape; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number; fullHeight: number;
+export function McpAppCard({ surface, state, mode, theme, width, fullHeight }: {
+  surface: Surface; state: IndexState; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number; fullHeight: number;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const full = mode === "fullscreen";
@@ -61,7 +62,6 @@ export function McpAppCard({ surface, state, host, mode, theme, width, fullHeigh
       hostContext: {
         theme, locale: "en-US", platform: "web", displayMode: mode, availableDisplayModes: ["inline", "fullscreen"],
         safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, containerDimensions: { maxHeight: 6000 }, toolInfo: { tool },
-        ...hostStyles(host, theme),
       },
     });
     bridge.onopenlink = async () => ({});
@@ -84,10 +84,7 @@ export function McpAppCard({ surface, state, host, mode, theme, width, fullHeigh
       if (live) element.srcdoc = shell;
     }, closed);
     return () => { live = false; void bridge.close(); };
-  }, [surface, state, host, mode, theme, full]);
-  const { background, edge } = hostChrome(host, theme);
-  return <div className="mcp-app-card-canvas" data-mode={mode} style={{ background }}>
-    <iframe ref={frame} title={`${surface.name}: ${state.label}`} sandbox="allow-scripts allow-same-origin allow-forms"
-      className="mcp-app-card-frame" style={{ width, height: full ? fullHeight : 120, borderColor: edge }} />
-  </div>;
+  }, [surface, state, mode, theme]);
+  return <iframe ref={frame} title={`${surface.name}: ${state.label}`} sandbox="allow-scripts allow-same-origin allow-forms"
+    className="mcp-app-card-frame" style={{ width, height: full ? fullHeight : 120 }} />;
 }

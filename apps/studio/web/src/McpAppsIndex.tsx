@@ -19,28 +19,26 @@ import eventSummaries from "./mcp-apps/event-summaries.json?raw";
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
 const FULL_HEIGHT = 640;
 const ruleById = new Map(RULES.map(rule => [rule.id, rule]));
-const HOST_GLYPHS = { chatgpt: OpenAIGlyph, claude: ClaudeGlyph };
 /** What each event says, generated from the server's summaries (`observe::tests::journey_event_summaries_match_the_web_copy`). */
 const EVENT_SUMMARIES = JSON.parse(eventSummaries) as Record<string, string>;
 type SetView = (patch: Partial<IndexView>) => void;
 
-/** A fresh frame per host, display and theme, as a host would open the card; width only resizes it. */
+/** A fresh frame per display and theme, as a host would open the card; width only resizes it. */
 function Card({ surface, state, view }: { surface: Surface; state: IndexState; view: IndexView }) {
   const mode = state.mode ?? view.mode;
-  return <McpAppCard key={`${surface.id}:${state.id}:${view.host}:${mode}:${view.theme}`} surface={surface} state={state} host={view.host} mode={mode}
+  return <McpAppCard key={`${surface.id}:${state.id}:${mode}:${view.theme}`} surface={surface} state={state} mode={mode}
     theme={view.theme} width={Number(view.width)} fullHeight={FULL_HEIGHT} />;
 }
 
-const AXIS_NAMES: Record<Axis, string> = { host: "Host", mode: "Display", theme: "Theme", width: "Width" };
+const AXIS_NAMES: Record<Axis, string> = { mode: "Display", theme: "Theme", width: "Width" };
 function Controls({ view, set, axes }: { view: IndexView; set: SetView; axes: Axis[] }) {
   return <>{axes.map(axis => <PageTabs key={axis} ariaLabel={AXIS_NAMES[axis]} value={view[axis]} onChange={value => set({ [axis]: value } as Partial<IndexView>)}
     items={AXES[axis].map(([value, label]) => ({ value, label }))} />)}</>;
 }
 
-/** A channel's marks: the card host's, the Dots mark, or the text agents'. The row's heading names it. */
-function Marks({ id, host }: { id: string; host: IndexView["host"] }) {
-  const Host = HOST_GLYPHS[host];
-  if (id === "card") return <Host size={16} />;
+/** A channel's marks: the card hosts', the Dots mark, or the text agents'. The row's heading names it. */
+function Marks({ id }: { id: string }) {
+  if (id === "card") return <><OpenAIGlyph size={16} /><ClaudeGlyph size={16} /></>;
   if (id === "dots") return <DotsGlyph size={16} />;
   return <><GrokGlyph size={16} /><OpenAIGlyph size={16} /></>;
 }
@@ -53,7 +51,7 @@ function Journey({ view, set }: { view: IndexView; set: SetView }) {
       <span className="mcp-index-corner" />
       {JOURNEY.steps.map(step => <h2 key={step} className="mcp-index-step">{step}</h2>)}
       {JOURNEY.rows.flatMap(row => [
-        <h2 key={row.name} className="mcp-index-marks" aria-label={row.name} title={row.note ? `${row.name}: ${row.note}` : row.name}><Marks id={row.id} host={view.host} /></h2>,
+        <h2 key={row.name} className="mcp-index-marks" aria-label={row.name} title={row.note ? `${row.name}: ${row.note}` : row.name}><Marks id={row.id} /></h2>,
         ...row.cells.map((cell, index) => {
           const key = `${row.name}:${index}`;
           if (!cell) return <span key={key} className="mcp-index-line" />;
@@ -107,7 +105,7 @@ function Rules({ set }: { set: SetView }) {
         <TableBody>{ANATOMY.map(slot => <TableRow key={slot.slot}><TableCell>{slot.slot}</TableCell><TableCell>{slot.holds}</TableCell><TableCell>{slot.never}</TableCell></TableRow>)}</TableBody>
       </Table>
     </SettingsSection>
-    <SettingsSection label="Inline and fullscreen" description={`From ${SOURCES.principles}: ${DISCLOSURE.source}.`}>
+    <SettingsSection label="Inline and fullscreen" description={`From ${DISCLOSURE.source}.`}>
       <Table><TableHeader><TableRow><TableHead>Inline</TableHead><TableHead>Fullscreen</TableHead></TableRow></TableHeader>
         <TableBody>{DISCLOSURE.fullscreen.map((item, index) => <TableRow key={item}><TableCell>{DISCLOSURE.inline[index] ?? ""}</TableCell><TableCell>{item}</TableCell></TableRow>)}</TableBody>
       </Table>
@@ -165,14 +163,7 @@ export function McpAppsIndex() {
   const copy = () => void navigator.clipboard.writeText(window.location.href).then(() => setCopied("Link copied"), () => setCopied("Couldn’t copy"));
   return <div className="app-shell"><PageShell screenKey="mcp-apps-index"><PageContent width="full" spacing="responsive">
     <PageHeader title="MCP app cards" actions={<>
-      {!view.rules && <>
-        <Controls view={view} set={set} axes={["theme"]} />
-        {AXES.host.map(([value, label]) => {
-          const Glyph = HOST_GLYPHS[value as IndexView["host"]];
-          return <Button key={value} variant={view.host === value ? "secondary" : "ghost"} size="icon-sm" aria-label={label} title={label}
-            aria-pressed={view.host === value} onClick={() => set({ host: value as IndexView["host"] })}><Glyph size={16} /></Button>;
-        })}
-      </>}
+      {!view.rules && <Controls view={view} set={set} axes={["theme"]} />}
       <Button variant="ghost" aria-pressed={view.rules} onClick={() => set({ rules: !view.rules })}>Rules</Button>
       <Button variant="ghost" onClick={copy} onBlur={() => setCopied("")}><Link2 />{copied || "Copy link"}</Button>
       <Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>

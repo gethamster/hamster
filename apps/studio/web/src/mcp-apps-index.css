@@ -1,25 +1,9 @@
-/* Studio's MCP Apps index (McpAppsIndex.tsx). Studio's tokens only; the host colours around each card come from
-   mcp-apps-hosts.ts, as the card harness draws them. */
-
-/* The host's conversation around one card: the frame is the card's width; the host draws its edge inline. */
-.mcp-app-card-canvas {
-  width: max-content;
-  padding: var(--space-4);
-  border-radius: var(--radius-control);
-}
-.mcp-app-card-canvas[data-mode="fullscreen"] {
-  padding: 0;
-}
+/* Studio's MCP Apps index (McpAppsIndex.tsx). Studio's tokens only. Each card is bare: the host's chrome, frame and
+   fonts are drawn by ChatGPT and Claude, not here. */
 .mcp-app-card-frame {
   display: block;
-  border: 1px solid;
-  /* The host's corners, as the card harness (tests/chatgpt-host/index.html) draws them. */
-  border-radius: 12px;
-  background: transparent;
-}
-.mcp-app-card-canvas[data-mode="fullscreen"] .mcp-app-card-frame {
   border: 0;
-  border-radius: var(--radius-control);
+  background: transparent;
 }
 
 .mcp-index-scroll {

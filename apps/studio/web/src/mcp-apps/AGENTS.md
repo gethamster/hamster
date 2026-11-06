@@ -56,10 +56,11 @@ pins), then its configured provider, then its registered name (`registered_kind`
   shows two by default (`max = 2`), primary first; Capture's question options allow three (`MAX_OPTION_BUTTONS`),
   a known exception. All card copy comes from `CARD_WORDS` and `THREAD_WORDS` in
   [`../mcp-apps-cards.mjs`](../mcp-apps-cards.mjs); reuse a word there before adding one.
-- **The index shows our bare card and never imitates host chrome.** Host chrome differs per host and changes
-  without us, so drawing it misleads. Current state: `../mcp-apps-index.css` `.mcp-app-card-frame` still draws a
-  host canvas edge (a 1px border with the host's 12px corners, copied from the card harness) pending a decision.
-  Don't add more host imitation.
+- **The index shows our bare card and never imitates host chrome.** Host chrome (titles, expand, the fullscreen
+  frame) and fonts are drawn by ChatGPT and Claude, differ per host and change without us, so the index sends the
+  view no host styling and draws no frame (`../McpAppCard.tsx`). The real host look is checked in the hosts.
+- **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
+  resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
 ## Known gaps
 
@@ -81,7 +82,7 @@ Each is real today; say so in the journey rather than hiding it.
   images ChatGPT won't load (see the known gap under Decisions). No event fires before a change is submitted (test
   `observe::tests::a_thread_change_is_news_once_submitted`).
 
-## Keeping the gallery true
+## Keeping the journey true
 
 The journey (`../mcp-apps-index.mjs` JOURNEY) is the per-step source of truth; a behaviour change updates it in the same change.
 `apps/studio/scripts/check.sh` fails when it drifts: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), dots text is generated from the real event summaries into `event-summaries.json` (`observe::tests::journey_event_summaries_match_the_web_copy`; regenerate with `STUDIO_WRITE_JOURNEY=1 cargo test --manifest-path apps/studio/server/Cargo.toml journey_event_summaries`), and each gap cell names the server test that proves it, which the web tests check exists.

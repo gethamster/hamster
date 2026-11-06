@@ -5,10 +5,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Supabuild card harness host</title>
     <style>
-      /* host.ts paints the host's conversation background and the card's edge (hostChrome in src/mcp-apps-hosts.ts). */
-      body { font-family: system-ui, sans-serif; margin: 16px; }
-      [data-theme="dark"] body { color: #ededed; color-scheme: dark; }
-      #app-frame { display: block; width: 100%; max-width: 768px; height: 120px; border: 1px solid; border-radius: 12px; background: transparent; }
+      /* ChatGPT's conversation background, light and dark. */
+      body { font-family: system-ui, sans-serif; margin: 16px; background: #fff; }
+      [data-theme="dark"] body { background: #212121; color: #ededed; color-scheme: dark; }
+      /* Claude's conversation background: its tertiary background token in light, its secondary one in dark. */
+      [data-host="claude"] body, [data-host="desktop"] body { background: #FAF9F5; }
+      [data-host="claude"][data-theme="dark"] body, [data-host="desktop"][data-theme="dark"] body { background: #262624; }
+      #app-frame { display: block; width: 100%; max-width: 768px; height: 120px; border: 1px solid #ccc; border-radius: 12px; background: transparent; }
+      [data-theme="dark"] #app-frame { border-color: #444; }
       body[data-display-mode="fullscreen"] #app-frame { position: fixed; inset: 0; max-width: none; width: 100vw; height: 100vh !important; border: 0; border-radius: 0; }
       /* The fullscreen view is transparent over the page, as in ChatGPT; keep the diagnostics out of view. */
       body[data-display-mode="fullscreen"] > :not(#app-frame) { visibility: hidden; }

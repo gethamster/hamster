@@ -1,4 +1,4 @@
-export type Axis = "host" | "mode" | "theme" | "width";
+export type Axis = "mode" | "theme" | "width";
 export const AXES: Record<Axis, [id: string, label: string][]>;
 
 export type Rule = { id: string; rule: string; why: string; source: string; linear?: string };
@@ -45,7 +45,6 @@ export type IndexView = {
   surface: string;
   state: string;
   rules: boolean;
-  host: "chatgpt" | "claude";
   mode: "inline" | "fullscreen";
   theme: "light" | "dark";
   width: string;
