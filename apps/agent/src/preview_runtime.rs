@@ -31,7 +31,8 @@ const GRACE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_secs(60);
 
-/// Whether this process already runs the idle suspension loop.
+/// Whether this process already runs the idle suspension loop. Claimed only where the
+/// loop begins, so a boot whose restore could not reach Studio leaves it to [`arm`].
 static ARMED: AtomicBool = AtomicBool::new(false);
 
 /// Called by `serve` before the runtime starts. On a boot that carries `previews.json`,
@@ -45,7 +46,6 @@ pub fn start() {
             return;
         }
     };
-    ARMED.store(true, Ordering::SeqCst);
     let spawned = std::thread::Builder::new()
         .name("previews".into())
         .spawn(move || {
@@ -93,7 +93,9 @@ async fn run(path: PathBuf) {
         }
     });
     futures::future::join_all(restores).await;
-    if let Some((client, binding)) = studio {
+    if let Some((client, binding)) = studio
+        && !ARMED.swap(true, Ordering::SeqCst)
+    {
         suspend_when_idle(client, binding).await;
     }
 }
