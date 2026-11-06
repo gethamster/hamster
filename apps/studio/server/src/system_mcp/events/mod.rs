@@ -160,7 +160,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": DECISION_REQUESTED,
-            "description": r#"A proposed knowledge document in your project is waiting for you to accept or reject it (sent only when you may decide). Later changes say it was accepted, rejected or withdrawn. The event data may be missing when a task wakes; read knowledge?standing=proposed lists the proposals waiting now."#,
+            "description": r#"A proposed knowledge document in your project is waiting for you to accept or reject it (sent only when you may decide, and when the proposal names its deciders, only to them). Later changes say it was accepted, rejected or withdrawn; you also get those for a proposal you published. The event data may be missing when a task wakes; read knowledge?standing=proposed lists the proposals waiting now."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

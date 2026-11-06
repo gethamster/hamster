@@ -139,6 +139,7 @@ fn effect(operation: &str) -> Effect {
         "threads.list"
         | "team.get"
         | "chief.get"
+        | "chief.waiting"
         | "knowledge.list"
         | "knowledge.search"
         | "knowledge.get"
@@ -490,6 +491,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "chief.get",
             json!({"invocationId":I}),
+        ),
+        (
+            Verb::Read,
+            "discovery/requests".into(),
+            None,
+            "chief.waiting",
+            json!({}),
         ),
         (
             Verb::Read,

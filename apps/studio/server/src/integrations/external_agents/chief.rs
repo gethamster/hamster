@@ -141,6 +141,33 @@ async fn teammate_view(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<V
     }))
 }
 
+/// Most asks `read discovery/requests` lists: well above what one member answers in a day.
+const WAITING_LIMIT: i64 = 50;
+
+/// Teammates' asks that wait for this member's answer in the grant's project, each as
+/// `teammate_view` shows it: only the questions routed to them. A member finds these without
+/// knowing the ask's ID, with or without an event webhook.
+async fn waiting(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    // Live, uncancelled routes naming this member, as `store::changed_invocations` selects them.
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT r.resource_id FROM intelligence_events r WHERE r.org_id=$1 AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$2::text AND r.payload->>'projectId'=$3::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text) GROUP BY r.resource_id ORDER BY max(r.created_at) DESC LIMIT $4")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(grant.project_id)
+        .bind(WAITING_LIMIT)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut asks = Vec::new();
+    for id in ids {
+        // `teammate_view` re-checks the route and answers `NotFound` once nothing waits.
+        match teammate_view(state, grant, id).await {
+            Ok(ask) => asks.push(ask),
+            Err(AppError::NotFound | AppError::Forbidden | AppError::Unavailable(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!({ "asks": asks }))
+}
+
 /// The ask's turn in the transcript: from the event that records its delivery (`ask`,
 /// Eve's delivery ID) to the one that records the next delivery (`later`). `None` until the
 /// agent records receiving it, so a just-sent follow-up never reports an earlier answer.
@@ -539,6 +566,7 @@ pub(super) async fn execute(
             Err(AppError::NotFound) => teammate_view(state, grant, routed(args)?).await,
             Err(error) => Err(error),
         },
+        "chief.waiting" => waiting(state, grant).await,
         "chief.update" => {
             let owner_answers = answers(args, None)?;
             match owned(state, grant, args).await {

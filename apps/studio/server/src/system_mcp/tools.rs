@@ -240,6 +240,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "chief.get",
             object(json!({"invocationId":uuid()}), &["invocationId"]),
         ),
+        ("chief.waiting", object(json!({}), &[])),
         (
             "chief.update",
             object(
@@ -665,6 +666,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
 fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
+        "chief.waiting" => &["asks"],
         "team.get" | "team.message" | "team.answer" | "team.retry" => &THREAD_UNTRUSTED,
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],

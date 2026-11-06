@@ -282,6 +282,10 @@ pub struct DecisionKey {
     pub standing: String,
     /// Whether the member may accept or reject proposals.
     pub decider: bool,
+    /// Whether the member published the proposal's current content: told the outcome, never
+    /// asked to decide it by this flag alone.
+    #[serde(default)]
+    pub proposer: bool,
 }
 
 impl DecisionKey {
@@ -294,6 +298,7 @@ impl DecisionKey {
                 .unwrap_or(GONE)
                 .to_owned(),
             decider: status["decider"] == true,
+            proposer: status["proposer"] == true,
         }
     }
 
@@ -301,19 +306,23 @@ impl DecisionKey {
         self.standing == "proposed" && self.decider
     }
 
-    /// `requested` when a proposal starts waiting for a member who may decide it; then, only
-    /// for that member, `accepted`, `rejected` (a rejected proposal is historical) or
-    /// `withdrawn` (removed, unreadable, or no longer proposed).
+    /// Waiting for this member's decision, or proposed by them: either way they hear how it ends.
+    pub(super) fn involved(&self) -> bool {
+        self.standing == "proposed" && (self.decider || self.proposer)
+    }
+
+    /// `requested` when a proposal starts waiting for a member who may decide it; then, for
+    /// that member and for the member who proposed it, `accepted`, `rejected` (a rejected
+    /// proposal is historical) or `withdrawn` (removed, unreadable, or no longer proposed).
     pub fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
-        let was_waiting = previous.is_some_and(Self::waiting);
         if now.waiting() {
-            return if was_waiting {
+            return if previous.is_some_and(Self::waiting) {
                 Vec::new()
             } else {
                 vec!["requested"]
             };
         }
-        if !was_waiting {
+        if now.involved() || !previous.is_some_and(Self::involved) {
             return Vec::new();
         }
         match now.standing.as_str() {
@@ -746,6 +755,37 @@ mod tests {
             data["untrusted"],
             json!(["results", "progress", "questions"])
         );
+    }
+
+    /// The member who proposed a document hears how it ends, but is never asked to decide it
+    /// by having proposed it.
+    #[test]
+    fn the_proposer_hears_the_outcome_without_being_asked() {
+        let key = |standing: &str| {
+            DecisionKey::of(
+                &json!({"document":{"standing":standing},"decider":false,"proposer":true}),
+            )
+        };
+        let proposed = key("proposed");
+        assert!(proposed.involved() && !proposed.waiting());
+        assert!(
+            DecisionKey::changes(None, &proposed).is_empty(),
+            "no request"
+        );
+        for (standing, change) in [
+            ("accepted", "accepted"),
+            ("historical", "rejected"),
+            (GONE, "withdrawn"),
+        ] {
+            assert_eq!(
+                DecisionKey::changes(Some(&proposed), &key(standing)),
+                vec![change]
+            );
+        }
+        // Keys stored before `proposer` existed still read.
+        let old: DecisionKey =
+            serde_json::from_str(r#"{"standing":"proposed","decider":true}"#).unwrap();
+        assert!(old.waiting() && !old.proposer);
     }
 
     fn decision(standing: &str, decider: bool) -> DecisionKey {

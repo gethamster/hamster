@@ -115,7 +115,6 @@ fn a_failed_proposer_read_still_sends_the_proposal() {
     super::sweep::read_in_full(
         &mut status,
         Err(AppError::Conflict("storage unavailable".into())),
-        true,
         id,
     );
     assert_eq!(status, listed, "the listed status is kept");
@@ -131,7 +130,6 @@ fn a_failed_proposer_read_still_sends_the_proposal() {
         Ok(
             json!({"document":{"id":id,"standing":"proposed","title":"T"},"proposedBy":{"actor":"Person B","at":"2026-11-05T10:00:00Z"}}),
         ),
-        true,
         id,
     );
     assert_eq!(read["decider"], true);
@@ -1493,11 +1491,18 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "no cross-tenant decisions"
     );
 
-    // The Editor's agent, who may not decide, heard none of it.
+    // The Editor may not decide, so was never asked; as the proposer of each, they heard how
+    // each one ended, and nothing of the proposals still waiting.
     sweep_and_settle(&state).await?;
-    assert!(
-        editor_callback.seen.lock().unwrap().is_empty(),
-        "only members who decide"
+    assert_eq!(
+        decisions_seen(&editor_callback, 4).await,
+        [
+            (json!("accepted"), id(later)),
+            (json!("rejected"), id(third)),
+            (json!("withdrawn"), id(earlier)),
+            (json!("withdrawn"), id(private)),
+        ],
+        "the proposer hears outcomes, never requests"
     );
 
     // A failed approval check sends nothing and records nothing: the next sweep asks again.
@@ -1530,6 +1535,40 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         after[before].1["data"]["documentId"],
         held.to_string(),
         "asked once the check succeeds"
+    );
+
+    // A proposal that names its deciders asks only them: an approver it does not name hears
+    // nothing, and its proposer hears the named decider's outcome.
+    let before = callback.seen.lock().unwrap().len();
+    let reviewer_before = reviewer_callback.seen.lock().unwrap().len();
+    let content = format!(
+        "---\ntype: Decision\ntitle: \"Named\"\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\nNamed.\n",
+        reviewer.actor_id
+    );
+    let created = knowledge(
+        &state,
+        &editor,
+        "knowledge.create",
+        json!({"operationId": "propose-named", "path": "decisions/named.md", "content": content}),
+    )
+    .await?;
+    let named: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        decisions_seen(&reviewer_callback, reviewer_before + 1).await[reviewer_before..],
+        [(json!("requested"), id(named))]
+    );
+    decide(&state, &reviewer, named, "accept").await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        callback.seen.lock().unwrap().len(),
+        before,
+        "an approver the proposal does not name hears nothing of it"
+    );
+    assert_eq!(
+        decisions_seen(&editor_callback, 5).await[4],
+        (json!("accepted"), id(named)),
+        "the proposer hears the named decider's outcome"
     );
     Ok(())
 }

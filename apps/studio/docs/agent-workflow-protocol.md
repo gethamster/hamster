@@ -261,11 +261,15 @@ instructions a Studio-configured routine is given.
 - **`decision.requested`** tells a member's agent that a proposed knowledge document is
   waiting for them to accept or reject it. `requested` goes only to members who may decide
   (approve on the project, checked on their own policy at most once per sweep, and only
-  when the project's knowledge moved); an Editor's agent gets nothing. Later changes,
+  when the project's knowledge moved); an Editor's agent gets nothing. A proposal whose
+  `supabuild.deciders` names member user IDs goes only to those of them who may decide; other
+  approvers get nothing of it. Naming a member grants no approve permission. Later changes,
   `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
   no longer readable by the grant; then the payload carries no title or link), go to
   deciders who held the proposal as waiting: those sent `requested`, and those whose
-  subscription began while it was already waiting. A revised proposal is no change.
+  subscription began while it was already waiting. The member who published the proposal's
+  current content also gets them, but never `requested` for having proposed it. A revised
+  proposal is no change.
   Proposals already waiting when the subscription or Studio webhook is created are recorded
   in the same transaction that creates it, without an event, so subscribing never sends a
   backlog; any proposal published later is sent. Studio re-lists the project's proposals
