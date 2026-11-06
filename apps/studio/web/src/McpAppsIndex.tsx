@@ -11,8 +11,8 @@ import { SettingsSection } from "@/components/SettingsSection";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { McpAppCard } from "./McpAppCard";
 import {
-  ANATOMY, AXES, DISCLOSURE, LINEAR, OPEN_DECISIONS, RULES, SOURCES, SURFACES, TOKENS, VOCABULARY,
-  deviations, flowStep, indexHash, parseIndexHash, type Axis, type IndexState, type IndexView, type Surface,
+  ANATOMY, AXES, DISCLOSURE, JOURNEY, LINEAR, OPEN_DECISIONS, RULES, SOURCES, SURFACES, TOKENS, VOCABULARY,
+  flowStep, indexHash, parseIndexHash, type Axis, type IndexState, type IndexView, type JourneyCell as JourneyCellData, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
 
@@ -28,28 +28,15 @@ function Card({ surface, state, view, onExpand }: { surface: Surface; state: Ind
     theme={view.theme} width={Number(view.width)} fullHeight={FULL_HEIGHT} onExpand={onExpand} />;
 }
 
-/** Where a state breaks a rule, one line each. */
-function Deviations({ surface, state }: { surface: Surface; state: string }) {
-  const items = deviations(surface, state);
-  if (!items.length) return null;
-  return <ul className="mcp-index-deviations" aria-label="Deviations">
-    {items.map(item => <li key={`${item.rule}:${item.note}`}><span className="mcp-index-deviates">Deviates: {ruleById.get(item.rule)?.rule}</span> {item.note}</li>)}
-  </ul>;
-}
-
 /** Every surface × state on one grid: the same width and scale per cell, one row of cells per surface. */
 function Grid({ view }: { view: IndexView }) {
   return <div className="mcp-index-grid-scroll">
     <div className="mcp-index-grid" style={{ "--mcp-index-cell": `${view.width}px` } as CSSProperties}>
       {SURFACES.map(surface => [
-        <header key={surface.id} className="mcp-index-row-head">
-          <h2><a href={indexHash({ ...view, page: "surface", surface: surface.id, state: surface.states[0].id })}>{surface.name}</a></h2>
-          <p>{surface.job}</p>
-        </header>,
+        <h2 key={surface.id} className="mcp-index-row-head"><a href={indexHash({ ...view, page: "surface", surface: surface.id, state: surface.states[0].id })}>{surface.name}</a></h2>,
         ...surface.states.map(state => <figure key={`${surface.id}:${state.id}`} className="mcp-index-cell">
           <figcaption><a href={indexHash({ ...view, page: "surface", surface: surface.id, state: state.id })}>{state.label}</a></figcaption>
           <Card surface={surface} state={state} view={view} />
-          <Deviations surface={surface} state={state.id} />
         </figure>),
       ])}
     </div>
@@ -69,30 +56,38 @@ function StateControls({ surface, state, onState }: { surface: Surface; state: s
   </>;
 }
 
-/** One surface: its one card under every control, and its rules. */
-function SurfacePage({ surface, view, onExpand }: { surface: Surface; view: IndexView; onExpand: () => void }) {
-  const state = surface.states.find(item => item.id === view.state)!;
-  return <>
-    <div className="mcp-index-stage">
-      <Card surface={surface} state={state} view={view} onExpand={onExpand} />
-      <Deviations surface={surface} state={state.id} />
-    </div>
-    <div className="mcp-index-sections">
-      <SettingsSection label="Actions by state">
-        <Table><TableHeader><TableRow><TableHead>State</TableHead><TableHead>Actions</TableHead></TableRow></TableHeader>
-          <TableBody>{surface.actions.map(([when, actions]) => <TableRow key={when}><TableCell>{when}</TableCell><TableCell>{actions}</TableCell></TableRow>)}</TableBody>
-        </Table>
-      </SettingsSection>
-      <Tokens />
-    </div>
-  </>;
+/** A step of the journey for one host: its real card, scaled, linking to the card's page, or the text the host
+ * receives, or a gap. */
+function JourneyCell({ cell, host, view }: { cell: JourneyCellData; host?: IndexView["host"]; view: IndexView }) {
+  if ("text" in cell) return <p className="mcp-index-bubble" title={cell.source}>{cell.text}</p>;
+  if ("gap" in cell) return <p className="mcp-index-gap" title={cell.source}>{cell.gap}</p>;
+  const [id, stateId] = cell.card.split("/");
+  const surface = SURFACES.find(item => item.id === id)!;
+  const state = surface.states.find(item => item.id === stateId)!;
+  const page = { ...view, page: "surface", surface: id, state: stateId, host: host!, mode: "inline", width: "360" } as const;
+  return <a className="mcp-index-journey-card" href={indexHash(page)} aria-label={`${surface.name}: ${state.label}`}>
+    <Card surface={surface} state={state} view={page} />
+  </a>;
 }
 
-/** The spacing and type tokens every card shares, as view.css sets them. */
-function Tokens() {
-  return <SettingsSection label="Spacing and type" description={`Every card shares these, from ${SOURCES.css}.`}>
-    <Table><TableBody>{TOKENS.map(item => <TableRow key={item.use}><TableCell>{item.use}</TableCell><TableCell><code>{item.token}</code></TableCell></TableRow>)}</TableBody></Table>
-  </SettingsSection>;
+/** The user journey across hosts: steps left to right, one row per host. */
+function Journey({ view }: { view: IndexView }) {
+  return <div className="mcp-index-grid-scroll">
+    <div className="mcp-index-journey" style={{ "--mcp-index-steps": JOURNEY.steps.length } as CSSProperties}>
+      <span />
+      {JOURNEY.steps.map(step => <h2 key={step} className="mcp-index-step">{step}</h2>)}
+      {JOURNEY.hosts.flatMap(row => [
+        <h2 key={row.name} className="mcp-index-host">{row.name}</h2>,
+        ...row.cells.map((cell, index) => <JourneyCell key={`${row.name}:${index}`} cell={cell} host={row.host} view={view} />),
+      ])}
+    </div>
+  </div>;
+}
+
+function SurfacePage({ surface, view, onExpand }: { surface: Surface; view: IndexView; onExpand: () => void }) {
+  return <div className="mcp-index-stage">
+    <Card surface={surface} state={surface.states.find(item => item.id === view.state)!} view={view} onExpand={onExpand} />
+  </div>;
 }
 
 /** The house rules: the card's anatomy, what inline holds, one vocabulary, each rule with its reason and source,
@@ -101,6 +96,12 @@ function Rules({ view }: { view: IndexView }) {
   const linear = new Map(LINEAR.map(item => [item.id, item]));
   const open = SURFACES.flatMap(surface => (surface.deviates ?? []).map(item => ({ surface, ...item })));
   return <div className="mcp-index-sections">
+    <SettingsSection label="Surfaces">
+      <Table><TableHeader><TableRow><TableHead>Surface</TableHead><TableHead>Job</TableHead><TableHead>Actions by state</TableHead></TableRow></TableHeader>
+        <TableBody>{SURFACES.map(surface => <TableRow key={surface.id}><TableCell>{surface.name}</TableCell><TableCell>{surface.job}</TableCell>
+          <TableCell>{surface.actions.map(([when, actions]) => `${when}: ${actions}`).join(" · ")}</TableCell></TableRow>)}</TableBody>
+      </Table>
+    </SettingsSection>
     <SettingsSection label="Card anatomy" description="Every inline card fills these slots in this order and leaves out what it doesn’t need.">
       <Table><TableHeader><TableRow><TableHead>Slot</TableHead><TableHead>Holds</TableHead><TableHead>Never</TableHead></TableRow></TableHeader>
         <TableBody>{ANATOMY.map(slot => <TableRow key={slot.slot}><TableCell>{slot.slot}</TableCell><TableCell>{slot.holds}</TableCell><TableCell>{slot.never}</TableCell></TableRow>)}</TableBody>
@@ -125,7 +126,9 @@ function Rules({ view }: { view: IndexView }) {
         </TableRow>)}</TableBody>
       </Table>
     </SettingsSection>
-    <Tokens />
+    <SettingsSection label="Spacing and type" description={`Every card shares these, from ${SOURCES.css}.`}>
+      <Table><TableBody>{TOKENS.map(item => <TableRow key={item.use}><TableCell>{item.use}</TableCell><TableCell><code>{item.token}</code></TableCell></TableRow>)}</TableBody></Table>
+    </SettingsSection>
     <SettingsSection label="From Linear" description="Linear’s public writing on information architecture, kept to what applies to a chat card.">
       <Table><TableBody>{LINEAR.map(item => <TableRow key={item.id}><TableCell>{item.rule}</TableCell><TableCell><a href={item.url}>“{item.quote}”</a></TableCell></TableRow>)}</TableBody></Table>
     </SettingsSection>
@@ -141,8 +144,8 @@ function Rules({ view }: { view: IndexView }) {
   </div>;
 }
 
-/** Studio's index of its MCP Apps cards at `#dev/components`: a grid of every card in every state, a page per card
- * with its controls, flows and rules, and the house rules. Every view is a link to share. */
+/** Studio's index of its MCP Apps cards at `#dev/components`: the user journey across hosts, a grid of every card in
+ * every state, a page per card with its controls and flows, and the house rules. Every view is a link to share. */
 export function McpAppsIndex() {
   const [view, setView] = useState(() => parseIndexHash(window.location.hash));
   useEffect(() => {
@@ -166,7 +169,6 @@ export function McpAppsIndex() {
     <PageHeader
       leading={surface && <BackButton label="All cards" onClick={() => set({ page: "grid", surface: "", state: "" }, false)} />}
       title={surface ? surface.name : "MCP app cards"}
-      subtitle={surface ? surface.job : "Every card in every state, drawn by the real view from the harness fixtures."}
       actions={<>
         <Button variant="ghost" onClick={copy} onBlur={() => setCopied("")}><Link2 />{copied || "Copy link"}</Button>
         <Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>
@@ -174,10 +176,11 @@ export function McpAppsIndex() {
     />
     <div className="mcp-index-toolbar">
       {surface ? <StateControls surface={surface} state={view.state} onState={state => set({ state })} />
-        : <PageTabs ariaLabel="View" value={view.page} onChange={page => set({ page }, false)} items={[{ value: "grid", label: "Grid" }, { value: "rules", label: "Rules" }]} />}
-      {view.page !== "rules" && (Object.keys(AXES) as Axis[]).map(axis => <PageTabs key={axis} ariaLabel={AXIS_LABELS[axis]} value={axis === "mode" && pinned ? pinned : view[axis]}
+        : <PageTabs ariaLabel="View" value={view.page} onChange={page => set({ page }, false)} items={[{ value: "journey", label: "Journey" }, { value: "grid", label: "Grid" }, { value: "rules", label: "Rules" }]} />}
+      {view.page !== "rules" && (Object.keys(AXES) as Axis[]).filter(axis => view.page !== "journey" || axis === "theme").map(axis => <PageTabs key={axis} ariaLabel={AXIS_LABELS[axis]} value={axis === "mode" && pinned ? pinned : view[axis]}
         onChange={value => set({ [axis]: value } as Partial<IndexView>)} items={AXES[axis].map(([value, label]) => ({ value, label, disabled: axis === "mode" && !!pinned }))} />)}
     </div>
+    {view.page === "journey" && <Journey view={view} />}
     {view.page === "grid" && <Grid view={view} />}
     {view.page === "rules" && <Rules view={view} />}
     {surface && <SurfacePage surface={surface} view={view} onExpand={() => set({ mode: "fullscreen" })} />}

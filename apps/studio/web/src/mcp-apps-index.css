@@ -52,22 +52,14 @@
 }
 .mcp-index-row-head {
   grid-column: 1 / -1;
-  display: grid;
-  gap: var(--space-1);
+  margin: 0;
   padding-top: var(--space-4);
   border-top: 1px solid var(--border);
+  font: var(--font-section-heading);
 }
 .mcp-index-row-head:first-child {
   padding-top: 0;
   border-top: 0;
-}
-.mcp-index-row-head h2 {
-  margin: 0;
-  font: var(--font-section-heading);
-}
-.mcp-index-row-head p {
-  margin: 0;
-  color: var(--text-muted);
 }
 .mcp-index-cell {
   display: grid;
@@ -90,24 +82,64 @@
   text-decoration: underline;
 }
 
-/* Where a card breaks a rule: muted meta text, led by a label in the foreground colour. */
-.mcp-index-deviations {
+/* The journey: a host column, then one track per step. Cards are drawn at 360 and scaled to half into the track. */
+.mcp-index-journey {
   display: grid;
-  gap: var(--space-1);
+  grid-template-columns: max-content repeat(var(--mcp-index-steps), 200px);
+  gap: var(--space-4) var(--space-6);
+  align-items: start;
+}
+.mcp-index-step,
+.mcp-index-host {
   margin: 0;
-  padding: 0;
-  list-style: none;
-  max-width: 40rem;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+/* The connector: each step's rule, with a chevron in the gap into the next step. */
+.mcp-index-step {
+  position: relative;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.mcp-index-step + .mcp-index-step::before {
+  content: "›";
+  position: absolute;
+  bottom: calc(-0.5lh - 1px);
+  left: calc(-1 * var(--space-6));
+  width: var(--space-6);
+  text-align: center;
   color: var(--text-muted);
+}
+.mcp-index-host {
+  color: var(--text-muted);
+  padding-top: var(--space-2);
+}
+.mcp-index-journey-card {
+  display: block;
+  zoom: 0.5;
+}
+/* The frame takes no clicks of its own: the whole card opens its page. */
+.mcp-index-journey-card iframe {
+  pointer-events: none;
+}
+.mcp-index-bubble,
+.mcp-index-gap {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
-.mcp-index-deviates {
-  color: var(--foreground);
-  font-weight: var(--weight-medium);
+.mcp-index-bubble {
+  background: var(--muted);
+}
+.mcp-index-gap {
+  border: 1px dashed var(--border);
+  color: var(--text-muted);
 }
 
-/* One surface: the card, then its rules. */
+/* One surface: its card. */
 .mcp-index-stage {
   display: grid;
   justify-items: start;

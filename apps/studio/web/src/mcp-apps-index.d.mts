@@ -39,8 +39,11 @@ export const TOKENS: { use: string; token: string }[];
 export const OPEN_DECISIONS: { id: string; question: string; today: string }[];
 export const SURFACES: Surface[];
 
+export type JourneyCell = { card: string } | { text: string; source: string } | { gap: string; source: string };
+export const JOURNEY: { steps: string[]; hosts: { name: string; host?: "chatgpt" | "claude"; cells: JourneyCell[] }[] };
+
 export type IndexView = {
-  page: "grid" | "rules" | "surface";
+  page: "journey" | "grid" | "rules" | "surface";
   surface: string;
   state: string;
   host: "chatgpt" | "claude";
@@ -51,4 +54,3 @@ export type IndexView = {
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;
 export function flowStep(surface: Surface, stateId: string): { flow: Flow; index: number } | null;
-export function deviations(surface: Surface, stateId: string): Deviation[];

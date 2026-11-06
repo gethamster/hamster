@@ -20,7 +20,8 @@ const ACT_WAIT_MS = 5_000;
 function fixture(name: string): CallToolResult {
   const text = fixtures[`./mcp-apps/fixtures/${name}.json`];
   if (!text) throw new Error(`No MCP Apps fixture named ${name}`);
-  return shapedResult(text, { origin: window.location.origin, project: PROJECT });
+  const walkthrough = JSON.parse(fixtures["./mcp-apps/fixtures/walkthrough.json"]);
+  return shapedResult(text, { origin: window.location.origin, project: PROJECT, walkthrough });
 }
 
 /** The host's answer to a tool call the card makes: a fixture, a decide result, or a call left running. */

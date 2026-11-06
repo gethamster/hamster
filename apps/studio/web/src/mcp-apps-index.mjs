@@ -176,15 +176,25 @@ export const SURFACES = [
   {
     id: "thread", name: "Delivery thread", tool: "show_thread",
     job: "Know where a piece of delivery work stands, and open what it delivered.",
-    actions: [["Working or waiting", "Open in Studio"], ["Delivered", "Open pull request (primary), Open preview"]],
+    actions: [["Working or waiting", "Open in Studio"], ["Delivered", "Open pull request (primary), Open preview"], ["Change available", "Submit for review (primary), Open preview"],
+      ["Change awaiting approval", "Approve and merge (primary), Open preview; Review in Releases without merge access"], ["Merging, merged, held", "Open preview or Open in Releases"]],
     states: [
       { id: "working", label: "Working", result: "thread-working.shaped" },
       { id: "question", label: "Needs input", result: "thread-question.shaped" },
       { id: "blocked", label: "Delivery blocked", result: "thread-blocked.shaped" },
       { id: "delivered", label: "Delivered", result: "thread-delivered.shaped" },
+      { id: "available", label: "Change available", result: "thread-change-available.shaped" },
+      { id: "submitting", label: "Submitting", result: "thread-change-available.shaped", act: { click: "Submit for review" }, calls: { submit_change: "hold" } },
+      { id: "pending", label: "Awaiting approval", result: "thread-change-pending.shaped" },
+      { id: "approving", label: "Approving", result: "thread-change-pending.shaped", act: { click: "Approve and merge" }, calls: { approve_change: "hold" } },
+      { id: "merging", label: "Merging", result: "thread-change-merging.shaped" },
+      { id: "merged", label: "Merged", result: "thread-change-merged.shaped" },
+      { id: "held", label: "Held", result: "thread-change-held.shaped" },
+      { id: "no-access", label: "No merge access", result: "thread-change-no-merge-access.shaped" },
+      { id: "github-pending", label: "Pull request awaiting approval", result: "thread-change-github-pending.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
-    flows: [{ id: "deliver", name: "From work to delivered", states: ["working", "question", "delivered"] }],
+    flows: [{ id: "deliver", name: "From work to merged", states: ["working", "question", "delivered", "available", "submitting", "pending", "approving", "merging", "merged"] }],
     deviates: [{ state: "not-found", rule: "words", note: "“isn't” is typed with a straight apostrophe; Studio’s copy uses ’." }],
   },
   {
@@ -218,11 +228,56 @@ export const SURFACES = [
   },
 ];
 
+/** The journey across hosts: one column per step, one row per host. A cell is the real card at that step (`card`:
+ * surface/state, drawn in the row's `host`), the text that host actually receives (`text`), or a gap (`gap`). `source`
+ * names where the text or gap is read from. Reports are Pilot's (local/reports in the 2026-11-02 session). */
+const OBSERVE = "server/src/system_mcp/events/observe.rs";
+const PINNED = "Card actions are app-only, for pinned hosts (mcp_apps.rs decides); Grok Bot over loopback and Codex are unpinned (mcp-journey-research.md §4.1)";
+const PLAIN = { text: "Tool result as JSON text; the model writes its own reply", source: "system_mcp/tools.rs result; media-channels.md" };
+const UNPINNED = { gap: "No card action; the path tool does it", source: PINNED };
+const NO_CHANGE_ACTION = { gap: "No way to submit or approve: change actions are card-only", source: PINNED };
+const NOT_RELEASED = { gap: "Not built: notified when released", source: "mcp-journey-research.md §3.4" };
+export const JOURNEY = {
+  steps: ["Capture", "Proposal", "Decision", "Running", "Needs input", "Delivered", "Review", "Approve and merge", "Merged", "Released"],
+  hosts: [
+    { name: "ChatGPT", host: "chatgpt", cells: [
+      { card: "capture/working" }, { card: "decision/proposal" }, { card: "decision/accepted-here" }, { card: "thread/working" },
+      { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
+      { card: "thread/merged" }, NOT_RELEASED,
+    ] },
+    { name: "ChatGPT dots", cells: [
+      { text: "discovery.updated · The Discovery agent is still working on your ask.", source: OBSERVE },
+      { text: "decision.requested · A proposal is waiting for you to accept or reject it.", source: OBSERVE },
+      { text: "decision.requested · The proposal was accepted.", source: OBSERVE },
+      { text: "thread.updated · A delivery thread started work.", source: OBSERVE },
+      { text: "thread.updated · A delivery thread asked you a question that needs your answer.", source: OBSERVE },
+      { gap: "Text only: walkthrough images and preview don’t arrive", source: "media-channels.md (Dots)" },
+      { gap: "No event until the change is submitted", source: OBSERVE },
+      { text: "thread.updated · A delivery thread’s change is awaiting your approval.", source: OBSERVE },
+      { text: "thread.updated · A delivery thread’s change was merged.", source: OBSERVE },
+      NOT_RELEASED,
+    ] },
+    { name: "Claude", host: "claude", cells: [
+      { card: "capture/working" }, { card: "decision/proposal" }, { card: "decision/accepted-here" }, { card: "thread/working" },
+      { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
+      { card: "thread/merged" }, NOT_RELEASED,
+    ] },
+    { name: "Grok Bot", cells: [
+      PLAIN, PLAIN, UNPINNED, PLAIN, PLAIN,
+      { text: "“Thread is completed — logo size doubled, PR #98 delivered.” Walkthrough images attached", source: "media-channels.md (Grok Bot)" },
+      NO_CHANGE_ACTION, NO_CHANGE_ACTION, PLAIN, NOT_RELEASED,
+    ] },
+    { name: "Codex", cells: [
+      PLAIN, PLAIN, UNPINNED, PLAIN, PLAIN, PLAIN, NO_CHANGE_ACTION, NO_CHANGE_ACTION, PLAIN, NOT_RELEASED,
+    ] },
+  ],
+};
+
 /** "#dev/components…" and nothing else is the index. */
 const PREFIX = "dev/components";
 
 /** The view a hash names, or null when the hash isn't the index's. Unknown values fall back to their defaults, an
- * unknown surface to the grid, and an unknown state to the surface's first. */
+ * unknown surface to the journey, and an unknown state to the surface's first. */
 export function parseIndexHash(hash) {
   const raw = hash.replace(/^#/, "");
   const [path, query = ""] = raw.split("?");
@@ -232,9 +287,9 @@ export function parseIndexHash(hash) {
     const value = params.get(axis);
     return AXES[axis].some(([id]) => id === value) ? value : AXES[axis][0][0];
   };
-  const view = { page: "grid", surface: "", state: "", host: pick("host"), mode: pick("mode"), theme: pick("theme"), width: pick("width") };
+  const view = { page: "journey", surface: "", state: "", host: pick("host"), mode: pick("mode"), theme: pick("theme"), width: pick("width") };
   const segment = path.slice(PREFIX.length + 1);
-  if (segment === "rules") return { ...view, page: "rules" };
+  if (segment === "rules" || segment === "grid") return { ...view, page: segment };
   const surface = SURFACES.find(item => item.id === segment);
   if (!surface) return view;
   const state = surface.states.find(item => item.id === params.get("state")) ?? surface.states[0];
@@ -246,7 +301,7 @@ export function indexHash(view) {
   const params = new URLSearchParams();
   if (view.page === "surface") params.set("state", view.state);
   for (const axis of Object.keys(AXES)) if (view[axis] && view[axis] !== AXES[axis][0][0]) params.set(axis, view[axis]);
-  const path = view.page === "surface" ? `${PREFIX}/${view.surface}` : view.page === "rules" ? `${PREFIX}/rules` : PREFIX;
+  const path = view.page === "surface" ? `${PREFIX}/${view.surface}` : view.page === "journey" ? PREFIX : `${PREFIX}/${view.page}`;
   const query = params.toString();
   return `#${path}${query ? `?${query}` : ""}`;
 }
@@ -258,9 +313,4 @@ export function flowStep(surface, stateId) {
     if (index >= 0) return { flow, index };
   }
   return null;
-}
-
-/** The rules a state breaks: the surface's for every state, and the state's own. */
-export function deviations(surface, stateId) {
-  return (surface.deviates ?? []).filter(item => !item.state || item.state === stateId);
 }
