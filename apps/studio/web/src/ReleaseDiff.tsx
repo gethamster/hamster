@@ -1,7 +1,7 @@
 import type { ReleaseChange } from './release-changes';
 import { Button } from './components/ui/button';
 
-export function ReleaseDiff({ change, file, onFile }: { change: ReleaseChange; file: string | null; onFile: (path: string) => void }) {
+export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChange, 'files' | 'diff'>; file: string | null; onFile: (path: string) => void }) {
   const files = change.files ?? [];
   const selected = files.find(item => item.path === file) ?? files[0];
   const patches = change.diff?.split(/(?=^diff --git )/m) ?? [];
