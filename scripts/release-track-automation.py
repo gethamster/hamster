@@ -385,10 +385,10 @@ def publish_private_mirror(path, commit, repository, tools, key):
     raise RuntimeError('Immutable private release conflicts with accepted manifest')
 
 
-def publish_public_mirror(envelope, key):
+def publish_public_mirror(envelope, key, tools):
     """Mirror the exact qualified envelope after the SRE GCS publication succeeds."""
     run('python3', 'scripts/mirror-public-releases.py', '--envelope', str(envelope),
-        '--public-key', str(key), '--install-script', 'distribution/install.sh')
+        '--public-key', str(key), '--install-script', 'distribution/install.sh', '--tools-dir', str(tools))
 
 
 def main():
@@ -488,7 +488,7 @@ def main():
                 result = json.loads(output)
                 published = result.get('published') is True
                 if published and not public_published:
-                    publish_public_mirror(envelope, key)
+                    publish_public_mirror(envelope, key, tools)
                     public_published = True
                 if result.get('status') == 'smoke-required':
                     smoke_candidate(proposal, result, key, tools, root, commit, repository)
