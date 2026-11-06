@@ -643,3 +643,47 @@ async fn a_conversation_preview_sends_no_port() {
     assert_eq!(authorizes.len(), 1);
     assert!(authorizes[0].get("port").is_none());
 }
+
+#[tokio::test]
+async fn a_busy_or_slow_studio_is_unavailable_not_a_denial() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let fixture = crate::tests::fixture();
+    let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
+    for (status, expected) in [
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (StatusCode::REQUEST_TIMEOUT, StatusCode::SERVICE_UNAVAILABLE),
+        (StatusCode::BAD_GATEWAY, StatusCode::SERVICE_UNAVAILABLE),
+        (StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN),
+        (StatusCode::NOT_FOUND, StatusCode::FORBIDDEN),
+    ] {
+        let studio = Server::new(Router::new().fallback(move || async move { status })).await;
+        let tenant = Tenant {
+            studio_origin: studio.origin.clone(),
+            http: crate::config::client(&studio.pem).expect("pinned client"),
+            id: enrolled.id.clone(),
+            origin: enrolled.origin.clone(),
+            identity: system_identity::ServiceClient::load(&identity.path)
+                .expect("fixture identity"),
+            workspace: enrolled.workspace.clone(),
+            image: enrolled.image.clone(),
+            template: enrolled.template.clone(),
+            version: 1,
+            docker: None,
+            owner_workloads: vec![],
+            snapshot_prefixes: vec![],
+        };
+        let backend = LiveBackend {
+            access: "https://access.invalid".into(),
+            ca: String::new(),
+        };
+        let error = backend
+            .session(&tenant, &fixture.cookie)
+            .await
+            .err()
+            .expect("Studio refused");
+        assert_eq!(error.0, expected, "Studio {status}");
+    }
+}

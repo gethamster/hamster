@@ -122,8 +122,13 @@ impl LiveBackend {
 
 pub(super) async fn json_response(response: reqwest::Response, limit: usize) -> Result<Value> {
     // A Studio outage is not a denial: the open page sends a denied member to sign
-    // in, which would loop while Studio is down.
-    if response.status().is_client_error() {
+    // in, which would loop while Studio is down. A timeout or rate limit (408,
+    // 429) is an outage too.
+    let status = response.status();
+    if status.is_client_error()
+        && status != reqwest::StatusCode::REQUEST_TIMEOUT
+        && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+    {
         return Err(Error::denied());
     }
     if !response.status().is_success() {
