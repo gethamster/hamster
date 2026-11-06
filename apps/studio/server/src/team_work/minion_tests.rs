@@ -1696,6 +1696,22 @@ async fn backstopped(
             .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
         threads.push(thread);
     }
+    // Woken by a member: generation 2 ran no turn, so it observed nothing; its draft
+    // is the one generation 1 stopped with.
+    let woken = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+    let restored = "e".repeat(64);
+    let (b1, b2) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(woken)
+        .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":woken.to_string(),"sandboxName":"tm-idle","generation":1,"phase":"suspended","draftCheckpoint":restored}))
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',2,$2,'tm-idle',now()-interval '2 hours',now()-interval '4 days')")
+        .bind(woken).bind(woken.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports,state) VALUES($1,$3,1,$4,'tm-idle','http://127.0.0.1:1/','{3000}','revoked'),($2,$3,2,$4,'tm-idle','http://127.0.0.1:1/','{3000}','active')")
+        .bind(b1).bind(b2).bind(woken).bind(woken.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint,acknowledged_at,stopped_at) VALUES($1,1,$2,'minion-suspend',$3,now(),now())")
+        .bind(woken).bind(b1).bind(&restored).execute(pool).await?;
     let skipped = |thread: Uuid| {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='thread.idle_backstop_skipped' AND (data->>'generation')::bigint=1")
             .bind(thread)
@@ -1708,7 +1724,7 @@ async fn backstopped(
         .bind(thread)
         .fetch_one(pool)
     };
-    for _ in 0..2 {
+    for _ in 0..3 {
         assert!(idle_one(state).await?);
     }
     assert!(
@@ -1726,6 +1742,17 @@ async fn backstopped(
     .fetch_one(pool)
     .await?;
     assert_eq!(requested, ("backstop:1".into(), checkpoint.clone()));
+    let resumed: (String, String) = sqlx::query_as(
+        "SELECT operation_id,draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=2",
+    )
+    .bind(woken)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        resumed,
+        ("backstop:2".into(), restored),
+        "a woken generation that observed nothing keeps the draft it was stopped with"
+    );
     assert_eq!(
         (phase(unobserved).await?, skipped(unobserved).await?),
         ("active".into(), 1),

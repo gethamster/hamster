@@ -358,11 +358,14 @@ const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
 /// idle loop is otherwise its only suspender. It qualifies once no preview was used
 /// for 70 minutes, past any hold (10 minutes of use, held at most 60). The
-/// suspension names the draft checkpoint this generation last observed; with none
-/// observed, Studio invents none: it records the skip and tries again after another
-/// hold period. Quiescence still waits for any turn to end before the owner stops it.
+/// suspension names the draft checkpoint this generation last observed. A generation
+/// that observed none edited no draft (every draft save reports one), so its draft
+/// is the one its thread last stopped with, as for a member's wake, which runs no
+/// turn. With neither, Studio invents none: it records the skip and tries again after
+/// another hold period. Quiescence still waits for any turn to end before the owner
+/// stops it.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let candidate = sqlx::query("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1")
+    let candidate = sqlx::query("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' ELSE (SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1) END AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1")
         .bind(BACKSTOP_SKIPPED)
         .fetch_optional(&state.pool)
         .await?;
