@@ -241,7 +241,7 @@ export const JOURNEY = {
       { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
       { card: "thread/merged" }, NOT_RELEASED,
     ] },
-    { id: "dots", name: "Dots", cells: [
+    { id: "dots", name: "dots", cells: [
       { text: "discovery.updated · The Discovery agent is still working on your ask.", source: OBSERVE },
       { text: "decision.requested · A proposal is waiting for you to accept or reject it.", source: OBSERVE },
       { text: "decision.requested · The proposal was accepted.", source: OBSERVE },

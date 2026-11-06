@@ -30,11 +30,34 @@
 /* The journey: a channel column, then one track per step. Cards are drawn at 360 and scaled to half into the track. */
 .mcp-index-journey {
   display: grid;
+  /* As wide as its tracks, so the sticky marks column can follow the scroll all the way to the right end. */
+  width: max-content;
   gap: var(--space-4) var(--space-6);
   align-items: start;
 }
+/* The journey scrolls in its own area, its step row pinned on top and its marks column on the left; each paints the
+   page's surface over the gap beside it, so cards slide under them cleanly. */
+.mcp-index-journey-scroll {
+  max-height: 75vh;
+  overflow: auto;
+}
+.mcp-index-corner,
+.mcp-index-step,
+.mcp-index-marks {
+  position: sticky;
+  z-index: 1;
+  background: var(--surface-panel);
+}
+.mcp-index-corner {
+  top: 0;
+  left: 0;
+  z-index: 2;
+  align-self: stretch;
+  box-shadow: var(--space-6) 0 0 var(--surface-panel);
+}
 .mcp-index-step {
-  position: relative;
+  top: 0;
+  box-shadow: calc(-1 * var(--space-6)) 0 0 var(--surface-panel);
   margin: 0;
   padding-bottom: var(--space-2);
   border-bottom: 1px solid var(--border);
@@ -54,8 +77,11 @@
 }
 /* A channel's marks, on the first line of its row's cells. */
 .mcp-index-marks {
+  left: 0;
+  align-self: stretch;
+  box-shadow: var(--space-6) 0 0 var(--surface-panel);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1);
   padding-top: var(--space-2);
   color: var(--text-muted);

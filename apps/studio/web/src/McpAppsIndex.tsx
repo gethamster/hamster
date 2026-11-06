@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link2, X } from "lucide-react";
-import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
-import { HamsterLogo } from "@/components/HamsterLogo";
+import { ClaudeGlyph, DotsGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { PageContent } from "@/components/PageContent";
 import { PageHeader } from "@/components/PageHeader";
@@ -39,16 +38,16 @@ function Controls({ view, set, axes }: { view: IndexView; set: SetView; axes: Ax
 function Marks({ id, host }: { id: string; host: IndexView["host"] }) {
   const Host = HOST_GLYPHS[host];
   if (id === "card") return <Host size={16} />;
-  if (id === "dots") return <HamsterLogo size={16} />;
+  if (id === "dots") return <DotsGlyph size={16} />;
   return <><GrokGlyph size={16} /><OpenAIGlyph size={16} /></>;
 }
 
 /** The user journey: steps left to right, one row per channel. A card cell opens its surface below. */
 function Journey({ view, set }: { view: IndexView; set: SetView }) {
   const inline = { ...view, mode: "inline", width: "360" } as const;
-  return <div className="mcp-index-scroll">
+  return <div className="mcp-index-scroll mcp-index-journey-scroll">
     <div className="mcp-index-journey" style={{ gridTemplateColumns: `max-content repeat(${JOURNEY.steps.length}, 200px)` }}>
-      <span />
+      <span className="mcp-index-corner" />
       {JOURNEY.steps.map(step => <h2 key={step} className="mcp-index-step">{step}</h2>)}
       {JOURNEY.rows.flatMap(row => [
         <h2 key={row.name} className="mcp-index-marks" aria-label={row.name} title={row.note ? `${row.name}: ${row.note}` : row.name}><Marks id={row.id} host={view.host} /></h2>,
