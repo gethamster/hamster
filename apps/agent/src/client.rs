@@ -223,6 +223,7 @@ mod lineage_tests {
             turn: None,
             lineage: SessionLineage::derive("session", None).unwrap(),
             external_grant: None,
+            allowed: None,
         };
         client.verify_identity(&auth, "session", &expected).unwrap();
         assert!(
@@ -270,7 +271,13 @@ pub struct StudioClient {
     turn: Option<String>,
     lineage: SessionLineage,
     external_grant: Option<String>,
+    /// `Some` for the runtime's own calls outside a model turn: only these capabilities.
+    allowed: Option<&'static [&'static str]>,
 }
+
+/// What the runtime calls outside a model turn: re-declaring restored previews, and the
+/// idle suspension with its code checkpoint.
+pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
 #[derive(Serialize)]
 struct Assertion<'a> {
@@ -527,11 +534,13 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive(session_id, None)?,
             external_grant,
+            allowed: None,
         })
     }
 
     /// The thread conversation's scope the owner placed in this generation's boot, for
-    /// runtime calls outside any turn. Studio checks it against the binding's own record.
+    /// runtime calls outside any turn, so limited to [`RUNTIME_CAPABILITIES`]. Studio
+    /// checks it against the binding's own record.
     pub fn from_minion_session(scope: &crate::minion::Session) -> anyhow::Result<Self> {
         Ok(Self {
             http: crate::client_transport::scoped()?,
@@ -543,7 +552,16 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive(&scope.session_id, None)?,
             external_grant: Some(scope.external_grant_id.to_string()),
+            allowed: Some(RUNTIME_CAPABILITIES),
         })
+    }
+
+    /// This client limited to [`RUNTIME_CAPABILITIES`], for calls outside a model turn.
+    pub fn runtime_only(self) -> Self {
+        Self {
+            allowed: Some(RUNTIME_CAPABILITIES),
+            ..self
+        }
     }
 
     /// A client for tests that never reach Studio.
@@ -559,6 +577,7 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive("session", None).unwrap(),
             external_grant: None,
+            allowed: None,
         }
     }
 
@@ -572,6 +591,11 @@ impl StudioClient {
         anyhow::ensure!(
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
+        );
+        anyhow::ensure!(
+            self.allowed
+                .is_none_or(|allowed| allowed.contains(&capability)),
+            "{capability} is not available to the runtime outside a model turn"
         );
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
@@ -702,6 +726,28 @@ mod capability_result_tests {
         assert_eq!(error.message, "no");
         let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
         assert_eq!(ok["ok"], true);
+    }
+}
+
+#[cfg(test)]
+mod runtime_scope_tests {
+    use super::{RUNTIME_CAPABILITIES, StudioClient};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_runtime_client_refuses_every_other_capability_before_calling_studio() {
+        let client = StudioClient::for_tests().runtime_only();
+        for capability in ["knowledge.read", "knowledge.publish", "team.get", "context"] {
+            let error = client.execute(capability, json!({})).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains("outside a model turn"),
+                "{capability} must be refused locally, got: {error:#}"
+            );
+        }
+        assert_eq!(
+            RUNTIME_CAPABILITIES,
+            ["team.preview", "team.code_checkpoint", "team.suspend"]
+        );
     }
 }
 

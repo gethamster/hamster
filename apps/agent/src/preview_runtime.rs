@@ -64,8 +64,8 @@ pub fn start() {
 
 /// Starts the idle suspension loop after the model's own suspension was held, unless
 /// this process already runs it. The loop calls Studio with the client of that held
-/// call: a first generation boots without `session.json`, so the boot scope is not
-/// there to fall back on.
+/// call, limited to the runtime's capabilities: a first generation boots without
+/// `session.json`, so the boot scope is not there to fall back on.
 pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::task::JoinHandle<()>> {
     if ARMED.swap(true, Ordering::SeqCst) {
         return None;
@@ -74,7 +74,7 @@ pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::tas
         ARMED.store(false, Ordering::SeqCst);
         return None;
     };
-    Some(runtime.spawn(suspend_when_idle(client, binding)))
+    Some(runtime.spawn(suspend_when_idle(client.runtime_only(), binding)))
 }
 
 async fn run(path: PathBuf) {
