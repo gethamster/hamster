@@ -791,6 +791,14 @@ pub(crate) async fn native(
         return Err(AppError::Forbidden);
     }
     tx.commit().await?;
+    if operation == "team.complete" {
+        // The pull request's Before / After is GitHub work: it runs after the response.
+        tokio::spawn(screenshot::publish(
+            state.clone(),
+            context.organization_id,
+            thread,
+        ));
+    }
     status(state, context.actor_id, context.organization_id, thread).await
 }
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact

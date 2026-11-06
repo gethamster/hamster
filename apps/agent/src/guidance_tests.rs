@@ -134,3 +134,11 @@ fn delivery_receives_the_sandbox_recipe_workflow_and_the_guide_stays_on_demand()
             .any(|content| content.contains("# Writing a sandbox recipe"))
     );
 }
+
+#[test]
+fn delivery_leaves_the_pull_requests_screenshots_to_system() {
+    // GitHub's attachment upload refuses the member's GitHub App token; Studio adds them.
+    let instructions = source("delivery/instructions.md");
+    assert!(!instructions.contains("--attach"));
+    assert!(instructions.contains("System adds the screenshots you sent to the pull request"));
+}

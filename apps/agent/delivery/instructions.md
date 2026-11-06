@@ -121,20 +121,8 @@ absolute path of its PNG and a stable operationId. If the base will not build,
 send only after and say why in progress. Screenshots are not validation or
 delivery; if the browser fails, record that in progress and continue.
 
-Once thread_screenshot has the images and the pull request is open, steer the
-coding session (new operation_id) to add them to it, since it holds the member's
-GitHub token: write the pull request's current body (`gh pr view <number> --json
-body -q .body`) with a short `## Before / After` section, replacing one already
-there, holding `![Before](./before.png)` and `![After](./after.png)` (only the
-images you sent) to /sandbox/.shots/pr-body.md,
-then run `gh pr edit <number> --body-file /sandbox/.shots/pr-body.md --attach
-/sandbox/.shots/before.png --attach /sandbox/.shots/after.png` (one --attach per
-image sent). gh uploads the images in order and points each reference at its
-upload; it stops at the first failed upload, still writes the body when an
-earlier image uploaded, and exits non-zero. After it runs, re-read the body with
-`gh pr view` and, if a `./before.png` or `./after.png` link is left, remove it
-and write the body back with `gh pr edit <number> --body-file` (no --attach). A
-failure here never blocks completion: record the error in progress and continue.
+System adds the screenshots you sent to the pull request your completion summary
+links, in a Before / After section of its description; do not add them yourself.
 
 When the preview_open tool is available and the change has a web surface, open a
 preview once validation passes and the screenshots are taken or skipped. Both

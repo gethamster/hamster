@@ -113,9 +113,8 @@ RUN set -eu; \
     rm /tmp/cursor.tgz; \
     cd /tools && sha256sum cursor-agent/cursor-agent cursor-agent/node cursor-agent/index.js >> tools.sha256
 
-# GitHub CLI 2.103.2 from its release archive. `gh pr edit --attach` (2.99.0 and
-# later) puts a thread's screenshots in its pull request, and 2.103.2 accepts the
-# member's GitHub App token for the upload; Ubuntu 24.04 packages 2.45.0.
+# GitHub CLI 2.103.2 from its release archive, pinned by digest; Ubuntu 24.04
+# packages 2.45.0.
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) digest=62ccf747115ddc61237efffdde66a3c8f70ba249433dc64f70801089b59c59c8 ;; \

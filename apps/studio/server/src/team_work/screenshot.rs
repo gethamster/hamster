@@ -27,6 +27,8 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const LABELS: [&str; 2] = ["before", "after"];
 
 mod collage;
+mod pull_request;
+pub(super) use pull_request::publish;
 
 /// The Studio path that serves one screenshot.
 pub(crate) fn path(thread: Uuid, id: Uuid) -> String {
@@ -231,6 +233,41 @@ pub(super) async fn download(
     Ok(response)
 }
 
+/// The newest sandbox generation's screenshots that can be read, before first, as
+/// (label, PNG). A screenshot that can't be read is left out.
+async fn newest(
+    state: &AppState,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<(&'static str, Vec<u8>)>> {
+    let shots: Vec<Value> = sqlx::query_scalar(
+        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data->>'generation'=(SELECT data->>'generation' FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 ORDER BY (data->>'generation')::bigint DESC LIMIT 1)",
+    )
+    .bind(org)
+    .bind(thread)
+    .bind(ACTION)
+    .fetch_all(&state.pool)
+    .await?;
+    if shots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let storage = Storage::configured()?;
+    let mut images = Vec::new();
+    for label in LABELS {
+        if let Some(shot) = shots.iter().find(|shot| shot["label"] == label) {
+            let object: ObjectRef =
+                serde_json::from_value(shot["object"].clone()).map_err(anyhow::Error::from)?;
+            match storage.read(&object).await {
+                Ok(png) => images.push((label, png)),
+                Err(error) => {
+                    tracing::warn!(%thread, label, ?error, "A thread screenshot can't be read")
+                }
+            }
+        }
+    }
+    Ok(images)
+}
+
 /// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
 /// can read the thread; None when it took none, none of them can be read and decoded, or they
 /// are too busy to fit a tool result. Anyone else gets 404.
@@ -245,32 +282,11 @@ pub(crate) async fn collage(
         .check(actor, org, thread, "read")
         .await
         .map_err(|_| AppError::NotFound)?;
-    let shots: Vec<Value> = sqlx::query_scalar(
-        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data->>'generation'=(SELECT data->>'generation' FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 ORDER BY (data->>'generation')::bigint DESC LIMIT 1)",
-    )
-    .bind(org)
-    .bind(thread)
-    .bind(ACTION)
-    .fetch_all(&state.pool)
-    .await?;
-    if shots.is_empty() {
-        return Ok(None);
-    }
-    let storage = Storage::configured()?;
-    let mut images = Vec::new();
-    for (label, shown) in LABELS.into_iter().zip(["Before", "After"]) {
-        if let Some(shot) = shots.iter().find(|shot| shot["label"] == label) {
-            let object: ObjectRef =
-                serde_json::from_value(shot["object"].clone()).map_err(anyhow::Error::from)?;
-            // A screenshot that can't be read is left out, like one that can't be decoded.
-            match storage.read(&object).await {
-                Ok(png) => images.push((shown, png)),
-                Err(error) => {
-                    tracing::warn!(%thread, label, ?error, "A thread screenshot is left out of its image")
-                }
-            }
-        }
-    }
+    let images: Vec<(&str, Vec<u8>)> = newest(state, org, thread)
+        .await?
+        .into_iter()
+        .map(|(label, png)| (if label == "before" { "Before" } else { "After" }, png))
+        .collect();
     if images.is_empty() {
         return Ok(None);
     }

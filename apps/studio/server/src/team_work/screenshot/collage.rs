@@ -2,8 +2,8 @@
 //! under its label, as one JPEG small enough for a tool result (claude.ai keeps about
 //! 150,000 characters of one; two 1 MiB PNGs in base64 are 2.8 million).
 use image::{
-    DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder,
-    imageops,
+    DynamicImage, GrayImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage,
+    codecs::jpeg::JpegEncoder, imageops,
 };
 use std::io::Cursor;
 
@@ -14,8 +14,10 @@ const PAD: u32 = 16;
 const BAND: u32 = 40;
 /// A taller screenshot, such as a full page, shows its top.
 const MAX_HEIGHT: u32 = 600;
-/// Each 5×7 glyph pixel is a 4×4 block.
-const SCALE: u32 = 4;
+/// The labels, rendered once in Inter SemiBold at 26 px (SIL Open Font License 1.1) as
+/// coverage masks, white for ink, on one shared line box so both sit on one baseline.
+const BEFORE: &[u8] = include_bytes!("labels/before.png");
+const AFTER: &[u8] = include_bytes!("labels/after.png");
 const INK: Rgb<u8> = Rgb([31, 35, 40]);
 const PAPER: Rgb<u8> = Rgb([255, 255, 255]);
 /// The JPEG's target size: its base64, about 87,000 characters, leaves the rest of a tool
@@ -66,7 +68,7 @@ pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec
     let mut canvas = RgbImage::from_pixel(wide, PAD + BAND + tallest + PAD, PAPER);
     for (index, (label, panel)) in panels.iter().enumerate() {
         let left = PAD + index as u32 * (SHARE + PAD);
-        write(&mut canvas, left, PAD, label);
+        write(&mut canvas, left, label);
         imageops::replace(&mut canvas, panel, left.into(), (PAD + BAND).into());
     }
     // The best quality, then the largest size (in quarters), that fits the budget.
@@ -92,38 +94,31 @@ pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec
     Ok(None)
 }
 
-/// The labels' letters as 5×7 glyphs, one row per entry, leftmost pixel in bit 4.
-fn glyph(letter: char) -> [u8; 7] {
-    match letter {
-        'A' => [
-            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
-        ],
-        'B' => [
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
-        ],
-        'e' => [0, 0, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],
-        'f' => [
-            0b00110, 0b01001, 0b01000, 0b11100, 0b01000, 0b01000, 0b01000,
-        ],
-        'o' => [0, 0, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
-        'r' => [0, 0, 0b10110, 0b11001, 0b10000, 0b10000, 0b10000],
-        't' => [
-            0b01000, 0b01000, 0b11100, 0b01000, 0b01000, 0b01001, 0b00110,
-        ],
-        _ => [0; 7],
-    }
+/// A label's coverage mask; None for a label without one.
+fn label(text: &str) -> Option<GrayImage> {
+    let png = match text {
+        "Before" => BEFORE,
+        "After" => AFTER,
+        _ => return None,
+    };
+    image::load_from_memory_with_format(png, ImageFormat::Png)
+        .ok()
+        .map(|mask| mask.to_luma8())
 }
 
-fn write(canvas: &mut RgbImage, left: u32, top: u32, text: &str) {
-    for (index, letter) in text.chars().enumerate() {
-        let x = left + index as u32 * 6 * SCALE;
-        for (row, bits) in glyph(letter).into_iter().enumerate() {
-            for column in (0..5).filter(|column| bits & (0b10000 >> column) != 0) {
-                for (dx, dy) in (0..SCALE).flat_map(|dx| (0..SCALE).map(move |dy| (dx, dy))) {
-                    canvas.put_pixel(x + column * SCALE + dx, top + row as u32 * SCALE + dy, INK);
-                }
-            }
-        }
+/// The label in ink over the paper, its line box centred in the band above the screenshot.
+fn write(canvas: &mut RgbImage, left: u32, text: &str) {
+    let Some(mask) = label(text) else {
+        return;
+    };
+    let top = PAD + BAND.saturating_sub(mask.height()) / 2;
+    for (x, y, coverage) in mask.enumerate_pixels() {
+        let ink = u16::from(coverage.0[0]);
+        let pixel = Rgb(std::array::from_fn(|channel| {
+            ((u16::from(INK.0[channel]) * ink + u16::from(PAPER.0[channel]) * (255 - ink)) / 255)
+                as u8
+        }));
+        canvas.put_pixel(left + x, top + y, pixel);
     }
 }
 
@@ -159,7 +154,25 @@ mod tests {
 
     /// Whether a label's ink is in the band from `left` to `right`.
     fn inked(image: &RgbImage, left: u32, right: u32) -> bool {
-        (left..right).any(|x| (PAD..PAD + 7 * SCALE).any(|y| image.get_pixel(x, y).0[0] < 100))
+        (left..right).any(|x| (PAD..PAD + BAND).any(|y| image.get_pixel(x, y).0[0] < 100))
+    }
+
+    fn width(text: &str) -> u32 {
+        label(text).expect("a rendered label").width()
+    }
+
+    #[test]
+    fn the_labels_are_smooth_type_on_one_line_box() {
+        let (before, after) = (label("Before").unwrap(), label("After").unwrap());
+        assert_eq!(before.height(), after.height(), "one baseline");
+        assert!(before.height() <= BAND && before.width() < SHARE);
+        // Anti-aliased edges, not the old blocky 5×7 glyphs: many partly covered pixels.
+        let partial = before
+            .pixels()
+            .filter(|p| (32..224).contains(&p.0[0]))
+            .count();
+        assert!(partial > 50, "{partial} partly covered pixels");
+        assert!(label("During").is_none());
     }
 
     #[test]
@@ -174,13 +187,16 @@ mod tests {
         // Each half is 488 wide: 1440×900 scales to 488×305.
         assert_eq!(image.dimensions(), (1024, PAD + BAND + 305 + PAD));
         let after = PAD + 488 + PAD;
-        assert!(inked(&image, PAD, PAD + 6 * 6 * SCALE), "Before is written");
         assert!(
-            inked(&image, after, after + 5 * 6 * SCALE),
+            inked(&image, PAD, PAD + width("Before")),
+            "Before is written"
+        );
+        assert!(
+            inked(&image, after, after + width("After")),
             "After is written"
         );
         assert!(
-            !inked(&image, PAD + 6 * 6 * SCALE, after),
+            !inked(&image, PAD + width("Before"), after),
             "nothing else is"
         );
         assert!(jpeg.len() <= BUDGET, "{} bytes", jpeg.len());
@@ -197,8 +213,8 @@ mod tests {
             image.dimensions(),
             (PAD + 488 + PAD, PAD + BAND + 305 + PAD)
         );
-        assert!(inked(&image, PAD, PAD + 5 * 6 * SCALE), "After is written");
-        assert!(!inked(&image, PAD + 5 * 6 * SCALE, PAD + 488));
+        assert!(inked(&image, PAD, PAD + width("After")), "After is written");
+        assert!(!inked(&image, PAD + width("After"), PAD + 488));
         let pages = stitch(&[
             ("Before", png(1440, 4000, true)),
             ("After", png(1440, 4000, true)),
