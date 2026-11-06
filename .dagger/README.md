@@ -60,7 +60,7 @@ runtime artifact to R2. The Mac stage consumes the owning payload unchanged;
 preparation service to the candidate catalog before signing. Linux target
 publication uses the owning Linux build output with the existing `--linux-build`
 argument. These commands queue developer-preview component points through the
-current release-track workflow; they do not publish a replacement combined
+current trusted Foundry/SRE release-track publisher; they do not publish a replacement combined
 cross-component release. Promote the matching native Releases component into the candidate baseline before
 Studio adds its preparation service, so the installed host API supports the same
 preparation contract. The hosted Studio image already contains the scanner;
@@ -129,7 +129,7 @@ worker adapter uses the same files via `RELEASE_ARTIFACT_INPUTS` and
 `RELEASE_SOURCE_INPUTS`. Candidate Studio assembly fails closed if the worker is
 missing. Catalog assembly retains source/receipt provenance for the worker,
 controller, implementation, and packaged Python runtime before existing signing,
-developer-preview, early-release, and cleanup steps.
+Foundry-owned developer-preview and early-release qualification, and cleanup steps.
 
 For the hosted API, use the existing `oss-releases` `release-image` command from
 its canonical clean checkout (see that repository's “Publish the Releases image
