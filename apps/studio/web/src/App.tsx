@@ -17,7 +17,7 @@ import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
@@ -42,6 +42,9 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
+// The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
+const isIndexHash = (hash: string) => /^#dev\/components(?:[/?]|$)/.test(hash);
+const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
 type Thread = any;
 type ThreadKind = "goal" | "initiative" | "work";
 
@@ -57,17 +60,22 @@ export default function App() {
   const [documentId, setDocumentId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("document"));
   const [decisionId, setDecisionId] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("decision"));
   const [emails, setEmails] = useState(() => window.location.hash === "#email");
+  const [designIndex, setDesignIndex] = useState(() => isIndexHash(window.location.hash));
   useEffect(() => {
     const route = () => {
       const parameters = new URLSearchParams(window.location.hash.slice(1));
       setDocumentId(parameters.get("document"));
       setDecisionId(parameters.get("decision"));
       setEmails(window.location.hash === "#email");
+      setDesignIndex(isIndexHash(window.location.hash));
     };
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (emails) return <EmailConfirmations />;
+  // The MCP Apps index is for the installation's own team, never its customers: without the session's grant the
+  // link opens the workspace, as any unknown link does.
+  if (designIndex && session.designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;

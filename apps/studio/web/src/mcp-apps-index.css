@@ -1,0 +1,126 @@
+/* Studio's MCP Apps index (McpAppsIndex.tsx). Studio's tokens only; the host colours around each card come from
+   mcp-apps-hosts.ts, as the card harness draws them. */
+
+.mcp-index-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-8);
+  margin-bottom: var(--space-6);
+}
+.mcp-index-stepper {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+
+/* The host's conversation around one card: the frame is the card's width; the host draws its edge inline. */
+.mcp-app-card-canvas {
+  width: max-content;
+  padding: var(--space-4);
+  border-radius: var(--radius-control);
+}
+.mcp-app-card-canvas[data-mode="fullscreen"] {
+  padding: 0;
+}
+.mcp-app-card-frame {
+  display: block;
+  border: 1px solid;
+  /* The host's corners, as the card harness (tests/chatgpt-host/index.html) draws them. */
+  border-radius: 12px;
+  background: transparent;
+}
+.mcp-app-card-canvas[data-mode="fullscreen"] .mcp-app-card-frame {
+  border: 0;
+  border-radius: var(--radius-control);
+}
+
+/* The grid: one column track per cell width, so every surface's states line up under each other. A surface's
+   heading spans the row before its cells. */
+.mcp-index-grid-scroll {
+  overflow-x: auto;
+  padding-bottom: var(--space-8);
+}
+.mcp-index-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(var(--mcp-index-cell) + 2 * var(--space-4)));
+  align-items: start;
+  gap: var(--space-6);
+}
+.mcp-index-row-head {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.mcp-index-row-head:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.mcp-index-row-head h2 {
+  margin: 0;
+  font: var(--font-section-heading);
+}
+.mcp-index-row-head p {
+  margin: 0;
+  color: var(--text-muted);
+}
+.mcp-index-cell {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  min-width: 0;
+}
+.mcp-index-cell figcaption {
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+.mcp-index-row-head a,
+.mcp-index-cell figcaption a {
+  color: inherit;
+  text-decoration: none;
+}
+.mcp-index-row-head a:hover,
+.mcp-index-cell figcaption a:hover {
+  text-decoration: underline;
+}
+
+/* Where a card breaks a rule: muted meta text, led by a label in the foreground colour. */
+.mcp-index-deviations {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-width: 40rem;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-index-deviates {
+  color: var(--foreground);
+  font-weight: var(--weight-medium);
+}
+
+/* One surface: the card, then its rules. */
+.mcp-index-stage {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  overflow-x: auto;
+  margin-bottom: var(--space-8);
+}
+.mcp-index-sections {
+  display: grid;
+  gap: var(--space-8);
+  max-width: 64rem;
+  padding-bottom: var(--space-8);
+}
+.mcp-index-sections a {
+  color: inherit;
+}

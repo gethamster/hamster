@@ -1,0 +1,79 @@
+{
+  "structuredContent": {
+    "revision": "44444444-4444-4444-8444-444444444444",
+    "document": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000101",
+      "path": "decisions/01.md",
+      "title": "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off",
+      "type": "Decision",
+      "standing": "accepted",
+      "rationale": "Pending ALTERs re-ran during every shard rebalance in the multi-region fanout and tripped query timeouts under sustained load. One moving part at a time until Frankfurt is cut over.",
+      "appliesTo": [
+        "clickhouse-events-ddl",
+        "frankfurt-cutover"
+      ],
+      "content": "---\nsupabuild:\n  status: accepted\n---\n# Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off\n\nOwner: Marcus Rodriguez, Platform + Ingest.\n\nNo DDL on the ClickHouse `events` table, its materialized views or its projections, in any edge region, until the EU-Frankfurt POP cutover is signed off.",
+      "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000101"
+    },
+    "links": {
+      "outgoing": [
+        {
+          "rel": "references",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000102",
+            "title": "Every cutover step names its rollback before it runs",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        }
+      ],
+      "backlinks": [
+        {
+          "rel": "constrained_by",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000118",
+            "title": "Billing meter counts events in its own table",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        },
+        {
+          "rel": "references",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000121",
+            "title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+            "standing": "proposed",
+            "status": "proposed",
+            "revision": ""
+          }
+        }
+      ]
+    },
+    "receipts": [
+      {
+        "id": "r-01",
+        "action": "accept",
+        "actor": "Marcus Rodriguez",
+        "at": "2026-10-28T11:00:00Z",
+        "channel": "studio",
+        "rationale": "Agreed with Jordan on the platform sync. Holds until Frankfurt signs off."
+      }
+    ],
+    "proposedBy": null,
+    "canDecide": false,
+    "untrusted": [
+      "document",
+      "links",
+      "receipts"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decision",
+      "title": "Decision"
+    }
+  }
+}

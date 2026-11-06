@@ -1,0 +1,19 @@
+{
+  "structuredContent": {
+    "revision": "r1",
+    "query": "kubernetes autoscaling",
+    "canDecide": true,
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": [
+      "decisions"
+    ],
+    "decisions": []
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decisions",
+      "title": "Find decisions"
+    }
+  }
+}

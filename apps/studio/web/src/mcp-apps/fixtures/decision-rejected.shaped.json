@@ -1,0 +1,61 @@
+{
+  "structuredContent": {
+    "revision": "44444444-4444-4444-8444-444444444444",
+    "document": {
+      "id": "7e55e7a0-5eed-4000-8000-000000000114",
+      "path": "decisions/14.md",
+      "title": "Fall back to ingest shards when replica lags",
+      "type": "Decision",
+      "standing": "historical",
+      "rationale": "For the four days around the keynote, a slower query from the shards seems better to me than a lag error on stage.",
+      "appliesTo": [
+        "cohort-builder",
+        "dashboard-reads"
+      ],
+      "content": "---\nsupabuild:\n  status: rejected\n---\n# Fall back to ingest shards when replica lags\n\nOwner: Sarah Chen.\n\nProposal for Resolve week only.",
+      "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000114"
+    },
+    "links": {
+      "outgoing": [
+        {
+          "rel": "references",
+          "document": {
+            "id": "7e55e7a0-5eed-4000-8000-000000000103",
+            "title": "Cohort builder and dashboard reads run on the analytics read replica",
+            "standing": "accepted",
+            "status": "accepted",
+            "revision": ""
+          }
+        }
+      ],
+      "backlinks": []
+    },
+    "receipts": [
+      {
+        "id": "r-14",
+        "action": "reject",
+        "actor": "Marcus Rodriguez",
+        "at": "2026-11-04T09:30:00Z",
+        "channel": "studio",
+        "rationale": "Shard reads are what caused the July timeouts, and the replica decision moved cohort reads off the shards for that reason."
+      }
+    ],
+    "proposedBy": {
+      "actor": "Sarah Chen",
+      "at": "2026-11-03T10:05:00Z"
+    },
+    "canDecide": false,
+    "untrusted": [
+      "document",
+      "links",
+      "receipts"
+    ]
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "decision",
+      "title": "Decision"
+    }
+  }
+}

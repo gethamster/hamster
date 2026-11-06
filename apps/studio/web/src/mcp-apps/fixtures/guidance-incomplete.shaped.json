@@ -1,0 +1,35 @@
+{
+  "structuredContent": {
+    "applicableDecisions": [
+      {
+        "id": "7e55e7a0-5eed-4000-8000-000000000102",
+        "title": "Every cutover step names its rollback before it runs",
+        "rationale": "If a regional routing step goes wrong we need a tested way back, not a plan written during the incident."
+      }
+    ],
+    "method": [],
+    "openProposals": [],
+    "openQuestions": [
+      {
+        "id": "oq-1",
+        "question": "Who signs off the 100% step while Marcus is out?"
+      }
+    ],
+    "selection": {
+      "complete": false,
+      "unresolved": [
+        {
+          "detail": "No decision names who signs off a cutover step."
+        }
+      ]
+    },
+    "studioUrl": "{origin}/#knowledge&project={project}"
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "guidance",
+      "title": "Guidance"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "structuredContent": {
+    "error": {
+      "code": "not_found",
+      "status": 404,
+      "message": "The requested item was not found.",
+      "retryable": false,
+      "recovery": "Check the id and try again."
+    }
+  },
+  "isError": true
+}

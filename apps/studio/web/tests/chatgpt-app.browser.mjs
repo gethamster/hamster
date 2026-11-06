@@ -3,7 +3,7 @@
 // list, and every card rendered in an MCP Apps host across states, themes, widths and host shapes
 // (ChatGPT's, claude.ai's with its style variables, and Claude Desktop's results without
 // structuredContent). Never mock auth or the server.
-// The only non-live tool results are the files in chatgpt-host/fixtures (`*.shaped.json`, written
+// The only non-live tool results are the files in src/mcp-apps/fixtures (`*.shaped.json`, written
 // to the server's exact result shapes for states a live run can't produce on demand) and the
 // capture results recorded from this stack in $TMPDIR/supabuild-chatgpt/recorded.
 //
@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { CARD_WORDS } from '../src/mcp-apps-cards.mjs';
+import { shapedResult } from '../src/mcp-apps-fixtures.mjs';
 
 const origin = process.env.STUDIO_PUBLIC_ORIGIN?.replace(/\/+$/, '');
 const email = process.env.STUDIO_LOGIN_EMAIL;
@@ -44,7 +45,8 @@ const work = join(tmpdir(), 'supabuild-chatgpt');
 const shots = process.env.SUPABUILD_HARNESS_SHOTS || join(work, 'harness-shots');
 const recorded = join(work, 'recorded');
 const hostRoot = fileURLToPath(new URL('./chatgpt-host', import.meta.url));
-const fixtures = join(hostRoot, 'fixtures');
+// Shared with Studio's MCP Apps index, which renders the same results in the real view.
+const fixtures = fileURLToPath(new URL('../src/mcp-apps/fixtures', import.meta.url));
 const hostDist = join(work, 'harness-host');
 
 const CHATGPT_CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
@@ -342,12 +344,7 @@ async function startHost(tokens, project) {
     if (name) {
       const file = [join(fixtures, name), join(recorded, name)].find(existsSync);
       if (!file) return void res.writeHead(404).end();
-      const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
-      // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
-      if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
-      // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift; a
-      // fixture's other blocks (a delivered thread's walkthrough image) follow it as Studio sends them.
-      result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }, ...(result.content ?? []).filter(block => block.type !== 'text')];
+      const result = shapedResult(await readFile(file, 'utf8'), { origin, project: project.id });
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
     await sendFile(res, hostDist, path === '/' ? '/index.html' : path);

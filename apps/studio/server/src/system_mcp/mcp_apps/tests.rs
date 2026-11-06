@@ -542,6 +542,15 @@ fn decide_fixtures_match_decided() {
     assert_eq!(committed, built, "the fixtures should be:\n{built:#}");
 }
 
+/// The view's document with Studio's own origin, which Studio's MCP Apps index hosts: a change to
+/// `shell` fails until `web/src/mcp-apps/view-shell.html` matches it.
+#[test]
+fn view_shell_matches_the_index_copy() {
+    let committed = include_str!("../../../../web/src/mcp-apps/view-shell.html");
+    let built = shell("");
+    assert_eq!(committed.trim_end(), built, "the shell should be:\n{built}");
+}
+
 #[test]
 fn decide_proposal_is_app_only() {
     let tool = serde_json::to_value(decide_definition()).unwrap();
