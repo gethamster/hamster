@@ -368,15 +368,13 @@ async fn decision_statuses(
         .await?
         .into_iter()
         .collect();
-    // Only a key that was waiting can turn into `accepted`, `rejected` or `withdrawn`.
+    // Only a key that involved this member can turn into `accepted`, `rejected` or `withdrawn`.
+    // A member who cannot decide still lists proposals: they may have proposed one.
     let recorded: BTreeSet<Uuid> = keys
         .iter()
-        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.waiting()))
+        .filter(|(_, key)| serde_json::from_str::<DecisionKey>(key).is_ok_and(|key| key.involved()))
         .map(|(resource, _)| *resource)
         .collect();
-    if !decider && recorded.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
     let mut statuses = current(state, grant, only).await?;
     for resource in recorded {
         if let std::collections::btree_map::Entry::Vacant(entry) = statuses.entry(resource) {
@@ -384,7 +382,8 @@ async fn decision_statuses(
         }
     }
     for status in statuses.values_mut() {
-        status["decider"] = json!(decider);
+        status["decider"] = json!(decider && named(status, grant));
+        status["proposer"] = json!(proposed_by(status, grant));
     }
     statuses.retain(|resource, status| {
         let key = serde_json::to_string(&DecisionKey::of(status)).ok();
@@ -394,7 +393,7 @@ async fn decision_statuses(
     for (resource, status) in statuses.iter_mut() {
         if DecisionKey::of(status).waiting() && status.get("proposedBy").is_none() {
             let read = document(state, grant, *resource).await;
-            read_in_full(status, read, decider, *resource);
+            read_in_full(status, read, *resource);
         }
     }
     Ok(Some(
@@ -407,16 +406,14 @@ async fn decision_statuses(
 
 /// A listed proposal's full read replaces its listed status. A failed read keeps the listed
 /// status, sent without `proposedBy`, rather than hold every event of the subscription.
-pub(super) fn read_in_full(
-    status: &mut Value,
-    read: AppResult<Value>,
-    decider: bool,
-    resource: Uuid,
-) {
+pub(super) fn read_in_full(status: &mut Value, read: AppResult<Value>, resource: Uuid) {
     match read {
         Ok(read) => {
+            // The listing already decided this member's part in it.
+            let (decider, proposer) = (status["decider"].clone(), status["proposer"].clone());
             *status = read;
-            status["decider"] = json!(decider);
+            status["decider"] = decider;
+            status["proposer"] = proposer;
         }
         Err(error) => {
             tracing::warn!(%resource, %error, "MCP Events proposer read failed; sent without proposedBy");
@@ -492,6 +489,27 @@ async fn document(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<
     }
 }
 
+/// Whether a proposal asks this member to decide: it names no deciders (every approver), or
+/// names them. A proposal that names others is not this member's request, so it stays quiet.
+fn named(status: &Value, grant: &Grant) -> bool {
+    let deciders = status["document"]["deciders"].as_array();
+    deciders.is_none_or(|ids| {
+        ids.is_empty()
+            || ids
+                .iter()
+                .any(|id| id.as_str() == Some(grant.actor_id.to_string().as_str()))
+    })
+}
+
+/// Whether this member published the proposal's current content. A listed proposal carries
+/// it on the document, a read one beside it.
+fn proposed_by(status: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    [&status["document"]["proposedBy"], &status["proposedBy"]]
+        .iter()
+        .any(|by| by["actorId"].as_str() == Some(me.as_str()))
+}
+
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
 /// grant can read now, recorded with the subscription and without delivery, so proposals
 /// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
@@ -500,24 +518,38 @@ pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
     only: Option<Uuid>,
-) -> AppResult<Vec<(Uuid, String)>> {
+) -> AppResult<store::Seen> {
+    let mut seen = store::Seen::default();
     // Nothing published yet: nothing to list, and no object storage to ask.
     if knowledge_files::head(state, grant.project_id)
         .await?
         .is_none()
     {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
     if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
-    let mut seen = Vec::new();
     for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
-        status["decider"] = json!(true);
+        status["decider"] = json!(named(&status, grant));
+        status["proposer"] = json!(proposed_by(&status, grant));
+        // Asked of this member by name: sent once the subscription exists, not recorded.
+        if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
+            seen.owed = true;
+            continue;
+        }
         let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
-        seen.push((resource, key));
+        seen.keys.push((resource, key));
     }
     Ok(seen)
+}
+
+/// Whether the proposal names this member among its deciders (not merely names none).
+fn asks_by_name(status: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    status["document"]["deciders"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(me.as_str())))
 }
 
 /// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after

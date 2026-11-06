@@ -327,6 +327,7 @@ impl Graph {
             "status": c.and_then(|c| c.status).map(Status::as_str),
             "standing": self.standing(id),
             "appliesTo": c.map(|c| c.applies_to.clone()).unwrap_or_default(),
+            "deciders": c.map(|c| c.deciders.clone()).unwrap_or_default(),
         });
         if let Some(term) = c.and_then(|c| c.term.as_ref()) {
             summary["term"] = term_json(term);

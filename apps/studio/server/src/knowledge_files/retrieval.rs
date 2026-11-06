@@ -292,6 +292,6 @@ fn proposer(history: &[Value], content: &str) -> Value {
         .find(|entry| entry["contentSha256"] == sha.as_str())
         .map_or(
             Value::Null,
-            |entry| json!({"actor":entry["actor"],"at":entry["at"]}),
+            |entry| json!({"actor":entry["actor"],"actorId":entry["actorId"],"at":entry["at"]}),
         )
 }
