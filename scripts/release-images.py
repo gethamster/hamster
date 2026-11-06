@@ -157,8 +157,13 @@ def record(reference, commit):
 
 
 def upload_r2(publisher, directory, key, commit, reference):
-    archive = directory / (key + '.docker.tar')
-    run(['docker', 'save', '--output', str(archive), reference])
+    archive = directory / (key + '.docker.tar.gz')
+    with archive.open('xb') as compressed, subprocess.Popen(
+        ['docker', 'save', reference], stdout=subprocess.PIPE
+    ) as save:
+        with save.stdout:
+            run(['gzip', '-n', '-c'], stdin=save.stdout, stdout=compressed)
+        require(save.wait() == 0, 'Docker could not export the release image')
     receipt = json.loads(output([sys.executable, str(publisher), '--component', key,
                                 '--target', 'linux-x86_64', '--source-commit', commit,
                                 '--artifact', str(archive)], text=True))
