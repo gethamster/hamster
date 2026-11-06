@@ -1,0 +1,101 @@
+---
+name: live-eval
+description: >-
+  Use to validate a change live before merging: bring up or reuse a `cargo dev`
+  stack and drive it through the real System MCP (OAuth, Discovery and Delivery
+  agents included) with one-off calls or scratch scenario scripts, without
+  committing tests. "Live validation" means this, not database tests.
+metadata:
+  audience: "contributors"
+---
+
+# Live eval
+
+Validate a change the way a person's agent host would use it: against a running
+`cargo dev` stack, through `<origin>/mcp`, with a real OAuth grant, real Discovery and
+Delivery agents and real models. Database-backed `postgres_*` tests, even when they call
+the MCP handler, are not live validation; they skip the transport, the host's tool
+listing, the agents and the models.
+
+Scenarios are throwaway by default: write them in the session scratchpad, run them, and
+report what was observed. Committed tests stay the repository's choice
+([verified-delivery](../verified-delivery/SKILL.md)); this skill exists so checking a
+change does not require writing one.
+
+## 1. Get a stack on the intended revision
+
+`cargo dev` runs the whole stack; see `apps/cli/README.md`. Slots let stacks run side by
+side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×1000`).
+
+- Reuse the slot you own if it is up: `python3 -I .agents/skills/live-eval/scripts/live_eval.py status`.
+- Otherwise pick a free one (`docker ps | grep supabuild-dev` shows slots in use) and
+  start it in the background from the checkout under test:
+  `SUPABUILD_DEV_SLOT=4 cargo dev up --no-open`. The first start builds everything and
+  takes a while; it needs a `.env` (copy `.env.example`), gcloud application-default
+  credentials for the models, and about 20 GiB of free disk.
+- A stack serves the revision it was started from. After changing or merging code,
+  stop it (Ctrl-C or stop the background task) and start it again before testing.
+- Never stop, reset or reuse another person's slot. `cargo dev reset` only on your own,
+  and only when a fresh install is what you are testing.
+
+Run every command below with the same `SUPABUILD_DEV_SLOT`.
+
+## 2. Connect
+
+```sh
+python3 -I .agents/skills/live-eval/scripts/live_eval.py connect           # the seeded founder
+python3 -I .agents/skills/live-eval/scripts/live_eval.py connect --teammate
+```
+
+It signs in with the slot's seeded account (`fixture/logins.json`), registers an OAuth
+client, consents for the account's first project (`--project <id>` for another) and
+exchanges the code, exactly as Grok or ChatGPT would. The token is cached under the
+slot's state directory with private permissions; `--fresh` replaces it. A new account
+with no project needs one created in Studio first.
+
+## 3. Call and run
+
+One call, printing the tool's structured result:
+
+```sh
+python3 -I .agents/skills/live-eval/scripts/live_eval.py call read '{"path":"/"}'
+python3 -I .agents/skills/live-eval/scripts/live_eval.py call create '{"path":"knowledge/scope/x.md?key=k1","body":"---\ntype: scope\n---\n# X\n"}'
+```
+
+A scenario is a Python file run with a ready `ev`:
+
+```python
+saved = ev.call("create", path=f"knowledge/scope/x.md?key={ev.key('save')}", body=CONTENT)
+ev.expect(not saved["isError"], "saved", saved)
+ask = ev.call("create", path=f"discovery?key={ev.key('ask')}", body="Propose a scope for …")
+settled = ev.wait_discovery(ask["invocationId"])          # follows the real Discovery agent
+ev.expect(settled["status"] == "completed", "discovery finished", settled)
+```
+
+- `ev.call(tool, **arguments)`: one `tools/call`; the structured result plus `isError`.
+- `ev.key(name)`: a fresh idempotency key per run, so reruns don't replay.
+- `ev.wait(path, done, timeout)`, `ev.wait_discovery(id)`, `ev.wait_thread(id)`: re-read
+  until settled.
+- `ev.expect(condition, label, detail)`: prints PASS or FAIL; the run exits non-zero
+  on any failure.
+- `ev.mcp.tools()` lists what this host sees; `ev.mcp.project` is the granted project.
+
+Run it with `python3 -I .agents/skills/live-eval/scripts/live_eval.py run <scratchpad>/scenario.py`. `--teammate` runs it as the
+second member, for permission and multi-person journeys. Examples worth reusing live in
+`scenarios/`; copy one to the scratchpad and adapt it.
+
+Discovery asks and delivery threads call real models and can take minutes. Say before
+running a scenario that starts agent work, keep it to the asks the change needs, and let
+it finish rather than replaying it.
+
+## 4. Decide and report
+
+Pass only on what the stack returned: the results, the operation and document IDs, and
+the revision the slot serves. A failure is a finding to fix forward, not a reason to
+change the scenario until it passes. Report which layers ran (OAuth, MCP transport,
+Studio, Discovery, Delivery, models) and what was not exercised, such as a hosted
+client's own UI.
+
+Clean up what the eval created when cleanup is part of the change; leave the slot
+running if you will test again, and stop it when done
+([workspace-cleanup](../workspace-cleanup/SKILL.md)).
