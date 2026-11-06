@@ -150,19 +150,19 @@
         },
         "openshell": {
           "artifacts": {
-            "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.50/openshell-2b5c467022cfaa55.tar.gz",
-              "sha256": "2b5c467022cfaa55620cdd70472adffbee462751a07ddbf44818bc6696d4cb7b",
-              "bytes": 55613229
-            },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.43-local-sandbox.1/system-native-local-darwin-arm64-openshell-53f4e16bdf425c16.tar.gz",
-              "sha256": "53f4e16bdf425c16b0f3f084ae6f5403051683aee186c30bb6d74b0107fe8ba6",
-              "bytes": 46449002
+              "bytes": 46557995,
+              "sha256": "f5618f7b4a79d114773104f44b1e386e81612a7ddb53d54457759b7a066333d6",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.45-openshell.2/system-native-local-darwin-arm64-openshell-f5618f7b4a79d114.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 55550876,
+              "sha256": "1c65cafac740c43ee9ed6a071e168336868d337c35111771664f6efc0d6e5030",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.56/openshell-1c65cafac740c43e.tar.gz"
             }
           },
-          "source_commit": "92c6d3da0ddf1083256785720004891f64646f2b",
-          "version": "0.1.6-system.5"
+          "source_commit": "7aec4f71df49a957884d95378fd4647de6151043",
+          "version": "0.1.6-system.6"
         },
         "openshell-kata": {
           "artifacts": {
@@ -392,8 +392,8 @@
       "feature_flags": {
         "studio.release-details": false
       },
-      "generation": 55,
-      "release_id": "system-42cf0c9253b4821cb4e9da3e",
+      "generation": 58,
+      "release_id": "system-5c9b8397c256c5dbe4d1643d",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -430,9 +430,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.44-update-poll.1/system-update-local-darwin-arm64.json",
-            "sha256": "6a6d7761c83cf642e29ecf824857e422f302b96da997f8611f62cbd04622a1ac",
-            "bytes": 9219
+            "bytes": 9207,
+            "sha256": "9a0c3a130744905bc492991445bb92a737c75d88865a60b758837b694c0fce2b",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.45-openshell.2/system-update-local-darwin-arm64.json"
           }
         },
         "local-linux-x86_64": {
@@ -474,8 +474,8 @@
           ],
           "manifest": {
             "bytes": 9127,
-            "sha256": "7c35241f2be0c89050b4f3adff094c3498b55e081e08451a5de500b179d3762a",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/0f26cb2bf98ab8ec025c55ad65784ea36ec0568867fbcd02dc5496dd8b31c2c8/manifest.json"
+            "sha256": "9169fb8e19bd9d613c08a3ac28620e392cc154035a7b8d0002a292f78531da95",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/f8af5e76c13da0bc3ad633c55646dfd942f62466ef2436683bc4431e17160229/manifest.json"
           }
         }
       }
