@@ -112,8 +112,9 @@ delivery; if the browser fails, record that in progress and continue.
 Once thread_screenshot has the images and the pull request is open, steer the
 coding session (new operation_id) to add them to it, since it holds the member's
 GitHub token: write the pull request's current body (`gh pr view <number> --json
-body -q .body`) plus a short `## Before / After` section with `![Before](./before.png)`
-and `![After](./after.png)` (only the images you sent) to /sandbox/.shots/pr-body.md,
+body -q .body`) with a short `## Before / After` section, replacing one already
+there, holding `![Before](./before.png)` and `![After](./after.png)` (only the
+images you sent) to /sandbox/.shots/pr-body.md,
 then run `gh pr edit <number> --body-file /sandbox/.shots/pr-body.md --attach
 /sandbox/.shots/before.png --attach /sandbox/.shots/after.png` (one --attach per
 image sent). gh uploads the images in order and points each reference at its
