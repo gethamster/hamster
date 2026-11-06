@@ -105,6 +105,7 @@ fn delivery_receives_the_sandbox_recipe_workflow_and_the_guide_stays_on_demand()
         "system-agent recipe check",
         "snapshot_trial",
         "offers a sandbox recipe",
+        "leave out\ninternal identifiers",
     ] {
         assert!(instructions.contains(needle), "{needle}");
     }
