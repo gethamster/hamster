@@ -287,7 +287,7 @@ for `sign`.
   "components": {
     "system-helper": {"version": "0.1.13"},
     "local-sandbox-access": {"kind": "application"},
-    "openshell": {"version": "0.1.6-system.5", "source_commit": "OPENSHELL_COMMIT",
+    "openshell": {"version": "0.1.6-system.6", "source_commit": "OPENSHELL_COMMIT",
                   "release_assets": {"cli": "/private/openshell-aarch64-apple-darwin.tar.gz",
                                      "gateway": "/private/openshell-gateway-aarch64-apple-darwin.tar.gz"}}
   },
