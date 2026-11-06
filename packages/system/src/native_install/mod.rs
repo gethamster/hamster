@@ -286,9 +286,8 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
     match &options.source {
         ReleaseSource::Directory(root) => {
             let root = root.canonicalize()?;
-            if cfg!(target_os = "macos")
-                && let Some(signed) =
-                    crate::host_update::acquire_portable_directory(&root, &options.scope)?
+            if let Some(signed) =
+                crate::host_update::acquire_portable_directory(&root, &options.scope)?
             {
                 return Ok(Acquired {
                     path: signed.catalog_path,
@@ -334,23 +333,19 @@ fn acquire(options: &InstallOptions, state: &Path) -> Result<Acquired> {
             let root = paths::under(state, "download")?;
             paths::private_directory(&root)?;
             let staging = tempfile::tempdir_in(&root)?.keep();
-            if cfg!(target_os = "macos") {
-                if let Some(signed) = crate::host_update::acquire_portable_release(
-                    &version,
-                    &options.scope,
-                    &staging,
-                )? {
-                    return Ok(Acquired {
-                        path: signed.catalog_path,
-                        source: ReleaseSource::Github(version),
-                        signed_envelope: Some(signed.envelope),
-                    });
-                }
-                ensure!(
-                    legacy_release(&version),
-                    "this native release requires signed update metadata; legacy fallback is limited to releases through v0.1.11"
-                );
+            if let Some(signed) =
+                crate::host_update::acquire_portable_release(&version, &options.scope, &staging)?
+            {
+                return Ok(Acquired {
+                    path: signed.catalog_path,
+                    source: ReleaseSource::Github(version),
+                    signed_envelope: Some(signed.envelope),
+                });
             }
+            ensure!(
+                legacy_release(&version),
+                "this native release requires signed update metadata; legacy fallback is limited to releases through v0.1.11"
+            );
             let filename = format!("system-native-{}-{}.json", options.scope, platform());
             download(&version, &filename, &staging)?;
             let path = staging.join(filename);

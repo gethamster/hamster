@@ -115,9 +115,11 @@ pub(crate) async fn route(
     tx.commit().await?;
     let row = sqlx::query("SELECT b.id,b.route_url FROM team_workspaces w LEFT JOIN team_workspace_bindings b ON b.project_id=w.project_id AND b.generation=w.generation AND b.state='active' AND w.phase='active' WHERE w.project_id=$1")
         .bind(project).fetch_one(&state.pool).await?;
-    let binding: Uuid = row
-        .get::<Option<Uuid>, _>("id")
-        .ok_or_else(|| AppError::Unavailable("The team workspace is not active.".into()))?;
+    let binding: Uuid = row.get::<Option<Uuid>, _>("id").ok_or_else(|| {
+        AppError::Unavailable(
+            "Chief's workspace is starting. Retry your message in a minute.".into(),
+        )
+    })?;
     Ok(Some(minion::Route {
         binding,
         url: row.get("route_url"),

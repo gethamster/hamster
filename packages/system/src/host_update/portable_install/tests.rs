@@ -113,8 +113,15 @@ impl Storage for Fixture {
 #[test]
 fn downloads_signed_catalog_and_artifacts_without_execution() -> Result<()> {
     let fixture = Fixture::new()?;
-    let result = acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem)?
-        .context("signed install")?;
+    let result = acquire_from(
+        "v1",
+        "local",
+        &fixture.staging()?,
+        &fixture,
+        &fixture.pem,
+        "darwin-arm64",
+    )?
+    .context("signed install")?;
     assert_eq!(result.envelope, fixture.envelope()?);
     assert_eq!(fs::read(&result.catalog_path)?, fixture.catalog);
     assert_eq!(
@@ -140,7 +147,17 @@ fn absent_metadata_leaves_legacy_install_staging_untouched() -> Result<()> {
     let mut fixture = Fixture::new()?;
     fixture.objects.clear();
     let staging = fixture.staging()?;
-    assert!(acquire_from("v1", "local", &staging, &fixture, &fixture.pem)?.is_none());
+    assert!(
+        acquire_from(
+            "v1",
+            "local",
+            &staging,
+            &fixture,
+            &fixture.pem,
+            "darwin-arm64"
+        )?
+        .is_none()
+    );
     assert!(!staging.exists(), "absence must not create update state");
     Ok(())
 }
@@ -171,7 +188,15 @@ fn signature_platform_release_and_scope_fail_before_catalog_fetch() -> Result<()
         }
         let staging = fixture.staging()?;
         assert!(
-            acquire_from("v1", "local", &staging, &fixture, &fixture.pem).is_err(),
+            acquire_from(
+                "v1",
+                "local",
+                &staging,
+                &fixture,
+                &fixture.pem,
+                "darwin-arm64"
+            )
+            .is_err(),
             "reject {failure}"
         );
         assert_eq!(
@@ -199,7 +224,15 @@ fn catalog_hash_or_platform_mismatch_blocks_archive_acquisition() -> Result<()> 
         }
         fixture.refresh()?;
         assert!(
-            acquire_from("v1", "local", &fixture.staging()?, &fixture, &fixture.pem).is_err(),
+            acquire_from(
+                "v1",
+                "local",
+                &fixture.staging()?,
+                &fixture,
+                &fixture.pem,
+                "darwin-arm64"
+            )
+            .is_err(),
             "reject {failure}"
         );
         assert_eq!(
@@ -215,15 +248,16 @@ fn catalog_hash_or_platform_mismatch_blocks_archive_acquisition() -> Result<()> 
 fn directory_verifies_signed_catalog_and_retains_original_envelope() -> Result<()> {
     let fixture = Fixture::new()?;
     let root = fixture.write_directory()?;
-    let result = directory_with_key(&root, "local", &fixture.pem)?.context("signed directory")?;
+    let result = directory_with_key(&root, "local", &fixture.pem, "darwin-arm64")?
+        .context("signed directory")?;
     assert_eq!(result.envelope, fixture.envelope()?);
     assert_eq!(
         result.catalog_path,
         root.join("system-native-local-darwin-arm64.json")
     );
-    assert!(directory_with_key(&root, "standalone", &fixture.pem)?.is_none());
+    assert!(directory_with_key(&root, "standalone", &fixture.pem, "darwin-arm64")?.is_none());
     fs::write(&result.catalog_path, b"tampered")?;
-    assert!(directory_with_key(&root, "local", &fixture.pem).is_err());
+    assert!(directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err());
     Ok(())
 }
 
@@ -248,9 +282,93 @@ fn directory_rejects_symlinks_oversize_and_unsigned_metadata() -> Result<()> {
             _ => unreachable!(),
         }
         assert!(
-            directory_with_key(&root, "local", &fixture.pem).is_err(),
+            directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err(),
             "reject {failure}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn public_release_directory_preserves_signed_scope_and_integrity() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.manifest["catalog"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/system-native-local-darwin-arm64.json".into();
+    fixture.manifest["artifacts"]["studio"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
+    let root = fixture.write_directory()?;
+    let result = directory_with_key(&root, "local", &fixture.pem, "darwin-arm64")?
+        .context("signed R2 directory")?;
+    assert_eq!(result.envelope, fixture.envelope()?);
+    assert!(
+        verified(
+            &result.envelope,
+            "standalone",
+            None,
+            &fixture.pem,
+            "darwin-arm64"
+        )
+        .is_err()
+    );
+    fs::write(root.join("studio.tar.gz"), b"retained archive")?;
+    let mut bytes = Vec::new();
+    assert!(DirectoryStorage::new(&root)?.fetch_uri(
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz",
+        1024,
+        &mut bytes
+    )?);
+    assert_eq!(bytes, b"retained archive");
+    fs::write(result.catalog_path, b"tampered")?;
+    assert!(directory_with_key(&root, "local", &fixture.pem, "darwin-arm64").is_err());
+    Ok(())
+}
+
+#[test]
+fn public_install_assets_reject_mutable_and_untrusted_locations() {
+    for uri in [
+        "https://dl.tryhamster.dev/channels/v1/catalog.json",
+        "https://dl.tryhamster.dev/releases/v1/nested/catalog.json",
+        "https://dl.tryhamster.dev/releases/../catalog.json",
+        "https://dl.tryhamster.dev/releases/v1/catalog.json?token=x",
+        "https://elsewhere.test/releases/v1/catalog.json",
+    ] {
+        assert!(release_asset(uri).is_err(), "reject {uri}");
+    }
+}
+
+#[test]
+fn tracked_linux_install_verifies_its_platform_and_public_catalog() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.manifest["platform"] = "linux-x86_64".into();
+    fixture.manifest["catalog"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/system-native-local-linux-x86_64.json".into();
+    fixture.manifest["artifacts"]["studio"]["uri"] =
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
+    let mut catalog: Value = serde_json::from_slice(&fixture.catalog)?;
+    catalog["profile"]["artifacts"]["studio"]["platform"] =
+        json!({"os":"linux", "architecture":"x86_64"});
+    fixture.catalog = serde_json::to_vec(&catalog)?;
+    fixture.manifest["catalog"]["sha256"] = hash(&fixture.catalog).into();
+    fixture.manifest["catalog"]["bytes"] = fixture.catalog.len().into();
+    fixture.objects.insert(
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into(),
+        b"synthetic artifact; never executed".to_vec(),
+    );
+    fixture.refresh()?;
+    let installed = acquire_from(
+        "v1",
+        "local",
+        &fixture.staging()?,
+        &fixture,
+        &fixture.pem,
+        "linux-x86_64",
+    )?
+    .context("signed Linux installation")?;
+    assert_eq!(fs::read(installed.catalog_path)?, fixture.catalog);
+    let envelope = fixture.envelope()?;
+    let release = verified(&envelope, "local", None, &fixture.pem, "linux-x86_64")?;
+    assert_eq!(release.platform, "linux-x86_64");
+    assert!(verified(&envelope, "local", None, &fixture.pem, "darwin-arm64").is_err());
+    assert!(verified(&envelope, "standalone", None, &fixture.pem, "linux-x86_64").is_err());
     Ok(())
 }

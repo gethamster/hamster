@@ -164,15 +164,14 @@ pub(super) async fn token(
         return Ok(oauth_error("invalid_grant"));
     }
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.code_verifier.as_bytes()));
-    // Acquire the grant lock before a workspace transaction: waiting for another
-    // operation must never consume all application pool connections.
     let id: Option<Uuid> = sqlx::query_scalar("SELECT connection_id FROM agent_authorization_codes WHERE code_hash=$1 AND client_id=$2 AND redirect_uri=$3 AND code_challenge=$4 AND resource=$5 AND expires_at>now()")
         .bind(hash(&input.code)).bind(&input.client_id).bind(&input.redirect_uri).bind(&challenge)
         .bind(state.config.agent_mcp_url()).fetch_optional(&state.pool).await?;
     let Some(id) = id else {
         return Ok(oauth_error("invalid_grant"));
     };
-    let guard = connection_guard(&state, id, false).await?;
+    // No call can run on a connection without a token, so there is nothing to wait for. The
+    // token UPDATE below rechecks `revoked_at` under the row lock, so a revoke still wins.
     let mut tx = state.pool.begin().await?;
     let deleted = sqlx::query("DELETE FROM agent_authorization_codes WHERE code_hash=$1 AND connection_id=$2 AND expires_at>now()")
         .bind(hash(&input.code)).bind(id).execute(&mut *tx).await?;
@@ -205,7 +204,6 @@ pub(super) async fn token(
         .bind(id).bind(hash(&credential)).fetch_optional(&mut *tx).await?.ok_or(AppError::Unauthorized)?;
     registration::used(&mut tx, &input.client_id).await?;
     tx.commit().await?;
-    guard.commit().await?;
     Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())
 }
 

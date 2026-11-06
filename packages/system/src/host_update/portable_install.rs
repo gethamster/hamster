@@ -25,13 +25,14 @@ pub(crate) struct SignedInstall {
 }
 
 pub(super) fn acquire(version: &str, scope: &str, staging: &Path) -> Result<Option<SignedInstall>> {
-    let source = GithubStorage::new(scope, None)?;
+    let source = GithubStorage::public(scope)?;
     acquire_from(
         version,
         scope,
         staging,
         &source,
         super::portable::PUBLIC_KEY,
+        super::portable::platform(),
     )
 }
 
@@ -41,6 +42,7 @@ fn acquire_from(
     staging: &Path,
     source: &dyn Storage,
     public_key: &str,
+    platform: &str,
 ) -> Result<Option<SignedInstall>> {
     ensure!(identifier(version), "invalid native release identity");
     validate_scope(scope)?;
@@ -49,7 +51,7 @@ fn acquire_from(
     if !source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)? {
         return Ok(None);
     }
-    let release = verified(&envelope, scope, Some(version), public_key)?;
+    let release = verified(&envelope, scope, Some(version), public_key, platform)?;
     // Authentication and platform binding precede even staging-directory creation.
     let staging = paths::state(staging, true)?;
     let state = State::new(&staging)?;
@@ -73,17 +75,27 @@ fn acquire_from(
 }
 
 pub(super) fn directory(root: &Path, scope: &str) -> Result<Option<SignedInstall>> {
-    directory_with_key(root, scope, super::portable::PUBLIC_KEY)
+    directory_with_key(
+        root,
+        scope,
+        super::portable::PUBLIC_KEY,
+        super::portable::platform(),
+    )
 }
 
-fn directory_with_key(root: &Path, scope: &str, public_key: &str) -> Result<Option<SignedInstall>> {
+fn directory_with_key(
+    root: &Path,
+    scope: &str,
+    public_key: &str,
+    platform: &str,
+) -> Result<Option<SignedInstall>> {
     validate_scope(scope)?;
-    let manifest = paths::under(root, &format!("system-update-{scope}-darwin-arm64.json"))?;
+    let manifest = paths::under(root, &format!("system-update-{scope}-{platform}.json"))?;
     let Some(envelope) = read_regular(&manifest, MAX_MANIFEST_BYTES as u64)? else {
         return Ok(None);
     };
-    let release = verified(&envelope, scope, None, public_key)?;
-    let (_, filename) = github_asset(&release.catalog.uri)?;
+    let release = verified(&envelope, scope, None, public_key, platform)?;
+    let (_, filename) = release_asset(&release.catalog.uri)?;
     let catalog_path = paths::under(root, filename)?;
     let bytes = read_regular(&catalog_path, MAX_MANIFEST_BYTES as u64)?
         .context("signed native catalog is absent")?;
@@ -112,22 +124,39 @@ pub(super) fn verified(
     scope: &str,
     version: Option<&str>,
     public_key: &str,
+    platform: &str,
 ) -> Result<ReleaseManifest> {
     let release = verify_envelope(envelope, public_key)?;
     ensure!(
-        release.platform == "darwin-arm64" && release.image.is_none(),
-        "signed installation does not target a portable Apple Silicon Mac"
+        release.platform == platform && (platform != "darwin-arm64" || release.image.is_none()),
+        "signed installation does not target this host platform"
     );
     ensure!(
         version.is_none_or(|version| release.release_id == version),
         "signed installation release identity differs from the requested release"
     );
-    let (tag, filename) = github_asset(&release.catalog.uri)?;
+    let (tag, filename) = release_asset(&release.catalog.uri)?;
     ensure!(
-        tag == release.release_id && filename == format!("system-native-{scope}-darwin-arm64.json"),
+        tag == release.release_id && filename == format!("system-native-{scope}-{platform}.json"),
         "signed catalog scope or release identity differs from the installation"
     );
     Ok(release)
+}
+
+fn release_asset(uri: &str) -> Result<(&str, &str)> {
+    if let Ok(key) = super::model::public_object(uri) {
+        let (release, filename) = key
+            .strip_prefix("releases/")
+            .and_then(|path| path.split_once('/'))
+            .context("native installation requires an immutable release asset")?;
+        ensure!(
+            identifier(release) && identifier(filename),
+            "invalid native release asset identity"
+        );
+        Ok((release, filename))
+    } else {
+        github_asset(uri)
+    }
 }
 
 fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
@@ -195,7 +224,7 @@ impl DirectoryStorage {
 }
 impl Storage for DirectoryStorage {
     fn fetch_uri(&self, uri: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {
-        let (_, asset) = github_asset(uri)?;
+        let (_, asset) = release_asset(uri)?;
         self.copy(asset, limit, out)
     }
     fn fetch_tracks(&self, _: &str, limit: u64, out: &mut dyn std::io::Write) -> Result<bool> {

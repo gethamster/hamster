@@ -172,7 +172,6 @@ pub(super) async fn reconnect(
         client_id: old.client_id,
     };
     let token = random()?;
-    let guard = connection_guard(&state, id, false).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -206,7 +205,8 @@ pub(super) async fn reconnect(
     )
     .await?;
     tx.commit().await?;
-    guard.commit().await?;
+    // Like revoke: the old token already fails, so only wait a bounded time for its calls.
+    drain_revoked(&state, id).await;
     Ok(Json(
         json!({"connection":projection(&state,grant.id,user.user_id).await?,"token":token}),
     ))

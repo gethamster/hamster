@@ -253,6 +253,8 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
                                  'Select the OpenShell CLI archive')
                 inputs[-1].update(role='cli', asset=artifact_name)
                 gateway_name = artifact_name.replace('openshell-', 'openshell-gateway-', 1)
+                if platform in {'linux/amd64', 'linux/arm64'}:
+                    gateway_name = gateway_name.replace('-unknown-linux-musl', '-unknown-linux-gnu')
                 gateway = measured(gateway_name)
                 inputs[-1].update(role='gateway', asset=gateway_name)
                 normalize_openshell(root, gateway)

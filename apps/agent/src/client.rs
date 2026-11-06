@@ -644,20 +644,60 @@ impl StudioClient {
             bytes.len() <= 2 * 1024 * 1024,
             "Capability response exceeded context limit"
         );
-        let result: Value = serde_json::from_slice(&bytes)?;
-        if !status.is_success() {
-            let message = result
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("Capability was denied or unavailable");
-            return Err(CapabilityError {
-                capability: capability.to_owned(),
-                status,
-                message: message.to_owned(),
-            }
-            .into());
-        }
-        Ok(result)
+        capability_result(capability, status, &bytes)
+    }
+}
+
+/// A refusal keeps its status even without a JSON body: the sandbox relay answers a
+/// callback it could not deliver in time with an empty 504.
+fn capability_result(
+    capability: &str,
+    status: reqwest::StatusCode,
+    bytes: &[u8],
+) -> anyhow::Result<Value> {
+    if status.is_success() {
+        return Ok(serde_json::from_slice(bytes)?);
+    }
+    let message = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
+    Err(CapabilityError {
+        capability: capability.to_owned(),
+        status,
+        message,
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod capability_result_tests {
+    use super::{CapabilityError, capability_result};
+    use reqwest::StatusCode;
+
+    #[test]
+    fn an_empty_relay_timeout_reports_its_status_not_a_parse_error() {
+        let error = capability_result("team.progress", StatusCode::GATEWAY_TIMEOUT, b"")
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+        assert_eq!(error.status, StatusCode::GATEWAY_TIMEOUT);
+        assert!(
+            error
+                .to_string()
+                .contains("team.progress 504 Gateway Timeout")
+        );
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_message_and_a_success_its_body() {
+        let error = capability_result("team.get", StatusCode::FORBIDDEN, br#"{"error":"no"}"#)
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+        assert_eq!(error.message, "no");
+        let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
+        assert_eq!(ok["ok"], true);
     }
 }
 
