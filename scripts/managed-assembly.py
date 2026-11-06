@@ -19,6 +19,16 @@ producer = managed.producer
 
 
 def prepare(inputs, source_inputs, identity, selection, output):
+    # With no explicit commit, the retained receipt is the component identity.
+    # Frozen selections keep their explicit revisions and validation below.
+    selection = json.loads(json.dumps(selection))
+    if 'system_commit' not in selection:
+        producer.require(identity is not None, 'Owning System source required')
+        selection['system_commit'] = identity['commit_sha']
+    for row in selection.get('components', {}).values():
+        if isinstance(row, dict) and 'source_commit' not in row:
+            receipt = producer.load(inputs / row['input'] / 'receipt.json')
+            row['source_commit'] = receipt['build']['source']['commit_sha']
     producer.require(set(selection) == {'platform', 'system_commit', 'components'}
                      and selection['platform'] in managed.PLATFORMS.values()
                      and re.fullmatch('[a-f0-9]{40}', selection['system_commit'])
