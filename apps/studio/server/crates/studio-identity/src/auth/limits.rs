@@ -32,6 +32,12 @@ const REGISTRATION: Budget = Budget {
     client: 10,
     global: 60,
 };
+// Repository traffic is independent of interactive sign-in. All edge requests
+// arrive over loopback, so use the presented credential as the per-client key.
+const GIT: Budget = Budget {
+    client: 1200,
+    global: 12000,
+};
 struct Counter {
     started: Instant,
     requests: u32,
@@ -55,6 +61,7 @@ struct Limits {
 }
 static AUTHENTICATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static REGISTRATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static GIT_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 fn admit(limits: &OnceLock<Mutex<Limits>>, budget: &Budget, key: String) -> bool {
     let now = Instant::now();
     let limits = limits.get_or_init(|| {
@@ -93,6 +100,7 @@ pub(super) async fn middleware(request: Request, next: Next) -> Response {
         next,
         &AUTHENTICATION_LIMITS,
         &AUTHENTICATION,
+        false,
         "Too many authentication requests. Try again shortly.",
     )
     .await
@@ -103,7 +111,19 @@ pub(crate) async fn registration(request: Request, next: Next) -> Response {
         next,
         &REGISTRATION_LIMITS,
         &REGISTRATION,
+        false,
         "Too many client registrations. Try again shortly.",
+    )
+    .await
+}
+pub(super) async fn git(request: Request, next: Next) -> Response {
+    limit(
+        request,
+        next,
+        &GIT_LIMITS,
+        &GIT,
+        true,
+        "Too many Git requests. Try again shortly.",
     )
     .await
 }
@@ -112,10 +132,24 @@ async fn limit(
     next: Next,
     limits: &OnceLock<Mutex<Limits>>,
     budget: &Budget,
+    credential_key: bool,
     message: &str,
 ) -> Response {
-    let key = if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>()
-    {
+    let credential = credential_key
+        .then(|| {
+            request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .or_else(|| request.headers().get(header::COOKIE))
+        })
+        .flatten()
+        .filter(|value| value.as_bytes().len() <= 8192);
+    let key = if let Some(value) = credential {
+        format!(
+            "credential:{}",
+            hex::encode(Sha256::digest(value.as_bytes()))
+        )
+    } else if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
         format!("socket:{}", peer.ip())
     } else if let Some(cookie) = request.headers().get(header::COOKIE) {
         // A fallback for in-process routers; the global cap prevents arbitrary-cookie churn.
