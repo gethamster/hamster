@@ -14,6 +14,43 @@ current provider and repository selection. For Our Git it also reports the
 connection's revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
 
+## Git permissions
+
+Git access uses Studio's normal role and project grants. In **Settings →
+Organization → Roles**, select **Read Git**, **Write Git**, or **Merge Git**
+when defining a role. Assign the role to a person or group in **Access**.
+Organization grants inherit into projects; explicit denials, grant expiration,
+and suspended membership apply to Git as they do to other project operations.
+
+| Permission | Operations |
+| --- | --- |
+| Read Git | Clone, fetch, browse repository content, and read Source changes |
+| Write Git | Push branches and submit changes for review |
+| Merge Git | Approve reviewed Source changes and imported revisions |
+
+Grant Read Git alongside Write Git and Merge Git when a person needs the full
+workflow. Merge Git uses Source's reviewed merge path; it does not bypass the
+Git host's branch protections. GitHub retains its existing authorization.
+
+ZITADEL remains the identity and tenant-membership authority. Fine-grained Git
+permissions remain in Studio's role model. Each human Git authorization checks
+the current verified ZITADEL identity and Studio grant, including revocation;
+an email-domain allowlist alone does not grant project access.
+
+The Git edge must apply [the authorization configuration](../deploy/git-access.nginx.conf)
+to every repository route. Adapt its two private loopback ports to the
+installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
+`/_auth/me` URL and `STUDIO_BOOTSTRAP_ORGANIZATION_ID` to the owning organization.
+`STUDIO_GIT_SERVICE_PRINCIPALS_JSON` explicitly lists existing installation
+service principals whose Git credentials retain their host-level authority.
+Never put human email addresses in that list. The edge forwards the original
+credential to Studio, which verifies it with the private Git service rather
+than trusting caller-supplied identity headers. Keep the Git service private so
+clients cannot bypass the edge. Authorization failures deny the operation.
+
+Upgrading does not expand existing roles or grant Git access automatically.
+An organization administrator assigns the desired role to existing members.
+
 ## Our Git enrollment
 
 Our Git enrollment is available to organization administrators through
@@ -77,8 +114,9 @@ branch, then submit its full commit SHA in Source settings. The API is
 Source verifies the advertised head and that it includes the current base, and
 freezes the base, head, and tree. `GET` on the same collection lists submissions;
 `GET .../submissions/{id}` shows the frozen diff. Approve with
-`POST .../submissions/{id}/approve` and the exact `headSha`. All operations require
-project organization administration; a delivery push does not approve itself.
+`POST .../submissions/{id}/approve` and the exact `headSha`. Reading requires
+Read Git, submission requires Write Git, and approval requires Merge Git on
+the project. A delivery push does not approve itself.
 
 Studio's persistent Source worker records a deterministic merge identity before
 pushing. It checks the expected base atomically and leaves changed inputs held

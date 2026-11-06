@@ -82,16 +82,64 @@ impl ChangeId {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Permissions {
+    read: bool,
+    write: bool,
+    merge: bool,
+    github: bool,
+}
+
+impl Permissions {
+    fn allows(self, provider: &str) -> bool {
+        match provider {
+            "our_git" => self.read,
+            "github" => self.github,
+            _ => false,
+        }
+    }
+
+    fn apply(self, change: Change) -> Change {
+        if change.provider != "our_git" {
+            return change;
+        }
+        Change {
+            can_review: change.can_review && self.write,
+            can_approve: change.can_approve && self.merge,
+            ..change
+        }
+    }
+}
+
+async fn allowed(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    resource: Uuid,
+    action: &str,
+) -> AppResult<bool> {
+    match state.authz.check(user.user_id, org, resource, action).await {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 async fn authorize(
     state: &AppState,
     user: &CurrentUser,
     org: Uuid,
     project: Uuid,
-) -> AppResult<()> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
+) -> AppResult<Permissions> {
+    let permissions = Permissions {
+        read: allowed(state, user, org, project, "git_read").await?,
+        write: allowed(state, user, org, project, "git_write").await?,
+        merge: allowed(state, user, org, project, "git_merge").await?,
+        github: allowed(state, user, org, org, "manage_org").await?,
+    };
+    if !permissions.read && !permissions.github {
+        return Err(AppError::Forbidden);
+    }
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
             .bind(project)
@@ -101,7 +149,7 @@ async fn authorize(
     if !exists {
         return Err(AppError::NotFound);
     }
-    Ok(())
+    Ok(permissions)
 }
 
 pub(super) async fn list(
@@ -109,10 +157,22 @@ pub(super) async fn list(
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    authorize(&state, &user, org, project).await?;
+    let permissions = authorize(&state, &user, org, project).await?;
     let (our, github) = tokio::join!(
-        our_git::list(&state, org, project),
-        github::list(&state, org, project)
+        async {
+            if permissions.read {
+                our_git::list(&state, org, project).await
+            } else {
+                Ok((vec![], vec![]))
+            }
+        },
+        async {
+            if permissions.github {
+                github::list(&state, org, project).await
+            } else {
+                Ok((vec![], vec![]))
+            }
+        }
     );
     let mut changes = Vec::new();
     let mut errors = Vec::new();
@@ -125,7 +185,12 @@ pub(super) async fn list(
             Err(error) => errors.push(public_error(&error)),
         }
     }
-    changes.extend(accepted::list(&state, org, project).await?);
+    changes.extend(
+        accepted::list(&state, org, project)
+            .await?
+            .into_iter()
+            .filter(|change| permissions.allows(&change.provider)),
+    );
     let represented = changes
         .iter()
         .filter(|change| !change.id.starts_with("revision:"))
@@ -141,7 +206,14 @@ pub(super) async fn list(
             || !represented.contains(&(change.repository_id.clone(), change.head_sha.clone()))
     });
     // An authorization change while providers are being read must not leak a result.
-    authorize(&state, &user, org, project).await?;
+    let current = authorize(&state, &user, org, project).await?;
+    if (permissions.read && !current.read) || (permissions.github && !current.github) {
+        return Err(AppError::Forbidden);
+    }
+    let changes: Vec<_> = changes
+        .into_iter()
+        .map(|change| current.apply(change))
+        .collect();
     Ok(Json(json!({"changes":changes,"errors":errors})))
 }
 
@@ -159,10 +231,35 @@ pub(super) async fn detail(
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
 ) -> AppResult<Json<Change>> {
-    authorize(&state, &user, org, project).await?;
-    let value = load(&state, org, project, ChangeId::parse(&id)?, true).await?;
-    authorize(&state, &user, org, project).await?;
-    Ok(Json(value))
+    let id = ChangeId::parse(&id)?;
+    require_change(&state, &user, org, project, &id).await?;
+    let value = load(&state, org, project, id, true).await?;
+    let permissions = authorize(&state, &user, org, project).await?;
+    if !permissions.allows(&value.provider) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(Json(permissions.apply(value)))
+}
+
+async fn require_change(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: &ChangeId,
+) -> AppResult<Permissions> {
+    let permissions = authorize(state, user, org, project).await?;
+    let provider = match id {
+        ChangeId::Github(..) => "github".to_owned(),
+        ChangeId::Thread(_) | ChangeId::Submission(_) => "our_git".to_owned(),
+        ChangeId::Revision(id) => sqlx::query_scalar::<_, String>(
+            "SELECT s.provider FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3",
+        ).bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?,
+    };
+    if !permissions.allows(&provider) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(permissions)
 }
 
 async fn load(
@@ -195,8 +292,9 @@ pub(super) async fn review(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<ReviewInput>,
 ) -> AppResult<Json<Change>> {
-    authorize(&state, &user, org, project).await?;
-    match ChangeId::parse(&id)? {
+    let id = ChangeId::parse(&id)?;
+    require_change(&state, &user, org, project, &id).await?;
+    match id {
         ChangeId::Thread(thread) => {
             let _ = submissions::submit(
                 State(state.clone()),
@@ -209,16 +307,26 @@ pub(super) async fn review(
                 }),
             )
             .await?;
-            Ok(Json(
-                our_git::submission(&state, org, project, input.operation_id, true).await?,
-            ))
+            let change =
+                our_git::submission(&state, org, project, input.operation_id, true).await?;
+            let current = require_change(
+                &state,
+                &user,
+                org,
+                project,
+                &ChangeId::Submission(input.operation_id),
+            )
+            .await?;
+            Ok(Json(current.apply(change)))
         }
         id => {
             let change = load(&state, org, project, id, true).await?;
             if change.head_sha != input.head_sha {
                 return Err(stale());
             }
-            Ok(Json(change))
+            let current =
+                require_change(&state, &user, org, project, &ChangeId::parse(&change.id)?).await?;
+            Ok(Json(current.apply(change)))
         }
     }
 }
@@ -238,8 +346,9 @@ pub(super) async fn approve(
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
     Json(input): Json<ApprovalInput>,
 ) -> AppResult<Json<Change>> {
-    authorize(&state, &user, org, project).await?;
-    match ChangeId::parse(&id)? {
+    let id = ChangeId::parse(&id)?;
+    require_change(&state, &user, org, project, &id).await?;
+    match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(&state, org, project, id, true).await?;
             if current.state == "pending" && !current.can_approve {
@@ -254,9 +363,10 @@ pub(super) async fn approve(
                 }),
             )
             .await?;
-            Ok(Json(
-                our_git::submission(&state, org, project, id, true).await?,
-            ))
+            let change = our_git::submission(&state, org, project, id, true).await?;
+            let current =
+                require_change(&state, &user, org, project, &ChangeId::Submission(id)).await?;
+            Ok(Json(current.apply(change)))
         }
         ChangeId::Github(repository, number) => Ok(Json(
             github::approve(&state, user, org, project, repository, number, input).await?,
@@ -295,3 +405,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "permissions_tests.rs"]
+mod permissions_tests;
