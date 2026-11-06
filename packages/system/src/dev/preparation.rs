@@ -17,7 +17,9 @@ use std::{
 pub struct Preparation {
     releases: PathBuf,
     controller: PathBuf,
+    python: PathBuf,
     runtime: Value,
+    token: String,
 }
 
 fn hash(path: &Path) -> Result<String> {
@@ -36,8 +38,8 @@ fn hash(path: &Path) -> Result<String> {
 
 /// One installation-owned binding supplies worker, engine and controller pins.
 /// No repository contributes a preparation executable or credentials.
-pub fn prepare(layout: &Layout, secrets: &Secrets, image: &str) -> Result<Option<Preparation>> {
-    let path = std::env::var_os("SUPABUILD_PREPARATION_INSTALLATION")
+pub fn prepare(layout: &Layout, _secrets: &Secrets, image: &str) -> Result<Option<Preparation>> {
+    let mut path = std::env::var_os("SUPABUILD_PREPARATION_INSTALLATION")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             layout
@@ -45,11 +47,30 @@ pub fn prepare(layout: &Layout, secrets: &Secrets, image: &str) -> Result<Option
                 .join("distribution/dependency-preparation/local.json")
         });
     if !path.is_file() {
-        eprintln!(
-            "[dev] Dependency preparation tools are not installed; threads install normally ({})",
-            path.display()
-        );
-        return Ok(None);
+        let platform = services::docker(&[
+            "image",
+            "inspect",
+            "--format",
+            "{{.Os}}/{{.Architecture}}",
+            image,
+        ])?;
+        let tools = layout.path("dependency-preparation-tools");
+        eprintln!("==> Provision the pinned dependency preparation tools");
+        let status = Command::new("python3")
+            .arg(layout.system.join("scripts/dev-dependency-preparation.py"))
+            .arg("--system")
+            .arg(&layout.system)
+            .arg("--state")
+            .arg(&tools)
+            .arg("--platform")
+            .arg(platform)
+            .status()?;
+        if !status.success() {
+            bail!(
+                "pinned dependency preparation tools could not be provisioned; check source authentication and Docker"
+            );
+        }
+        path = tools.join("local.json");
     }
     let mut installation: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let root = path
@@ -70,6 +91,7 @@ pub fn prepare(layout: &Layout, secrets: &Secrets, image: &str) -> Result<Option
     };
     let releases = resolve(&installation["releases_binary"])?;
     let controller = resolve(&installation["controller"])?;
+    let python = resolve(&installation["python"])?;
     for field in ["worker_binary", "preparation_module"] {
         installation["runtime"][field] = json!(resolve(&installation["runtime"][field])?);
     }
@@ -97,6 +119,18 @@ pub fn prepare(layout: &Layout, secrets: &Secrets, image: &str) -> Result<Option
     }
     let directory = layout.path("dependency-preparation");
     private_dir(&directory)?;
+    let token_path = directory.join("service-token");
+    let token = if token_path.is_file() {
+        fs::read_to_string(&token_path)?
+    } else {
+        let token = super::secrets::token()?;
+        private_file(&token_path, token.as_bytes())?;
+        token
+    };
+    if token.len() < 32 || token.chars().any(char::is_whitespace) {
+        bail!("invalid local preparation service token");
+    }
+
     let archive = directory.join(format!("base-{}.tar", image.trim_start_matches("sha256:")));
     if !archive.is_file() {
         let temporary = archive.with_extension("partial");
@@ -123,14 +157,12 @@ pub fn prepare(layout: &Layout, secrets: &Secrets, image: &str) -> Result<Option
         }))?,
     )?;
     private_file(&directory.join("scopes.json"), b"[]")?;
-    private_file(
-        &directory.join("enrollment.json"),
-        &serde_json::to_vec(&[&secrets.organization])?,
-    )?;
     Ok(Some(Preparation {
         releases,
         controller,
+        python,
         runtime: runtime.clone(),
+        token,
     }))
 }
 
@@ -139,17 +171,11 @@ pub fn origin() -> String {
 }
 
 impl Preparation {
-    pub fn studio(&self, layout: &Layout, secrets: &Secrets, image: &str, command: &mut Command) {
+    pub fn studio(&self, layout: &Layout, _secrets: &Secrets, image: &str, command: &mut Command) {
         command
-            .env("STUDIO_MANAGED_RELEASES_URL", origin())
-            .env(
-                "STUDIO_DEPENDENCY_PREPARATION_TOKEN",
-                &secrets.service_secret,
-            )
-            .env(
-                "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
-                json!([secrets.organization]).to_string(),
-            )
+            .env("STUDIO_DEPENDENCY_PREPARATION_URL", origin())
+            .env("STUDIO_DEPENDENCY_PYTHON", &self.python)
+            .env("STUDIO_DEPENDENCY_PREPARATION_TOKEN", &self.token)
             .env(
                 "STUDIO_DEPENDENCY_PREPARATION_SCRIPT",
                 layout
@@ -166,7 +192,7 @@ impl Preparation {
                 .to_string(),
             );
     }
-    pub fn api(&self, layout: &Layout, secrets: &Secrets) -> Command {
+    pub fn api(&self, layout: &Layout, _secrets: &Secrets) -> Command {
         let mut command = super::stack::command(&self.releases);
         let state = layout.path("dependency-preparation");
         command
@@ -179,12 +205,10 @@ impl Preparation {
             .arg(state.join("releases.sqlite"))
             .arg("--scopes")
             .arg(state.join("scopes.json"))
-            .arg("--enrollment-tenants")
-            .arg(state.join("enrollment.json"))
             .arg("--artifact-spool")
             .arg(state.join("artifacts"))
-            .env("RELEASES_PREPARATION_TOKEN", &secrets.service_secret)
-            .env("RELEASES_API_TOKEN", &secrets.service_secret)
+            .env("RELEASES_PREPARATION_TOKEN", &self.token)
+            .env("RELEASES_API_TOKEN", &self.token)
             .env(
                 "RELEASES_SOURCE_BROKER_URL",
                 format!(
@@ -194,16 +218,15 @@ impl Preparation {
             );
         command
     }
-    pub fn controller(&self, layout: &Layout, secrets: &Secrets) -> Command {
-        let mut command = super::stack::command("python3");
+    pub fn controller(&self, layout: &Layout, _secrets: &Secrets) -> Command {
+        let mut command = super::stack::command(&self.python);
         command
             .arg(&self.controller)
             .arg("--config")
             .arg(layout.path("dependency-preparation/controller.json"))
             .arg("--state")
             .arg(layout.path("dependency-preparation/workers"))
-            .env("RELEASES_PREPARATION_TOKEN", &secrets.service_secret)
-            .env("RELEASES_API_TOKEN", &secrets.service_secret);
+            .env("RELEASES_API_TOKEN", &self.token);
         command
     }
 }

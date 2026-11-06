@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import select
+import signal
 import subprocess
 import sys
 import time
@@ -521,6 +522,8 @@ def browser_input(directory, context, state):
         feature_flags=entry['feature_flags'], identity_file=str(credentials.resolve()),
         state_file=str(state.resolve()), preview=context['fixture'],
         initial_track=context.get('initial_track'), initial_manifest_digest=context.get('initial_manifest_digest'))
+    if context.get('dependency_preparation'):
+        result['dependency_preparation'] = context['dependency_preparation']
     if context.get('model_connection'):
         result['model_connection'] = context['model_connection']
     if context.get('purpose'):
@@ -711,9 +714,65 @@ def signed_smoke(reports, contexts, record, stage, workflow, directory, prefix, 
     return retry_mutation(rollout, rollout.public_smoke, record['digest'], signed, key, storage)
 
 
+def preparation_controller(config, contexts, directory):
+    """Prepare a controller limited to this stage's exact tenant namespaces.
+
+    It is launched only after every browser has recorded its cold proof. The
+    private runtime config contains operator-owned artifact pins, never fixture
+    commands or tenant credentials. Tenant service discovers its own secret.
+    """
+    preparation = config.get('dependency_preparation')
+    if preparation is None:
+        require('dependency-preparation' not in (config.get('dependency_images') or {}),
+                'Candidate preparation image requires dependency qualification')
+        return None
+    require(isinstance(preparation, dict) and set(preparation) == {'fixtures', 'controller'},
+            'Provide preparation fixtures and a pinned controller')
+    controller = preparation['controller']
+    require(isinstance(controller, dict) and set(controller) == {'script', 'sha256', 'config'},
+            'Preparation controller requires an exact script digest and private config')
+    script = Path(controller['script'])
+    require(script.is_absolute() and script.is_file() and not script.is_symlink()
+            and hashlib.sha256(script.read_bytes()).hexdigest() == controller['sha256'],
+            'Preparation controller script pin differs')
+    runtime = json.loads(Path(controller['config']).read_bytes())
+    require(runtime.get('discover_tenants') is not True, 'Qualification cannot discover unrelated tenants')
+    namespaces = []
+    for context, _ in contexts:
+        placement = context.get('placement') or {}
+        namespace = placement.get('team_namespace')
+        require(isinstance(namespace, str) and re.fullmatch(r'team-[a-z0-9-]{1,58}', namespace),
+                'Preparation controller needs the provisioned tenant namespace')
+        namespaces.append(namespace)
+    require(len(set(namespaces)) == len(contexts), 'Duplicate preparation tenant placement')
+    require(set(runtime.get('namespaces', [])) == set(namespaces),
+            'Controller namespace allowlist must exactly match the enrolled stage')
+    path = directory / 'dependency-preparation-controller.json'
+    write_private(path, runtime)
+    return [sys.executable, str(script), '--config', str(path), '--state', str(directory / 'preparation-controller-state')]
+
+
+def cold_preparation_ready(processes, contexts):
+    for (_, output), (context, _) in zip(processes, contexts):
+        path = output / 'dependency-preparation-cold.json'
+        if not path.is_file():
+            return False
+        marker = json.loads(path.read_bytes())
+        require(marker.get('schema_version') == 1
+                and marker.get('tenant_id') == context['identity']['tenant_id']
+                and marker.get('release_id') == context['release_id']
+                and marker.get('manifest_digest') == context['digest'], 'Cold dependency evidence owner changed')
+        fixtures = marker.get('fixtures', [])
+        require(len(fixtures) == 2 and all(item.get('cold', {}).get('validation_operation_id') for item in fixtures),
+                'Cold dependency evidence is incomplete')
+    return True
+
+
 def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout, storage, key, manager, config, cohort_preview=None):
     """Run both early browsers together while the existing collector accrues health."""
     processes = []
+    preparation_process = None
+    preparation_command = preparation_controller(config, contexts, directory) if stage != 'general-release' else None
     attempt = str(time.time_ns())
     cohort_baseline = None
     try:
@@ -739,8 +798,12 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             processes.append((process, output))
         pending = {process.stdout: output for process, output in processes}
-        deadline = min(expires, time.time() + 600)
+        deadline = min(expires, time.time() + (7200 if preparation_command else 600))
         while pending and time.time() < deadline:
+            if preparation_command and preparation_process is None and cold_preparation_ready(processes, contexts):
+                preparation_process = subprocess.Popen(preparation_command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            if preparation_process is not None:
+                require(preparation_process.poll() is None, 'Preparation controller stopped during qualification')
             readable, _, _ = select.select(list(pending), [], [], 5)
             for stream in readable:
                 line = stream.readline()
@@ -794,6 +857,13 @@ def qualify_cohort(contexts, record, stage, workflow, directory, prefix, rollout
                 error.add_note('Could not preserve cohort diagnostics: ' + str(preserve_error))
         raise
     finally:
+        if preparation_process is not None and preparation_process.poll() is None:
+            os.killpg(preparation_process.pid, signal.SIGTERM)
+            try:
+                preparation_process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(preparation_process.pid, signal.SIGKILL)
+                preparation_process.wait(timeout=5)
         for process, output in processes:
             if process.poll() is None:
                 process.terminate()
@@ -885,6 +955,8 @@ def run_stage(record, stage, rollout, storage, key, directory, config, manager):
                    'ssh_key_file': config.get('test_ssh_key_file'),
                    'placement': provisioned.get('placement'),
                    'kubernetes': config.get('kubernetes')}
+        if config.get('dependency_preparation') and not baseline:
+            context['dependency_preparation'] = config['dependency_preparation']['fixtures']
         if config.get('release_cohort') is not None:
             context['release_cohort'] = cohort_cleanup_descriptor(record, config)
         if baseline:

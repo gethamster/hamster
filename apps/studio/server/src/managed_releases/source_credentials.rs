@@ -90,7 +90,6 @@ async fn authorize_source_service(
     let [(project, org)] = rows.as_slice() else {
         return Err(AppError::Unauthorized);
     };
-    let expected = client::token_for(*org, tenant, backend)?;
     let supplied = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -99,8 +98,12 @@ async fn authorize_source_service(
     let equal = |expected: &str| {
         bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
     };
-    if !expected.as_deref().is_some_and(equal)
-        && !(preparation && client::preparation_token().as_deref().is_some_and(equal))
+    if preparation && client::preparation_token().as_deref().is_some_and(equal) {
+        return Ok((*project, *org));
+    }
+    if !client::token_for(*org, tenant, backend)?
+        .as_deref()
+        .is_some_and(equal)
     {
         return Err(AppError::Unauthorized);
     }

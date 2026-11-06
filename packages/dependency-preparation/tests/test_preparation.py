@@ -83,6 +83,36 @@ class PreparationTests(unittest.TestCase):
         self.write('local/index.js', 'exports.value = 2')
         self.assertNotEqual(before, prep.discover(self.repo, RUNTIME)['preparations'][0]['fingerprint'])
 
+    def test_local_sources_in_other_ecosystems_invalidate(self):
+        cases = [
+            ('rust', {'Cargo.toml': '[package]\nname="app"\nversion="0.1.0"\n[dependencies]\nhelper={path="helper"}',
+                      'Cargo.lock': 'version=3', 'helper/Cargo.toml': '[package]\nname="helper"\nversion="0.1.0"'}, 'helper/src/lib.rs'),
+            ('python', {'pyproject.toml': '[project]\nname="app"\n[tool.uv.sources]\nhelper={path="helper"}',
+                        'uv.lock': 'version=1', 'helper/pyproject.toml': '[project]\nname="helper"'}, 'helper/helper.py'),
+            ('node', {'package.json': '{"name":"app","dependencies":{"helper":"workspace:*"}}',
+                      'pnpm-lock.yaml': 'lockfileVersion: 9', 'helper/package.json': '{"name":"helper"}'}, 'helper/index.js'),
+        ]
+        for ecosystem, files, source in cases:
+            with self.subTest(ecosystem=ecosystem), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name, contents in {**files, source: 'one'}.items():
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(contents)
+                before = prep.discover(root, RUNTIME)['preparations'][0]['fingerprint']
+                (root / source).write_text('two')
+                self.assertNotEqual(before, prep.discover(root, RUNTIME)['preparations'][0]['fingerprint'])
+
+    def test_go_workspace_sibling_source_invalidates(self):
+        self.write('go.work', 'go 1.27.3\nuse (\n./app\n./helper\n)')
+        self.write('app/go.mod', 'module example.com/app\ngo 1.27.3')
+        self.write('app/go.sum', '')
+        self.write('helper/go.mod', 'module example.com/helper\ngo 1.27.3')
+        self.write('helper/helper.go', 'package helper\nconst Value = 1')
+        before = prep.discover(self.repo, RUNTIME)['preparations'][0]['fingerprint']
+        self.write('helper/helper.go', 'package helper\nconst Value = 2')
+        self.assertNotEqual(before, prep.discover(self.repo, RUNTIME)['preparations'][0]['fingerprint'])
+
     def test_four_ecosystems_and_nested_workspaces(self):
         self.node()
         self.write('python/pyproject.toml', '[project]\nname="example"\nversion="1.0"')

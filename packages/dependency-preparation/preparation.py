@@ -37,13 +37,14 @@ CACHE_ROOTS = {
     'uv': ['.cache/uv'],
     'pip': ['.cache/pip'],
     'npm': ['.npm/_cacache'],
-    'pnpm': ['.pnpm-store'],
+    'pnpm': ['.pnpm-store', '.cache/pnpm'],
     'yarn': ['.yarn/berry/cache'],
     'bun': ['.bun/install/cache'],
     'cargo': ['.cargo/registry/cache', '.cargo/registry/index', '.cargo/git/db', '.cache/sccache'],
     'go': ['go/pkg/mod', '.cache/go-build'],
 }
 ENVIRONMENT = {
+    'XDG_CACHE_HOME': '/sandbox/.cache',
     'CARGO_HOME': '/sandbox/.cargo', 'RUSTUP_HOME': '/sandbox/.rustup',
     'GOPATH': '/sandbox/go', 'GOMODCACHE': '/sandbox/go/pkg/mod', 'GOCACHE': '/sandbox/.cache/go-build',
     'UV_CACHE_DIR': '/sandbox/.cache/uv', 'UV_PYTHON_INSTALL_DIR': '/sandbox/.local/share/uv/python',
@@ -52,7 +53,7 @@ ENVIRONMENT = {
     'BUN_INSTALL_CACHE_DIR': '/sandbox/.bun/install/cache', 'PNPM_STORE_DIR': '/sandbox/.pnpm-store', 'npm_config_store_dir': '/sandbox/.pnpm-store',
     'YARN_GLOBAL_FOLDER': '/sandbox/.yarn/berry', 'YARN_ENABLE_GLOBAL_CACHE': 'true',
     'SCCACHE_DIR': '/sandbox/.cache/sccache', 'SCCACHE_CACHE_SIZE': '1G',
-    'SCCACHE_BASEDIRS': '/sandbox', 'CARGO_INCREMENTAL': '0', 'UV_LINK_MODE': 'hardlink',
+    'SCCACHE_BASEDIRS': '/sandbox', 'SCCACHE_SERVER_UDS': '/sandbox/.sccache.sock', 'CARGO_INCREMENTAL': '0', 'UV_LINK_MODE': 'hardlink',
 }
 
 
@@ -201,9 +202,17 @@ def dependency_inputs(root, workspace, manager, paths):
         for name in sorted(inputs):
             data = read_json(source_file(root, name))
             for group in ('dependencies', 'devDependencies', 'optionalDependencies'):
-                for value in data.get(group, {}).values():
+                for dependency_name, value in data.get(group, {}).items():
                     if isinstance(value, str) and value.startswith(('file:', 'link:')):
                         local_roots.add(((root / name).parent / value.split(':', 1)[1]).resolve())
+                    elif isinstance(value, str) and value.startswith('workspace:'):
+                        local = value.split(':', 1)[1]
+                        if local.startswith(('.', '/')):
+                            local_roots.add(((root / name).parent / local).resolve())
+                        else:
+                            for candidate in inputs:
+                                if read_json(source_file(root, candidate)).get('name') == dependency_name:
+                                    local_roots.add((root / candidate).parent.resolve())
     for local in local_roots:
         if not local.is_relative_to(root):
             raise ValueError('Local dependencies outside the repository require ordinary installation')
@@ -437,7 +446,8 @@ def prepare(repository, runtime, selection, output, source_inputs=None, git_depe
         raise ValueError('Preparation must run at the thread repository path under /sandbox/repos')
     descriptor = select(repository, runtime, selection)
     seed_toolchains()
-    environment = {**os.environ, **ENVIRONMENT, 'HOME': '/sandbox', 'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
+    Path('/sandbox/.coding/home').mkdir(parents=True, exist_ok=True)
+    environment = {**os.environ, **ENVIRONMENT, 'HOME': '/sandbox/.coding/home', 'PIP_DISABLE_PIP_VERSION_CHECK': '1'}
     git_mirrors(source_inputs, git_dependencies, environment)
     directory = repository / descriptor['workspace']
     cargo_defaults = Path('/usr/local/share/system-minion/cargo-config.toml')
@@ -480,7 +490,7 @@ def prepare(repository, runtime, selection, output, source_inputs=None, git_depe
         commands = {
             'npm': ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
             'pnpm': ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts', '--store-dir', '/sandbox/.pnpm-store'],
-            'yarn': ['yarn', 'install', '--immutable', '--mode=skip-builds'],
+            'yarn': ['yarn', 'install', '--immutable', '--mode=skip-build'],
             'bun': ['bun', 'install', '--frozen-lockfile', '--ignore-scripts'],
         }
         if manager == 'yarn' and versions['yarn'].split('.')[0] == '1':

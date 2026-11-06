@@ -195,11 +195,16 @@ generates private service authority, and starts the preparation API/controller
 outside thread environments. Image bindings refresh at startup, while project
 and thread identities remain unchanged.
 
-`cargo dev` uses the same controller contract. Its installation binding is
-`distribution/dependency-preparation/local.json` (or the installation-level
-`SUPABUILD_PREPARATION_INSTALLATION` override). This binding names the retained
-host `releases_binary`, `controller` script and the pinned Linux `runtime` fields
-from the SRE local service. It contains no repository settings or credentials;
-the local stack writes private authority and image bindings into its own state.
-When the installation resources are absent, startup reports that preparation is
-unavailable and threads install normally.
+`cargo dev` provisions the tools automatically from the exact Releases and SRE
+revisions in `distribution/dependency-preparation/sources.json`. It first reuses
+a matching verified installed kit, then builds missing host/Linux workers in its
+owned tools cache. Docker runs the pinned Linux build outside thread environments;
+customer repositories supply no recipe. Module packages contain only the owned
+implementation files. Missing source authentication or unavailable Docker reports
+an actionable reason while ordinary installation remains available.
+
+An installation-level `SUPABUILD_PREPARATION_INSTALLATION` override can point at
+an already provisioned tool binding. Contributor-only
+`SUPABUILD_PREPARATION_RELEASES_SOURCE` and `SUPABUILD_PREPARATION_SRE_SOURCE` may
+supply local clones of the exact pinned revisions before those revisions are
+published. They never relax commit verification.

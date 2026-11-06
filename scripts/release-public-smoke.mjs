@@ -64,6 +64,7 @@ export function validateConfig(input, mode) {
   }
   assert.ok(input.feature_flags && Object.values(input.feature_flags).every(value => typeof value === 'boolean'));
   assert.ok(Number.isInteger(input.timeout_seconds ?? 180) && (input.timeout_seconds ?? 180) >= 30 && (input.timeout_seconds ?? 180) <= 300);
+  if (input.dependency_preparation) validatePreparation(input.dependency_preparation);
   if (mode === 'qualify') {
     assert.match(input.evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
     assert.match(input.initial_evidence_uri, /^gs:\/\/[^/]+\/[^?#]+$/);
@@ -454,6 +455,154 @@ async function agentOperation(page, context, config, session, state) {
   }
   throw new Error('Bounded agent/OpenShell operation did not finish with native tool evidence.');
 }
+export function validatePreparation(input) {
+  assert.ok(input && ['linux/arm64', 'linux/amd64'].includes(input.platform));
+  assert.ok(Number.isInteger(input.timeout_seconds) && input.timeout_seconds >= 60 && input.timeout_seconds <= 1800);
+  assert.ok(Array.isArray(input.fixtures) && input.fixtures.length === 2, 'Qualification requires both source providers.');
+  assert.deepEqual(input.fixtures.map(item => item.provider).sort(), ['github', 'our_git']);
+  for (const fixture of input.fixtures) {
+    assert.match(fixture.repository, /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/);
+    assert.match(fixture.branch, /^[a-zA-Z0-9][a-zA-Z0-9_./-]{0,200}$/);
+    assert.match(fixture.revision, /^[a-f0-9]{40}$/);
+    if (fixture.credential_file) {
+      assert.equal(fixture.provider, 'our_git');
+      assert.ok(fixture.credential_file.startsWith('/'));
+    }
+  }
+  return input;
+}
+export function delegationProof(events, marker) {
+  const start = events.findIndex(event => event.type === 'message.received' && event.data?.message?.includes(marker));
+  if (start < 0) return null;
+  const turn = events[start].data?.turnId;
+  if (!turn) return null;
+  const requests = new Map();
+  for (const event of events.slice(start).filter(event => event.data?.turnId === turn)) {
+    assert.ok(!['turn.failed', 'session.failed', 'turn.cancelled'].includes(event.type), 'Fixture delegation failed.');
+    for (const action of event.type === 'actions.requested' ? event.data?.actions ?? [] : []) if (action.kind === 'tool-call') requests.set(`${event.data.sequence}:${action.callId}`, action);
+    const result = event.data?.result, request = requests.get(`${event.data?.sequence}:${result?.callId}`);
+    if (event.type !== 'action.result' || event.data?.status !== 'completed' || result?.kind !== 'tool-result' || result.isError || !request || request.toolName !== result.toolName || request.toolName !== 'create_thread') continue;
+    let value = result.output;
+    if (typeof value === 'string') { try { value = JSON.parse(value); } catch { continue; } }
+    if (uuid.test(value?.threadId) && value.scopeBinding) return {thread_id: value.threadId, call_id: result.callId, event_id: event.meta?.id};
+  }
+  return null;
+}
+export function dependencyRunProof(thread, fixture, phase, platform) {
+  const command = ['python3', 'qualification.py', '--phase', phase, '--platform', platform];
+  const runs = thread.teamWork?.validationRuns ?? [];
+  for (const run of runs) {
+    if (JSON.stringify(run.command) !== JSON.stringify(command)) continue;
+    assert.equal(run.exitCode, 0, 'Fixture validation did not pass.');
+    const revisions = Object.values(run.revisions ?? {});
+    assert.ok(revisions.some(value => value.commit === fixture.revision && value.dirty === false), 'Fixture source revision is not the pinned clean checkout.');
+    const lines = (run.outputTail ?? '').split('\n').filter(line => line.startsWith('DEPENDENCY_PREPARATION_PROOF='));
+    assert.equal(lines.length, 1, 'Missing runtime-recorded dependency proof.');
+    const proof = JSON.parse(lines[0].slice('DEPENDENCY_PREPARATION_PROOF='.length));
+    assert.equal(proof.schema_version, 1); assert.equal(proof.phase, phase); assert.equal(proof.platform, platform);
+    assert.deepEqual(Object.keys(proof.ecosystems).sort(), ['go', 'node', 'python', 'rust']);
+    for (const value of Object.values(proof.ecosystems)) {
+      assert.equal(value.tests_passed, true);
+      assert.ok(Number.isFinite(value.elapsed_ms) && value.elapsed_ms > 0);
+      assert.ok(Number.isFinite(value.disk_bytes) && value.disk_bytes >= 0);
+    }
+    const starts = thread.teamWork.startImages ?? [];
+    const start = starts.find(value => value.generation === run.generation);
+    assert.ok(start && start.source === 'thread-image', 'Fixture did not use the standard image.');
+    assert.equal(start.dependencyPreparation?.status, phase === 'warm' ? 'reused' : 'installing_normally');
+    const receipts = start.dependencyPreparation.preparations ?? [];
+    if (phase === 'warm') assert.ok(receipts.some(value => value.status === 'reused' && digest.test(value.build_id)), 'Warm thread has no successful artifact receipt.');
+    return {validation_operation_id: run.operationId, command, revisions: run.revisions, started_at: run.startedAt, finished_at: run.finishedAt, start_image: start, metrics: proof};
+  }
+  return null;
+}
+async function selectDependencySource(page, context, config, state, fixture) {
+  await page.goto(`${config.public_url}/#settings/projects/${state.project_id}/source`);
+  const picker = page.getByRole('combobox', {name: 'Source provider settings'});
+  await picker.click(); await page.getByRole('option', {name: fixture.provider === 'github' ? 'GitHub' : 'Our Git', exact: true}).click();
+  if (fixture.provider === 'github') {
+    await page.getByRole('button', {name: 'Choose', exact: true}).click();
+    await page.getByRole('checkbox', {name: fixture.repository, exact: true}).check();
+    await page.getByRole('textbox', {name: `${fixture.repository} base branch`, exact: true}).fill(fixture.branch);
+    await page.getByRole('button', {name: 'Save', exact: true}).click();
+    await page.getByText('Repositories saved.', {exact: true}).waitFor();
+  } else {
+    await page.getByRole('button', {name: fixture.credential_file ? 'Connect repository' : 'Connect with installation access', exact: true}).click();
+    await page.getByLabel('Repository', {exact: true}).fill(fixture.repository);
+    await page.getByLabel('Base branch', {exact: true}).fill(fixture.branch);
+    if (fixture.credential_file) {
+      const credential = await privateJson(fixture.credential_file);
+      assert.ok(typeof credential.token === 'string' && credential.token.length > 0);
+      await page.getByLabel('Delivery access token', {exact: true}).fill(credential.token);
+    }
+    await page.getByRole('button', {name: 'Connect and use repository', exact: true}).click();
+    await page.getByText('Our Git source selected. New threads use this repository.', {exact: true}).waitFor();
+  }
+  const source = await json(await context.request.get(`/api/v1/admin/organizations/${state.organization_id}/projects/${state.project_id}/source`));
+  assert.ok(source.repositories.some(value => value.fullName === fixture.repository && value.defaultBranch === fixture.branch), 'Source selection was not retained.');
+  return source.repositories;
+}
+async function dependencyThread(page, context, config, session, state, fixture, phase) {
+  const started = Date.now();
+  const stageConfig = {...config, evidence_uri: `${config.evidence_uri}/dependencies/${fixture.provider}/${phase}`};
+  const agent = await ensureAgentConversation(context, stageConfig, session, state);
+  const {marker, operationId} = agentMessageIdentity({...stageConfig, stage: `${config.stage}-${phase}`}, agent.conversation_id);
+  const command = ['python3', 'qualification.py', '--phase', phase, '--platform', config.dependency_preparation.platform];
+  const text = `Release qualification ${marker}. Create exactly one new Delivery thread in project ${state.project_id} using create_thread and an accepted scope. Task: in the selected repository ${fixture.repository} at ${fixture.revision}, run exactly ${JSON.stringify(command)} through the runtime validation tool so System records argv, exit status, code revision and output. This is a read-only dependency qualification task. Do not modify tracked source, publish, merge, deploy, or reuse an existing thread. Let the fixture install dependencies and execute its tests; do not pre-install dependencies yourself. Do not fabricate evidence. Return the actual thread receipt.`;
+  await page.goto(`${config.public_url}/#system`);
+  await page.evaluate(({key, id, pendingKey, pending}) => { sessionStorage.setItem(key, id); sessionStorage.setItem(pendingKey, JSON.stringify(pending)); }, {
+    key: `studio:${session.user.id}:${state.organization_id}:chief`, id: agent.conversation_id,
+    pendingKey: `studio:${session.user.id}:operation:chief-message:${agent.conversation_id}`, pending: {operationId, value: {text}},
+  });
+  await page.reload();
+  const [response] = await Promise.all([
+    page.waitForResponse(value => new URL(value.url()).pathname === `/api/v1/conversations/${agent.conversation_id}/messages` && value.request().method() === 'POST'),
+    page.getByRole('button', {name: 'Retry message', exact: true}).click(),
+  ]); await json(response);
+  const deadline = Date.now() + config.dependency_preparation.timeout_seconds * 1000;
+  let delegation;
+  while (Date.now() < deadline) {
+    if (!delegation) delegation = delegationProof((await json(await context.request.get(`/api/v1/conversations/${agent.conversation_id}`))).events ?? [], marker);
+    if (delegation) {
+      const thread = await json(await context.request.get(`/api/v1/threads/${delegation.thread_id}`));
+      assert.equal(thread.projectId, state.project_id); assert.equal(thread.orgId, state.organization_id);
+      const proof = dependencyRunProof(thread, fixture, phase, config.dependency_preparation.platform);
+      if (proof) return {...delegation, ...proof, startup_to_passing_test_ms: Date.parse(proof.finished_at) - started};
+    }
+    await page.waitForTimeout(2000);
+  }
+  throw new Error(`Dependency ${phase} Delivery did not produce runtime evidence.`);
+}
+async function dependencyPreparation(page, context, config, session, state, output) {
+  const settings = validatePreparation(config.dependency_preparation);
+  const fixtures = [];
+  for (const fixture of settings.fixtures) {
+    await page.goto(`${config.public_url}/#system`);
+    const fixtureConfig = {...config, release_id: `${config.release_id}-${fixture.provider}`, state_file: join(output, `${fixture.provider}-state.json`)};
+    const project = await ensureProject(context, fixtureConfig, session, {organization_id: state.organization_id}, (org, name) => createProject(page, config, org, name));
+    const sourceStarted = Date.now();
+    const source = await selectDependencySource(page, context, config, project, fixture);
+    const cold = await dependencyThread(page, context, config, session, project, fixture, 'cold');
+    cold.source_to_passing_test_ms = Date.parse(cold.finished_at) - sourceStarted;
+    fixtures.push({fixture, project, source, cold});
+  }
+  await save(join(output, 'dependency-preparation-cold.json'), {schema_version: 1, release_id: config.release_id, tenant_id: config.tenant_id, manifest_digest: config.manifest_digest, fixtures});
+  const deadline = Date.now() + settings.timeout_seconds * 1000;
+  for (const entry of fixtures) {
+    for (;;) {
+      const prepared = await json(await context.request.get(`/api/v1/organizations/${entry.project.organization_id}/projects/${entry.project.project_id}/dependency-preparations`));
+      const complete = prepared.preparations.filter(item => item.status?.result?.outcome?.status === 'succeeded' && item.platform === settings.platform);
+      if (['python', 'node', 'rust', 'go'].every(ecosystem => complete.some(item => item.ecosystem === ecosystem))) { entry.preparations = complete; break; }
+      assert.ok(Date.now() < deadline, 'Background dependency preparation did not complete.');
+      await page.waitForTimeout(2000);
+    }
+    entry.warm = await dependencyThread(page, context, config, session, entry.project, entry.fixture, 'warm');
+    assert.notEqual(entry.cold.thread_id, entry.warm.thread_id);
+    assert.ok(entry.warm.startup_to_passing_test_ms > 0 && entry.warm.startup_to_passing_test_ms < entry.cold.startup_to_passing_test_ms, 'Prepared thread did not improve startup-to-passing-test time.');
+    for (const ecosystem of ['python', 'rust', 'go']) assert.ok(entry.warm.metrics.ecosystems[ecosystem].elapsed_ms < entry.cold.metrics.ecosystems[ecosystem].elapsed_ms, `${ecosystem} preparation did not improve measured test time.`);
+  }
+  return {platform: settings.platform, fixtures};
+}
 async function previewOperation(page, context, config, state) {
   await page.goto(`${config.public_url}/sandbox-previews`);
   const conversations = await json(await context.request.get(`/sandbox-previews/conversations?org_id=${encodeURIComponent(state.organization_id)}`));
@@ -580,6 +729,11 @@ export async function execute(config, mode, output) {
       observed.phase = 'agent';
       const agentState = await ensureAgentConversation(context, config, session, state);
       observed.agent = await agentOperation(page, context, config, session, agentState); checks.push('agent-openshell');
+      if (config.dependency_preparation) {
+        observed.phase = 'dependency-preparation';
+        observed.dependency_preparation = await dependencyPreparation(page, context, config, session, state, output);
+        checks.push('dependency-preparation');
+      }
       observed.phase = 'preview'; observed.preview = await previewOperation(page, context, config, state); checks.push('preview-access');
       observed.phase = 'authorization-denials';
       await denials(browser, context, config, state); checks.push('authorization-denials'); if (config.stage === 'early-release') checks.push('tenant-isolation');
