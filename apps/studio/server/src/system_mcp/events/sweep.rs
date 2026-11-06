@@ -251,6 +251,7 @@ pub(super) async fn observe<K: Observed>(
     };
     // A connection with cards shows a delivered thread, or one whose change moved, on its card.
     let cards = offer.name == THREAD_UPDATED
+        && !changed.is_empty()
         && mcp_apps::enabled(state, grant)
             .await
             .is_some_and(|host| mcp_apps::cards(&host));
@@ -272,7 +273,7 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
-        // A thread's payload carries the screenshot and preview links its read tool gives.
+        // A thread's payload carries the preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(
                 offer.operation,

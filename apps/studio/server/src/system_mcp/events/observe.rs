@@ -499,7 +499,7 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
 
 /// For a connection with cards: a thread that delivered or whose change moved also gets
 /// `showWith`, the `show_thread` call for its card, the only place a chat shows its
-/// walkthrough images, and its summary says to show it.
+/// walkthrough images, and its summary names it, as a fact.
 pub fn with_card(event: &str, change: &str, data: &mut Value) {
     if event != super::THREAD_UPDATED
         || !matches!(
@@ -511,7 +511,7 @@ pub fn with_card(event: &str, change: &str, data: &mut Value) {
     }
     let summary = data["summary"].as_str().unwrap_or_default();
     data["summary"] = json!(format!(
-        "{summary} Show it to the person with showWith: its card shows the walkthrough images and the change."
+        "{summary} Its card, with the walkthrough images and the change, is showWith."
     ));
     data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
 }
@@ -986,7 +986,11 @@ mod tests {
                 json!({"tool":"show_thread","arguments":{"thread_id":thread}}),
                 "{change}"
             );
-            assert!(data["summary"].as_str().unwrap().ends_with("Show it to the person with showWith: its card shows the walkthrough images and the change."));
+            assert!(
+                data["summary"].as_str().unwrap().ends_with(
+                    "Its card, with the walkthrough images and the change, is showWith."
+                )
+            );
             assert_eq!(data["readWith"]["tool"], "read", "{change}");
         }
         for (event, change) in [
