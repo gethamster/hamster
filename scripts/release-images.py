@@ -255,10 +255,8 @@ def snapshot(args):
     run(['docker', 'build', '--provenance=false', '--sbom=false',
          f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '-'],
         input=f'FROM {local}\n'.encode(), env=dict(os.environ, DOCKER_BUILDKIT='1'))
-    with tempfile.TemporaryDirectory(prefix='snapshot-r2-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
-        receipt = upload_r2(args.r2_publisher, Path(temporary), 'system-snapshot', commit, reference)
     run(['docker', 'push', '--quiet', reference])
-    result = dict(key='system-snapshot', image='system-snapshot', source_commit=commit, base=args.base, r2=receipt,
+    result = dict(key='system-snapshot', image='system-snapshot', source_commit=commit, base=args.base,
                   **record(reference, commit))
     Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, separators=(',', ':'), sort_keys=True))
@@ -300,7 +298,6 @@ def main():
     built.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted = commands.add_parser('snapshot')
     snapshotted.add_argument('--base', required=True)
-    snapshotted.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted.add_argument('--system', required=True)
     snapshotted.add_argument('--source-commit', required=True)
     snapshotted.add_argument('--tag', default='')

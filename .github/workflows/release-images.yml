@@ -198,16 +198,13 @@ jobs:
           retention-days: 90
       - uses: dtolnay/rust-toolchain@stable
         if: matrix.key == 'thread-minion'
-      - name: Build and publish the dependent Linux snapshot
+      - name: Build the private Linux development snapshot
         if: matrix.key == 'thread-minion'
         env:
           SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           IMAGE_TAG: ${{ inputs.tag }}
           ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
           GITHUB_TOKEN: ${{ steps.sdk-token.outputs.token }}
-          SYSTEM_R2_SECRET_PROJECT: ${{ vars.SYSTEM_R2_SECRET_PROJECT }}
-          SYSTEM_R2_SECRET_NAME: ${{ vars.SYSTEM_R2_SECRET_NAME }}
-          SYSTEM_R2_UPLOAD_STATE: ${{ runner.temp }}/release-upload-state
         run: |
           umask 077
           export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
@@ -217,8 +214,8 @@ jobs:
           unset ACCESS_TOKEN
           cargo build --locked --release -p system-setup
           BASE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["reference"])' "$RUNNER_TEMP/release-image/thread-minion.json")
-          "$RUNNER_TEMP/release-storage/bin/python" -B scripts/release-images.py snapshot \
-            --r2-publisher release-tools/scripts/publish-component-artifact.py --base "$BASE" --system target/release/system \
+          python3 -B scripts/release-images.py snapshot \
+            --base "$BASE" --system target/release/system \
             --source-commit "$SOURCE_COMMIT" --tag "$IMAGE_TAG" --output "$RUNNER_TEMP/system-snapshot.json"
       - uses: actions/upload-artifact@v4
         if: matrix.key == 'thread-minion'
