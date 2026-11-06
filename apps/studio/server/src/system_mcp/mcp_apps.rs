@@ -40,18 +40,14 @@ pub const CARD_META: &str = "supabuild/card";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
-/// Pinned host kinds whose hosts keep app-only tools from the model (T1), so a card can
-/// carry a person's decision. Remove a kind whose T1 fails on any surface of that kind.
-/// openai T1 passed 2026-11-04 (chatgpt.com, OpenAI Dots). claude T1 passed 2026-11-04
-/// (claude.ai, Desktop); mobile untested.
-/// cursor: T1 failed 2026-11-04 (Cursor 3.27.14, Grok Bot 0.78.4 list app-only tools to the model).
-pub const DECIDE_KINDS: [&str; 2] = ["openai", "claude"];
 pub const DECIDE: &str = "decide_proposal";
 /// Prefixes a card decision's operation id in its receipt key, apart from Studio's own ids.
 pub const DECIDE_KEY_PREFIX: &str = "mcp-app:";
 /// The audit label of a card decision: an `agent.operation` audit row with this operation,
 /// outside the `external_agents` catalogue.
 pub const DECIDE_AUDIT: &str = "mcp_apps.decide";
+/// The audit label of a decision the person asked their agent for in chat.
+pub const DECIDE_ON_REQUEST_AUDIT: &str = "mcp.decide";
 
 /// How long `capture` holds the call for the Discovery agent: quick clarifications and fast
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
@@ -101,9 +97,11 @@ pub fn routed(host: &agent_access::Host) -> bool {
     host.pinned && cards(host)
 }
 
-/// Whether this host's cards may carry a person's decision.
+/// Whether this host's cards may carry a person's decision: every pinned card host. The
+/// person can also ask their agent to decide (`update knowledge/<documentId>/decision`), so
+/// a host that shows `decide_proposal` to its model grants nothing the person couldn't ask for.
 pub fn decides(host: &agent_access::Host) -> bool {
-    host.pinned && DECIDE_KINDS.contains(&host.kind)
+    routed(host)
 }
 
 /// What a card call or the view's read returns when classifying the connection failed: the
