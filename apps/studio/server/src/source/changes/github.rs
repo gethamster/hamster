@@ -1,5 +1,5 @@
 use super::{AppError, AppResult, ApprovalInput, Change, stale};
-use crate::{AppState, auth::CurrentUser, github::GitHubApp};
+use crate::{AppState, github::GitHubApp};
 use futures::{StreamExt, stream};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -25,6 +25,32 @@ async fn selected(state: &AppState, org: Uuid, project: Uuid, id: i64) -> AppRes
         .into_iter()
         .find(|r| r.repository_id == id)
         .ok_or(AppError::NotFound)
+}
+
+/// The change a thread's pull request is, `(repositoryId, number)`, when its URL
+/// (`https://github.com/<owner>/<repo>/pull/<n>`) names one of the project's selected
+/// repositories.
+pub(super) async fn pull_request(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    url: &str,
+) -> AppResult<Option<(i64, u64)>> {
+    let Some(path) = url.strip_prefix("https://github.com/") else {
+        return Ok(None);
+    };
+    let [owner, name, "pull", number] = path.split('/').collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let Some(number) = number.parse::<u64>().ok().filter(|number| *number > 0) else {
+        return Ok(None);
+    };
+    let full_name = format!("{owner}/{name}");
+    Ok(repositories(state, org, project)
+        .await?
+        .into_iter()
+        .find(|repository| repository.full_name.eq_ignore_ascii_case(&full_name))
+        .map(|repository| (repository.repository_id, number)))
 }
 
 fn repo_path(repository: &Repository) -> String {
@@ -344,7 +370,7 @@ fn method(metadata: &Value, requested: Option<&str>) -> AppResult<String> {
 
 pub(super) async fn approve(
     state: &AppState,
-    user: CurrentUser,
+    actor: Uuid,
     org: Uuid,
     project_id: Uuid,
     id: i64,
@@ -359,7 +385,7 @@ pub(super) async fn approve(
     approve_with(
         Review {
             state,
-            user,
+            actor,
             org,
             project_id,
             repository: &repository,
@@ -374,7 +400,7 @@ pub(super) async fn approve(
 
 struct Review<'a> {
     state: &'a AppState,
-    user: CurrentUser,
+    actor: Uuid,
     org: Uuid,
     project_id: Uuid,
     repository: &'a Repository,
@@ -386,7 +412,7 @@ struct Review<'a> {
 async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Change> {
     let Review {
         state,
-        user,
+        actor,
         org,
         project_id,
         repository,
@@ -409,11 +435,11 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     let merge_method = method(&metadata, input.merge_method.as_deref())?;
     let change_id = format!("github:{id}:{number}");
     sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
-        .bind(input.operation_id).bind(project_id).bind(user.user_id).bind(&change_id).bind(&input.head_sha).bind(base).bind(&merge_method).execute(&state.pool).await?;
+        .bind(input.operation_id).bind(project_id).bind(actor).bind(&change_id).bind(&input.head_sha).bind(base).bind(&merge_method).execute(&state.pool).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     // Hold the selected source and connection through the external operation.
     // Configuration changes take an exclusive project lock before switching sources.
@@ -431,7 +457,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         .fetch_one(&mut *tx)
         .await?;
     if operation.get::<Uuid, _>("project_id") != project_id
-        || operation.get::<Uuid, _>("actor_id") != user.user_id
+        || operation.get::<Uuid, _>("actor_id") != actor
         || operation.get::<String, _>("change_id") != change_id
         || operation.get::<String, _>("head_sha") != input.head_sha
         || operation.get::<String, _>("base_sha") != base
@@ -464,7 +490,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     if !change.can_approve {
         return Err(AppError::Conflict(change.blockers.join(" ")));
     }
-    let marker = format!("Studio approval {} by {}", input.operation_id, user.user_id);
+    let marker = format!("Studio approval {} by {}", input.operation_id, actor);
     ensure_review(app, repository, number, token, &input.head_sha, &marker).await?;
     sqlx::query(
         "UPDATE source_review_operations SET stage='reviewed',updated_at=now() WHERE id=$1",
@@ -491,7 +517,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         ));
     }
     finish(&mut tx, input.operation_id, merged["sha"].as_str()).await?;
-    crate::authz::Authorization::bump_in_tx(&mut tx,org,user.user_id,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
+    crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
     tx.commit().await?;
     let result = read_pr(app, repository, number, token).await?;
     record_merge(state, project_id, repository, app, token, &result).await?;

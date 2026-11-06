@@ -41,6 +41,17 @@ pub(crate) async fn execute_agent(
 ) -> AppResult<Value> {
     execute_as(state, actor, id, input, CommandOrigin::Agent).await
 }
+/// The member's own command, exactly as Studio's composer sends it, from a card in their
+/// agent host. `state` must carry the member's unscoped policy (`crate::member_state`): a
+/// grant-scoped one is refused, as a browser human's dispatch is.
+pub(crate) async fn execute_member(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+) -> AppResult<Value> {
+    execute_as(state, actor, id, input, CommandOrigin::BrowserHuman).await
+}
 /// Retired Build requests may only read an already completed operation.
 /// This read-only check must precede both command reservation and upstream I/O.
 pub(crate) async fn require_recorded_build(

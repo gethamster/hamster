@@ -1,0 +1,510 @@
+//! A delivery thread's change reviewed from its card, over Postgres and a real Our Git remote:
+//! the thread's `sourceChange` on the member's own Git access, and `submit_change`,
+//! `approve_change` and `ask_for_changes` as the member, each refused without its permission.
+use super::tests::{as_chatgpt, conforms};
+use super::*;
+use crate::system_mcp::{events, tests::call_as};
+use crate::{agent_access, error::AppResult};
+use std::{
+    path::Path as FsPath,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+fn git(root: &FsPath, args: &[&str]) -> anyhow::Result<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Source fixture")
+        .env("GIT_AUTHOR_EMAIL", "source@localhost")
+        .env("GIT_COMMITTER_NAME", "Source fixture")
+        .env("GIT_COMMITTER_EMAIL", "source@localhost")
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "fixture Git operation failed: {args:?}"
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+fn commit(root: &FsPath, contents: &str) -> anyhow::Result<String> {
+    std::fs::write(root.join("file with spaces.txt"), contents)?;
+    git(root, &["add", "."])?;
+    git(root, &["commit", "--quiet", "-m", contents])?;
+    git(root, &["rev-parse", "HEAD"])
+}
+
+/// A member of `org` holding `actions` there, connected as ChatGPT to `project`.
+async fn member(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    name: &str,
+    actions: &[&str],
+) -> anyhow::Result<Grant> {
+    let (user, role) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(user)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+        .bind(role)
+        .bind(org)
+        .bind(format!("{name} fixture"))
+        .bind(actions)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(user).bind(role).execute(pool).await?;
+    let mut grant = Grant {
+        id: Uuid::new_v4(),
+        actor_id: user,
+        org_id: org,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Changes',$5,now()+interval '1 hour')")
+        .bind(grant.id).bind(user).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(pool).await?;
+    as_chatgpt(pool, &mut grant, &format!("dcr_{}", "e".repeat(43))).await?;
+    Ok(grant)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_card_reviews_a_thread_change_as_the_member() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_card_change", change_review).await
+}
+
+async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let state = events::tests::state_for(pool.clone()).await?;
+    let origin = state.config.origin().to_owned();
+
+    // People: an owner who started the thread, a member who may submit and merge, one who may
+    // only read Git, and one who can't read Git or comment.
+    let owner = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Cards','cards')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let starter = member(&pool, org, project, "Starter", &["read", "comment"]).await?;
+    let full = member(
+        &pool,
+        org,
+        project,
+        "Merger",
+        &["read", "comment", "git_read", "git_write", "git_merge"],
+    )
+    .await?;
+    let reader = member(
+        &pool,
+        org,
+        project,
+        "Reader",
+        &["read", "comment", "git_read"],
+    )
+    .await?;
+    let blind = member(&pool, org, project, "Viewer", &["read"]).await?;
+    let (thread, _) = events::tests::work(&pool, &starter).await?;
+    sqlx::query("UPDATE team_work SET state='completed',updated_at=now()-interval '1 hour' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+
+    // Our Git: a bare remote served with pushes enabled, and the thread's branch one commit
+    // ahead of main.
+    let root = tempfile::tempdir()?;
+    git(
+        root.path(),
+        &[
+            "init",
+            "--bare",
+            "--quiet",
+            "--initial-branch=main",
+            "repo.git",
+        ],
+    )?;
+    let bare = root.path().join("repo.git");
+    git(
+        root.path(),
+        &["init", "--quiet", "--initial-branch=main", "work"],
+    )?;
+    let work = root.path().join("work");
+    commit(&work, "original")?;
+    let bare_path = bare.to_str().unwrap();
+    git(&work, &["push", "--quiet", bare_path, "main"])?;
+    let branch = format!("threads/{thread}");
+    git(&work, &["checkout", "--quiet", "-b", &branch])?;
+    let head = commit(&work, "first change")?;
+    git(&work, &["push", "--quiet", bare_path, &branch])?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let executable = git(&work, &["--exec-path"])?;
+    let mut daemon = tokio::process::Command::new(FsPath::new(&executable).join("git-daemon"))
+        .args([
+            "--export-all",
+            "--reuseaddr",
+            "--enable=receive-pack",
+            "--listen=127.0.0.1",
+        ])
+        .arg(format!("--port={port}"))
+        .arg(format!("--base-path={}", root.path().display()))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let address = format!("127.0.0.1:{port}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::TcpStream::connect(&address).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let repository = Uuid::new_v4();
+    let key = repository.simple().to_string();
+    let remote = format!("git://{address}/repo.git");
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+        .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
+    sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
+        .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+
+    let call = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let read = |grant: &Grant| call(grant, "read", json!({"path": format!("threads/{thread}")}));
+    let next_step = |result: &Value| {
+        result["content"][1]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let link = |id: &str| links::change(&origin, project, id);
+
+    // (a) A delivered thread's change, for a member who may submit it.
+    let delivered = read(&full).await?;
+    assert_eq!(delivered["isError"], false, "{delivered}");
+    let change = &delivered["structuredContent"]["sourceChange"];
+    let live = format!("thread:{thread}");
+    assert_eq!(
+        (&change["id"], &change["provider"], &change["state"]),
+        (&json!(live), &json!("our_git"), &json!("available")),
+        "{change}"
+    );
+    assert_eq!(
+        (
+            &change["canReview"],
+            &change["canApprove"],
+            &change["access"]
+        ),
+        (
+            &json!(true),
+            &json!(false),
+            &json!({"review": true, "approve": true})
+        )
+    );
+    assert_eq!(
+        (&change["headSha"], &change["project"], &change["branch"]),
+        (&json!(head), &json!("Cards"), &json!(branch))
+    );
+    assert_eq!(
+        change["files"],
+        json!([{"path":"file with spaces.txt","additions":1,"deletions":1}])
+    );
+    assert_eq!(change["fileCount"], 1);
+    assert_eq!(change["studioUrl"], link(&live));
+    assert!(change.get("diff").is_none() && !delivered.to_string().contains("first change\n"));
+    assert!(
+        delivered["structuredContent"]["untrusted"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sourceChange"))
+    );
+    assert_eq!(
+        next_step(&delivered),
+        format!(
+            "Delivered. The change is ready to submit for review — submit it on the card or in Studio: {}",
+            link(&live)
+        )
+    );
+    let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
+    assert_eq!(conforms(Card::ShowThread, &card), Ok(()));
+    assert_eq!(card["structuredContent"]["sourceChange"], *change);
+    // Reading Git without write: the same change, nothing to submit.
+    let read_only = read(&reader).await?;
+    let change = &read_only["structuredContent"]["sourceChange"];
+    assert_eq!(
+        (&change["state"], &change["canReview"], &change["access"]),
+        (
+            &json!("available"),
+            &json!(false),
+            &json!({"review": false, "approve": false})
+        )
+    );
+    assert!(next_step(&read_only).starts_with(
+        "Delivered. The change waits for someone with write access to Git to submit it: "
+    ));
+    // Without git_read the thread reads as before, with no change.
+    let unseen = read(&blind).await?;
+    assert_eq!(unseen["isError"], false, "{unseen}");
+    assert!(
+        unseen["structuredContent"]["sourceChange"].is_null(),
+        "{unseen}"
+    );
+    // While the thread still works with nothing submitted, Git isn't read.
+    sqlx::query("UPDATE team_work SET state='running' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    assert!(read(&full).await?["structuredContent"]["sourceChange"].is_null());
+    sqlx::query("UPDATE team_work SET state='completed',updated_at=now()-interval '1 hour' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+
+    // (b) Submitting needs git_write; the refusal is the card's outcome.
+    let submissions = || async {
+        AppResult::Ok(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM source_submissions WHERE thread_id=$1",
+            )
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?,
+        )
+    };
+    let submit =
+        |operation: Uuid| json!({"change_id": live, "head_sha": head, "operation_id": operation});
+    let refused = call(&reader, "submit_change", submit(Uuid::new_v4())).await?;
+    assert_eq!(refused["isError"], false, "{refused}");
+    assert_eq!(
+        (
+            &refused["structuredContent"]["error"]["code"],
+            &refused["structuredContent"]["error"]["recovery"]
+        ),
+        (
+            &json!("forbidden"),
+            &json!("You need write access to Git on this project to submit it.")
+        )
+    );
+    assert_eq!(submissions().await?, 0);
+    let since: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT now()").fetch_one(&pool).await?;
+    let operation = Uuid::new_v4();
+    let submission = format!("submission:{operation}");
+    let submitted = call(&full, "submit_change", submit(operation)).await?;
+    assert_eq!(
+        submitted["structuredContent"],
+        json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)}),
+        "{submitted}"
+    );
+    let replayed = call(&full, "submit_change", submit(operation)).await?;
+    assert_eq!(
+        replayed["structuredContent"],
+        submitted["structuredContent"]
+    );
+    assert_eq!(submissions().await?, 1, "the same click is one submission");
+    let requested_by: Uuid =
+        sqlx::query_scalar("SELECT requested_by FROM source_submissions WHERE id=$1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(requested_by, full.actor_id, "submitted as the member");
+    let audited = |label: &'static str| {
+        let pool = pool.clone();
+        async move {
+            AppResult::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'succeeded'='true'")
+                .bind(label).fetch_one(&pool).await?)
+        }
+    };
+    assert_eq!(audited("mcp_apps.submit_change").await?, 2);
+    let pending = read(&full).await?;
+    let change = &pending["structuredContent"]["sourceChange"];
+    assert_eq!(
+        (&change["id"], &change["state"], &change["canApprove"]),
+        (&json!(submission), &json!("pending"), &json!(true)),
+        "{change}"
+    );
+    assert!(next_step(&pending).starts_with("Changes awaiting your approval"));
+    // The events sweep notices the submission, though the thread's own state didn't move.
+    let changed = events::store::changed_threads(&pool, &full, None, since).await?;
+    assert!(changed.iter().any(|(id, _)| *id == thread), "{changed:?}");
+
+    // (c) Approving needs git_merge and the exact submitted commit.
+    let approve = |sha: &str| json!({"change_id": submission, "head_sha": sha, "operation_id": Uuid::new_v4()});
+    let refused = call(&reader, "approve_change", approve(&head)).await?;
+    assert_eq!(
+        refused["structuredContent"]["error"]["recovery"],
+        "You need merge access to Git on this project to approve it.",
+        "{refused}"
+    );
+    let stale = call(&full, "approve_change", approve(&"b".repeat(40))).await?;
+    assert_eq!(stale["isError"], false, "{stale}");
+    assert_eq!(
+        (
+            &stale["structuredContent"]["error"]["code"],
+            &stale["structuredContent"]["error"]["recovery"]
+        ),
+        (
+            &json!("conflict"),
+            &json!("This change moved since you looked. Review it again.")
+        )
+    );
+    let approved = call(&full, "approve_change", approve(&head)).await?;
+    assert_eq!(
+        (
+            &approved["structuredContent"]["changeId"],
+            &approved["structuredContent"]["state"]
+        ),
+        (&json!(submission), &json!("approved")),
+        "{approved}"
+    );
+    assert_eq!(audited("mcp_apps.approve_change").await?, 1);
+    assert!(next_step(&read(&full).await?).starts_with("Approved; merging now: "));
+    // The merge worker merges it.
+    let worker = tokio::spawn(crate::source::run(state.clone()));
+    let merged = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+                    .bind(operation)
+                    .fetch_one(&pool)
+                    .await?;
+            if state != "approved" {
+                return anyhow::Ok(state);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    worker.abort();
+    assert_eq!(merged??, "merged");
+    let done = read(&full).await?;
+    let change = &done["structuredContent"]["sourceChange"];
+    let merge = git(&bare, &["rev-parse", "main"])?;
+    assert_eq!(
+        (&change["state"], &change["mergeSha"]),
+        (&json!("merged"), &json!(merge)),
+        "{change}"
+    );
+    assert_eq!(
+        next_step(&done),
+        format!("Merged as {}: {}", &merge[..12], link(&submission))
+    );
+
+    // (f) Asking for changes is the member's own message, as Studio's composer sends it.
+    let commands = |actor: Uuid| {
+        let pool = pool.clone();
+        async move {
+            AppResult::Ok(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM commands WHERE actor_id=$1 AND kind='external:message'",
+                )
+                .bind(actor)
+                .fetch_one(&pool)
+                .await?,
+            )
+        }
+    };
+    let ask = |thread: Uuid, operation: Uuid| json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": operation});
+    let refused = call(&blind, "ask_for_changes", ask(thread, Uuid::new_v4())).await?;
+    assert_eq!(
+        (
+            &refused["structuredContent"]["error"]["code"],
+            &refused["structuredContent"]["error"]["recovery"]
+        ),
+        (
+            &json!("forbidden"),
+            &json!("You need comment access on this thread.")
+        ),
+        "{refused}"
+    );
+    assert_eq!(commands(blind.actor_id).await?, 0);
+    let elsewhere = call(
+        &full,
+        "ask_for_changes",
+        ask(Uuid::new_v4(), Uuid::new_v4()),
+    )
+    .await?;
+    assert_eq!(
+        elsewhere["structuredContent"]["error"]["code"], "not_found",
+        "{elsewhere}"
+    );
+    // As `team.start` makes it, the delivery agent's conversation is its own, apart from the
+    // thread's Chief conversation the message reaches (`events::tests::work` shares them).
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=(SELECT conversation_id FROM team_work WHERE thread_id=$1)")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let operation = Uuid::new_v4();
+    let asked = call(&full, "ask_for_changes", ask(thread, operation)).await?;
+    let stored: Value = sqlx::query_scalar("SELECT request FROM commands WHERE actor_id=$1 AND operation_id=$2 AND kind='external:message'")
+        .bind(full.actor_id)
+        .bind(format!("{DECIDE_KEY_PREFIX}{operation}"))
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        (
+            &stored["action"],
+            &stored["payload"],
+            &stored["expectedVersion"]
+        ),
+        (
+            &json!("message"),
+            &json!({"text": "Make the button blue."}),
+            &Value::Null
+        ),
+        "the composer's own command: {stored}"
+    );
+    match asked["structuredContent"]["error"]["code"].as_str() {
+        None => assert_eq!(
+            asked["structuredContent"],
+            json!({"threadId": thread, "sent": true, "studioUrl": links::thread(&origin, &thread.to_string())})
+        ),
+        // No Chief runs in this process: the message stays in the thread, undelivered.
+        Some(code) => assert!(matches!(code, "unavailable" | "internal"), "{asked}"),
+    }
+    let work: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        work, "completed",
+        "a message never revives a completed thread"
+    );
+    let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(audited_asks, 3, "each ask is audited, refused or not");
+    daemon.kill().await?;
+    Ok(())
+}

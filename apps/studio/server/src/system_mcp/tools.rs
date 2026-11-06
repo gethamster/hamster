@@ -641,7 +641,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 8] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
     "title",
     "results",
     "progress",
@@ -650,7 +650,68 @@ pub(super) const THREAD_UNTRUSTED: [&str; 8] = [
     "validationRuns",
     "recovery",
     "screenshots",
+    // Its title and branch are the thread's own words.
+    "sourceChange",
 ];
+
+/// A thread's status in plain words, for hosts that read only text: where it stands and the
+/// next step, with its links. It follows the status's JSON text, which stays first.
+pub fn thread_next_step(status: &Value) -> String {
+    fn link(value: &Value) -> Option<&str> {
+        value.as_str().filter(|text| !text.is_empty())
+    }
+    let studio = link(&status["studioUrl"]).unwrap_or_default();
+    let pull_request = link(&status["pullRequest"]);
+    let preview = status["previews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|preview| link(&preview["url"]));
+    let with_links = |mut line: String| {
+        if let Some(url) = pull_request {
+            line.push_str(&format!(" Pull request: {url}."));
+        }
+        if let Some(url) = preview {
+            line.push_str(&format!(" Preview: {url}."));
+        }
+        line
+    };
+    let change = &status["sourceChange"];
+    let review = link(&change["studioUrl"]).unwrap_or(studio);
+    let delivered = status["state"] == "completed";
+    match change["state"].as_str() {
+        Some("pending") if change["canApprove"] == true => with_links(format!(
+            "Changes awaiting your approval — approve and merge on the card or in Studio: {review}"
+        )),
+        Some("pending") => with_links(format!(
+            "Changes awaiting approval by someone with merge access: {review}"
+        )),
+        Some("approved") => with_links(format!("Approved; merging now: {review}")),
+        Some("merged") => with_links(match link(&change["mergeSha"]) {
+            Some(sha) => format!("Merged as {}: {review}", sha.get(..12).unwrap_or(sha)),
+            None => format!("Merged: {review}"),
+        }),
+        Some("held") => with_links(match link(&change["blockers"][0]) {
+            Some(blocker) => format!("Needs attention: {blocker} {review}"),
+            None => format!("Needs attention: {review}"),
+        }),
+        Some("available") if delivered && change["canReview"] == true => with_links(format!(
+            "Delivered. The change is ready to submit for review — submit it on the card or in Studio: {review}"
+        )),
+        Some("available") if delivered => with_links(format!(
+            "Delivered. The change waits for someone with write access to Git to submit it: {review}"
+        )),
+        _ if delivered => format!("{} Studio: {studio}", with_links("Delivered.".into())),
+        _ => {
+            let attention = &status["attention"];
+            let label = link(&attention["state"]).unwrap_or("Working");
+            match link(&attention["stage"]) {
+                Some(stage) => format!("{label}: {stage}. Studio: {studio}"),
+                None => format!("{label}. Studio: {studio}"),
+            }
+        }
+    }
+}
 
 /// Put `help`'s offer to connect a webhook in front of the agent, in `read /`'s result.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {

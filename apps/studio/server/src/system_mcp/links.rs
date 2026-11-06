@@ -21,8 +21,34 @@ pub fn knowledge_page(origin: &str, project: Uuid) -> String {
     format!("{origin}/#knowledge&project={project}")
 }
 
-fn thread(origin: &str, id: &str) -> String {
+/// `{origin}/#thread=…`: the thread's page in Studio.
+pub(crate) fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
+}
+
+/// `{origin}/#releases?project=…&change=…`: one source change in the project's Releases,
+/// where a person reviews and approves it.
+pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {
+    format!(
+        "{origin}/#releases?project={project}&change={}",
+        super::tools::percent_encode(id)
+    )
+}
+
+/// A change id a thread's status names, rebuilt from its parts: `thread:<uuid>`,
+/// `submission:<uuid>` or `github:<repositoryId>:<number>`.
+fn thread_change(value: &Value) -> Option<String> {
+    let (kind, id) = value.as_str()?.split_once(':')?;
+    match kind {
+        "thread" | "submission" => Some(format!("{kind}:{}", Uuid::parse_str(id).ok()?)),
+        "github" => {
+            let (repository, number) = id.split_once(':')?;
+            let repository = repository.parse::<i64>().ok().filter(|id| *id > 0)?;
+            let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
+            Some(format!("github:{repository}:{number}"))
+        }
+        _ => None,
+    }
 }
 
 /// Adds `studioUrl` to each document or thread a successful result of this Studio operation
@@ -68,6 +94,9 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 return;
             };
             result["studioUrl"] = json!(thread(origin, &id));
+            if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
+                result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
+            }
             for shot in result["screenshots"].as_array_mut().into_iter().flatten() {
                 if let Some(shot_id) = uuid(&shot["id"]) {
                     shot["url"] = json!(format!(
@@ -177,5 +206,41 @@ mod tests {
         let mut untouched = json!({"id":doc});
         annotate("chief.get", &mut untouched, ORIGIN, project);
         assert!(untouched.get("studioUrl").is_none());
+    }
+
+    /// A thread's change links to its review in Releases; nothing else in the status
+    /// shapes the link.
+    #[test]
+    fn a_thread_change_links_to_its_review() {
+        let (project, thread_id, submission) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut status =
+            json!({"threadId":thread_id,"sourceChange":{"id":format!("submission:{submission}")}});
+        annotate("team.get", &mut status, ORIGIN, project);
+        assert_eq!(
+            status["sourceChange"]["studioUrl"],
+            format!(
+                "https://studio.example/#releases?project={project}&change=submission%3A{submission}"
+            )
+        );
+        let mut status = json!({"threadId":thread_id,"sourceChange":{"id":"github:9:42"}});
+        annotate("team.get", &mut status, ORIGIN, project);
+        assert_eq!(
+            status["sourceChange"]["studioUrl"],
+            format!("https://studio.example/#releases?project={project}&change=github%3A9%3A42")
+        );
+        for id in [
+            json!("github:1:0"),
+            json!("github:x:2"),
+            json!("thread:../x"),
+            json!("revision"),
+            json!(1),
+        ] {
+            let mut status = json!({"threadId":thread_id,"sourceChange":{"id":id}});
+            annotate("team.get", &mut status, ORIGIN, project);
+            assert!(status["sourceChange"].get("studioUrl").is_none(), "{id}");
+        }
+        let mut unchanged = json!({"threadId":thread_id,"sourceChange":null});
+        annotate("team.get", &mut unchanged, ORIGIN, project);
+        assert!(unchanged["sourceChange"].is_null());
     }
 }

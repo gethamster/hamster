@@ -45,15 +45,20 @@ async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) 
     {
         return Err(AppError::Forbidden);
     }
+    in_project(state, grant, thread).await?;
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, action)
+        .await
+}
+/// A thread outside the grant's project is not found.
+pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<()> {
     let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
         .bind(thread).bind(grant.org_id).bind(grant.project_id).fetch_one(&state.pool).await?;
     if !scoped {
         return Err(AppError::NotFound);
     }
-    state
-        .authz
-        .check(grant.actor_id, grant.org_id, thread, action)
-        .await
+    Ok(())
 }
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
@@ -161,7 +166,25 @@ pub(crate) async fn external(
     )
     .await?;
     if operation == "team.get" {
-        return status(state, grant.actor_id, grant.org_id, thread).await;
+        let mut status = status(state, grant.actor_id, grant.org_id, thread).await?;
+        // The thread's source change (its Our Git branch, or the pull request it opened), on
+        // the member's own Git access. Only this agent read carries it, not `status`, which
+        // Studio's web reads too. A failed read leaves it out; the status still stands.
+        let change = crate::source::thread_change(
+            state,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+            status["pullRequest"].as_str(),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "A thread's source change could not be read");
+            None
+        });
+        status["sourceChange"] = json!(change);
+        return Ok(status);
     }
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;

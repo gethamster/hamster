@@ -161,6 +161,10 @@ pub struct ThreadKey {
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
+    /// Where the thread's change stands once submitted: pending (an Our Git submission; an open
+    /// pull request was never submitted here), approved, merged or held; empty before that.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 impl ThreadKey {
@@ -179,6 +183,17 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
+            source: match status["sourceChange"]["state"].as_str() {
+                Some("pending")
+                    if !status["sourceChange"]["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("submission:")) =>
+                {
+                    String::new()
+                }
+                Some(state @ ("pending" | "approved" | "merged" | "held")) => state.to_owned(),
+                _ => String::new(),
+            },
         }
     }
 
@@ -189,6 +204,7 @@ impl ThreadKey {
             questions: Vec::new(),
             results: 0,
             progress: String::new(),
+            source: String::new(),
         };
         let before = previous.unwrap_or(&queued);
         let mut out = Vec::new();
@@ -202,6 +218,15 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                _ => {}
+            }
+        }
+        if now.source != before.source {
+            match now.source.as_str() {
+                "pending" => out.push("submitted"),
+                "approved" => out.push("approved"),
+                "merged" => out.push("merged"),
+                "held" => out.push("held"),
                 _ => {}
             }
         }
@@ -292,6 +317,16 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .filter(|field| data.get(field).is_some())
         .collect();
     data["untrusted"] = json!(carried);
+    // The change's identity, state and links, without its title or branch: none of it is an
+    // agent's or a person's text.
+    let change = &status["sourceChange"];
+    if change.is_object() {
+        data["sourceChange"] = json!({
+            "id": change["id"], "state": change["state"], "headSha": change["headSha"],
+            "mergeSha": change["mergeSha"], "canApprove": change["canApprove"],
+            "studioUrl": change["studioUrl"],
+        });
+    }
     if cut {
         data["progressTruncated"] = json!(true);
     }
@@ -579,6 +614,28 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
             read,
             None,
         ),
+        // Approval is the person's own, on the card or in Studio: no call acts on a change.
+        "submitted" if data["sourceChange"]["canApprove"] == true => (
+            "A delivery thread's change is awaiting your approval.",
+            read,
+            None,
+        ),
+        "submitted" => (
+            "A delivery thread's change is awaiting approval.",
+            read,
+            None,
+        ),
+        "approved" => (
+            "A delivery thread's change was approved and is merging.",
+            read,
+            None,
+        ),
+        "merged" => ("A delivery thread's change was merged.", read, None),
+        "held" => (
+            "A delivery thread's change needs attention before it can merge.",
+            read,
+            None,
+        ),
         _ => ("A delivery thread failed.", read, None),
     }
 }
@@ -821,6 +878,138 @@ mod tests {
         }
         let queued = ThreadKey::of(&thread("queued", json!([]), 0));
         assert!(ThreadKey::changes(Some(&ready), &queued).is_empty());
+    }
+
+    fn delivered(change: Option<(&str, bool)>) -> Value {
+        let mut status = thread("completed", json!([]), 1);
+        status["threadId"] = json!(uuid::Uuid::nil());
+        status["sourceChange"] = match change {
+            Some((state, can_approve)) => json!({
+                "id": "submission:s", "state": state, "title": "Fix login",
+                "branch": "threads/t", "headSha": "a", "mergeSha": (state == "merged").then_some("m"),
+                "canApprove": can_approve, "studioUrl": "https://studio.example/#releases",
+            }),
+            None => Value::Null,
+        };
+        status
+    }
+
+    /// A delivered thread's change is news each time it moves once submitted: submitted,
+    /// approved, merged or held. A live change no one submitted is not.
+    #[test]
+    fn a_thread_change_is_news_once_submitted() {
+        let done = ThreadKey::of(&delivered(None));
+        let available = ThreadKey::of(&delivered(Some(("available", false))));
+        assert_eq!(available, done, "an unsubmitted change is no news");
+        let mut previous = done;
+        for (state, change) in [
+            ("pending", "submitted"),
+            ("approved", "approved"),
+            ("merged", "merged"),
+        ] {
+            let now = ThreadKey::of(&delivered(Some((state, false))));
+            assert_eq!(ThreadKey::changes(Some(&previous), &now), vec![change]);
+            assert!(ThreadKey::changes(Some(&now), &now).is_empty());
+            previous = now;
+        }
+        let pending = ThreadKey::of(&delivered(Some(("pending", false))));
+        let held = ThreadKey::of(&delivered(Some(("held", false))));
+        assert_eq!(ThreadKey::changes(Some(&pending), &held), vec!["held"]);
+        assert_eq!(
+            ThreadKey::changes(None, &held),
+            vec!["completed", "held"],
+            "first seen: the thread's state, then its change"
+        );
+        let stored: ThreadKey =
+            serde_json::from_str(r#"{"state":"completed","questions":[],"results":1}"#).unwrap();
+        assert_eq!(
+            stored,
+            ThreadKey::of(&delivered(None)),
+            "keys stored before source"
+        );
+        // A pull request was open before Studio saw it: no submitted, and closing it is no news.
+        let pull = |state: &str| {
+            let mut status = delivered(Some((state, true)));
+            status["sourceChange"]["id"] = json!("github:9:42");
+            ThreadKey::of(&status)
+        };
+        let done = ThreadKey::of(&delivered(None));
+        assert!(ThreadKey::changes(Some(&done), &pull("pending")).is_empty());
+        assert!(ThreadKey::changes(Some(&pull("pending")), &pull("closed")).is_empty());
+        assert_eq!(
+            ThreadKey::changes(Some(&pull("pending")), &pull("merged")),
+            vec!["merged"]
+        );
+        assert!(
+            !serde_json::to_string(&ThreadKey::of(&delivered(None)))
+                .unwrap()
+                .contains("source")
+        );
+    }
+
+    /// The payload names the change and its link, without its title or branch; the summary says
+    /// what happened and names no call that acts on it.
+    #[test]
+    fn change_events_carry_the_change_and_plain_facts() {
+        let me = uuid::Uuid::new_v4();
+        let thread = uuid::Uuid::nil();
+        let read = json!({"tool":"read","arguments":{"path":format!("threads/{thread}")}});
+        for (state, can_approve, change, summary) in [
+            (
+                "pending",
+                true,
+                "submitted",
+                "A delivery thread's change is awaiting your approval.",
+            ),
+            (
+                "pending",
+                false,
+                "submitted",
+                "A delivery thread's change is awaiting approval.",
+            ),
+            (
+                "approved",
+                false,
+                "approved",
+                "A delivery thread's change was approved and is merging.",
+            ),
+            (
+                "merged",
+                false,
+                "merged",
+                "A delivery thread's change was merged.",
+            ),
+            (
+                "held",
+                false,
+                "held",
+                "A delivery thread's change needs attention before it can merge.",
+            ),
+        ] {
+            let mut data = thread_payload(change, &delivered(Some((state, can_approve))));
+            assert_eq!(
+                data["sourceChange"],
+                json!({"id":"submission:s","state":state,"headSha":"a","mergeSha":(state == "merged").then_some("m"),"canApprove":can_approve,"studioUrl":"https://studio.example/#releases"})
+            );
+            assert!(
+                !data["untrusted"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("sourceChange")),
+                "{data}"
+            );
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            assert_eq!(data["summary"], summary);
+            assert_eq!(data["readWith"], read);
+            for acting in ["answerWith", "messageWith", "retryWith", "decideWith"] {
+                assert!(data.get(acting).is_none(), "{acting}: {data}");
+            }
+        }
+        assert!(
+            thread_payload("completed", &delivered(None))
+                .get("sourceChange")
+                .is_none()
+        );
     }
 
     #[test]
