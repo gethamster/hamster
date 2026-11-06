@@ -93,6 +93,9 @@ try {
  await page.getByRole('button',{name:/Early release system/}).click();
  assert.match(page.url(),/track=early-release/);
  await page.getByRole('region',{name:'Early release contents',exact:true}).waitFor();
+ tracks[2].components.push(component('retired-service','0.1.0','8'));
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByText('Removed since General release',{exact:true}).waitFor();
  await page.screenshot({path:'/tmp/release-workspace-tracks.png',fullPage:true,animations:'disabled'});
  await page.setViewportSize({width:390,height:844});
  await page.waitForFunction(()=>document.querySelector('.page-shell').getBoundingClientRect().left<20&&document.documentElement.scrollWidth<=window.innerWidth);
