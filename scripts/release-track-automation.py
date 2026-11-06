@@ -253,7 +253,8 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     target_dir.mkdir()
     verifier.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
                             rollout.tracks, rollout.release, key, target_dir, metadata_store=storage)
-    studio_commit = entry['components']['studio']['source_commit']
+    studio = entry['components']['studio']
+    studio_commit = studio.get('target_revisions', {}).get('kubernetes-linux-x86_64', studio)['source_commit']
     # The ignored test is only a harness. Its production evaluator and wire
     # types must be exactly those in the selected Studio component.
     for file in ('features.rs', 'wire.rs'):
