@@ -29,5 +29,27 @@
       "import os,subprocess; subprocess.run([\"python3\",\"scripts/package-helper.py\",\"--binary\",os.environ[\"CARGO_TARGET_DIR\"]+\"/release/system\",\"--platform\",\"darwin-arm64\",\"--output\",\"dist-native\"],check=True)"
     ]
   ],
-  "artifacts": "dist-native"
+  "artifacts": "dist-native",
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "apps/agent/extensions/sandbox-recipe",
+    "apps/cli",
+    "contracts",
+    "dagger.json",
+    "delivery",
+    "discovery",
+    "distribution",
+    "examples",
+    "foundations",
+    "packages/identity",
+    "packages/system",
+    "releases",
+    "sandboxes",
+    "scripts/package-helper.py",
+    "signals"
+  ]
 }

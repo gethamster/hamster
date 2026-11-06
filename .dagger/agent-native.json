@@ -19,5 +19,16 @@
       "dist-native-agent"
     ]
   ],
-  "artifacts": "dist-native-agent"
+  "artifacts": "dist-native-agent",
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "apps/agent",
+    "dagger.json",
+    "packages/identity",
+    "scripts/managed-agent.py"
+  ]
 }

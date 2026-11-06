@@ -15,5 +15,16 @@
       "REGISTRY_TOKEN": "registry-token"
     },
     "secret_versions_argument": "secret-versions"
-  }
+  },
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "apps/agent",
+    "dagger.json",
+    "packages/identity",
+    "scripts/managed-agent.py"
+  ]
 }
