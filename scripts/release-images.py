@@ -204,8 +204,11 @@ def snapshot(args):
     run(['docker', 'pull', '--quiet', args.base])
     with tempfile.TemporaryDirectory(prefix='release-snapshot-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
         registry = Path(temporary) / 'snapshots.json'
+        repository = Path(temporary) / 'source'
+        run(['git', 'clone', '--quiet', '--shared', '--no-checkout', str(ROOT), str(repository)])
+        run(['git', '-C', str(repository), 'checkout', '--quiet', '--detach', commit])
         # ponytail: the builder needs a project only to name a template; the image is project-free.
-        run([args.system, 'snapshot', 'build', '--project', SNAPSHOT_PROJECT, '--repo', str(ROOT),
+        run([args.system, 'snapshot', 'build', '--project', SNAPSHOT_PROJECT, '--repo', str(repository),
              '--base', args.base, '--registry', str(registry)])
         entry = json.loads(registry.read_text())['snapshots'][0]
     # BuildKit cannot start FROM a bare image ID, so use the builder's local tag after
