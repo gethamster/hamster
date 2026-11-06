@@ -150,6 +150,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await,
         Err(AppError::Conflict(_))
     ));
+    for _ in 0..2 {
+        let result = request_approval(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Json(input(operation, &moved, &pinned, tree)),
+        )
+        .await?;
+        assert_eq!(result.0["id"], operation.to_string());
+    }
+    assert_eq!(
+        review_requested(&state, actor, org, project, operation).await?["headSha"],
+        pinned
+    );
+    assert!(matches!(
+        approve_requested(&state, actor, org, project, operation, &moved).await,
+        Err(AppError::Conflict(_))
+    ));
     let refs = git(&repo, &["show-ref"])?;
     let (first, retry) = tokio::join!(
         approve(
@@ -158,15 +176,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Path((org, project)),
             Json(input(operation, &moved, &pinned, tree))
         ),
-        approve(
-            State(state.clone()),
-            user,
-            Path((org, project)),
-            Json(input(operation, &moved, &pinned, tree))
-        )
+        approve_requested(&state, actor, org, project, operation, &pinned)
     );
     let first = first?.0;
-    assert_eq!(first, retry?.0);
+    assert_eq!(first, retry?);
+    assert!(requested(&state, org, project, operation).await?.unwrap().1);
     assert_eq!(refs, git(&repo, &["show-ref"])?);
     let next = commit(&repo, "contribution after approval")?;
     assert_eq!(

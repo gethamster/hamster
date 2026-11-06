@@ -549,6 +549,93 @@ pub(super) async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_release_approval_events_are_project_scoped_and_bound_to_the_exact_commit()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("release_approval_events", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Release owner").await?;
+        let outsider = member(&state, "Other project owner").await?;
+        let id = Uuid::new_v4();
+        let sha = "a".repeat(40);
+        sqlx::query(
+            "INSERT INTO source_import_approval_requests
+                    (id, project_id, repository_id, base_sha, commit_sha, tree_sha, created_at)
+                    VALUES ($1, $2, 'fixture', $3, $3, $3, now() - interval '1 hour')",
+        )
+        .bind(id)
+        .bind(owner.project_id)
+        .bind(&sha)
+        .execute(&pool)
+        .await?;
+        let sender = Sender::loopback();
+        let (url, callback) = listen(true).await;
+        let (other_url, other_callback) = listen(true).await;
+        let key = secret();
+        subscribe(
+            &state,
+            &owner,
+            &params(RELEASE_APPROVAL_REQUESTED, json!({}), &url, &key),
+            &sender,
+        )
+        .await?;
+        subscribe(
+            &state,
+            &outsider,
+            &params(RELEASE_APPROVAL_REQUESTED, json!({}), &other_url, &key),
+            &sender,
+        )
+        .await?;
+        assert!(
+            subscribe(
+                &state,
+                &outsider,
+                &params(
+                    RELEASE_APPROVAL_REQUESTED,
+                    json!({"submissionId":id}),
+                    &other_url,
+                    &key
+                ),
+                &sender
+            )
+            .await
+            .is_err()
+        );
+
+        sweep_and_settle(&state).await?;
+        sweep_and_settle(&state).await?;
+        let seen = received(&callback, 1).await;
+        assert_eq!(seen.len(), 1);
+        assert!(other_callback.seen.lock().unwrap().is_empty());
+        let event = &seen[0].1;
+        assert_eq!(event["name"], RELEASE_APPROVAL_REQUESTED);
+        assert_eq!(event["data"]["kind"], "import");
+        assert_eq!(
+            event["data"]["approveWith"],
+            json!({"tool":"update","arguments":{
+                "path":format!("releases/approvals/{id}"),"body":sha
+            }})
+        );
+        let args = json!({"submissionId":id,"headSha":"b".repeat(40)});
+        for (grant, expected) in [(&owner, "conflict"), (&outsider, "not_found")] {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let error = external_agents::perform(&state, guard, grant, "release.approve", &args)
+                .await
+                .unwrap_err();
+            assert!(
+                match expected {
+                    "conflict" => matches!(error, AppError::Conflict(_)),
+                    _ => matches!(error, AppError::NotFound),
+                },
+                "{error}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_events_reach_only_authorized_subscribers() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_events", exercise).await
 }
