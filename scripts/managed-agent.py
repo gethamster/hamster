@@ -85,7 +85,10 @@ def build(inputs, identity, output, cache):
                 subprocess.run(['git', 'config', '--file', str(home / '.gitconfig'),
                                 'url.' + sdk.as_uri() + '.insteadOf', 'https://github.com/gethamster/adam.git'], check=True)
                 env = {name: value for name, value in os.environ.items()
-                       if name in {'PATH', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'CARGO_BUILD_JOBS'}}
+                       if name in {'PATH', 'CARGO_HOME', 'RUSTUP_HOME', 'TMPDIR', 'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'SCCACHE_DIR', 'SCCACHE_CACHE_SIZE', 'CARGO_BUILD_JOBS',
+                                   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+                                   'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+                                   'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CARGO_HTTP_PROXY', 'CARGO_HTTP_CAINFO'}}
                 env.update(HOME=str(home), CARGO_NET_GIT_FETCH_WITH_CLI='true', CARGO_INCREMENTAL='0')
                 subprocess.run(['cargo', 'fetch', '--locked', '--manifest-path', 'apps/agent/Cargo.toml'], cwd=source, env=env, check=True)
                 artifacts = attempt / 'artifacts'
