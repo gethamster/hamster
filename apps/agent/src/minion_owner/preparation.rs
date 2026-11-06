@@ -83,8 +83,10 @@ impl Owner {
             .error_for_status()?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            ensure!(bytes.len().saturating_add(chunk.len()) <= 8 * 1024 * 1024,
-                "preparation index exceeds its allowance");
+            ensure!(
+                bytes.len().saturating_add(chunk.len()) <= 8 * 1024 * 1024,
+                "preparation index exceeds its allowance"
+            );
             bytes.extend_from_slice(&chunk);
         }
         let listing: Value = serde_json::from_slice(&bytes)?;
