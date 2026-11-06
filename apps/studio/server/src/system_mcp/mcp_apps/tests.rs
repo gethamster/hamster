@@ -1389,10 +1389,6 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool).await?;
     sqlx::query("UPDATE team_work SET state='completed',progress='Opened https://github.com/acme/shop/pull/42 with the CSV export.' WHERE thread_id = ANY($1)")
         .bind(vec![thread, single, bare]).execute(&pool).await?;
-    let shots_of = format!(
-        "{}/api/v1/threads/{thread}/screenshots/",
-        state.config.origin().trim_end_matches('/')
-    );
     for delivered in [
         read(&owner, thread).await?,
         call(&owner, "show_thread", json!({"thread_id": thread})).await?,
@@ -1403,16 +1399,16 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             status["pullRequest"],
             "https://github.com/acme/shop/pull/42"
         );
-        let urls: Vec<&str> = status["screenshots"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|shot| shot["url"].as_str().unwrap())
-            .collect();
-        assert_eq!(urls.len(), 3);
+        // Its walkthrough items carry no URL a model could render as an image; the card draws them.
+        let shots = status["screenshots"].as_array().unwrap();
+        assert_eq!(shots.len(), 3);
         assert!(
-            urls.iter().all(|url| url.starts_with(&shots_of)),
-            "{urls:?}"
+            shots.iter().all(|shot| shot.get("url").is_none()),
+            "{shots:?}"
+        );
+        assert!(
+            !delivered.to_string().contains("/screenshots/"),
+            "{delivered}"
         );
         // Its app preview links where it opens now: the delivered thread's sandbox runs.
         assert_eq!(

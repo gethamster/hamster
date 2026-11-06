@@ -102,7 +102,8 @@ function useThreadActions(card: ThreadCard) {
   return { actions, notice };
 }
 
-/** The walkthrough inline: up to three thumbnails, then how many more. With fullscreen it opens the gallery. */
+/** The walkthrough inline: up to three thumbnails across the card's width, then how many more. With fullscreen it
+ * opens the gallery. */
 function Strip({ card }: { card: ThreadCard }) {
   const { images } = card.walkthrough;
   if (!images.length) return null;
@@ -110,11 +111,11 @@ function Strip({ card }: { card: ThreadCard }) {
   const more = images.length - shown.length;
   const tiles = <>
     {shown.map(image => <img key={image.index} className="mcp-apps-thumb" src={image.src} alt={image.name} />)}
-    {more > 0 && <span className="mcp-apps-thumb mcp-apps-thumb-more">+{more}</span>}
+    {more > 0 && <span className="mcp-apps-thumb-more">+{more}</span>}
   </>;
   return bridge.canExpand()
-    ? <button type="button" className="mcp-apps-strip" title="Show the walkthrough" onClick={() => void bridge.expand()}>{tiles}</button>
-    : <div className="mcp-apps-strip">{tiles}</div>;
+    ? <button type="button" className="mcp-apps-strip" data-count={shown.length} title="Show the walkthrough" onClick={() => void bridge.expand()}>{tiles}</button>
+    : <div className="mcp-apps-strip" data-count={shown.length}>{tiles}</div>;
 }
 
 /** Fullscreen's walkthrough: each image at the column's width with its caption under it, a Before / After pair side by

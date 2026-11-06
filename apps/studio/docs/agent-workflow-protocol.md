@@ -259,7 +259,9 @@ Every payload also carries `summary`, one line Studio writes from the change and
 and, as data, the System calls for it: `readWith`, the read that returns the current state,
 and the call that acts on the change: `answerWith` for a question asked of the grant's
 member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
-for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
+for a blocked delivery. On a connection with cards, a delivered thread, or one whose change
+moved, also carries `showWith`, the `show_thread` call for its card, the only place a chat
+shows its walkthrough images; its summary names it. Each is `{tool, arguments}`. A thread question asked of a teammate
 carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
 
 Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add

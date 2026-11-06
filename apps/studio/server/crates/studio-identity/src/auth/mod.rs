@@ -199,7 +199,6 @@ async fn authenticated(
 }
 pub fn router() -> Router<AppState> {
     Router::new()
-        .merge(git::router())
         .merge(federation::router())
         .merge(local::router())
         .merge(identity::router())
@@ -212,6 +211,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/smoke", post(smoke))
         .route("/auth/local", get(local_link::redeem))
         .layer(axum::middleware::from_fn(limits::middleware))
+        .merge(git::router().layer(axum::middleware::from_fn(limits::git)))
         .layer(axum::middleware::from_fn(no_store))
 }
 async fn no_store(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
