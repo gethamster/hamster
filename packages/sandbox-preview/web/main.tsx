@@ -76,18 +76,21 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
   useEffect(()=>{
     let live=true;let timer=0;const started=Date.now();
     async function poll(session:Session){
+      let launching=false;
       try{
         const {ready}=await call('/resolve',session.csrfToken,{thread_id:thread,port});
         if(!live)return;
         if(ready){
           setOpening({phase:'opening'});
+          launching=true;
           const launch=await call('/launch',session.csrfToken,{thread_id:thread,port,operation_id:crypto.randomUUID()});
           if(live)handOff(session,launch,'_self');
           return;
         }
       }catch(cause){
-        // A busy Studio or a sandbox that is not ready yet is part of waking.
-        if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)))throw cause;
+        // A busy Studio or a sandbox that is not ready yet is part of waking. A launch's
+        // 429 is the preview session limit, which waiting out the wake does not lift.
+        if(!(cause instanceof Refused&&(cause.status===503||(cause.status===429&&!launching))))throw cause;
       }
       if(!live)return;
       if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}
