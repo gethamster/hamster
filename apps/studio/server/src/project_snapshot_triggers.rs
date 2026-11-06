@@ -116,7 +116,13 @@ async fn poll_project(
     let sources = crate::source::project_sources(pool, project).await?;
     for source in sources.iter().take(super::MAX_SOURCES) {
         let key = (project, source.binding.repository_id.clone());
-        let tip = source.tip().await?;
+        let tip = match source.tip().await {
+            Ok(tip) => tip,
+            Err(error) => {
+                tracing::warn!(%error, %project, repository = %key.1, "snapshot source tip unavailable");
+                continue;
+            }
+        };
         if seen.get(&key) == Some(&tip) {
             continue;
         }
