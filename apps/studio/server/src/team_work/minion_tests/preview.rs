@@ -590,8 +590,8 @@ const SLEEPING: [(i64, i64, bool, bool); 4] = [
 ];
 
 /// A sleeping thread keeps its previews' links, and opening one asks for one wake,
-/// like a delivery. A completed thread's sleeping sandbox is not woken: its previews
-/// have stopped.
+/// like a delivery. A completed thread's stay the same while it is retained: idle
+/// under 14 days, never lost. Then it retires and its previews stop.
 pub(super) async fn woken(
     state: &AppState,
     pool: &PgPool,
@@ -627,14 +627,76 @@ pub(super) async fn woken(
     .fetch_one(pool)
     .await?;
     assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("stop", "suspended"),
+        "a completed thread used within 14 days stays stopped, not retired"
+    );
+    assert_eq!(
         cards(state, t, runner).await?,
-        SLEEPING.map(|(generation, port, ..)| (generation, port, false, false)),
-        "a completed thread's previews have stopped"
+        SLEEPING,
+        "a retained thread keeps every preview's link"
+    );
+    let resolved = resolve(state, runner, t.thread, 3000).await?;
+    assert_eq!(resolved["ready"], false);
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended"),
+        "opening a retained thread's preview wakes it"
+    );
+    let replaced = json!({"action":"activate","threadId":t.thread,"generation":2,"sandboxId":"sandbox-elsewhere",
+        "sandboxName":"tm-contract","routeUrl":"http://127.0.0.1:18816/sandboxes/tm-contract/"});
+    assert!(
+        matches!(
+            lifecycle_action(state, &replaced).await,
+            Err(AppError::Conflict(_))
+        ),
+        "a completed thread never continues in another sandbox"
+    );
+    let continued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%'",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(continued, 0, "and queues no continuation");
+    let used: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE team_delivery_environments SET wake_requested_at=NULL,last_preview_at=now()-interval '15 days' WHERE thread_id=$1 RETURNING last_preview_at+interval '15 days'",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    let stopped = SLEEPING.map(|(generation, port, ..)| (generation, port, false, false));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        stopped,
+        "after 14 days idle its previews have stopped"
     );
     assert!(matches!(
         resolve(state, runner, t.thread, 3000).await,
         Err(AppError::NotFound)
     ));
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "and the owner deletes its sandbox"
+    );
+    sqlx::query(
+        "UPDATE team_delivery_environments SET phase='lost',last_preview_at=$2 WHERE thread_id=$1",
+    )
+    .bind(t.thread)
+    .bind(used)
+    .execute(pool)
+    .await?;
+    assert_eq!(cards(state, t, runner).await?, stopped);
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "lost"),
+        "a lost completed thread retires"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
     sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
         .bind(t.thread)
         .bind(lifecycle)

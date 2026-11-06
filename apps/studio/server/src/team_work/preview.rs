@@ -7,9 +7,9 @@
 //! `thread.start_image`. Every declaration names its start command, so while the
 //! thread sleeps its latest previews keep their link, which wakes it; the next
 //! generation's owner restarts those apps, whose agent declares them again, and that
-//! declaration ends the earlier generation's previews. A completed thread's latest
-//! previews open while its running generation declared them; once it sleeps they stop
-//! and nothing wakes it.
+//! declaration ends the earlier generation's previews. A completed thread keeps its
+//! stopped sandbox while it is retained (see `RETAINED`), so its link wakes it the
+//! same way; after that it retires and its previews stop.
 //! Members who can run both the thread and its project open
 //! `/sandbox-previews/open/<thread>/<port>` on the preview runtime, which resolves the
 //! thread here and authorizes the port through sandbox access. Studio serves no
@@ -209,10 +209,16 @@ fn item(
     data
 }
 
+/// A completed thread whose previews were used within 14 days keeps its stopped
+/// sandbox, so a link wakes it, as Hamster Studio keeps a delivered sandbox until it
+/// has been idle 14 days. Completion counts as use, so the days run from the later of
+/// completion and the last open. `e` is the thread's environment.
+pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0))";
+
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
-/// generation declares. A completed thread's open while its sandbox still runs the
-/// generation that declared them, and a retired thread opens none.
+/// generation declares. A completed thread's open while it is retained, or while its
+/// sandbox still runs the generation that declared them; a retired one opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,
@@ -220,9 +226,9 @@ struct Openable {
 
 impl Openable {
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
-        let latest: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation))",
-        )
+        let latest: Option<Option<i64>> = sqlx::query_scalar(&format!(
+            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
+        ))
         .bind(thread)
         .fetch_optional(db)
         .await?;

@@ -1229,9 +1229,20 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         };
         assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
     }
-    // A delivered thread whose running generation never declared the app again links
-    // nothing: that link would not open.
-    sqlx::query("UPDATE team_delivery_environments SET generation=2 WHERE thread_id=$1")
+    // Asleep, it keeps the link while it is retained: opening it wakes the sandbox.
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let retained = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    let retained = &retained["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&retained["active"], retained["url"].is_string()),
+        (&json!(true), true),
+        "{retained}"
+    );
+    // Idle 14 days, it links only where its running generation declared the app.
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=2,last_preview_at=now()-interval '15 days' WHERE thread_id=$1")
         .bind(thread)
         .execute(&pool)
         .await?;

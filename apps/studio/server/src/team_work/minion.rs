@@ -508,7 +508,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let mut tx = state.pool.begin().await?;
     // A lost environment's updated_at is when the loss was accepted (nothing else
     // touches it until the next activation); a suspended one stopped at its suspension.
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,w.state AS work_state,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
@@ -550,6 +550,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                         && prior_sandbox
                             .as_deref()
                             .is_some_and(|prior| prior != sandbox));
+                // A completed thread wakes only to serve its previews again: never in
+                // another sandbox, which would continue its work as a new delivery.
+                if replacing && env.get::<String, _>("work_state") == "completed" {
+                    return Err(AppError::Conflict(
+                        "A completed thread restarts only in its own sandbox.".into(),
+                    ));
+                }
                 let binding = Uuid::new_v4();
                 sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='superseded' WHERE thread_id=$1 AND state='active'")
                     .bind(thread).execute(&mut *tx).await?;
@@ -836,7 +843,7 @@ async fn replacement_continuation(
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at")
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {}) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
