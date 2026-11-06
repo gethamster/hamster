@@ -149,6 +149,20 @@ pub fn prepare(layout: &Layout, _secrets: &Secrets, image: &str) -> Result<Optio
     }
     runtime["base_image_archive"] = json!(archive);
     runtime["base_image_sha256"] = json!(hash(&archive)?);
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let owned = name
+            .strip_prefix("base-")
+            .and_then(|value| value.strip_suffix(".tar"))
+            .is_some_and(|value| {
+                value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+        if entry.path() != archive && owned && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+
     runtime["docker_context"] = json!(services::docker(&["context", "show"])?);
     private_file(
         &directory.join("controller.json"),

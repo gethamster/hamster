@@ -324,6 +324,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_OUR_GIT_URL",
         "STUDIO_OUR_GIT_ALLOWED_IPS",
         "STUDIO_OUR_GIT_MERGE_TOKEN",
+        "STUDIO_OUR_GIT_READ_TOKEN",
+        "STUDIO_OUR_GIT_ENROLL_TOKEN",
     ] {
         if let Some(value) = env::var_os(key) {
             studio.env(key, value);
