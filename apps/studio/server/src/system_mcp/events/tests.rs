@@ -115,7 +115,6 @@ fn a_failed_proposer_read_still_sends_the_proposal() {
     super::sweep::read_in_full(
         &mut status,
         Err(AppError::Conflict("storage unavailable".into())),
-        true,
         id,
     );
     assert_eq!(status, listed, "the listed status is kept");
@@ -131,7 +130,6 @@ fn a_failed_proposer_read_still_sends_the_proposal() {
         Ok(
             json!({"document":{"id":id,"standing":"proposed","title":"T"},"proposedBy":{"actor":"Person B","at":"2026-11-05T10:00:00Z"}}),
         ),
-        true,
         id,
     );
     assert_eq!(read["decider"], true);
@@ -797,15 +795,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
-    // The routine names which decision is waiting, and who proposed it.
-    assert!(
-        help["suggestion"]["onYes"][1]
-            .as_str()
-            .is_some_and(|step| step.contains(
-                "give data.title, data.proposedBy.actor and data.studioUrl when they are present"
-            )),
-        "{help}"
-    );
+    // The routine names which decision is waiting, who proposed it and what it asks, and
+    // offers the decision in the chat.
+    let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
+    for told in [
+        "give data.title, data.proposedBy.actor, data.excerpt, data.decidedBy.actor, data.reason and data.studioUrl when they are present",
+        "When data has decideWith, ask the person to accept or reject and why",
+    ] {
+        assert!(routine.contains(told), "{told}: {help}");
+    }
     // Grok Bot registers as Cursor with Cursor's web and loopback callbacks: Cursor's help, as
     // before the host lookup. A registration that is gone reads as other, not its raw id.
     let mut grok_bot = owner.clone();
@@ -1254,7 +1252,12 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         data["proposedBy"]["actor"].is_string() && data["proposedBy"]["at"].is_string(),
         "who proposed it, by name: {data}"
     );
-    assert_eq!(data["untrusted"], json!(["title", "proposedBy"]));
+    assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+    assert_eq!(data["excerpt"], "Later proposal.");
+    assert_eq!(
+        data["decideWith"],
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+    );
     assert_eq!(
         data["summary"],
         "A proposal is waiting for you to accept or reject it."
@@ -1296,7 +1299,9 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         [
             "canDecide",
             "change",
+            "decideWith",
             "documentId",
+            "excerpt",
             "proposedBy",
             "readWith",
             "standing",
@@ -1370,7 +1375,10 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let (_, from_studio) = nth(&studio, 1).await.expect("studio requested");
     assert_eq!(from_studio["change"], "requested");
     assert_eq!(from_studio["documentId"], third.to_string());
-    assert_eq!(from_studio["untrusted"], json!(["title", "proposedBy"]));
+    assert_eq!(
+        from_studio["untrusted"],
+        json!(["title", "proposedBy", "excerpt"])
+    );
 
     // Each decision and the removal reach both, one sweep at a time.
     decide(&state, &decider, later, "accept").await?;
@@ -1493,11 +1501,18 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "no cross-tenant decisions"
     );
 
-    // The Editor's agent, who may not decide, heard none of it.
+    // The Editor may not decide, so was never asked; as the proposer of each, they heard how
+    // each one ended, and nothing of the proposals still waiting.
     sweep_and_settle(&state).await?;
-    assert!(
-        editor_callback.seen.lock().unwrap().is_empty(),
-        "only members who decide"
+    assert_eq!(
+        decisions_seen(&editor_callback, 4).await,
+        [
+            (json!("accepted"), id(later)),
+            (json!("rejected"), id(third)),
+            (json!("withdrawn"), id(earlier)),
+            (json!("withdrawn"), id(private)),
+        ],
+        "the proposer hears outcomes, never requests"
     );
 
     // A failed approval check sends nothing and records nothing: the next sweep asks again.
@@ -1530,6 +1545,70 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         after[before].1["data"]["documentId"],
         held.to_string(),
         "asked once the check succeeds"
+    );
+
+    // A proposal that names its deciders asks only them: an approver it does not name hears
+    // nothing, and its proposer hears the named decider's outcome.
+    let before = callback.seen.lock().unwrap().len();
+    let reviewer_before = reviewer_callback.seen.lock().unwrap().len();
+    let content = format!(
+        "---\ntype: Decision\ntitle: \"Named\"\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\nNamed.\n",
+        reviewer.actor_id
+    );
+    let created = knowledge(
+        &state,
+        &editor,
+        "knowledge.create",
+        json!({"operationId": "propose-named", "path": "decisions/named.md", "content": content}),
+    )
+    .await?;
+    let named: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        decisions_seen(&reviewer_callback, reviewer_before + 1).await[reviewer_before..],
+        [(json!("requested"), id(named))]
+    );
+    decide(&state, &reviewer, named, "accept").await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        callback.seen.lock().unwrap().len(),
+        before,
+        "an approver the proposal does not name hears nothing of it"
+    );
+    assert_eq!(
+        decisions_seen(&editor_callback, 5).await[4],
+        (json!("accepted"), id(named)),
+        "the proposer hears the named decider's outcome"
+    );
+
+    // A subscription made after a proposal that names this member still asks them; the
+    // proposals waiting for every approver (`nudge`, `held`) stay a silent backlog.
+    let content = format!(
+        "---\ntype: Decision\ntitle: \"Owed\"\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\nOwed.\n",
+        reviewer.actor_id
+    );
+    let created = knowledge(
+        &state,
+        &editor,
+        "knowledge.create",
+        json!({"operationId": "propose-owed", "path": "decisions/owed.md", "content": content}),
+    )
+    .await?;
+    let owed: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    let (late_url, late) = listen(true).await;
+    subscribe(
+        &scoped(&state, &reviewer),
+        &reviewer,
+        &params(DECISION_REQUESTED, json!({}), &late_url, &secret()),
+        &sender,
+    )
+    .await?;
+    sweep_and_settle(&state).await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        decisions_seen(&late, 1).await,
+        [(json!("requested"), id(owed))],
+        "only the proposal that names them, once"
     );
     Ok(())
 }

@@ -166,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 33] = [
+pub(super) static ROUTES: [Route; 34] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -246,6 +246,10 @@ pub(super) static ROUTES: [Route; 33] = [
             "chief.start",
         )
     },
+    base(
+        &[Seg::Lit("discovery"), Seg::Lit("requests")],
+        "chief.waiting",
+    ),
     base(&[Seg::Lit("discovery"), INVOCATION], "chief.get"),
     Route {
         project: Some(("inputRequests", Empty::Map)),

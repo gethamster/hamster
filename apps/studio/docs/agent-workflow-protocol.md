@@ -261,14 +261,23 @@ instructions a Studio-configured routine is given.
 - **`decision.requested`** tells a member's agent that a proposed knowledge document is
   waiting for them to accept or reject it. `requested` goes only to members who may decide
   (approve on the project, checked on their own policy at most once per sweep, and only
-  when the project's knowledge moved); an Editor's agent gets nothing. Later changes,
+  when the project's knowledge moved); an Editor's agent gets nothing. A proposal whose
+  `supabuild.deciders` names member user IDs goes only to those of them who may decide; other
+  approvers get nothing of it. Naming a member grants no approve permission. Later changes,
   `accepted`, `rejected`, or `withdrawn` (the document is removed, no longer a proposal, or
   no longer readable by the grant; then the payload carries no title or link), go to
   deciders who held the proposal as waiting: those sent `requested`, and those whose
-  subscription began while it was already waiting. A revised proposal is no change.
+  subscription began while it was already waiting. The member who published the proposal's
+  current content also gets them, but never `requested` for having proposed it. A revised
+  proposal is no change.
   Proposals already waiting when the subscription or Studio webhook is created are recorded
   in the same transaction that creates it, without an event, so subscribing never sends a
-  backlog; any proposal published later is sent. Studio re-lists the project's proposals
+  backlog; any proposal published later is sent. A waiting proposal whose `deciders` names
+  the member is the exception: it is not recorded, and the subscription's first sweep sends
+  its `requested`. `requested` also carries `excerpt` (the proposal's rationale or the start
+  of its text, up to 500 characters) and, when the member can decide, `decideWith`, the call
+  that records the decision. `accepted` and `rejected` carry `decidedBy` (name and time) and
+  `reason` from the newest receipt. Studio re-lists the project's proposals
   only when its knowledge moved (a publication or a decision), so a change of access alone
   shows at the next movement; one listing covers at most 500 proposals. A listed proposal
   that starts waiting is read in full before it is sent, for `proposedBy`.

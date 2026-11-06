@@ -362,6 +362,9 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     assert_eq!(read["teammateAsk"], true);
     assert_eq!(read["inputRequests"]["q-mcp"]["prompt"], question["prompt"]);
     assert!(read.get("result").is_none() && read.get("progress").is_none());
+    // `read discovery/requests` finds the same ask without its ID.
+    let waiting = mcp("chief.waiting", json!({})).await?;
+    assert_eq!(waiting["asks"], json!([read]), "{waiting}");
     let answered = mcp(
         "chief.update",
         json!({"invocationId":conversation,"responses":[{"requestId":"q-mcp","text":"Use the event bus."}]}),
@@ -455,6 +458,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         mcp("chief.get", json!({"invocationId":conversation})).await,
         Err(AppError::NotFound)
     ));
+    assert_eq!(mcp("chief.waiting", json!({})).await?["asks"], json!([]));
     // A cancelled route stops the event sweep from revisiting the ask for Charlie.
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
