@@ -272,7 +272,12 @@ instructions a Studio-configured routine is given.
   proposal is no change.
   Proposals already waiting when the subscription or Studio webhook is created are recorded
   in the same transaction that creates it, without an event, so subscribing never sends a
-  backlog; any proposal published later is sent. Studio re-lists the project's proposals
+  backlog; any proposal published later is sent. A waiting proposal whose `deciders` names
+  the member is the exception: it is not recorded, and the subscription's first sweep sends
+  its `requested`. `requested` also carries `excerpt` (the proposal's rationale or the start
+  of its text, up to 500 characters) and, when the member can decide, `decideWith`, the call
+  that records the decision. `accepted` and `rejected` carry `decidedBy` (name and time) and
+  `reason` from the newest receipt. Studio re-lists the project's proposals
   only when its knowledge moved (a publication or a decision), so a change of access alone
   shows at the next movement; one listing covers at most 500 proposals. A listed proposal
   that starts waiting is read in full before it is sent, for `proposedBy`.

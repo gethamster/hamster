@@ -795,15 +795,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
-    // The routine names which decision is waiting, and who proposed it.
-    assert!(
-        help["suggestion"]["onYes"][1]
-            .as_str()
-            .is_some_and(|step| step.contains(
-                "give data.title, data.proposedBy.actor and data.studioUrl when they are present"
-            )),
-        "{help}"
-    );
+    // The routine names which decision is waiting, who proposed it and what it asks, and
+    // offers the decision in the chat.
+    let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
+    for told in [
+        "give data.title, data.proposedBy.actor, data.excerpt, data.decidedBy.actor, data.reason and data.studioUrl when they are present",
+        "When data has decideWith, ask the person to accept or reject and why",
+    ] {
+        assert!(routine.contains(told), "{told}: {help}");
+    }
     // Grok Bot registers as Cursor with Cursor's web and loopback callbacks: Cursor's help, as
     // before the host lookup. A registration that is gone reads as other, not its raw id.
     let mut grok_bot = owner.clone();
@@ -1579,6 +1579,36 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         decisions_seen(&editor_callback, 5).await[4],
         (json!("accepted"), id(named)),
         "the proposer hears the named decider's outcome"
+    );
+
+    // A subscription made after a proposal that names this member still asks them; the
+    // proposals waiting for every approver (`nudge`, `held`) stay a silent backlog.
+    let content = format!(
+        "---\ntype: Decision\ntitle: \"Owed\"\nsupabuild:\n  status: proposed\n  deciders: [{}]\n---\nOwed.\n",
+        reviewer.actor_id
+    );
+    let created = knowledge(
+        &state,
+        &editor,
+        "knowledge.create",
+        json!({"operationId": "propose-owed", "path": "decisions/owed.md", "content": content}),
+    )
+    .await?;
+    let owed: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    let (late_url, late) = listen(true).await;
+    subscribe(
+        &scoped(&state, &reviewer),
+        &reviewer,
+        &params(DECISION_REQUESTED, json!({}), &late_url, &secret()),
+        &sender,
+    )
+    .await?;
+    sweep_and_settle(&state).await?;
+    sweep_and_settle(&state).await?;
+    assert_eq!(
+        decisions_seen(&late, 1).await,
+        [(json!("requested"), id(owed))],
+        "only the proposal that names them, once"
     );
     Ok(())
 }

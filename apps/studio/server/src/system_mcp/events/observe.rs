@@ -364,6 +364,20 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
         data["excerpt"] = json!(excerpt);
         untrusted.push("excerpt");
     }
+    // Who settled it and why, from the newest receipt, so the outcome stands on its own.
+    if matches!(change, "accepted" | "rejected")
+        && let Some(receipt) = status["receipts"].as_array().and_then(|r| r.first())
+    {
+        data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
+        untrusted.push("decidedBy");
+        if let Some(reason) = receipt["rationale"]
+            .as_str()
+            .filter(|r| !r.trim().is_empty())
+        {
+            data["reason"] = json!(cut(reason.trim()));
+            untrusted.push("reason");
+        }
+    }
     data["untrusted"] = json!(untrusted);
     data
 }
@@ -373,14 +387,15 @@ const EXCERPT_CHARS: usize = 500;
 
 /// A proposal's rationale, or its body's text when it has none, cut to `EXCERPT_CHARS`.
 fn excerpt(document: &Value) -> Option<String> {
-    let text = excerpt_text(document)?;
+    excerpt_text(document).map(|text| cut(&text))
+}
+
+/// `text` cut to `EXCERPT_CHARS`, marked with … when cut.
+fn cut(text: &str) -> String {
     if text.chars().count() <= EXCERPT_CHARS {
-        return Some(text);
+        return text.to_owned();
     }
-    Some(format!(
-        "{}…",
-        text.chars().take(EXCERPT_CHARS).collect::<String>()
-    ))
+    format!("{}…", text.chars().take(EXCERPT_CHARS).collect::<String>())
 }
 
 fn excerpt_text(document: &Value) -> Option<String> {
@@ -800,6 +815,29 @@ mod tests {
         assert_eq!(
             data["untrusted"],
             json!(["results", "progress", "questions"])
+        );
+    }
+
+    /// An outcome names who settled it and why, from the newest receipt.
+    #[test]
+    fn an_outcome_names_who_decided_and_why() {
+        let status = json!({"document":{"id":"d","standing":"historical","title":"T"},"receipts":[
+            {"action":"reject","actor":"Founder","at":"2026-11-06T05:37:00Z","rationale":"not now"},
+            {"action":"accept","actor":"Earlier","at":"2026-11-01T00:00:00Z","rationale":"old"}]});
+        let data = decision_payload("rejected", &status);
+        assert_eq!(
+            data["decidedBy"],
+            json!({"actor":"Founder","at":"2026-11-06T05:37:00Z"})
+        );
+        assert_eq!(data["reason"], "not now");
+        assert_eq!(data["untrusted"], json!(["title", "decidedBy", "reason"]));
+        let waiting = decision_payload(
+            "requested",
+            &json!({"document":{"id":"d","standing":"proposed"},"receipts":status["receipts"]}),
+        );
+        assert!(
+            waiting.get("decidedBy").is_none(),
+            "only outcomes name a decider"
         );
     }
 

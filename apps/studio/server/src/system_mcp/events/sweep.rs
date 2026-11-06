@@ -509,25 +509,38 @@ pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
     only: Option<Uuid>,
-) -> AppResult<Vec<(Uuid, String)>> {
+) -> AppResult<store::Seen> {
+    let mut seen = store::Seen::default();
     // Nothing published yet: nothing to list, and no object storage to ask.
     if knowledge_files::head(state, grant.project_id)
         .await?
         .is_none()
     {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
     if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(Vec::new());
+        return Ok(seen);
     }
-    let mut seen = Vec::new();
     for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
         status["decider"] = json!(named(&status, grant));
         status["proposer"] = json!(proposed_by(&status, grant));
+        // Asked of this member by name: sent once the subscription exists, not recorded.
+        if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
+            seen.owed = true;
+            continue;
+        }
         let key = serde_json::to_string(&DecisionKey::of(&status)).map_err(anyhow::Error::from)?;
-        seen.push((resource, key));
+        seen.keys.push((resource, key));
     }
     Ok(seen)
+}
+
+/// Whether the proposal names this member among its deciders (not merely names none).
+fn asks_by_name(status: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    status["document"]["deciders"]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(me.as_str())))
 }
 
 /// Whether this observation is only new progress, reported less than `PROGRESS_GAP` after
