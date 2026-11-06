@@ -9,9 +9,10 @@
 //! generation's owner restarts those apps, whose agent declares them again, and that
 //! declaration ends the earlier generation's previews. A completed thread's previews
 //! have stopped.
-//! Members who can run the thread open `/sandbox-previews/open/<thread>/<port>`
-//! on the preview runtime, which resolves the thread here and authorizes the port
-//! through sandbox access. Studio serves no preview traffic.
+//! Members who can run both the thread and its project open
+//! `/sandbox-previews/open/<thread>/<port>` on the preview runtime, which resolves the
+//! thread here and authorizes the port through sandbox access. Studio serves no
+//! preview traffic.
 use super::*;
 use crate::auth::CurrentUser;
 use axum::{
@@ -235,7 +236,7 @@ impl Openable {
 }
 
 /// The thread's previews, oldest first, each marked whether it opens; only a member
-/// who can run the thread may open one.
+/// who can run both the thread and its project may open one.
 pub(super) async fn list(
     state: &AppState,
     actor: Uuid,
@@ -323,10 +324,10 @@ async fn can_run(
     Ok(())
 }
 
-/// Resolves `port` of `thread` for a member who can run the thread, asking for a
-/// wake when the sandbox sleeps and recording the use. A thread the member cannot
-/// run, a preview that does not open (see `Openable`), and an ended thread are all
-/// not found.
+/// Resolves `port` of `thread` for a member who can run both the thread and its
+/// project, asking for a wake when the sandbox sleeps and recording the use. A thread
+/// the member cannot run, a preview that does not open (see `Openable`), and an ended
+/// thread are all not found.
 pub(crate) async fn resolve(
     state: &AppState,
     actor: Uuid,

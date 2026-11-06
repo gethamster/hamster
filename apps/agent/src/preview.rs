@@ -19,7 +19,7 @@ use std::time::Duration;
 
 pub const CAPABILITY: &str = "team.preview";
 /// Ports this agent itself serves inside the sandbox (agent and System relay).
-const RESERVED: [u16; 2] = [18785, 18786];
+const RESERVED: [u16; 2] = [crate::minion_owner::AGENT_PORT, crate::system_relay::PORT];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Show the app this thread runs as a Preview link in the thread.
@@ -84,7 +84,7 @@ fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
         "name must be 1-32 lowercase letters, digits or hyphens"
     );
     ensure!(
-        !start.is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n']),
+        !start.trim().is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n', '\r']),
         "start must be one line of 1-1024 bytes"
     );
     Ok(())
@@ -152,7 +152,15 @@ mod tests {
         for name in ["", "Web", "web app", "web_app", &"a".repeat(33)] {
             assert!(open(3000, name, START).validate().is_err(), "{name}");
         }
-        for start in ["", "npm start\nrm -rf /", "npm\0start", &"a".repeat(1025)] {
+        // The same rule as Studio's `team.preview`, which refuses these with a 400.
+        for start in [
+            "",
+            "   ",
+            "npm start\nrm -rf /",
+            "npm start\rrm -rf /",
+            "npm\0start",
+            &"a".repeat(1025),
+        ] {
             assert!(open(3000, "web", start).validate().is_err(), "{start:?}");
         }
         assert!(open(3000, "web", &"a".repeat(1024)).validate().is_ok());

@@ -1,7 +1,7 @@
 // The thread timeline's Preview line for an app the thread's sandbox serves.
 // `preview` is one of `teamWork.previews`, as Studio recorded it when the
-// thread's agent declared the port. Only a member who can run the thread gets
-// the stable link, which the preview runtime serves on this host.
+// thread's agent declared the port. Only a member who can run both the thread and
+// its project gets the stable link, which the preview runtime serves on this host.
 
 import { timelineIndex } from './timeline-placement.mjs';
 

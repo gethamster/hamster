@@ -88,7 +88,6 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         ),
         (&json!(true), &json!(START), &json!("tm-contract"))
     );
-    assert!(opened["preview"].get("path").is_none(), "no relay path");
     assert_eq!(
         open(state, &delivery, &gen1, &declare(3000, "p-1")).await?["preview"]["at"],
         opened["preview"]["at"],

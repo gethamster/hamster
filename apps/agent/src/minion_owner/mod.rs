@@ -45,7 +45,7 @@ use std::{
 use tokio::task::JoinHandle;
 
 /// Port the in-sandbox agent serves on.
-const AGENT_PORT: u16 = 18785;
+pub(crate) const AGENT_PORT: u16 = 18785;
 const ENTRY: &str = "/usr/local/bin/system-minion-entry";
 
 pub fn main(arguments: &[String]) -> i32 {
