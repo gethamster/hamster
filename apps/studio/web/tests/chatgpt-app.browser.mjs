@@ -345,6 +345,8 @@ async function startHost(tokens, project) {
       const result = JSON.parse((await readFile(file, 'utf8')).replaceAll('{origin}', origin).replaceAll('{project}', project.id));
       // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
       if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
+      // The thread fixtures share one walkthrough (fixtures/walkthrough.json), widget-only as Studio sends it.
+      if (result._meta?.['supabuild/walkthrough'] === '{walkthrough}') result._meta['supabuild/walkthrough'] = JSON.parse(await readFile(join(fixtures, 'walkthrough.json'), 'utf8'));
       // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift; a
       // fixture's other blocks (a delivered thread's walkthrough image) follow it as Studio sends them.
       result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }, ...(result.content ?? []).filter(block => block.type !== 'text')];
@@ -446,10 +448,13 @@ async function checkClaudeSurface(token) {
 // ---------- The grid ----------
 
 // `narrow` is the 320 px floor Claude asks cards to work at: inline, the host page's 16 px margins leave the frame's
-// content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport.
+// content box, the card's viewport, exactly 320 px; fullscreen, the card is the whole 320 px viewport. `w360`, `w768`
+// and `w1440` are the phone, tablet and desktop windows the thread card's change review is checked at.
 const VIEWPORTS = {
-  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 }, w680: { width: 680, height: 900 }, w320: { width: 320, height: 844 } },
-  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 } },
+  inline: { desktop: { width: 800, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 352, height: 844 }, w680: { width: 680, height: 900 }, w320: { width: 320, height: 844 },
+    w360: { width: 360, height: 800 }, w768: { width: 768, height: 1024 }, w1440: { width: 1440, height: 900 } },
+  fullscreen: { desktop: { width: 1220, height: 900 }, phone: { width: 390, height: 844 }, narrow: { width: 320, height: 844 }, tall: { width: 1220, height: 1600 },
+    w360: { width: 360, height: 800 }, w768: { width: 768, height: 1024 }, w1440: { width: 1440, height: 900 } },
 };
 
 function viewFrame(page) {
@@ -723,7 +728,8 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
-    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image; the walkthrough goes to the assistant');
+    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image the result carries no widget-only walkthrough for');
+    if (cell.images) check(await frame.locator('img').count() === cell.images, `${await frame.locator('img').count()} images, not the walkthrough's ${cell.images}`);
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
     }
@@ -850,10 +856,25 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
-      // A delivered thread: status only, its walkthrough image left to the assistant; its pull request, then its open preview,
-      // and its title opens Studio.
+      // A delivered thread without a Source change (its work is a GitHub pull request) and no widget-only walkthrough:
+      // its pull request, then its open preview, and its title opens Studio.
       { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, titleLink: true, actions: ['Open pull request', 'Open preview'] },
       { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
+      // fullscreen, the walkthrough at full size (a Before / After pair and one more), the change and the composer.
+      ...[
+        ['available', ['Submit for review', 'Open preview'], /Changes available/],
+        ['pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],
+        ['merging', ['Open preview'], /Merging into main/],
+        ['merged', ['Open in Releases', 'Open preview'], /Merged into main/],
+        ['held', ['Open in Releases'], /Reconcile the thread/],
+        ['no-merge-access', ['Open preview', 'Review in Releases'], /approving needs merge access on Tessera cards/],
+        // A GitHub pull request is open on delivery, so it starts awaiting approval: no Submit step.
+        ['github-pending', ['Approve and merge', 'Open preview'], /Awaiting approval/],
+      ].flatMap(([change, actions, expectText]) => [
+        { state: `change-${change}`, result: `thread-change-${change}.shaped`, widths: ['w360', 'w768', 'w1440'], expectText, images: 3, titleLink: true, actions },
+        { state: `change-${change}-fullscreen`, mode: 'fullscreen', result: `thread-change-${change}.shaped`, widths: ['w360', 'w768', 'w1440'], expectText, images: 3, actions },
+      ]),
       { state: 'error', args: { thread_id: random } },
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [

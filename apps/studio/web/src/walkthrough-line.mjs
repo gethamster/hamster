@@ -9,23 +9,24 @@ import { timelineIndex } from './timeline-placement.mjs';
 
 const SIDES = { before: 'Before', after: 'After' };
 
+/** One walkthrough item as shown: `{ side, image: { index, name, src } }`, where `name` is the caption as shown
+ * ("Before · The plan picker") and `side` is its half of a pair, if any; null without a caption. Studio's timeline and
+ * the MCP Apps thread card both draw items through it. */
+export function walkthroughImage(index, caption, side, src) {
+  const text = typeof caption === 'string' ? caption.trim() : '';
+  if (!text) return null;
+  const shown = SIDES[side];
+  return { side: shown, image: { index, name: shown ? `${shown} · ${text}` : text, src } };
+}
+
 function image(threadId, shot) {
   if (typeof shot?.id !== 'string' || !shot.id || !Number.isInteger(shot.index)) return null;
-  const caption = typeof shot.caption === 'string' ? shot.caption.trim() : '';
-  if (!caption) return null;
-  const side = SIDES[shot.side];
-  return {
-    side,
-    image: {
-      index: shot.index,
-      name: side ? `${side} · ${caption}` : caption,
-      src: `/api/v1/threads/${encodeURIComponent(threadId)}/screenshots/${encodeURIComponent(shot.id)}`,
-    },
-  };
+  return walkthroughImage(shot.index, shot.caption, shot.side,
+    `/api/v1/threads/${encodeURIComponent(threadId)}/screenshots/${encodeURIComponent(shot.id)}`);
 }
 
 /** In index order: a before directly followed by an after is one row, a pair; every other item is a row of its own. */
-function rows(items) {
+export function walkthroughRows(items) {
   const rows = [];
   for (let at = 0; at < items.length; at += 1) {
     const [item, next] = [items[at], items[at + 1]];
@@ -58,6 +59,6 @@ export function walkthroughs(threadId, messages, shots) {
   }
   return [...generations.values()].map(({ key, items, at }) => ({
     index: timelineIndex(messages, at),
-    walkthrough: { key, rows: rows([...items.values()].sort((a, b) => a.image.index - b.image.index)) },
+    walkthrough: { key, rows: walkthroughRows([...items.values()].sort((a, b) => a.image.index - b.image.index)) },
   }));
 }

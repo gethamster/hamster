@@ -1,0 +1,102 @@
+{
+  "structuredContent": {
+    "threadId": "4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "title": "Green Get started button on the home page",
+    "state": "completed",
+    "attention": {
+      "stage": "Execution complete",
+      "state": "Done",
+      "waitingFor": null
+    },
+    "progress": "Validation ran npm run lint and npm run build (both passed). The walkthrough shows the button before and after, and on a phone; the web preview is open on port 3000.",
+    "questions": [],
+    "deliveries": [
+      {
+        "id": "c72ee7cc-8255-405f-b2c8-10ea9386c93c",
+        "sequence": 1,
+        "state": "delivered",
+        "failureCode": null,
+        "attempts": 1
+      }
+    ],
+    "previews": [
+      {
+        "port": 3000,
+        "name": "web",
+        "generation": 2,
+        "active": true,
+        "canOpen": true,
+        "url": "{origin}/sandbox-previews/open/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c/3000"
+      }
+    ],
+    "studioUrl": "{origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+    "untrusted": [
+      "progress",
+      "pullRequest",
+      "questions",
+      "recovery",
+      "results",
+      "screenshots",
+      "sourceChange",
+      "title",
+      "validationRuns"
+    ],
+    "sourceChange": {
+      "id": "thread:4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+      "provider": "our_git",
+      "state": "available",
+      "title": "Green Get started button on the home page",
+      "repository": "acme/tessera-app",
+      "branch": "threads/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+      "baseBranch": "main",
+      "headSha": "4f9c2a7e1b3d5f60718293a4b5c6d7e8f9012345",
+      "baseSha": "1a2b3c4d5e6f708192a3b4c5d6e7f80912345678",
+      "mergeSha": null,
+      "blockers": [],
+      "canReview": true,
+      "canApprove": false,
+      "access": {
+        "review": true,
+        "approve": true
+      },
+      "files": [
+        {
+          "path": "src/components/HeroActions.tsx",
+          "additions": 6,
+          "deletions": 2
+        },
+        {
+          "path": "src/styles/buttons.css",
+          "additions": 9,
+          "deletions": 1
+        },
+        {
+          "path": "tests/home.spec.ts",
+          "additions": 14,
+          "deletions": 0
+        }
+      ],
+      "fileCount": 3,
+      "additions": 29,
+      "deletions": 3,
+      "project": "Tessera cards",
+      "studioUrl": "{origin}/#releases?project={project}&change=thread%3A4ab24ef5-c3dd-4e44-b42d-8a34254dad5c"
+    },
+    "scopeBinding": {
+      "scope": {
+        "title": "Make the home page's primary call to action green",
+        "fileId": "6c0f3e2a-9b1d-4f57-8a2e-3d4c5b6a7f80",
+        "path": "scopes/green-get-started.md"
+      }
+    }
+  },
+  "content": [],
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    },
+    "supabuild/walkthrough": "{walkthrough}"
+  }
+}
