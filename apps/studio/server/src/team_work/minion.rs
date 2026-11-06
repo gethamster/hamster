@@ -423,7 +423,8 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
             return Ok(true);
         }
         let mut tx = state.pool.begin().await?;
-        let lost = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='lost',lost_reason='no draft checkpoint to suspend with',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {}", past_hold()))
+        // A checkpoint the runtime reported since the read above suspends it instead.
+        let lost = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='lost',lost_reason='no draft checkpoint to suspend with',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {} AND {RECORDED_CHECKPOINT} IS NULL", past_hold()))
             .bind(thread).bind(generation).execute(&mut *tx).await?;
         if lost.rows_affected() == 1 {
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='no_checkpoint' WHERE thread_id=$1 AND state='active'")
