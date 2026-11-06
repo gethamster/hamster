@@ -43,7 +43,7 @@ import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRe
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
-const isIndexHash = (hash: string) => /^#dev\/components(?:[/?]|$)/.test(hash);
+const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
 type Thread = any;
 type ThreadKind = "goal" | "initiative" | "work";

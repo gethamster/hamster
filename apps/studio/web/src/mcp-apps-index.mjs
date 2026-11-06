@@ -1,7 +1,7 @@
-// Studio's MCP Apps index: every card surface the view draws, each state it can be in, and the house rules the cards
-// answer to. One registry drives the grid (every surface × state), each surface's page and its flows, so a state is
-// data handed to the real view, never a second copy of a card. Fixture names are files in src/mcp-apps/fixtures, the
-// results the card harness (tests/chatgpt-app.browser.mjs) serves too.
+// Studio's MCP Apps index: every card surface the view draws, each state it can be in, the journey across channels,
+// and the house rules the cards answer to. The journey and each surface's in-place row of states read this one
+// registry, so a state is data handed to the real view, never a second copy of a card. Fixture names are files in
+// src/mcp-apps/fixtures, the results the card harness (tests/chatgpt-app.browser.mjs) serves too.
 
 /** The controls every view shares, each with its default first. Width is the card frame's, in CSS pixels. */
 export const AXES = {
@@ -126,7 +126,6 @@ export const SURFACES = [
       { id: "superseded", label: "Superseded", result: "decision-superseded.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
-    flows: [{ id: "accept", name: "Accept from the card", states: ["proposal", "accepting", "accepted-here", "receipt"] }],
     deviates: [
       { state: "receipt", rule: "words", note: "Activity says “Approved this version…” where the pill and button say Accept." },
       { state: "not-found", rule: "words", note: "“isn't” is typed with a straight apostrophe; Studio’s copy uses ’." },
@@ -164,7 +163,6 @@ export const SURFACES = [
       { id: "completed", label: "Completed", result: "capture-completed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
     ],
-    flows: [{ id: "capture", name: "Capture to a proposal", states: ["sending", "working", "question", "answering", "completed"] }],
     deviates: [
       { state: "working", rule: "pill", note: "The pill holds elapsed time, not a state." },
       { state: "question", rule: "pill", note: "The title is the state; there is no pill." },
@@ -194,7 +192,6 @@ export const SURFACES = [
       { id: "github-pending", label: "Pull request awaiting approval", result: "thread-change-github-pending.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
-    flows: [{ id: "deliver", name: "From work to merged", states: ["working", "question", "delivered", "available", "submitting", "pending", "approving", "merging", "merged"] }],
     deviates: [{ state: "not-found", rule: "words", note: "“isn't” is typed with a straight apostrophe; Studio’s copy uses ’." }],
   },
   {
@@ -228,24 +225,23 @@ export const SURFACES = [
   },
 ];
 
-/** The journey across hosts: one column per step, one row per host. A cell is the real card at that step (`card`:
- * surface/state, drawn in the row's `host`), the text that host actually receives (`text`), or a gap (`gap`). `source`
- * names where the text or gap is read from. Reports are Pilot's (local/reports in the 2026-11-02 session). */
+/** The journey across hosts: one column per step, one row per channel. A cell is the real card at that step (`card`:
+ * surface/state, drawn in the page's host), the text that channel receives (`text`), a gap (`gap`), or null where
+ * the row's label already says it. `source` names where the text or gap is read from. Reports are Pilot's
+ * (local/reports in the 2026-11-02 session). */
 const OBSERVE = "server/src/system_mcp/events/observe.rs";
 const PINNED = "Card actions are app-only, for pinned hosts (mcp_apps.rs decides); Grok Bot over loopback and Codex are unpinned (mcp-journey-research.md §4.1)";
-const PLAIN = { text: "Tool result as JSON text; the model writes its own reply", source: "system_mcp/tools.rs result; media-channels.md" };
-const UNPINNED = { gap: "No card action; the path tool does it", source: PINNED };
 const NO_CHANGE_ACTION = { gap: "No way to submit or approve: change actions are card-only", source: PINNED };
 const NOT_RELEASED = { gap: "Not built: notified when released", source: "mcp-journey-research.md §3.4" };
 export const JOURNEY = {
   steps: ["Capture", "Proposal", "Decision", "Running", "Needs input", "Delivered", "Review", "Approve and merge", "Merged", "Released"],
-  hosts: [
-    { name: "ChatGPT", host: "chatgpt", cells: [
+  rows: [
+    { id: "card", name: "Card", cells: [
       { card: "capture/working" }, { card: "decision/proposal" }, { card: "decision/accepted-here" }, { card: "thread/working" },
       { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
       { card: "thread/merged" }, NOT_RELEASED,
     ] },
-    { name: "ChatGPT dots", cells: [
+    { id: "dots", name: "Dots", cells: [
       { text: "discovery.updated · The Discovery agent is still working on your ask.", source: OBSERVE },
       { text: "decision.requested · A proposal is waiting for you to accept or reject it.", source: OBSERVE },
       { text: "decision.requested · The proposal was accepted.", source: OBSERVE },
@@ -257,60 +253,36 @@ export const JOURNEY = {
       { text: "thread.updated · A delivery thread’s change was merged.", source: OBSERVE },
       NOT_RELEASED,
     ] },
-    { name: "Claude", host: "claude", cells: [
-      { card: "capture/working" }, { card: "decision/proposal" }, { card: "decision/accepted-here" }, { card: "thread/working" },
-      { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
-      { card: "thread/merged" }, NOT_RELEASED,
-    ] },
-    { name: "Grok Bot", cells: [
-      PLAIN, PLAIN, UNPINNED, PLAIN, PLAIN,
-      { text: "“Thread is completed — logo size doubled, PR #98 delivered.” Walkthrough images attached", source: "media-channels.md (Grok Bot)" },
-      NO_CHANGE_ACTION, NO_CHANGE_ACTION, PLAIN, NOT_RELEASED,
-    ] },
-    { name: "Codex", cells: [
-      PLAIN, PLAIN, UNPINNED, PLAIN, PLAIN, PLAIN, NO_CHANGE_ACTION, NO_CHANGE_ACTION, PLAIN, NOT_RELEASED,
+    { id: "text", name: "Text agents (Grok Bot, Codex)", note: "Tool result as JSON text; the model writes its own reply", cells: [
+      null, null, { gap: "No card action; the path tool does it", source: PINNED }, null, null,
+      { text: "Grok Bot attaches the walkthrough images", source: "media-channels.md (Grok Bot)" },
+      NO_CHANGE_ACTION, NO_CHANGE_ACTION, null, NOT_RELEASED,
     ] },
   ],
 };
 
-/** "#dev/components…" and nothing else is the index. */
-const PREFIX = "dev/components";
-
-/** The view a hash names, or null when the hash isn't the index's. Unknown values fall back to their defaults, an
- * unknown surface to the journey, and an unknown state to the surface's first. */
+/** The view a hash names (`#dev/components?surface=…&state=…&host=…`), or null when the hash isn't the index's.
+ * Unknown values fall back to their defaults, an unknown surface to none, and an unknown state to the surface's first. */
 export function parseIndexHash(hash) {
-  const raw = hash.replace(/^#/, "");
-  const [path, query = ""] = raw.split("?");
-  if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return null;
+  const [path, query = ""] = hash.replace(/^#/, "").split("?");
+  if (path !== "dev/components") return null;
   const params = new URLSearchParams(query);
-  const pick = axis => {
-    const value = params.get(axis);
-    return AXES[axis].some(([id]) => id === value) ? value : AXES[axis][0][0];
-  };
-  const view = { page: "journey", surface: "", state: "", host: pick("host"), mode: pick("mode"), theme: pick("theme"), width: pick("width") };
-  const segment = path.slice(PREFIX.length + 1);
-  if (segment === "rules" || segment === "grid") return { ...view, page: segment };
-  const surface = SURFACES.find(item => item.id === segment);
-  if (!surface) return view;
-  const state = surface.states.find(item => item.id === params.get("state")) ?? surface.states[0];
-  return { ...view, page: "surface", surface: surface.id, state: state.id };
+  const pick = axis => AXES[axis].some(([id]) => id === params.get(axis)) ? params.get(axis) : AXES[axis][0][0];
+  const surface = SURFACES.find(item => item.id === params.get("surface"));
+  const state = surface && (surface.states.find(item => item.id === params.get("state")) ?? surface.states[0]);
+  return { surface: surface?.id ?? "", state: state?.id ?? "", rules: params.get("view") === "rules",
+    host: pick("host"), mode: pick("mode"), theme: pick("theme"), width: pick("width") };
 }
 
 /** The hash for a view, leaving out every control at its default, so a shared link is as short as it can be. */
 export function indexHash(view) {
   const params = new URLSearchParams();
-  if (view.page === "surface") params.set("state", view.state);
-  for (const axis of Object.keys(AXES)) if (view[axis] && view[axis] !== AXES[axis][0][0]) params.set(axis, view[axis]);
-  const path = view.page === "surface" ? `${PREFIX}/${view.surface}` : view.page === "journey" ? PREFIX : `${PREFIX}/${view.page}`;
-  const query = params.toString();
-  return `#${path}${query ? `?${query}` : ""}`;
-}
-
-/** The flow a surface's state belongs to, with the state's place in it, or null. */
-export function flowStep(surface, stateId) {
-  for (const flow of surface.flows ?? []) {
-    const index = flow.states.indexOf(stateId);
-    if (index >= 0) return { flow, index };
+  if (view.surface) {
+    params.set("surface", view.surface);
+    params.set("state", view.state);
   }
-  return null;
+  if (view.rules) params.set("view", "rules");
+  for (const axis of Object.keys(AXES)) if (view[axis] !== AXES[axis][0][0]) params.set(axis, view[axis]);
+  const query = params.toString();
+  return `#dev/components${query ? `?${query}` : ""}`;
 }

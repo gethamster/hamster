@@ -47,14 +47,10 @@ async function click(frame: HTMLIFrameElement, label: string, live: () => boolea
  * context (theme, display mode, Claude's style variables), the tool's input and its fixture result, and answers to the
  * card's own tool calls. A state's `act` clicks the card's own button, so states like Accepting are the card's.
  */
-export function McpAppCard({ surface, state, host, mode, theme, width, fullHeight, onExpand }: {
-  surface: Surface; state: IndexState; host: HostShape; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number;
-  fullHeight: number; onExpand?: () => void;
+export function McpAppCard({ surface, state, host, mode, theme, width, fullHeight }: {
+  surface: Surface; state: IndexState; host: HostShape; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number; fullHeight: number;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  // The latest handler, so a parent re-render doesn't re-host the card.
-  const expand = useRef(onExpand);
-  expand.current = onExpand;
   const full = mode === "fullscreen";
   useEffect(() => {
     const element = frame.current;
@@ -72,7 +68,8 @@ export function McpAppCard({ surface, state, host, mode, theme, width, fullHeigh
     bridge.onupdatemodelcontext = async () => ({});
     bridge.oncalltool = params => answer(state, params.name);
     bridge.onsizechange = ({ height }) => { if (!full && height !== undefined) element.style.height = `${height}px`; };
-    bridge.onrequestdisplaymode = async () => { expand.current?.(); return { mode }; };
+    // The index keeps each card in the display it was opened in; its controls change display.
+    bridge.onrequestdisplaymode = async () => ({ mode });
     // A card stepped away from mid-handshake closes its bridge, which rejects the sends still pending: nothing to do.
     const closed = () => {};
     bridge.oninitialized = () => {

@@ -16,7 +16,6 @@ export type IndexState = {
   calls?: Record<string, string>;
   cancel?: boolean;
 };
-export type Flow = { id: string; name: string; states: string[] };
 export type Surface = {
   id: string;
   name: string;
@@ -25,7 +24,6 @@ export type Surface = {
   input?: Record<string, unknown>;
   actions: [state: string, actions: string][];
   states: IndexState[];
-  flows?: Flow[];
   deviates?: Deviation[];
 };
 
@@ -39,13 +37,14 @@ export const TOKENS: { use: string; token: string }[];
 export const OPEN_DECISIONS: { id: string; question: string; today: string }[];
 export const SURFACES: Surface[];
 
-export type JourneyCell = { card: string } | { text: string; source: string } | { gap: string; source: string };
-export const JOURNEY: { steps: string[]; hosts: { name: string; host?: "chatgpt" | "claude"; cells: JourneyCell[] }[] };
+export type JourneyCell = { card: string } | { text: string; source: string } | { gap: string; source: string } | null;
+export const JOURNEY: { steps: string[]; rows: { id: "card" | "dots" | "text"; name: string; note?: string; cells: JourneyCell[] }[] };
 
+/** `surface` is "" when no surface is open. */
 export type IndexView = {
-  page: "journey" | "grid" | "rules" | "surface";
   surface: string;
   state: string;
+  rules: boolean;
   host: "chatgpt" | "claude";
   mode: "inline" | "fullscreen";
   theme: "light" | "dark";
@@ -53,4 +52,3 @@ export type IndexView = {
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;
-export function flowStep(surface: Surface, stateId: string): { flow: Flow; index: number } | null;

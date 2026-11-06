@@ -46,14 +46,14 @@ model execution, sandbox execution, or a completed release.
 
 ## MCP Apps index
 
-`#dev/components` shows every MCP Apps card surface in every state, drawn by the
-real view bundle in an in-page MCP Apps host from the fixtures in
-`src/mcp-apps/fixtures` (the card harness serves the same files). The grid is
-every surface × state; `#dev/components/<surface>?state=…&host=…&mode=…&theme=…&width=…`
-opens one card with its controls, flow stepper and rules, and
-`#dev/components/rules` the house rules. `src/mcp-apps-index.mjs` is the one
-registry of surfaces, states, rules and deviations. The view must be built
-(`npm run build`) for Studio to serve it.
+`#dev/components` shows the MCP Apps journey across channels: every card is drawn
+by the real view bundle in an in-page MCP Apps host from the fixtures in
+`src/mcp-apps/fixtures` (the card harness serves the same files). Clicking a card
+opens its surface's states in place;
+`#dev/components?surface=…&state=…&host=…&mode=…&theme=…&width=…` links to one,
+and `?view=rules` shows the house rules. `src/mcp-apps-index.mjs` is the one
+registry of surfaces, states, the journey, rules and deviations. The view must be
+built (`npm run build`) for Studio to serve it.
 
 Only members of an organization listed in the server's
 `STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids) see it;
