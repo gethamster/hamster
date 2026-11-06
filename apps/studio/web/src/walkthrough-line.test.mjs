@@ -57,3 +57,8 @@ test('records never point elsewhere, captions stay text, and malformed ones show
 test('an untimed walkthrough goes first', () => {
   assert.equal(walkthroughs(thread, [{ at: at('05') }], [item('a', 0, 'c', { at: 'unknown' })])[0].index, 0);
 });
+
+test('a caption shows trimmed, as on the pull request', () => {
+  const [{ walkthrough }] = walkthroughs(thread, [], [item('a', 0, '   Green button  ', { side: 'after' })]);
+  assert.equal(walkthrough.rows[0][0].name, 'After · Green button');
+});

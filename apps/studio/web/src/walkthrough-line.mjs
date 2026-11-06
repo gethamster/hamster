@@ -11,13 +11,14 @@ const SIDES = { before: 'Before', after: 'After' };
 
 function image(threadId, shot) {
   if (typeof shot?.id !== 'string' || !shot.id || !Number.isInteger(shot.index)) return null;
-  if (typeof shot.caption !== 'string' || !shot.caption.trim()) return null;
+  const caption = typeof shot.caption === 'string' ? shot.caption.trim() : '';
+  if (!caption) return null;
   const side = SIDES[shot.side];
   return {
     side,
     image: {
       index: shot.index,
-      name: side ? `${side} · ${shot.caption}` : shot.caption,
+      name: side ? `${side} · ${caption}` : caption,
       src: `/api/v1/threads/${encodeURIComponent(threadId)}/screenshots/${encodeURIComponent(shot.id)}`,
     },
   };
