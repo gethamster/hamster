@@ -41,8 +41,8 @@ input counting and an enforced output ceiling; unsupported providers fail closed
 See [configuration](deploy/runtime.env.example) for variable names and
 [contracts](docs/contracts.md) for authority and operation boundaries.
 
-Slack and email are optional organization connections. Studio must configure
-their verified connection, member and thread mappings before the native adapter
+Email is an optional organization connection. Studio must configure its
+verified connection, member and thread mappings before the native adapter
 admits work. Email requires authenticated TLS IMAP/SMTP, a readable Sent mailbox,
 and a trusted receiving MTA that strips forged authentication evidence and
 validates aligned DMARC. Incoming email is staged as proposed input; the mapped

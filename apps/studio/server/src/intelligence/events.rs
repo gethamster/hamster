@@ -265,7 +265,7 @@ pub async fn bind_channel_in_tx(
     context: &ExecutionContext,
     input: &ChannelBinding,
 ) -> AppResult<Uuid> {
-    if !["slack", "email"].contains(&input.provider.as_str())
+    if input.provider != "email"
         || input.provider_workspace.is_empty()
         || input.provider_workspace.len() > 300
         || input.external_member_id.is_empty()

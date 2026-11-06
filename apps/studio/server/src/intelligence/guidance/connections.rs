@@ -33,7 +33,7 @@ pub(super) async fn request_connection(
         || !(if personal {
             ["claude", "openai", "grok", "other"].contains(&input.provider.as_str())
         } else {
-            ["slack", "email"].contains(&input.provider.as_str())
+            input.provider == "email"
         })
     {
         return Err(AppError::Invalid(
