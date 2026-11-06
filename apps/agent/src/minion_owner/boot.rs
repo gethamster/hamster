@@ -128,7 +128,7 @@ pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) ->
     Ok(())
 }
 
-/// Writes `previews.json`: the previous generation's previews that named a start command,
+/// Writes `previews.json`: the previous generation's previews, each with its start command,
 /// for the runtime to start again. Returns how many, and writes nothing when there are none.
 pub fn write_previews(files: &Files, activation: &Value) -> Result<usize> {
     let previews: Vec<crate::preview::Restorable> = activation["previews"]

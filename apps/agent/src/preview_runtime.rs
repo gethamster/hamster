@@ -1,5 +1,5 @@
 //! A thread generation that boots after one with previews. The owner places
-//! `previews.json` (the previous generation's previews that named a start command); the
+//! `previews.json` (the previous generation's previews, each with its start command); the
 //! runtime starts each app again, declares it for this generation without a model turn,
 //! and then suspends the thread once it is idle. Studio holds that suspension while a
 //! member is using a preview, so the runtime asks again until it is accepted.
@@ -154,7 +154,7 @@ async fn restore(
                 operation_id: format!("preview-restore:{}:{}", binding.binding_id, preview.port),
                 port: preview.port,
                 name: preview.name.clone(),
-                start: Some(preview.start.clone()),
+                start: preview.start.clone(),
             },
         )
         .await?;

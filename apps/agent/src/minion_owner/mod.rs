@@ -1229,7 +1229,7 @@ impl Owner {
         Ok(())
     }
 
-    /// The previous generation's previews that named a start command, so this boot's
+    /// The previous generation's previews, each with its start command, so this boot's
     /// runtime starts them again. Uploaded before `ready`; nothing when there are none.
     async fn place_previews(
         &self,

@@ -112,12 +112,13 @@ Sandbox access asks with no port (`GetSandbox` is `read`, `ForwardTcp` is
 passes for the other `execute` methods; `create` and `delete` still need the
 starter's conversation. While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
-again until it is accepted. A sleeping thread's previews that recorded a start
-command keep their link, which wakes it. Its owner restarts those apps, the agent
-declares them again without a model turn, and that declaration ends the earlier
-previews. Outside a turn the runtime may call only `team.preview`, `team.suspend`
-and `team.code_checkpoint`; the wake has ended the session it signs for, so Studio
-admits those three on the current generation's binding key alone, and every other
+again until it is accepted. Every declaration names the command that starts the
+app, so a sleeping thread's latest previews keep their link, which wakes it. Its
+owner restarts those apps, the agent declares them again without a model turn, and
+that declaration ends the earlier previews. Outside a turn the runtime may call
+only `team.preview`, `team.suspend` and `team.code_checkpoint`; the wake has ended
+the session it signs for, so Studio admits those three on the current generation's
+binding key alone (a turn's calls of them pass the same way), and every other
 capability still needs the conversation's current session. A completed thread's
 previews have stopped, and resolving one is not found. Studio serves no preview
 traffic.

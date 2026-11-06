@@ -33,9 +33,9 @@ pub struct Open {
     /// A short label, lowercase letters, digits and hyphens, such as `web`.
     pub name: String,
     /// The shell command that starts the app from a fresh boot of this sandbox, such as
-    /// `cd /sandbox/app && npm run dev -- --port 3000`. One line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start: Option<String>,
+    /// `cd /sandbox/app && npm run dev -- --port 3000`. One line. Required: the next
+    /// generation runs it to bring the app back after a wake.
+    pub start: String,
 }
 
 impl Open {
@@ -50,12 +50,12 @@ impl Open {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')),
             "operationId must be 1-128 letters, digits, '-', '_', '.' or ':'"
         );
-        validate_preview(self.port, &self.name, self.start.as_deref())
+        validate_preview(self.port, &self.name, &self.start)
     }
 }
 
-/// A preview the previous generation declared with a start command; the owner places
-/// these in `previews.json` for the next boot.
+/// A preview the previous generation declared; the owner places these in
+/// `previews.json` for the next boot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Restorable {
@@ -66,11 +66,11 @@ pub struct Restorable {
 
 impl Restorable {
     pub fn validate(&self) -> anyhow::Result<()> {
-        validate_preview(self.port, &self.name, Some(&self.start))
+        validate_preview(self.port, &self.name, &self.start)
     }
 }
 
-fn validate_preview(port: u16, name: &str, start: Option<&str>) -> anyhow::Result<()> {
+fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
     ensure!(
         port >= 1024 && !RESERVED.contains(&port),
         "port must be between 1024 and 65535 and not one of System's own ports {RESERVED:?}"
@@ -83,12 +83,10 @@ fn validate_preview(port: u16, name: &str, start: Option<&str>) -> anyhow::Resul
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
         "name must be 1-32 lowercase letters, digits or hyphens"
     );
-    if let Some(start) = start {
-        ensure!(
-            !start.is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n']),
-            "start must be one line of 1-1024 bytes"
-        );
-    }
+    ensure!(
+        !start.is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n']),
+        "start must be one line of 1-1024 bytes"
+    );
     Ok(())
 }
 
@@ -133,63 +131,65 @@ pub(crate) async fn declare(client: &StudioClient, input: &Open) -> anyhow::Resu
 mod tests {
     use super::*;
 
-    fn open(port: u16, name: &str, start: Option<&str>) -> Open {
+    const START: &str = "cd /sandbox/app && npm run dev";
+
+    fn open(port: u16, name: &str, start: &str) -> Open {
         Open {
             operation_id: "preview-1".into(),
             port,
             name: name.into(),
-            start: start.map(str::to_owned),
+            start: start.into(),
         }
     }
 
     #[test]
     fn arguments_are_checked_before_anything_runs() {
-        assert!(
-            open(3000, "web", Some("cd /sandbox/app && npm run dev"))
-                .validate()
-                .is_ok()
-        );
-        assert!(open(3000, "web", None).validate().is_ok());
-        assert!(open(65535, "a-1", None).validate().is_ok());
+        assert!(open(3000, "web", START).validate().is_ok());
+        assert!(open(65535, "a-1", START).validate().is_ok());
         for port in [0, 80, 1023, 18785, 18786] {
-            assert!(open(port, "web", None).validate().is_err(), "{port}");
+            assert!(open(port, "web", START).validate().is_err(), "{port}");
         }
         for name in ["", "Web", "web app", "web_app", &"a".repeat(33)] {
-            assert!(open(3000, name, None).validate().is_err(), "{name}");
+            assert!(open(3000, name, START).validate().is_err(), "{name}");
         }
         for start in ["", "npm start\nrm -rf /", "npm\0start", &"a".repeat(1025)] {
-            assert!(
-                open(3000, "web", Some(start)).validate().is_err(),
-                "{start:?}"
-            );
+            assert!(open(3000, "web", start).validate().is_err(), "{start:?}");
         }
-        assert!(
-            open(3000, "web", Some(&"a".repeat(1024)))
-                .validate()
-                .is_ok()
-        );
+        assert!(open(3000, "web", &"a".repeat(1024)).validate().is_ok());
         for id in ["", "a b", "a/b", &"a".repeat(129)] {
-            let mut input = open(3000, "web", None);
+            let mut input = open(3000, "web", START);
             input.operation_id = id.into();
             assert!(input.validate().is_err(), "{id}");
         }
-        let mut restore = open(3000, "web", None);
+        let mut restore = open(3000, "web", START);
         restore.operation_id = format!("preview-restore:{}:3000", uuid::Uuid::new_v4());
         assert!(restore.validate().is_ok());
     }
 
     #[test]
-    fn the_wire_form_omits_an_absent_start_and_refuses_unknown_fields() {
+    fn every_declaration_names_its_start_command() {
         assert_eq!(
-            serde_json::to_value(open(3000, "web", None)).unwrap(),
-            json!({"operationId":"preview-1","port":3000,"name":"web"})
+            serde_json::to_value(open(3000, "web", START)).unwrap(),
+            json!({"operationId":"preview-1","port":3000,"name":"web","start":START})
         );
+        let schema = serde_json::to_value(schemars::schema_for!(Open)).unwrap();
         assert!(
-            serde_json::from_value::<Open>(
-                json!({"operationId":"a","port":3000,"name":"web","path":"/"})
-            )
-            .is_err()
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("start")),
+            "the tool schema requires start: {schema}"
         );
+        for input in [
+            json!({"operationId":"a","port":3000,"name":"web"}),
+            json!({"operationId":"a","port":3000,"name":"web","start":null}),
+            json!({"operationId":"a","port":3000,"name":"web","start":START,"path":"/"}),
+        ] {
+            assert!(
+                serde_json::from_value::<Open>(input.clone()).is_err(),
+                "{input}"
+            );
+        }
     }
 
     /// One-request HTTP server answering every connection with `status`.

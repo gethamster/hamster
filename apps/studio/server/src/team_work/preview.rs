@@ -4,10 +4,11 @@
 //! command that starts the app again after a wake. Studio adds the port to the
 //! generation's binding, which is what a preview authorization admits, and keeps one
 //! `thread.preview` audit event per generation and port for the thread to show, like
-//! `thread.start_image`. While the thread sleeps, its previews that recorded a start
-//! command keep their link, which wakes it; the next generation's owner restarts
-//! those apps, whose agent declares them again, and that declaration ends the
-//! earlier generation's previews. A completed thread's previews have stopped.
+//! `thread.start_image`. Every declaration names its start command, so while the
+//! thread sleeps its latest previews keep their link, which wakes it; the next
+//! generation's owner restarts those apps, whose agent declares them again, and that
+//! declaration ends the earlier generation's previews. A completed thread's previews
+//! have stopped.
 //! Members who can run the thread open `/sandbox-previews/open/<thread>/<port>`
 //! on the preview runtime, which resolves the thread here and authorizes the port
 //! through sandbox access. Studio serves no preview traffic.
@@ -56,7 +57,7 @@ struct Declared<'a> {
     port: i64,
     name: &'a str,
     operation: &'a str,
-    start: Option<&'a str>,
+    start: &'a str,
 }
 
 fn arguments(args: &Value) -> AppResult<Declared<'_>> {
@@ -73,15 +74,14 @@ fn arguments(args: &Value) -> AppResult<Declared<'_>> {
             )
         })?;
     let operation = text(args, "operationId", 128)?;
-    let start = match &args["start"] {
-        Value::Null => None,
-        Value::String(start) if valid_start(start) => Some(start.as_str()),
-        _ => {
-            return Err(AppError::Invalid(format!(
+    let start = args["start"]
+        .as_str()
+        .filter(|start| valid_start(start))
+        .ok_or_else(|| {
+            AppError::Invalid(format!(
                 "Provide the start command as one line of at most {MAX_START} bytes."
-            )));
-        }
-    };
+            ))
+        })?;
     Ok(Declared {
         port,
         name,
@@ -132,7 +132,7 @@ pub(super) async fn open(
         Some((data, at)) => {
             if data["port"].as_i64() != Some(declared.port)
                 || data["name"].as_str() != Some(declared.name)
-                || data["start"].as_str() != declared.start
+                || data["start"].as_str() != Some(declared.start)
             {
                 return Err(AppError::Conflict(
                     "Preview operation already names a different preview.".into(),
@@ -168,11 +168,8 @@ pub(super) async fn open(
                     "This thread already has {MAX_PREVIEWS} previews."
                 )));
             }
-            let mut data = json!({"port":declared.port,"name":declared.name,"operationId":declared.operation,
-                "sandboxId":binding.sandbox_name,"generation":binding.generation});
-            if let Some(start) = declared.start {
-                data["start"] = json!(start);
-            }
+            let data = json!({"port":declared.port,"name":declared.name,"operationId":declared.operation,
+                "start":declared.start,"sandboxId":binding.sandbox_name,"generation":binding.generation});
             let at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
                 "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4) RETURNING created_at",
             )
@@ -193,7 +190,6 @@ pub(super) async fn open(
     tx.commit().await?;
     let at_hand = Openable {
         latest: Some(binding.generation),
-        serving: Some(binding.generation),
     };
     Ok(json!({"preview": item(data, at, at_hand, true)}))
 }
@@ -204,40 +200,37 @@ fn item(
     openable: Openable,
     can_run: bool,
 ) -> Value {
-    let active = openable.opens(data["generation"].as_i64(), data.get("start").is_some());
+    let active = openable.opens(data["generation"].as_i64());
     data["at"] = json!(at);
     data["active"] = json!(active);
     data["canOpen"] = json!(active && can_run);
     data
 }
 
-/// Which of a thread's previews open: the generation serving now, and, until a newer
-/// generation declares, the previews of the latest one that declared any and recorded
-/// a start command, so a sleeping thread's link wakes it and its owner restarts them.
-/// A completed or retired thread opens none.
+/// Which of a thread's previews open: those of the latest generation that declared
+/// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
+/// generation declares. A completed or retired thread opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,
-    serving: Option<i64>,
 }
 
 impl Openable {
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
-        let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1),(SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed'",
+        let latest: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed'",
         )
         .bind(thread)
         .fetch_optional(db)
         .await?;
-        let (latest, serving) = row.unwrap_or_default();
-        Ok(Self { latest, serving })
+        Ok(Self {
+            latest: latest.flatten(),
+        })
     }
 
-    /// Whether a preview of `generation`, with or without a start command, opens.
-    fn opens(&self, generation: Option<i64>, restartable: bool) -> bool {
-        generation.is_some()
-            && generation == self.latest
-            && (restartable || generation == self.serving)
+    /// Whether a preview of `generation` opens.
+    fn opens(&self, generation: Option<i64>) -> bool {
+        generation.is_some() && generation == self.latest
     }
 }
 
@@ -289,7 +282,7 @@ pub(super) async fn list(
 }
 
 /// The apps the owner restarts in a new generation: the latest earlier generation's
-/// previews that recorded a start command.
+/// previews.
 pub(super) async fn restore(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org: Uuid,
@@ -297,7 +290,7 @@ pub(super) async fn restore(
     generation: i64,
 ) -> AppResult<Value> {
     let rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data ? 'start' AND (data->>'generation')::bigint=(SELECT max((data->>'generation')::bigint) FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data ? 'start' AND (data->>'generation')::bigint<$4) ORDER BY id",
+        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=(SELECT max((data->>'generation')::bigint) FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint<$4) ORDER BY id",
     )
     .bind(org)
     .bind(thread)
@@ -362,17 +355,17 @@ pub(crate) async fn resolve(
     .await?;
     let (phase, generation, sandbox) = env.ok_or(AppError::NotFound)?;
     let openable = Openable::of(&mut *tx, thread).await?;
-    let restartable: Option<bool> = sqlx::query_scalar(
-        "SELECT data ? 'start' FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4 AND (data->>'port')::bigint=$5 ORDER BY id LIMIT 1",
+    let declared: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4 AND (data->>'port')::bigint=$5)",
     )
     .bind(org)
     .bind(thread)
     .bind(ACTION)
     .bind(openable.latest)
     .bind(i64::from(port))
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let opens = restartable.is_some_and(|start| openable.opens(openable.latest, start));
+    let opens = declared && openable.opens(openable.latest);
     let Some(sandbox) = sandbox.filter(|_| opens) else {
         return Err(AppError::NotFound);
     };

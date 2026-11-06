@@ -113,7 +113,9 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         declare(80, "p-3"),
         declare(18785, "p-3"),
         json!({"operationId":"p-3","port":3005,"name":"web","start":"npm run dev\nrm -rf /"}),
-        json!({"operationId":"p-3","port":3005,"name":"Web"}),
+        json!({"operationId":"p-3","port":3005,"name":"Web","start":START}),
+        json!({"operationId":"p-3","port":3005,"name":"web"}),
+        json!({"operationId":"p-3","port":3005,"name":"web","start":null}),
     ] {
         assert!(matches!(
             open(state, &delivery, &gen1, &invalid).await,
@@ -124,7 +126,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         state,
         &delivery,
         &gen1,
-        &json!({"operationId":"p-4","port":3001,"name":"api"}),
+        &json!({"operationId":"p-4","port":3001,"name":"api","start":START}),
     )
     .await?;
     for port in 3002..=3003 {
@@ -471,17 +473,17 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     Ok(runner)
 }
 
-/// Generation 1's cards while no later generation has declared: only the previews
-/// with a start command open, since a wake restarts only those.
+/// Generation 1's cards while no later generation has declared: every preview names
+/// its start command, so all of them open, and a wake restarts them all.
 const SLEEPING: [(i64, i64, bool, bool); 4] = [
     (1, 3000, true, true),
-    (1, 3001, false, false),
+    (1, 3001, true, true),
     (1, 3002, true, true),
     (1, 3003, true, true),
 ];
 
-/// A sleeping thread keeps its restartable previews' links, and opening one asks for
-/// one wake, like a delivery. A completed thread's previews have stopped.
+/// A sleeping thread keeps its previews' links, and opening one asks for one wake,
+/// like a delivery. A completed thread's previews have stopped.
 pub(super) async fn woken(
     state: &AppState,
     pool: &PgPool,
@@ -491,14 +493,14 @@ pub(super) async fn woken(
     assert_eq!(
         cards(state, t, runner).await?,
         SLEEPING,
-        "a suspended thread keeps its link"
+        "a suspended thread keeps every preview's link"
     );
     assert!(
         matches!(
-            resolve(state, runner, t.thread, 3001).await,
+            resolve(state, runner, t.thread, 3004).await,
             Err(AppError::NotFound)
         ),
-        "a wake would not bring back a preview without a start command"
+        "a port no generation declared is not found"
     );
     let resolved = resolve(state, runner, t.thread, 3000).await?;
     assert_eq!(resolved["ready"], false);
@@ -533,8 +535,8 @@ pub(super) async fn woken(
     Ok(())
 }
 
-/// The owner restarts only the previews that recorded a start command. Those stay
-/// open until the new generation's agent declares again.
+/// The owner restarts every preview of the latest generation. Those stay open until
+/// the new generation's agent declares again.
 pub(super) async fn restored(
     state: &AppState,
     t: &Thread,
@@ -543,7 +545,10 @@ pub(super) async fn restored(
 ) -> anyhow::Result<()> {
     assert_eq!(
         activation["previews"],
-        json!([3000, 3002, 3003].map(|port| json!({"port":port,"name":"web","start":START})))
+        json!(
+            [(3000, "web"), (3001, "api"), (3002, "web"), (3003, "web")]
+                .map(|(port, name)| json!({"port":port,"name":name,"start":START}))
+        )
     );
     assert_eq!(
         activation["session"],

@@ -301,10 +301,11 @@ fn native_assertion(
     Ok(claims)
 }
 
-/// `runtime`: a call the current generation's runtime makes outside a model turn
-/// ([`crate::team_work::minion::RUNTIME_CAPABILITIES`]), already verified against that
-/// generation's binding key. A wake ends the session the sandbox held, so the binding,
-/// not the conversation's current session, is its authority.
+/// `runtime`: the call is for one of [`crate::team_work::minion::RUNTIME_CAPABILITIES`]
+/// and was verified against the binding key of its thread's current generation, so it
+/// is admitted without the conversation's current harness session. The runtime makes
+/// these calls outside any turn, after a wake has ended that session; Studio cannot
+/// tell them from a turn's calls, and a turn's calls of these three pass the same way.
 async fn native_context(
     state: &AppState,
     claims: &Claims,
