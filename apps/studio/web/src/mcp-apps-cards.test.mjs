@@ -281,6 +281,30 @@ test("show_thread reads team status, and the threads list", () => {
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
 });
 
+test("a delivered thread shows its Before | After from the result's image block, and links its pull request and open preview", () => {
+  const JPEG = "/9j/4AAQSkZJRg==";
+  const status = {
+    threadId: DOC, title: "Green button", attention: { state: "Done" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,
+    pullRequest: "https://github.com/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 5173, active: true, url: `${ORIGIN}/sandbox-previews/open/${DOC}/5173` }],
+  };
+  const delivered = cardModel("thread", { structuredContent: status, content: [{ type: "text", text: "{}" }, { type: "image", data: JPEG, mimeType: "image/jpeg" }], isError: false });
+  assert.equal(delivered.image, `data:image/jpeg;base64,${JPEG}`);
+  assert.equal(delivered.pullRequestUrl, "https://github.com/acme/app/pull/92");
+  assert.equal(delivered.previewUrl, `${ORIGIN}/sandbox-previews/open/${DOC}/5173`);
+  // Without an image block, or with one that isn't a plain image, the card draws none.
+  assert.equal(cardModel("thread", ok(status)).image, "");
+  for (const block of [{ type: "image", data: JPEG, mimeType: "image/svg+xml" }, { type: "image", data: "x\"onerror=1", mimeType: "image/png" }, { type: "image", mimeType: "image/png" }]) {
+    assert.equal(cardModel("thread", { structuredContent: status, content: [block], isError: false }).image, "", JSON.stringify(block));
+  }
+  // Each action needs its URL: no preview url (stopped), another origin, or a link that isn't a pull request offers nothing.
+  const bare = cardModel("thread", ok({ ...status, pullRequest: "https://evil.example/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 4000, url: `https://evil.example/sandbox-previews/open/${DOC}/4000` }] }));
+  assert.deepEqual([bare.pullRequestUrl, bare.previewUrl], ["", ""]);
+  const sparse = cardModel("thread", ok({ threadId: DOC }));
+  assert.deepEqual([sparse.image, sparse.pullRequestUrl, sparse.previewUrl], ["", "", ""]);
+});
+
 test("get_guidance explains why each item applies and flags gaps", () => {
   const card = cardModel("guidance", ok({
     applicableDecisions: [

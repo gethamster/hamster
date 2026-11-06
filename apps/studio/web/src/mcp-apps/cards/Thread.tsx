@@ -4,7 +4,7 @@ import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit } from "./shared";
+import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit, type Action } from "./shared";
 
 const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed" };
 
@@ -29,11 +29,24 @@ function ThreadHeading({ card, trailing }: { card: ThreadCard; trailing?: ReactN
   </div>;
 }
 
+/** A delivered thread's Before | After, as the tool result carried it. */
+function Shots({ card }: { card: ThreadCard }) {
+  return card.image ? <img className="mcp-apps-shots" src={card.image} alt="Before and after screenshots of the delivered change" /> : null;
+}
+
+/** Where the delivered work lives outside Studio: its preview while it opens (first), then its pull request. */
+function deliveredActions(card: ThreadCard): [preview: Action | false, pullRequest: Action | false] {
+  const link = (url: string, label: string, primary = false): Action | false => !!url && { label, primary, onClick: () => void bridge.open(url) };
+  return [link(card.previewUrl, "Open preview", true), link(card.pullRequestUrl, "Open pull request")];
+}
+
 export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
     <ThreadHeading card={card} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
+    {card.image && <Section label="Before | After"><Shots card={card} /></Section>}
+    <Actions actions={deliveredActions(card)} />
     <Section label="Questions">
       {card.questions.length ? <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
         subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>
@@ -47,6 +60,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
     </Section>
   </CardFrame>;
   const [first] = card.openQuestions;
+  const [preview, pullRequest] = deliveredActions(card);
   return <CardFrame full={false}>
     <ThreadHeading card={card} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
@@ -57,7 +71,9 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
         card.latestDelivery && `${deliveryTitle(card.latestDelivery)}: ${deliveryLabel(card.latestDelivery).toLowerCase()}`,
       ].filter(Boolean).join(" · ")}
     </p>}
-    <Actions actions={[studioAction(card.studioUrl)]} />
+    <Shots card={card} />
+    {/* Two actions inline: an open preview takes Studio's place where Expand still offers Studio; otherwise Studio stays. */}
+    <Actions actions={bridge.canExpand() && preview ? [preview, pullRequest] : [studioAction(card.studioUrl), preview ? { ...preview, primary: false } : pullRequest]} />
   </CardFrame>;
 }
 

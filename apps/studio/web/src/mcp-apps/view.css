@@ -230,6 +230,14 @@ html:has(.mcp-apps-card) {
 .mcp-apps-muted {
   color: var(--text-muted);
 }
+/* A delivered thread's Before | After, one stitched image at the card's width. */
+.mcp-apps-shots {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
 .mcp-apps-stack {
   grid-template-columns: minmax(0, 1fr);
   display: grid;

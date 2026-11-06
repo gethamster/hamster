@@ -52,6 +52,11 @@ export type ThreadCard = {
   deliveries: ThreadDelivery[];
   latestDelivery: ThreadDelivery | null;
   studioUrl: string;
+  /** The delivered Before | After as a `data:` URL from the tool result's image block, or "". */
+  image: string;
+  pullRequestUrl: string;
+  /** Set only while the thread's preview opens. */
+  previewUrl: string;
 };
 export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
 export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; studioUrl: string };
@@ -78,7 +83,7 @@ export function decisionCard(data: unknown): DecisionCard;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
 export function distinctStage(state: string, stage: string): string;
-export function threadCard(data: unknown): ThreadCard;
+export function threadCard(data: unknown, content?: unknown): ThreadCard;
 export function threadsCard(data: unknown): ThreadsCard;
 export function whyText(item: unknown): string;
 export function inlineText(value: unknown): string;
