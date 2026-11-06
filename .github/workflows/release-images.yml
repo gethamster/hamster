@@ -2,6 +2,8 @@ name: Release images
 # Builds and pushes digest-addressed release images only. It never signs,
 # changes a release track or promotes; Releases owns promotion.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_commit:
@@ -57,7 +59,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: release-images-${{ inputs.source_commit }}-${{ inputs.tag }}
+  group: release-images-${{ inputs.source_commit || github.sha }}-${{ inputs.tag }}
   cancel-in-progress: false
 env:
   SYSTEM_PROJECT_ID: ${{ vars.SYSTEM_PROJECT_ID }}
@@ -74,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ inputs.source_commit || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check publication identity settings
@@ -89,21 +91,23 @@ jobs:
       - name: Plan image builds
         id: plan
         env:
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
-          IMAGE_SET: ${{ inputs.images }}
+          SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
+          BASE_COMMIT: ${{ github.event_name == 'push' && github.event.before || '' }}
+          IMAGE_SET: ${{ inputs.images || 'all' }}
           IMAGE_TAG: ${{ inputs.tag }}
-          MODEL_PROVIDER: ${{ inputs.model_provider }}
-          MODEL_ID: ${{ inputs.model_id }}
-          ENVIRONMENT_MODEL_PROVIDER: ${{ inputs.environment_model_provider }}
-          ENVIRONMENT_MODEL_ID: ${{ inputs.environment_model_id }}
+          MODEL_PROVIDER: ${{ inputs.model_provider || 'openai' }}
+          MODEL_ID: ${{ inputs.model_id || 'gpt-6.1-sol' }}
+          ENVIRONMENT_MODEL_PROVIDER: ${{ inputs.environment_model_provider || 'vertex' }}
+          ENVIRONMENT_MODEL_ID: ${{ inputs.environment_model_id || 'gemini-4-argon' }}
         run: |
-          matrix=$(python3 -B scripts/release-images.py plan --set "$IMAGE_SET" --source-commit "$SOURCE_COMMIT" \
+          matrix=$(python3 -B scripts/release-images.py plan --changed-since "$BASE_COMMIT" --set "$IMAGE_SET" --source-commit "$SOURCE_COMMIT" \
             --registry "$SYSTEM_IMAGE_REGISTRY" --tag "$IMAGE_TAG" \
             --model-provider "$MODEL_PROVIDER" --model-id "$MODEL_ID" \
             --environment-model-provider "$ENVIRONMENT_MODEL_PROVIDER" --environment-model-id "$ENVIRONMENT_MODEL_ID")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
   build:
     needs: plan
+    if: needs.plan.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -117,7 +121,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ inputs.source_commit || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Create read-only Adam SDK token
@@ -173,7 +177,7 @@ jobs:
           SYSTEM_R2_SECRET_PROJECT: ${{ vars.SYSTEM_R2_SECRET_PROJECT }}
           SYSTEM_R2_SECRET_NAME: ${{ vars.SYSTEM_R2_SECRET_NAME }}
           SYSTEM_R2_UPLOAD_STATE: ${{ runner.temp }}/release-upload-state
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
           SDK_READ_TOKEN: ${{ steps.sdk-token.outputs.token }}
         run: |
@@ -197,7 +201,7 @@ jobs:
       - name: Build and publish the dependent Linux snapshot
         if: matrix.key == 'thread-minion'
         env:
-          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          SOURCE_COMMIT: ${{ inputs.source_commit || github.sha }}
           IMAGE_TAG: ${{ inputs.tag }}
           ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
           GITHUB_TOKEN: ${{ steps.sdk-token.outputs.token }}
@@ -233,7 +237,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ inputs.source_commit || github.sha }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:

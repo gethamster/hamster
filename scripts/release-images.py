@@ -67,6 +67,30 @@ def images(commit, models):
     }
 
 
+def changed_images(paths):
+    common = {'LICENSE', '.dockerignore', 'scripts/release-images.py'}
+    studio = json.loads((ROOT / '.dagger/studio.json').read_text())['source_paths']
+    agent = json.loads((ROOT / '.dagger/agent.json').read_text())['source_paths']
+    environment = ('sandboxes/environments', 'apps/agent', 'packages/identity',
+                   'apps/studio/server/examples/thread-minion')
+    inputs = {
+        'studio': studio,
+        'agent': agent,
+        'sandbox-access': ('packages/identity', 'packages/provider-library', 'packages/sandbox-access',
+                           'packages/sandbox-credential-relay', 'apps/agent/extensions/sandbox-network-profile',
+                           'apps/agent/extensions/sandbox-placement-policy'),
+        'sandbox-preview': ('apps/studio/web', 'packages/identity', 'packages/sandbox-access/proto',
+                            'packages/sandbox-preview'),
+        'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation'),
+        'thread-minion': environment,
+        'team-workspace': environment,
+    }
+    return {name for name, roots in inputs.items() if any(
+        path in common or any(path == root or path.startswith(root + '/') for root in roots)
+        for path in paths
+    )}
+
+
 def plan(args):
     commit = args.source_commit
     require(re.fullmatch('[0-9a-f]{40}', commit), 'Source commit must be a full lowercase SHA-1')
@@ -84,6 +108,11 @@ def plan(args):
     for value in models.values():
         require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value), 'Invalid model profile value')
     selected = [key for name in (SETS if args.set == 'all' else [args.set]) for key in SETS[name]]
+    if args.changed_since and set(args.changed_since) != {'0'}:
+        require(re.fullmatch('[0-9a-f]{40}', args.changed_since), 'Base commit must be a full lowercase SHA-1')
+        paths = output(['git', '-C', str(ROOT), 'diff', '--name-only', '-z', args.changed_since, commit], text=True).split('\0')
+        changed = changed_images(paths)
+        selected = [key for key in selected if key in changed]
     recipes = images(commit, models)
     matrix = [dict(key=key, image=recipes[key][0], context=recipes[key][1], reference=f'{args.registry}/{recipes[key][0]}:{tag}',
                    arguments=recipes[key][2]) for key in selected]
@@ -259,6 +288,7 @@ def main():
     planned.add_argument('--source-commit', required=True)
     planned.add_argument('--registry', required=True)
     planned.add_argument('--tag', default='')
+    planned.add_argument('--changed-since')
     planned.add_argument('--model-provider', required=True)
     planned.add_argument('--model-id', required=True)
     planned.add_argument('--environment-model-provider', required=True)
