@@ -3407,7 +3407,6 @@ dependencies = [
  "system-identity",
  "system-product-inventory",
  "system-provider-library",
- "system-sandbox-recipe",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -3573,14 +3572,6 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
-]
-
-[[package]]
-name = "system-sandbox-recipe"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

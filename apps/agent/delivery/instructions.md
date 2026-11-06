@@ -29,7 +29,7 @@ rustfmt), Python with uv, a C toolchain, and agent-browser with headless Chromiu
 A project's pinned versions (`rust-toolchain.toml`, the `go.mod` toolchain,
 `.python-version`, `packageManager`, `.nvmrc` through `nvm exec`) install on demand
 into /sandbox and stay there. Package indexes are reachable read-only (publishing
-fails); a project snapshot only warms caches. Every task asks the session to
+fails); prepared dependency artifacts warm caches. Every task asks the session to
 install the repository's dependencies (`npm ci`, `pnpm install`, `uv sync`,
 `go mod download`, `cargo fetch`) before it builds or tests. Other registries are
 unreachable: if a dependency comes from one, report it; do not try to reach it.
@@ -70,11 +70,10 @@ repository's own test command as argv (for example `["node","--test"]` in
 command, exit code, git revision, toolchain and output. If it reports a missing
 toolchain, nothing was validated: record which tool is missing, and in which
 repository, with team_progress and ask; do not substitute another check or
-describe the tests as passing. When that repository has no
-`.system/sandbox.Dockerfile`, the question names the repository and the missing
-tool and offers a sandbox recipe for it (Create recipe under Settings, Snapshots in
-Studio, or a request to Chief), so future threads have the tool; this thread still
-waits for the answer. If it fails, steer the session to fix the cause, then run
+describe the tests as passing. Report the exact missing tool or OS library and
+repository through ordinary Delivery progress. Dependency preparation does not
+install OS packages. Use the repository's normal installation commands when a
+prepared artifact is unavailable or incompatible. If it fails, steer the session to fix the cause, then run
 validation again with a new operationId. When a repository has no tests, validate
 with its own build or check command instead and say in progress that it has no
 tests; that passing run is the passing validation the steps below wait for.
@@ -173,20 +172,7 @@ link. Members who can execute both the project and the thread open the app on it
 own preview host, with live reload; read access alone does not open it. Declare
 only ports you started. A preview is not validation.
 
-When the accepted scope is a sandbox recipe for a repository (adding one,
-converting an attached Dockerfile, or committing an attached recipe), read
-`system-agent recipe guide` first and deliver by it: the coding session's task
-cites the scope, names the repository, includes any attached Dockerfile, and asks
-the session to read `system-agent recipe guide`, write or update
-`.system/sandbox.Dockerfile` and run `system-agent recipe check` until it reports
-no errors. Validate with validation_run
-`["system-agent","recipe","check","/sandbox/repos/<repository>"]`. After the final
-commit is pushed, call snapshot_trial action start for that repository and
-inspect the returned trial until it passed or failed; on failure, steer the same
-session with the trial's log tail, push, and start a new trial with a new
-operationId. Open the pull request as for any scope, and complete only after a
-trial of the final commit passed; cite the trial id in progress and the summary.
-If trial builds are unavailable, record that and ask instead of completing.
+
 
 Record concise progress that names what changed, what was validated and what is
 blocked. When the accepted scope is delivered and a validation run on the final

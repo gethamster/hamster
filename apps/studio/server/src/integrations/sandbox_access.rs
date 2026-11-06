@@ -27,16 +27,6 @@ struct AuthorizationRequest {
     /// Member subscription providers an owner placement attaches.
     #[serde(default)]
     providers: Vec<String>,
-    /// Project whose source a per-project workload template boots. Access sets
-    /// it from its own operator configuration, never from the caller.
-    #[serde(default)]
-    template_project: Option<Uuid>,
-    /// The workload template of a project placement (`snap-<14 hex>`), with the
-    /// runtime it is placed on; Studio returns that project's ready snapshot.
-    #[serde(default)]
-    workload_template: Option<String>,
-    #[serde(default)]
-    runtime: Option<String>,
     /// The app port a member's thread preview opens; it must be one the thread's
     /// current generation declared. Only a `tm-` sandbox takes one.
     #[serde(default)]
@@ -149,71 +139,6 @@ fn environment_name(rest: &str, id: Uuid) -> bool {
     })
 }
 
-/// `<compact project>-<3 lowercase letters or digits>`: each build gets a new name.
-fn builder_name(rest: &str, project: Uuid) -> bool {
-    rest.strip_prefix(&compact(project))
-        .and_then(|suffix| suffix.strip_prefix('-'))
-        .is_some_and(|suffix| {
-            suffix.len() == 3
-                && suffix
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-}
-
-/// A project's snapshot build sandbox (`sb-<compact project>-<3 alphanumerics>`), placed by System's
-/// own actor. It is created only while the project has a claimed build or trial,
-/// and it attaches no provider: Studio serves the sources to the owner as git
-/// bundles (`/internal/project-snapshots/source`), so no credential enters it.
-///
-/// A verification sandbox (`sv-<compact project>-<3>`, `verify`) is the same,
-/// but only while a build's candidate awaits its check on the target runtime,
-/// and only from the project's `sv-<14 hex>` template: Studio returns the
-/// candidate, which access places with the thread policy and never serves.
-async fn authorize_builder(
-    pool: &sqlx::PgPool,
-    rest: &str,
-    input: AuthorizationRequest,
-    verify: bool,
-) -> AppResult<Value> {
-    let project = input.conversation_id;
-    let building: Option<bool> = sqlx::query_scalar(if verify {
-        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building' AND build_image IS NOT NULL)
-         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
-    } else {
-        "SELECT EXISTS(SELECT 1 FROM project_snapshots WHERE project_id=p.id AND build_status='building')
-           OR EXISTS(SELECT 1 FROM project_snapshot_trials WHERE project_id=p.id AND status='building')
-         FROM projects p WHERE p.id=$1 AND p.org_id=$2"
-    })
-    .bind(project)
-    .bind(input.organization_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(building) = building else {
-        return Err(AppError::Forbidden);
-    };
-    if input.actor_id != SYSTEM_PLACEMENT_ACTOR
-        || !builder_name(rest, project)
-        || (input.action == "create" && !building)
-        || (input.action != "detach_provider" && !input.providers.is_empty())
-        || input.template_project.is_some()
-        || (!verify && input.workload_template.is_some())
-    {
-        return Err(AppError::Forbidden);
-    }
-    if !verify {
-        return Ok(json!({"authorized":true,"project_id":project}));
-    }
-    let snapshot = crate::project_snapshots::candidate_for_placement(
-        pool,
-        project,
-        input.workload_template.as_deref(),
-        input.runtime.as_deref(),
-    )
-    .await?;
-    Ok(json!({"authorized":true,"project_id":project,"snapshot":snapshot}))
-}
-
 /// The lifecycle owner places, runs and deletes exactly the environments System
 /// recorded: a thread's `tm-` sandbox for its starter's conversation, or a
 /// project's `tw-` team workspace under System's own placement actor.
@@ -232,10 +157,10 @@ async fn authorize_placement(
         return Err(AppError::Forbidden);
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tm-") {
-        let thread: Option<(Uuid, String, Uuid)> = sqlx::query_as("SELECT thread_id,state,project_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
+        let thread: Option<(Uuid, String)> = sqlx::query_as("SELECT thread_id,state FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
             .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id)
             .fetch_optional(pool).await?;
-        let Some((thread, state, project)) = thread else {
+        let Some((thread, state)) = thread else {
             return Err(AppError::Forbidden);
         };
         // A member's subscription is attached only to threads that member started.
@@ -251,21 +176,9 @@ async fn authorize_placement(
                     .providers
                     .iter()
                     .any(|provider| !models.contains(provider) && !github.contains(provider)))
-            || input
-                .template_project
-                .is_some_and(|source| source != project)
         {
             return Err(AppError::Forbidden);
         }
-        // A project template must be this thread's project's; it names the
-        // project's ready snapshot for access to verify.
-        let snapshot = crate::project_snapshots::for_placement(
-            pool,
-            project,
-            input.workload_template.as_deref(),
-            input.runtime.as_deref(),
-        )
-        .await?;
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -282,15 +195,7 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
-        return Ok(json!({"authorized":true,"thread_id":thread,"snapshot":snapshot}));
-    }
-    if let Some(rest) = input.sandbox_ref.strip_prefix("sb-") {
-        let rest = rest.to_owned();
-        return authorize_builder(pool, &rest, input, false).await;
-    }
-    if let Some(rest) = input.sandbox_ref.strip_prefix("sv-") {
-        let rest = rest.to_owned();
-        return authorize_builder(pool, &rest, input, true).await;
+        return Ok(json!({"authorized":true,"thread_id":thread}));
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tw-") {
         let project = input.conversation_id;
@@ -314,8 +219,6 @@ async fn authorize_placement(
                     .providers
                     .iter()
                     .any(|provider| !models.contains(provider)))
-            || input.template_project.is_some()
-            || input.workload_template.is_some()
         {
             return Err(AppError::Forbidden);
         }
@@ -627,7 +530,8 @@ mod tests {
     }
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; uses an isolated PostgreSQL schema"]
-    async fn postgres_placement_template_belongs_to_the_thread_project() -> anyhow::Result<()> {
+    async fn postgres_standard_placement_preserves_thread_project_authority() -> anyhow::Result<()>
+    {
         let scratch = studio_db::test_util::TestSchema::create("sandbox_template", 5).await?;
         let result = template_placement(scratch.pool()).await;
         scratch.drop().await?;
@@ -671,55 +575,24 @@ mod tests {
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
             .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
 
-        let request =
-            |actor: Uuid, conversation: Uuid, sandbox_ref: String, template: Option<Uuid>| {
-                serde_json::from_value::<AuthorizationRequest>(json!({
+        let request = |actor: Uuid, conversation: Uuid, sandbox_ref: String| {
+            serde_json::from_value::<AuthorizationRequest>(json!({
                 "tenant_id":"tenant-a","actor_id":actor,"organization_id":org,
                 "conversation_id":conversation,"operation_id":Uuid::new_v4(),
-                "action":"create","sandbox_ref":sandbox_ref,"template_project":template}))
-                .expect("placement request fixture")
-            };
+                "action":"create","sandbox_ref":sandbox_ref}))
+            .expect("placement request fixture")
+        };
         let thread_ref = format!("tm-{}", compact(thread));
-        let place = |template| {
-            let input = request(actor, conversation, thread_ref.clone(), template);
-            let pool = pool.clone();
-            async move { authorize_placement(&pool, "tenant-a", input).await }
-        };
-        assert_eq!(place(None).await?["thread_id"], json!(thread));
-        assert_eq!(place(Some(project)).await?["thread_id"], json!(thread));
-        assert!(
-            matches!(place(Some(other)).await, Err(AppError::Forbidden)),
-            "another project's template must not boot this thread"
+        let input = request(actor, conversation, thread_ref.clone());
+        assert_eq!(
+            authorize_placement(&pool, "tenant-a", input).await?["thread_id"],
+            json!(thread)
         );
-        // A project template names the thread's project's ready snapshot for
-        // the requested runtime; another project's template is refused.
-        let snapshot = format!("registry.example/snapshots@sha256:{}", "1".repeat(64));
-        let base = format!("registry.example/thread-minion@sha256:{}", "c".repeat(64));
-        sqlx::query("INSERT INTO project_snapshots(project_id,runtime,build_status,build_trigger,current_image,current_base_image,current_fingerprint,current_source_commit,current_ready_at) VALUES($1,'docker','ready','source',$2,$3,'fixture',$4,now())")
-            .bind(project).bind(&snapshot).bind(&base).bind("a".repeat(40)).execute(&pool).await?;
-        let snapshot_place = |template: String, runtime: &str| {
-            let mut input = request(actor, conversation, thread_ref.clone(), None);
-            input.workload_template = Some(template);
-            input.runtime = Some(runtime.into());
-            let pool = pool.clone();
-            async move { authorize_placement(&pool, "tenant-a", input).await }
-        };
-        let own = crate::project_snapshots::template_for(project);
-        let placed = snapshot_place(own.clone(), "docker").await?;
-        assert_eq!(placed["snapshot"]["project"], project.to_string());
-        assert_eq!(placed["snapshot"]["image"], snapshot);
-        assert_eq!(placed["snapshot"]["base_image"], base);
-        assert!(snapshot_place(own, "standard").await?["snapshot"].is_null());
-        assert!(matches!(
-            snapshot_place(crate::project_snapshots::template_for(other), "docker").await,
-            Err(AppError::Forbidden)
-        ));
-        let workspace = |template| {
+        let workspace = || {
             let input = request(
                 SYSTEM_PLACEMENT_ACTOR,
                 other,
                 format!("tw-{}", compact(other)),
-                template,
             );
             let pool = pool.clone();
             async move { authorize_placement(&pool, "tenant-a", input).await }
@@ -732,7 +605,7 @@ mod tests {
             .bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
         sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,$4,'http://owner/thread/')")
             .bind(binding).bind(thread).bind(sandbox.to_string()).bind(&thread_ref).execute(&pool).await?;
-        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        let mut read = request(actor, conversation, thread_ref.clone());
         read.action = "read".into();
         let admitted = authorize_request(&pool, &authz, "tenant-a", read).await?;
         assert_eq!(
@@ -749,7 +622,7 @@ mod tests {
         .bind(binding)
         .execute(&pool)
         .await?;
-        let mut read = request(actor, conversation, thread_ref.clone(), None);
+        let mut read = request(actor, conversation, thread_ref.clone());
         read.action = "execute".into();
         assert!(
             matches!(
@@ -758,11 +631,7 @@ mod tests {
             ),
             "revoked thread binding cannot authorize preview execution"
         );
-        assert_eq!(workspace(None).await?["project_id"], json!(other));
-        assert!(
-            matches!(workspace(Some(other)).await, Err(AppError::Forbidden)),
-            "project templates are thread-only"
-        );
+        assert_eq!(workspace().await?["project_id"], json!(other));
         Ok(())
     }
 

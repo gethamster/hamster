@@ -8,6 +8,7 @@ export type StartImage = {
   projectName?: string | null;
   sourceCommit?: string | null;
   repository?: string | null;
+  dependencyPreparation?: { status: string; reason?: string } | null;
   at?: string;
 };
 export function startImageLine(start: StartImage | null | undefined): string | null;

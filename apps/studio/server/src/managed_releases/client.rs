@@ -5,13 +5,13 @@ use std::{collections::HashMap, time::Duration};
 use studio_core::credentials::Credentials;
 use uuid::Uuid;
 
-pub(super) struct Client {
+pub(crate) struct Client {
     http: reqwest::Client,
     endpoint: Url,
     token: String,
-    pub(super) tenant: String,
-    pub(super) project: String,
-    pub(super) configuration_editable: bool,
+    pub(crate) tenant: String,
+    pub(crate) project: String,
+    pub(crate) configuration_editable: bool,
 }
 
 fn unavailable() -> AppError {
@@ -19,7 +19,7 @@ fn unavailable() -> AppError {
 }
 
 impl Client {
-    pub(super) fn configured(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<Self>> {
+    pub(crate) fn configured(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<Self>> {
         let Ok(endpoint) = studio_core::env::var("STUDIO_MANAGED_RELEASES_URL") else {
             return Ok(None);
         };
@@ -35,6 +35,22 @@ impl Client {
             client.configuration_editable = false;
             return Ok(Some(client));
         }
+        Self::new(&endpoint, tenant, project, &token).map(Some)
+    }
+
+    pub(crate) fn preparation_scope(
+        org: Uuid,
+        tenant: &str,
+        project: &str,
+    ) -> AppResult<Option<Self>> {
+        let Ok(endpoint) = studio_core::env::var("STUDIO_DEPENDENCY_PREPARATION_URL")
+            .or_else(|_| studio_core::env::var("STUDIO_MANAGED_RELEASES_URL"))
+        else {
+            return Ok(None);
+        };
+        let Some(token) = preparation_token().or(token_for(org, tenant, project)?) else {
+            return Ok(None);
+        };
         Self::new(&endpoint, tenant, project, &token).map(Some)
     }
 
@@ -75,11 +91,11 @@ impl Client {
         })
     }
 
-    pub(super) async fn get(&self, resource: &str) -> AppResult<Value> {
+    pub(crate) async fn get(&self, resource: &str) -> AppResult<Value> {
         self.get_segments(&[resource]).await
     }
 
-    pub(super) async fn get_segments(&self, segments: &[&str]) -> AppResult<Value> {
+    pub(crate) async fn get_segments(&self, segments: &[&str]) -> AppResult<Value> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
@@ -107,7 +123,62 @@ impl Client {
 }
 
 impl Client {
-    pub(super) async fn configure(&self, configuration: &Value) -> AppResult<()> {
+    /// Submit a preparation without changing application release settings.
+    pub(crate) async fn prepare(&self, request: &Value) -> AppResult<Value> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .push("preparations");
+        let response = self
+            .http
+            .post(endpoint)
+            .bearer_auth(&self.token)
+            .json(request)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        response.json().await.map_err(|_| unavailable())
+    }
+
+    pub(crate) async fn retire_preparation(
+        &self,
+        repository: &str,
+        slot: Option<(&str, &str, &str)>,
+    ) -> AppResult<()> {
+        let mut endpoint = self.endpoint.clone();
+        endpoint
+            .path_segments_mut()
+            .map_err(|_| unavailable())?
+            .push("preparations");
+        endpoint
+            .query_pairs_mut()
+            .append_pair("repository_id", repository);
+        if let Some((workspace, ecosystem, platform)) = slot {
+            endpoint
+                .query_pairs_mut()
+                .append_pair("workspace", workspace)
+                .append_pair("ecosystem", ecosystem)
+                .append_pair("platform", platform);
+        }
+        let response = self
+            .http
+            .delete(endpoint)
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+
+    pub(crate) async fn configure(&self, configuration: &Value) -> AppResult<()> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
@@ -132,7 +203,7 @@ impl Client {
 }
 
 impl Client {
-    pub(super) async fn artifact(
+    pub(crate) async fn artifact(
         &self,
         build: &str,
         digest: &str,
@@ -170,8 +241,15 @@ impl Client {
     }
 }
 
+/// Trusted installation service secret, never forwarded to coding threads.
+pub(crate) fn preparation_token() -> Option<String> {
+    studio_core::env::var("STUDIO_DEPENDENCY_PREPARATION_TOKEN")
+        .ok()
+        .filter(|token| token.len() >= 32)
+}
+
 /// Installation enrollment remains limited to explicitly configured organizations.
-pub(super) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
+pub(crate) fn token_for(org: Uuid, tenant: &str, project: &str) -> AppResult<Option<String>> {
     let grants = backend_credentials()?;
     if let Some(grant) = grants.get(project) {
         if grant.organization_id != org || grant.tenant_id != tenant {

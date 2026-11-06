@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "releases": {"remote": "https://github.com/gethamster/oss-releases", "commit": "3847731a6f9b46068e0d6e2d4d99074ddd5e9075"},
+  "sre": {"remote": "https://github.com/gethamster/oss-sre", "commit": "4688a46fe621f2ec7351ca60661d4d95fb623b0e"},
+  "rust_image": "rust@sha256:620dbcd124499c59e2406d3741574b5c5838cf9eb9656f0c3a03948f79b02959",
+  "engine_image": "registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334"
+}

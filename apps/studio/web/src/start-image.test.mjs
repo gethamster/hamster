@@ -41,3 +41,8 @@ test('lines sit before the first later message, in time order', () => {
   assert.deepEqual(startImagePlacements(messages, [{ source: 'elsewhere', at: at('10') }]), []);
   assert.deepEqual(startImagePlacements(messages, undefined), []);
 });
+
+test('standard image provenance reports the observed dependency result', () => {
+  assert.equal(startImageLine({ ...plain('standard-image'), dependencyPreparation: { status: 'reused' } }), 'Started on the standard thread image · prepared dependencies reused');
+  assert.equal(startImageLine({ ...plain('standard-image'), dependencyPreparation: { status: 'installing_normally', reason: 'No matching artifact.' } }), 'Started on the standard thread image · installing dependencies normally (No matching artifact.)');
+});

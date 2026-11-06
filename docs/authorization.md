@@ -94,9 +94,11 @@ System returns results through the same bounded path. Delivery validates with
 `validation_run`: the runtime in the thread environment executes the
 command and records its argv, exit code, git revisions, toolchain and output tail
 through `team.validation`; a missing toolchain is recorded without running.
-`snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
-the thread's repositories at a commit the runtime resolved (committed, pushed and
-passing `system-agent recipe check`); it never changes the served snapshot.
+Dependency preparation is requested only by the trusted installation service,
+using current project source authority. Coding threads may restore matching
+successful artifacts through their lifecycle owner; they cannot publish shared
+cache entries. Project members can read preparation status, and project approval
+authority controls manual retries.
 `preview_open` (`team.preview`) records one app port that answers HTTP on the
 sandbox loopback, with the command that starts it, for the current generation
 (at most 4). Only a member with `execute` on both the project and the thread opens it, at

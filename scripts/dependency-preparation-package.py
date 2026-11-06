@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Retain the installation's preparation implementation and Linux worker inputs."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+
+ENGINE = 'registry.dagger.io/engine@sha256:2a7c054e0864e297671c24a0726ebf1c9747d70291b8843b1726daaff200a334'
+
+
+def sha(path):
+    value = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            value.update(block)
+    return value.hexdigest()
+
+
+def archive(root, destination, files):
+    with tarfile.open(destination, 'w', format=tarfile.USTAR_FORMAT) as out:
+        for relative in sorted(files):
+            path = root / relative
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('Preparation packages contain regular files only')
+            data = path.read_bytes()
+            info = tarfile.TarInfo(relative)
+            info.size, info.mode, info.mtime = len(data), 0o644, 0
+            out.addfile(info, io.BytesIO(data))
+
+
+def stage(scripts, inputs, sources, system_source, destination, platform, releases_commit, module):
+    """The existing retained artifact verifier binds worker checks/source/bytes."""
+    if destination.exists():
+        raise ValueError('Preparation resource output already exists')
+    dependency = inputs / 'preparation-worker'
+    receipt_path = dependency / 'receipt.json'
+    receipt = json.loads(receipt_path.read_bytes())
+    # artifact_inputs is already a verified input of the outer managed build.
+    # Still validate its complete success receipt and exact selected revision.
+    worker = destination.parent / '.preparation-worker'
+    plan = {'platform': {'os': 'linux', 'architecture': 'x86_64' if platform == 'linux/amd64' else 'arm64'},
+            'components': {'releases': {'sourceCommit': releases_commit}}}
+    module.import_component(plan, 'releases', receipt_path, sha(receipt_path),
+                            dependency / 'artifacts', 'releases', worker)
+    destination.mkdir(parents=True)
+    archive(worker, destination / 'worker.tar', ['bin/releases'])
+    provenance = json.loads(worker.with_suffix('.provenance.json').read_bytes())
+    worker_sha = sha(worker / 'bin/releases')
+    shutil.rmtree(worker)
+    worker.with_suffix('.provenance.json').unlink()
+    checkout = destination.parent / '.preparation-sre'
+    identity = json.loads((sources / 'sre.json').read_bytes())
+    subprocess.run(['git', 'clone', '--quiet', str(sources / 'sre.bundle'), str(checkout)], check=True)
+    subprocess.run(['git', '-C', str(checkout), 'checkout', '--quiet', '--detach', identity['commit_sha']], check=True)
+    actual = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+    if actual != identity['tree_sha']:
+        raise ValueError('Controller source tree differs from frozen source input')
+    controller = destination / 'controller'
+    controller.mkdir()
+    for path in sorted((checkout / 'managed-releases').glob('*.py')):
+        if not path.name.startswith('test_'):
+            shutil.copyfile(path, controller / path.name)
+    implementation = system_source / 'packages/dependency-preparation'
+    files = [p.relative_to(implementation).as_posix() for p in implementation.rglob('*')
+             if p.is_file() and '__pycache__' not in p.parts and 'tests' not in p.parts]
+    archive(implementation, destination / 'module.tar', files)
+    shutil.copyfile(implementation / 'preparation.py', destination / 'preparation.py')
+    shutil.copyfile(scripts / 'local-dependency-preparation.py', destination / 'launch.py')
+    (destination / 'launch.py').chmod(0o755)
+    (destination / 'installation.json').write_text(json.dumps({
+        'schema_version': 1, 'controller': 'controller/local_service.py',
+        'runtime': {'platform': platform, 'engine_image': ENGINE,
+                    'worker_archive': 'worker.tar', 'worker_archive_sha256': sha(destination / 'worker.tar'),
+                    'worker_sha256': worker_sha, 'preparation_module': 'module.tar',
+                    'preparation_sha256': sha(destination / 'module.tar')},
+        'source_inputs': {'sre': identity, 'releases': receipt['build']['source']},
+    }, sort_keys=True) + '\n')
+    shutil.rmtree(checkout)
+    return provenance['inputs'] + [{'sourceCommit': identity['commit_sha'], 'sourceTree': identity['tree_sha'],
+                                    'sha256': sha(sources / 'sre.bundle'), 'bytes': (sources / 'sre.bundle').stat().st_size, 'path': str(sources / 'sre.bundle')}]
+
+
+def configure_catalog(catalog):
+    """Use the installed Studio resources; keep all component and project identities."""
+    profile = catalog['profile']
+    if 'sandbox-images' not in profile['artifacts']:
+        return
+    services = profile['services']
+    executable = 'studio/lib/dependency-preparation/launch.py'
+    environment = {'PATH': '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin'}
+    services['dependency-preparation'] = {
+        'artifact': 'studio', 'role': 'service', 'executable': executable,
+        'arguments': ['serve', '--state', '{state}'], 'environment': environment,
+        'inheritEnvironment': ['HOME'], 'ports': {'http': 17424},
+        'stateDirectories': ['config/dependency-preparation'],
+    }
+    services['studio']['environment']['SYSTEM_DEPENDENCY_PREPARATION_CONFIG_FILE'] = '{state}/config/dependency-preparation/studio-env.json'
+    initialise = [v for v in catalog.get('initialise', []) if v.get('executable') != executable]
+    for item in initialise:
+        if item.get('arguments', [])[:2] == ['sandbox', 'prepare']:
+            item['unlessExists'] = 'config/sandbox/refresh-on-start'
+    # Sandbox preparation is already an earlier initializer. Refresh the runtime
+    # binding each startup so upgraded base images cannot select stale caches.
+    initialise.append({'artifact': 'studio', 'service': 'dependency-preparation', 'executable': executable,
+        'arguments': ['initialize', '--state', '{state}', '--releases', '{artifact:releases}/bin/releases',
+                      '--images', '{artifact:sandbox-images}', '--studio-url', 'http://127.0.0.1:{port:studio/http}',
+                      '--port', '{port:dependency-preparation/http}'], 'environment': environment, 'unlessExists': 'config/dependency-preparation/refresh-on-start'})
+    catalog['initialise'] = initialise
+    order = [name for name in catalog['order'] if name != 'dependency-preparation']
+    position = order.index('studio')
+    catalog['order'] = order[:position] + ['dependency-preparation'] + order[position:]
+    catalog['readiness']['dependency-preparation'] = {'tcpPort': 'http'}

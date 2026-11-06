@@ -1,10 +1,4 @@
-//! The image each thread sandbox started from, as sandbox access decided it.
-//!
-//! Access decides at placement whether a project's `snap-` template serves
-//! the project's recorded snapshot and reports that decision to the lifecycle
-//! owner, which forwards it with the activation that makes the sandbox the
-//! thread's. Studio keeps one `thread.start_image` audit event per sandbox on
-//! the thread, never inferring a start image the owner did not report.
+//! Standard thread image provenance. Historical events remain readable as evidence.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +10,6 @@ const MAX_REFERENCE: usize = 512;
 #[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(tag = "source", rename_all = "kebab-case", deny_unknown_fields)]
 enum Report {
-    Snapshot { image: String },
-    Operator { image: String },
     ThreadImage { image: String, reason: Fallback },
 }
 
@@ -25,15 +17,7 @@ enum Report {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Fallback {
-    NoSnapshot,
-    StaleBase,
-    OtherProject,
-    NoSnapshotRepository,
-    NotDigestPinned,
-    OutsideRepository,
-    BaseNotPinned,
-    ThreadImageNotPinned,
-    Unverified,
+    StandardImage,
 }
 
 /// What the owner sends as `startImage` on an activation.
@@ -54,28 +38,13 @@ pub(super) struct Activated<'a> {
     pub generation: i64,
 }
 
-/// Whether `image` is a snapshot of `project`: its repository ends in the
-/// project's UUID, as access requires of every served record.
-fn of_project(image: &str, project: Uuid) -> bool {
-    image
-        .rsplit_once("@sha256:")
-        .and_then(|(repository, _)| repository.rsplit_once('/'))
-        .is_some_and(|(_, name)| name == project.hyphenated().to_string())
-}
-
-/// The event data for a valid report on `activated`'s thread, or `None` for a
-/// report that is malformed or names another project's snapshot.
+/// Validate the standard image report before storing thread provenance.
 fn data(activated: &Activated<'_>, input: &Value) -> Option<Value> {
     let Forwarded { report, promoted } = serde_json::from_value(input.clone()).ok()?;
     let (source, image, reason) = match report {
-        Report::Snapshot { image } => ("snapshot", image, None),
-        Report::Operator { image } => ("operator", image, None),
         Report::ThreadImage { image, reason } => ("thread-image", image, Some(reason)),
     };
     if image.is_empty() || image.len() > MAX_REFERENCE {
-        return None;
-    }
-    if source == "snapshot" && !of_project(&image, activated.project) {
         return None;
     }
     Some(json!({
@@ -104,22 +73,6 @@ pub(super) async fn record(
         .fetch_optional(&mut **tx)
         .await?;
     data["projectName"] = json!(project.map(|(name,)| name));
-    if data["source"] == "snapshot" {
-        // The record that produced the image, while it is still current.
-        let commit = sqlx::query_scalar::<_, String>(
-            "SELECT current_source_commit FROM project_snapshots WHERE project_id=$1 AND current_image=$2 LIMIT 1",
-        )
-        .bind(activated.project)
-        .bind(data["image"].as_str())
-        .fetch_optional(&mut **tx)
-        .await?;
-        let repository = match commit {
-            Some(_) => first_repository(tx, activated.project).await?,
-            None => None,
-        };
-        data["sourceCommit"] = json!(commit);
-        data["repository"] = json!(repository);
-    }
     sqlx::query(
         "INSERT INTO audit_events(org_id,actor_id,resource_id,action,data)
          SELECT $1,NULL,$2,$3,$4
@@ -135,37 +88,32 @@ pub(super) async fn record(
     Ok(())
 }
 
-/// The name of the project's first linked repository, the one a snapshot is
-/// built from (see `crate::source::project_sources`). It reads through the
-/// activation transaction: a second pool connection while the transaction holds
-/// the environment row could wait forever when the pool is exhausted.
-async fn first_repository(
+/// Owner-observed preparation is evidence only; it never grants artifact access.
+pub(super) async fn record_preparation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project: Uuid,
-) -> AppResult<Option<String>> {
-    let our_git = sqlx::query_scalar::<_, String>(
-        "SELECT s.full_name FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id
-         WHERE s.project_id=$1 AND s.selected AND p.state='active' AND p.library_id='our-git'
-         ORDER BY s.created_at,s.full_name LIMIT 1",
-    )
-    .bind(project)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if our_git.is_some() {
-        return Ok(our_git);
+    org: Uuid,
+    thread: Uuid,
+    generation: i64,
+    sandbox: &str,
+    input: &Value,
+) -> AppResult<()> {
+    if !matches!(
+        input["status"].as_str(),
+        Some("reused" | "installing_normally" | "preparing" | "failed")
+    ) || input.to_string().len() > 65536
+    {
+        return Ok(());
     }
-    Ok(sqlx::query_scalar::<_, String>(
-        "SELECT full_name FROM project_repositories WHERE project_id=$1 ORDER BY added_at,full_name LIMIT 1",
-    )
-    .bind(project)
-    .fetch_optional(&mut **tx)
-    .await?)
+    let data = json!({"sandboxId":sandbox,"generation":generation,"preparation":input});
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,NULL,$2,'thread.dependency_preparation',$3 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE resource_id=$2 AND action='thread.dependency_preparation' AND data->>'sandboxId'=$4)")
+        .bind(org).bind(thread).bind(data).bind(sandbox).execute(&mut **tx).await?;
+    Ok(())
 }
 
 /// Every start image recorded on `thread`, oldest first, with `at`.
 pub(super) async fn list(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<Vec<Value>> {
     let rows: Vec<(Value, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 ORDER BY id",
+        "SELECT e.data || jsonb_build_object('dependencyPreparation',(SELECT p.data->'preparation' FROM audit_events p WHERE p.org_id=e.org_id AND p.resource_id=e.resource_id AND p.action='thread.dependency_preparation' AND p.data->>'sandboxId'=e.data->>'sandboxId' ORDER BY p.id DESC LIMIT 1)),e.created_at FROM audit_events e WHERE e.org_id=$1 AND e.resource_id=$2 AND e.action=$3 ORDER BY e.id",
     )
     .bind(org)
     .bind(thread)
@@ -197,81 +145,25 @@ mod tests {
         }
     }
 
-    fn snapshot(project: Uuid) -> String {
-        format!(
-            "registry.example/snapshots/tenant-a/{project}@sha256:{}",
-            "1".repeat(64)
-        )
-    }
-
     #[test]
-    fn every_access_decision_becomes_event_data() {
-        let thread = format!("registry.example/thread-minion@sha256:{}", "c".repeat(64));
-        for (report, source, reason) in [
-            (
-                json!({"source": "snapshot", "image": snapshot(PROJECT)}),
-                "snapshot",
-                Value::Null,
-            ),
-            (
-                json!({"source": "operator", "image": thread}),
-                "operator",
-                Value::Null,
-            ),
-            (
-                json!({"source": "thread-image", "image": thread, "reason": "no-snapshot"}),
-                "thread-image",
-                json!("no-snapshot"),
-            ),
-            (
-                json!({"source": "thread-image", "image": thread, "reason": "stale-base"}),
-                "thread-image",
-                json!("stale-base"),
-            ),
-            (
-                json!({"source": "thread-image", "image": thread, "reason": "not-digest-pinned"}),
-                "thread-image",
-                json!("not-digest-pinned"),
-            ),
-            (
-                json!({"source": "thread-image", "image": thread, "reason": "outside-repository"}),
-                "thread-image",
-                json!("outside-repository"),
-            ),
-        ] {
-            let data = data(&activated(), &json!({"report": report, "promoted": true}))
-                .expect("valid report");
-            assert_eq!(
-                (
-                    data["source"].clone(),
-                    data["reason"].clone(),
-                    data["image"].clone()
-                ),
-                (json!(source), reason, report["image"].clone())
-            );
-            assert_eq!(data["sandboxId"], "sandbox-1");
-            assert_eq!(data["promoted"], true);
-        }
-    }
-
-    #[test]
-    fn malformed_reports_and_other_projects_snapshots_are_dropped() {
-        let other = Uuid::from_u128(7);
-        for report in [
-            json!({"source": "snapshot", "image": snapshot(other)}),
-            json!({"source": "snapshot", "image": "registry.example/snapshots/tenant-a/x:latest"}),
-            json!({"source": "thread-image", "image": "x"}),
-            json!({"source": "thread-image", "image": "x", "reason": "a-guess"}),
-            json!({"source": "elsewhere", "image": "x"}),
-            json!({"source": "snapshot", "image": ""}),
-            json!({"source": "snapshot", "image": snapshot(PROJECT), "extra": 1}),
-        ] {
-            assert_eq!(
-                data(&activated(), &json!({"report": report})),
-                None,
-                "{report}"
-            );
-        }
-        assert_eq!(data(&activated(), &json!("snapshot")), None);
+    fn standard_image_provenance_is_validated() {
+        let report = json!({"source":"thread-image", "image":"registry.example/thread@sha256:abc", "reason":"standard-image"});
+        let stored = data(&activated(), &json!({"report":report})).unwrap();
+        assert_eq!(stored["reason"], "standard-image");
+        assert_eq!(stored["sandboxId"], "sandbox-1");
+        assert!(
+            data(
+                &activated(),
+                &json!({"report":{"source":"snapshot","image":"old"}})
+            )
+            .is_none()
+        );
+        assert!(
+            data(
+                &activated(),
+                &json!({"report":{"source":"thread-image","image":"","reason":"standard-image"}})
+            )
+            .is_none()
+        );
     }
 }

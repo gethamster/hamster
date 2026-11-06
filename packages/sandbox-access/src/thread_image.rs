@@ -1,18 +1,7 @@
-//! The runtime's thread image for the owner's snapshot builds.
-//!
-//! A hosted build sandbox's Docker daemon (in the Kata guest) holds no registry
-//! credential, so it cannot pull the thread image a snapshot is built on.
-//! Access reads the registry with its own credential (the one it pushes
-//! snapshots with) and streams that one image to the authenticated owner as an
-//! image archive (OCI layout plus the `manifest.json` `docker load` reads).
-//! Every document and blob is checked against its digest, starting from the
-//! digest the runtime pins; the owner checks the archive again before loading
-//! it. Only the runtime's configured thread image is served, never an
-//! owner-chosen reference.
-use crate::{
-    ApiError, App,
-    snapshot_push::{PushAuth, Registry},
-};
+//! Verified read-only export of the installation-pinned thread image.
+//! The trusted owner forwards it to isolated dependency builders. Registry
+//! credentials stay in Access and every transferred blob is digest-checked.
+use crate::{ApiError, App, image_registry::Registry};
 use anyhow::{Context, Result, ensure};
 use axum::{
     body::Body,
@@ -186,15 +175,6 @@ impl Registry {
     }
 }
 
-/// The image config digest (hex) of a registry-pinned thread image, or `None`
-/// for a local image ID or when the registry cannot say.
-pub(crate) async fn config_digest(auth: PushAuth, thread: &str) -> Option<String> {
-    let (repository, hex) = thread.rsplit_once("@sha256:")?;
-    let registry = Registry::new(auth, repository).await.ok()?;
-    let resolved = registry.resolve(&format!("sha256:{hex}")).await.ok()?;
-    hex_of(&resolved.config.0).ok().map(str::to_owned)
-}
-
 /// One archive member: bytes access already holds, or a registry blob of a
 /// size its descriptor gives.
 enum Member {
@@ -345,8 +325,8 @@ pub async fn download(
     }
     let auth = app
         .config
-        .snapshot_push
-        .ok_or(refused(StatusCode::NOT_FOUND, "snapshot_push_disabled"))?;
+        .image_read
+        .ok_or(refused(StatusCode::NOT_FOUND, "image_read_disabled"))?;
     let runtime = crate::runtime::Runtime::parse(&target.runtime)
         .ok_or(refused(StatusCode::BAD_REQUEST, "invalid_runtime"))?;
     let config = app
@@ -426,9 +406,12 @@ mod tests {
             .expect("test fixture");
         let port = listener.local_addr().expect("test fixture").port();
         tokio::spawn(async move { axum::serve(listener, app).await.expect("test fixture") });
-        Registry::new(PushAuth::None, &format!("127.0.0.1:{port}/a/b"))
-            .await
-            .expect("test fixture")
+        Registry::new(
+            crate::image_registry::ReadAuth::None,
+            &format!("127.0.0.1:{port}/a/b"),
+        )
+        .await
+        .expect("test fixture")
     }
 
     async fn collect(registry: Registry, members: Vec<Member>) -> std::io::Result<Vec<u8>> {

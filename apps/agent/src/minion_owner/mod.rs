@@ -14,6 +14,7 @@ mod deletion_tests;
 mod ingress;
 mod model_relay;
 mod placement;
+mod preparation;
 mod presence;
 mod promotion;
 mod providers;
@@ -22,10 +23,6 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
-mod snapshot_base;
-mod snapshot_builder;
-mod snapshot_protect;
-mod snapshot_stages;
 mod state;
 #[cfg(test)]
 mod transfer_tests;
@@ -147,22 +144,6 @@ fn refused_replay(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<tonic::Status>()
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
-}
-
-/// With project templates on (the default), a thread of a project is placed from that
-/// project's template, `snap-<first 14 hex of the project ID>`. Sandbox access alone
-/// decides what it is: the project's snapshot (Studio's record, once access verifies
-/// it, or an operator override), otherwise the thread-minion image. Off, every thread
-/// is placed from thread-minion.
-fn thread_template(project_templates: bool, work: &Value) -> String {
-    work["projectId"]
-        .as_str()
-        .filter(|_| project_templates)
-        .and_then(|project| uuid::Uuid::parse_str(project).ok())
-        .map_or_else(
-            || placement::THREAD_TEMPLATE.to_owned(),
-            |project| format!("snap-{}", &project.simple().to_string()[..14]),
-        )
 }
 
 /// How recovery reuses a recorded sandbox after consecutive not-serving losses.
@@ -386,23 +367,6 @@ impl Owner {
     }
 
     async fn run(mut self) -> Result<()> {
-        if let Some(policy) = self.config.snapshot_builder_policy.clone() {
-            tokio::spawn(
-                snapshot_builder::Builder {
-                    placement: self.placement.clone(),
-                    identity: self.config.identity.clone(),
-                    system_url: self.config.system_url.clone(),
-                    sandbox_access: self.config.sandbox_access.clone(),
-                    sandbox_access_ca: self.config.sandbox_access_ca.clone(),
-                    policy,
-                    docker_host: self.config.snapshot_builder_docker_host.clone(),
-                    thread_policy: self.config.policy.clone(),
-                    standard_thread_policy: self.config.standard_policy.clone(),
-                    scratch: self.config.root.join("snapshots"),
-                }
-                .run(),
-            );
-        }
         // Convergence must not start while the issuer is starting.
         while let Err(error) = self.config.identity.access_token().await {
             self.store
@@ -568,8 +532,12 @@ impl Owner {
             } => {
                 let name = self.store.get(&thread)?.name.clone();
                 self.publish_route(&thread)?;
-                self.api(json!({"action": "ready", "threadId": thread, "generation": generation}))
-                    .await?;
+                let preparation = self.observe_preparation(&thread, &name, &sandbox).await;
+                self.api(
+                    json!({"action": "ready", "threadId": thread, "generation": generation,
+                    "dependencyPreparation": preparation}),
+                )
+                .await?;
                 self.store.record(
                     json!({"event": "ready", "threadId": thread, "sandboxName": name,
                     "sandboxId": sandbox, "generation": generation, "bindingId": binding,
@@ -648,12 +616,10 @@ impl Owner {
                     || revision.is_some_and(|revision| {
                         self.checked_provider_bindings.get(&key) != Some(&revision)
                     });
-                if self.check(&key, generation).await {
-                    if providers_changed {
-                        self.refresh_provider_bindings(env).await?;
-                        if let Some(revision) = revision {
-                            self.checked_provider_bindings.insert(key, revision);
-                        }
+                if self.check(&key, generation).await && providers_changed {
+                    self.refresh_provider_bindings(env).await?;
+                    if let Some(revision) = revision {
+                        self.checked_provider_bindings.insert(key, revision);
                     }
                 }
                 Ok(())
@@ -961,7 +927,7 @@ impl Owner {
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
-        let template = thread_template(self.config.project_templates, work);
+        let template = placement::THREAD_TEMPLATE.to_owned();
         let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
@@ -1167,6 +1133,10 @@ impl Owner {
                     )
                     .await?;
             }
+        }
+        if let Some(thread) = binding.thread_id() {
+            self.place_preparations(thread, &authority, name, id, &files)
+                .await;
         }
         self.placement
             .upload(
@@ -1973,33 +1943,6 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_projects_thread_names_its_project_template() {
-        assert_eq!(
-            thread_template(
-                true,
-                &json!({"projectId": "8AA4EAD3-395C-4C4C-B8CC-C7E132DF1DCF"})
-            ),
-            "snap-8aa4ead3395c4c"
-        );
-        for work in [json!({}), json!({"projectId": "not-a-uuid"})] {
-            assert_eq!(thread_template(true, &work), placement::THREAD_TEMPLATE);
-        }
-        // Off until the deployment's sandbox access serves unconfigured project templates.
-        assert_eq!(
-            thread_template(
-                false,
-                &json!({"projectId": "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf"})
-            ),
-            placement::THREAD_TEMPLATE
-        );
     }
 }
 

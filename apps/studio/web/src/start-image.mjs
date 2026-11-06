@@ -2,7 +2,8 @@
 // `start` is one of `teamWork.startImages`: sandbox access's decision at
 // placement, as the server recorded it. Nothing here guesses an image.
 
-import { shortCommit } from './snapshot-state.mjs';
+// Retain historical image evidence without the retired snapshot settings module.
+const shortCommit = value => typeof value === 'string' ? value.slice(0, 7) : null;
 import { timelineIndex } from './timeline-placement.mjs';
 
 /** Why access refused a recorded snapshot, in plain words. */
@@ -31,6 +32,13 @@ function started(start) {
   }
   if (start.source === 'operator') return 'started from the operator-configured snapshot';
   if (start.source !== 'thread-image') return null;
+  if (start.reason === 'standard-image') {
+    const state = start.dependencyPreparation;
+    const labels = { reused: 'prepared dependencies reused', installing_normally: 'installing dependencies normally', preparing: 'dependencies preparing', failed: 'dependency preparation failed; installing normally' };
+    const label = state && labels[state.status];
+    const reason = typeof state?.reason === 'string' && state.reason ? ` (${state.reason})` : '';
+    return `started on the standard thread image${label ? ` · ${label}${reason}` : ''}`;
+  }
   const plain = 'started on the plain thread image';
   if (start.reason === 'stale-base') return `${plain}: the snapshot is being rebuilt for the new thread image`;
   if (start.reason === 'no-snapshot') return `${plain}: ${project(start)} has no sandbox snapshot yet`;

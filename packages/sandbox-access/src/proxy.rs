@@ -203,23 +203,9 @@ pub async fn forward(
         .fences
         .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
         .await;
-    // A project placement asks Studio for the project's snapshot on the runtime it
-    // will use. Resolution is repeated (and pinned) after authorization succeeds.
-    let snapshot_runtime = operation
-        .workload_template
-        .as_deref()
-        .filter(|template| crate::config::is_snapshot_template(template))
-        .and_then(|_| resolve_runtime(&app, &binding, &operation, requested_runtime).ok());
-    let snapshot = authorize(
-        &app,
-        &binding,
-        &context,
-        &operation,
-        &token,
-        snapshot_runtime,
-    )
-    .await
-    .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
+    authorize(&app, &binding, &context, &operation, &token)
+        .await
+        .map_err(|_| ApiError(StatusCode::FORBIDDEN, "authorization_denied"))?;
     release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
@@ -231,7 +217,7 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
     }
-    // A restart with a new operator image, or a new project snapshot, converges the
+    // A restart with a new operator image converges the
     // template before its next placement. Existing sandboxes keep their image.
     let mut start_image = None;
     if let Some(template) = &operation.workload_template {
@@ -241,16 +227,10 @@ pub async fn forward(
                 .for_runtime(runtime)
                 .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?,
         );
-        let snapshot = snapshot.filter(|_| snapshot_runtime == Some(runtime));
         // `compute_guard` is held until the upstream answers, so the
         // template the new sandbox is created from is the one decided here.
-        if method == "CreateSandbox" && snapshot_runtime == Some(runtime) {
-            start_image = crate::start_image::decide(
-                &runtime_app.config,
-                template,
-                &binding.tenant_id,
-                snapshot.as_ref(),
-            );
+        if method == "CreateSandbox" {
+            start_image = crate::start_image::decide(&runtime_app.config, template);
         }
         // CreateSandbox already holds the store mutation lock; locking it again would deadlock.
         match &compute_guard {
@@ -259,19 +239,12 @@ pub async fn forward(
                     &runtime_app,
                     &binding,
                     template,
-                    snapshot.as_ref(),
                     guard,
                 )
                 .await?
             }
             None => {
-                crate::templates::converge_owner_placement(
-                    &runtime_app,
-                    &binding,
-                    template,
-                    snapshot.as_ref(),
-                )
-                .await?
+                crate::templates::converge_owner_placement(&runtime_app, &binding, template).await?
             }
         }
     }
@@ -304,7 +277,7 @@ pub async fn forward(
             tokio::select! {
                 _=watch_cancel.cancelled()=>break,
                 _=interval.tick()=>{
-                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token,snapshot_runtime)).await;
+                    let check=tokio::time::timeout(Duration::from_secs(5),authorize(&watch_app,&watch_binding,&watch_context,&watch_operation,&watch_token)).await;
                     if !matches!(check,Ok(Ok(_))){watch_cancel.cancel();break;}
                 }
             }
@@ -586,17 +559,11 @@ struct PreflightSpec {
 }
 
 /// The Studio authorization request for one operation.
-///
-/// A placement from a project template names the template and its runtime, so
-/// Studio binds the template to the thread's project and returns that project's
-/// snapshot for the runtime. An operator-configured template also names its
-/// project, taken from operator configuration and never from the request.
 fn authorize_body(
-    config: &crate::config::Config,
+    _config: &crate::config::Config,
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
-    snapshot_runtime: Option<crate::runtime::Runtime>,
 ) -> anyhow::Result<serde_json::Value> {
     let mut body = context.value();
     let object = body.as_object_mut().context("invalid context")?;
@@ -612,41 +579,24 @@ fn authorize_body(
     if !operation.providers.is_empty() {
         object.insert("providers".into(), json!(operation.providers));
     }
-    if let Some(project) = operation
-        .workload_template
-        .as_deref()
-        .and_then(|template| config.template_project(template))
-    {
-        object.insert(
-            "template_project".into(),
-            json!(project.hyphenated().to_string()),
-        );
-    }
-    if let (Some(template), Some(runtime)) = (&operation.workload_template, snapshot_runtime) {
-        object.insert("workload_template".into(), json!(template));
-        object.insert("runtime".into(), json!(runtime));
-    }
     object.insert("tenant_id".into(), json!(binding.tenant_id));
     Ok(body)
 }
 
 /// Re-read enrollment and ask the owning Studio for current authorization.
-/// Returns the project snapshot Studio recorded for a project placement on
-/// `snapshot_runtime`, still unverified.
 pub async fn authorize(
     app: &App,
     binding: &Binding,
     context: &ContextClaims,
     operation: &Operation,
     token: &str,
-    snapshot_runtime: Option<crate::runtime::Runtime>,
-) -> anyhow::Result<Option<crate::project_snapshot::StudioSnapshot>> {
+) -> anyhow::Result<()> {
     let current = app
         .store
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let mut body = authorize_body(&app.config, binding, context, operation, snapshot_runtime)?;
+    let body = authorize_body(&app.config, binding, context, operation)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -667,11 +617,7 @@ pub async fn authorize(
     }
     let client = client.build()?;
     let (mut status, mut bytes) = post_authorization(&client, &endpoint, token, &body).await?;
-    let mut snapshot_runtime = snapshot_runtime;
-    // An older Studio rejects fields it does not know (axum's 422 for
-    // `deny_unknown_fields`): the method and forward port before thread previews, the
-    // snapshot fields before project snapshots. Ask again in its own protocol: Studio
-    // still decides the authorization, and a thread falls back to thread-minion.
+    // Keep the existing preview-field negotiation for older Studio instances.
     for _ in 0..2 {
         let Some(fields) = rejected_fields(status, &bytes) else {
             break;
@@ -679,9 +625,6 @@ pub async fn authorize(
         let object = body.as_object_mut().context("invalid context")?;
         for field in fields {
             object.remove(*field);
-        }
-        if fields.contains(&"runtime") {
-            snapshot_runtime = None;
         }
         (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
     }
@@ -691,10 +634,7 @@ pub async fn authorize(
         result.get("authorized") == Some(&json!(true)),
         "authorization denied"
     );
-    match snapshot_runtime {
-        Some(_) => crate::project_snapshot::from_authorization(&result),
-        None => Ok(None),
-    }
+    Ok(())
 }
 
 /// Send one authorization request and read its bounded response.
@@ -718,8 +658,7 @@ async fn post_authorization(
     Ok((status, bytes))
 }
 
-/// The fields an older Studio refused the request body for, when it refused it only
-/// for not knowing them: the preview fields, or the project snapshot fields.
+/// The preview fields an older Studio refused because it does not know them.
 fn rejected_fields(status: reqwest::StatusCode, body: &[u8]) -> Option<&'static [&'static str]> {
     if status != reqwest::StatusCode::UNPROCESSABLE_ENTITY {
         return None;
@@ -728,8 +667,6 @@ fn rejected_fields(status: reqwest::StatusCode, body: &[u8]) -> Option<&'static 
     let unknown = |field: &str| text.contains(&format!("unknown field `{field}`"));
     if unknown("method") || unknown("forward_port") {
         Some(&["method", "forward_port"])
-    } else if unknown("workload_template") || unknown("runtime") {
-        Some(&["workload_template", "runtime"])
     } else {
         None
     }
@@ -892,16 +829,9 @@ mod authorize_body_tests {
     use super::*;
 
     #[tokio::test]
-    async fn only_project_template_placements_name_their_configured_project() {
+    async fn preview_authorization_names_only_the_forwarded_port() {
         let fixture = crate::test_fixture::fixture().await;
-        let project = uuid::Uuid::new_v4();
-        let placement = crate::config::test_project_placement(project);
-        let config = fixture
-            .app
-            .config
-            .as_ref()
-            .clone()
-            .with_project_placements(vec![placement.clone()]);
+        let config = fixture.app.config.as_ref().clone();
         let binding = Binding::for_tenant("tenant-a").expect("valid test fixture");
         let context = ContextClaims {
             actor_id: uuid::Uuid::new_v4(),
@@ -921,44 +851,12 @@ mod authorize_body_tests {
             workload_template: template.map(str::to_owned),
             forward_port: None,
         };
-        let body = authorize_body(
-            &config,
-            &binding,
-            &context,
-            &operation("create", Some(&placement.template)),
-            None,
-        )
-        .expect("authorization body");
-        assert_eq!(body["template_project"], project.hyphenated().to_string());
-        assert_eq!(body["backend_project"], "backend-label");
-        assert_eq!(body["method"], "CreateSandbox");
-        for (action, template) in [
-            ("create", Some("thread-minion")),
-            ("create", Some("team-workspace")),
-            ("read", None),
-            ("execute", None),
-            ("delete", None),
-        ] {
-            let body = authorize_body(
-                &config,
-                &binding,
-                &context,
-                &operation(action, template),
-                None,
-            )
-            .expect("authorization body");
-            assert!(
-                body.get("template_project").is_none(),
-                "{action} {template:?}"
-            );
-            assert_eq!(body["action"], action);
-        }
         // A forward names the port it opens, so Studio can hold a member who did not
         // start the thread to the ports its agent declared.
         let mut forward = operation("execute", None);
         forward.method = "ForwardTcp".into();
         forward.forward_port = Some(3000);
-        let body = authorize_body(&config, &binding, &context, &forward, None)
+        let body = authorize_body(&config, &binding, &context, &forward)
             .expect("authorization body");
         assert_eq!(body["forward_port"], 3000);
         assert!(
@@ -966,8 +864,7 @@ mod authorize_body_tests {
                 &config,
                 &binding,
                 &context,
-                &operation("execute", None),
-                None
+                &operation("execute", None)
             )
             .expect("authorization body")
             .get("forward_port")
@@ -993,10 +890,7 @@ mod authorize_body_tests {
                 "{field}"
             );
         }
-        assert_eq!(
-            refused("runtime"),
-            Some(&["workload_template", "runtime"][..])
-        );
+        assert_eq!(refused("runtime"), None);
         assert_eq!(refused("tenant_id"), None);
     }
 }
@@ -1062,8 +956,6 @@ mod runtime_tests {
             sandbox_resource_profile: config.sandbox_resource_profile,
             owner_placements: config.owner_placements.clone(),
             owner_policies: config.owner_policies.clone(),
-            project_placements: Vec::new(),
-            snapshot_registry: None,
         });
         app.config = std::sync::Arc::new(config);
         let binding = app

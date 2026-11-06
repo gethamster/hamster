@@ -58,7 +58,6 @@ tar = "0.4"
 walkdir = "2"
 opentelemetry-proto = { version = "0.31", features = ["gen-tonic", "logs", "metrics", "trace"] }
 system-identity.workspace = true
-system-sandbox-recipe = { path = "../../agent/extensions/sandbox-recipe" }
 libc.workspace = true
 object_store = { version = "0.11.2", default-features = false, features = ["aws"] }
 serde_yaml = "0.9"

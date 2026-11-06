@@ -462,7 +462,7 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
-    crate::templates::remove_project_templates(&mut client, binding).await?;
+    crate::templates::remove_retired_project_templates(&mut client, binding).await?;
     membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     client
         .delete_workspace(request(
@@ -728,17 +728,7 @@ mod tests {
 
     #[tokio::test]
     async fn authenticated_enrollment_is_durable_idempotent_and_scoped() {
-        let mut fixture = crate::test_fixture::fixture().await;
-        let project = crate::config::test_project_placement(uuid::Uuid::new_v4());
-        fixture.app.config = std::sync::Arc::new(
-            fixture
-                .app
-                .config
-                .as_ref()
-                .clone()
-                .with_project_placements(vec![project.clone()]),
-        );
-        let project_key = format!("tenant-c/{}", project.template);
+        let fixture = crate::test_fixture::fixture().await;
         let key_path = fixture._dir.path().join("server.key");
         let output = std::process::Command::new("openssl")
             .args([
@@ -858,16 +848,6 @@ mod tests {
         );
 
         assert_eq!(first["workload_template"], "system-agent");
-        let project_workload = fixture.state.templates.lock().await[&project_key]
-            .spec
-            .clone()
-            .and_then(|spec| spec.workload)
-            .expect("enrollment converges the project template");
-        assert_eq!(project_workload.image, project.image);
-        assert_eq!(
-            project_workload.resources,
-            Some(fixture.app.config.owner_placements[0].resources.resources())
-        );
         assert_eq!(first["workload_template_version"], "1");
         let owners = first["owner_workloads"]
             .as_array()
@@ -1228,15 +1208,6 @@ mod tests {
                 .await
                 .contains_key(template_key),
             "owned template must be removed before workspace"
-        );
-        assert!(
-            !fixture
-                .state
-                .templates
-                .lock()
-                .await
-                .contains_key(&project_key),
-            "project templates are removed with the workspace"
         );
         // Tombstone landed but the bindings rewrite was lost; the retry must purge it.
         std::fs::write(&bindings, &stranded).expect("stranded binding");

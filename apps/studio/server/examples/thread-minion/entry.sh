@@ -113,68 +113,9 @@ fi
 if [ -d "$state/current/code" ]; then
   "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
 fi
-# A project snapshot keeps its dependency caches (CARGO_HOME, npm's cache) in the
-# image under /usr/local/share/system-minion/seed, mirroring /sandbox. On hosted Kata
-# /sandbox is an empty persistent volume mounted over the image, so nothing the image
-# holds there is visible; the sandbox filesystem policy also admits writes only to
-# /sandbox and /tmp. Each entry is copied into /sandbox once (a retained
-# environment keeps its own, possibly grown, cache) through a temporary name, so an
-# interrupted copy is never taken for a cache. The copy is synchronous: cargo and npm
-# do not reliably tolerate a half-copied cache, so the agent starts after it. GNU cp
-# (the Ubuntu base) shares blocks where the volume supports it (--reflink=auto) and
-# copies bytes otherwise.
-#
-# The Cargo seed holds the crate archives of every workspace the snapshot knows.
-# A thread copies only the archives that the Cargo.lock files of its clones (above)
-# name; cargo downloads any other crate from crates.io as usual. Extracted sources
-# (registry/src, git/checkouts) are never copied: cargo re-creates them offline.
-seed_copy() {
-  cp -R --reflink=auto --preserve=mode,timestamps "$@"
-}
-# name-version.crate of every crates.io package in the clones' Cargo.lock files.
-cloned_crates() {
-  find /sandbox/repos -name Cargo.lock -not -path '*/target/*' -not -path '*/node_modules/*' \
-    -exec awk '/^\[\[package\]\]/ { n = ""; v = "" }
-      /^name = / { n = $3 } /^version = / { v = $3 }
-      /^source = "(registry|sparse)\+/ { gsub(/"/, "", n); gsub(/"/, "", v); print n "-" v ".crate" }' {} + \
-    2>/dev/null | sort -u
-}
-# Copy the Cargo seed $1 into the new directory $2, keeping only the cloned crates.
-seed_cargo() {
-  mkdir -p "$2/registry" || return 1
-  for entry in "$1"/.[!.]* "$1"/* "$1"/registry/*; do
-    [ -e "$entry" ] || continue
-    case ${entry#"$1"/} in
-      registry | registry/cache | registry/src | git) continue ;;
-      registry/*) seed_copy "$entry" "$2/registry/" || return 1 ;;
-      *) seed_copy "$entry" "$2/" || return 1 ;;
-    esac
-  done
-  if [ -d "$1/git/db" ]; then
-    mkdir -p "$2/git" && seed_copy "$1/git/db" "$2/git/" || return 1
-  fi
-  crates=$(cloned_crates)
-  for dir in "$1"/registry/cache/*/; do
-    [ -d "$dir" ] || continue
-    out=$2/registry/cache/$(basename "$dir")
-    mkdir -p "$out" || return 1
-    for crate in $crates; do
-      [ ! -f "$dir$crate" ] || seed_copy "$dir$crate" "$out/" || return 1
-    done
-  done
-}
-if [ -d /usr/local/share/system-minion/seed ]; then
-  for seed in /usr/local/share/system-minion/seed/.[!.]* /usr/local/share/system-minion/seed/*; do
-    [ -e "$seed" ] || continue
-    target=/sandbox/${seed##*/}
-    [ -e "$target" ] && continue
-    rm -rf "$target.seeding"
-    if [ "${seed##*/}" = .cargo ]; then
-      seed_cargo "$seed" "$target.seeding"
-    else
-      seed_copy "$seed" "$target.seeding"
-    fi && mv "$target.seeding" "$target" || echo "seeding $target failed" >&2
-  done
+# Package-manager toolchain seeds belong to the standard image.
+if [ -d /usr/local/share/system-minion/seed/.corepack ] && [ ! -e /sandbox/.corepack ]; then
+  cp -R /usr/local/share/system-minion/seed/.corepack /sandbox/.corepack
 fi
 # The image's Rust toolchain is read-only, but RUSTUP_HOME is /sandbox/.rustup (see
 # DEFAULTS in apps/agent/src/sandbox_env.rs) so rust-toolchain.toml channels install
@@ -210,6 +151,12 @@ fi
 if [ ! -e "$cargo_config" ] && [ -f /usr/local/share/system-minion/cargo-config.toml ]; then
   mkdir -p /sandbox/.cargo && cp /usr/local/share/system-minion/cargo-config.toml "$cargo_config" \
     || echo "writing $cargo_config failed" >&2
+fi
+# Restore verified project dependencies before any coding session or installer runs.
+if [ -f "$state/current/dependencies/index.json" ]; then
+  python3 /usr/local/lib/system/dependency-preparation/preparation.py restore-boot \
+    --boot "$state/current/dependencies" --sandbox /sandbox \
+    || echo "dependency preparation unavailable; installing normally" >&2
 fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub

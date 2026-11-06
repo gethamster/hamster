@@ -22,7 +22,6 @@ system-shared = { path = "extensions/system-shared" }
 system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
-system-sandbox-recipe = { path = "extensions/sandbox-recipe" }
 adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }

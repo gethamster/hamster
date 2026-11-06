@@ -157,6 +157,8 @@ fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> 
 }
 
 /// Resolve only exact attached provider descriptors, never arbitrary endpoints or saved logins.
+// Preserve the upstream structured ModelError at the provider boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedModel> {
     if crate::model_broker::enabled() {
         return Err(ModelError::config(
@@ -210,6 +212,8 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
 
 /// Bind a connected Codex descriptor before the existing native budget boundary.
 /// A deployment's unselected ChatGPT model keeps its established credential owner.
+// Preserve the upstream structured ModelError at the provider boundary.
+#[allow(clippy::result_large_err)]
 pub(crate) fn bind_attached_model(inner: SharedModel) -> ModelResult<SharedModel> {
     if inner.provider() != "codex.responses" {
         return Ok(inner);

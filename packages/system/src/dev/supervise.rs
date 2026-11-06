@@ -75,13 +75,24 @@ impl Supervisor {
             if stopping() {
                 return Ok(None);
             }
-            for (name, child) in &mut self.children {
+            let mut optional_exit = None;
+            for (index, (name, child)) in self.children.iter_mut().enumerate() {
                 if let Some(status) = child.try_wait()? {
                     if let Some(state) = self.logs.parent() {
                         crate::telemetry::event(state, name, "service.exited", status.success());
                     }
+                    if name.starts_with("preparation-") {
+                        eprintln!(
+                            "[dev] {name} exited ({status}); threads install normally. Restart cargo dev to retry."
+                        );
+                        optional_exit = Some(index);
+                        break;
+                    }
                     return Ok(Some((name.clone(), status)));
                 }
+            }
+            if let Some(index) = optional_exit {
+                self.children.remove(index);
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -102,7 +113,12 @@ impl Supervisor {
             let group = -(child.id() as i32);
             // SAFETY: signalling our own child's process group.
             unsafe { libc::kill(group, libc::SIGTERM) };
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let grace = if name.starts_with("preparation-") {
+                20
+            } else {
+                10
+            };
+            let deadline = Instant::now() + Duration::from_secs(grace);
             while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
                 thread::sleep(Duration::from_millis(100));
             }

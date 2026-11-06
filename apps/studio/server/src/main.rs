@@ -167,7 +167,7 @@ async fn serve() -> anyhow::Result<()> {
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(studio::github::tokens::run(state.clone()));
     let source_merges = tokio::spawn(studio::source::run(state.clone()));
-    let snapshot_triggers = tokio::spawn(studio::project_snapshots::run(state.clone()));
+    let dependency_preparations = tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
     let vocabulary_watch = tokio::spawn(studio::vocabulary::watch(state.clone()));
     let update_poller = studio::system_updates::start_poller();
@@ -188,7 +188,7 @@ async fn serve() -> anyhow::Result<()> {
     event_sweep.abort();
     github_rotation.abort();
     source_merges.abort();
-    snapshot_triggers.abort();
+    dependency_preparations.abort();
     vocabulary_watch.abort();
     if let Some(poller) = update_poller {
         poller.abort();

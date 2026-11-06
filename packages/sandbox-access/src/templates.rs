@@ -365,18 +365,15 @@ async fn ensure_target(
     verify_target(&template, binding, &target)
 }
 
-/// Converges the named owner or project placement before the owner creates a sandbox from it.
-/// Serialized with enrollment so concurrent placements never delete a fresh template.
-/// A project template takes `snapshot` (Studio's record) only when the runtime
-/// configuration accepts it; a changed image replaces the template, never a sandbox.
+/// Converges the configured owner placement before sandbox creation.
+/// Serialized with enrollment so a create uses the admitted image.
 pub(crate) async fn converge_owner_placement(
     app: &crate::App,
     binding: &Binding,
     template: &str,
-    snapshot: Option<&crate::project_snapshot::StudioSnapshot>,
 ) -> Result<(), ApiError> {
     let guard = app.store.mutation.lock().await;
-    converge_owner_placement_locked(app, binding, template, snapshot, &guard).await
+    converge_owner_placement_locked(app, binding, template, &guard).await
 }
 
 /// Converges a placement for a caller that already holds the store mutation lock,
@@ -385,12 +382,11 @@ pub(crate) async fn converge_owner_placement_locked(
     app: &crate::App,
     binding: &Binding,
     template: &str,
-    snapshot: Option<&crate::project_snapshot::StudioSnapshot>,
     _mutation: &tokio::sync::MutexGuard<'_, ()>,
 ) -> Result<(), ApiError> {
     let placement = app
         .config
-        .placement_with(template, &binding.tenant_id, snapshot)
+        .placement(template)
         .ok_or(ApiError(StatusCode::FORBIDDEN, "template_denied"))?;
     let mut client = crate::provision::admin_client(app).await?;
     converge_configured(&mut client, binding, &app.config, placement)
@@ -461,10 +457,19 @@ pub(crate) async fn remove_named(
     delete_named(client, binding, name).await
 }
 
-/// Removes every project template (`snap-…`) this service created in the tenant's
-/// workspace, whether or not it is still configured: a project without a snapshot
-/// gets one on its first thread.
-pub(crate) async fn remove_project_templates(
+fn retired_project_template(name: &str) -> bool {
+    name.strip_prefix("snap-")
+        .or_else(|| name.strip_prefix("sv-"))
+        .is_some_and(|suffix| {
+            suffix.len() == 14
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+/// Retires owned project templates left by earlier installations on tenant removal.
+pub(crate) async fn remove_retired_project_templates(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
 ) -> Result<(), ApiError> {
@@ -490,7 +495,7 @@ pub(crate) async fn remove_project_templates(
             page.templates
                 .into_iter()
                 .filter_map(|template| template.metadata.map(|metadata| metadata.name))
-                .filter(|name| crate::config::is_snapshot_template(name)),
+                .filter(|name| retired_project_template(name)),
         );
         if page.next_page_token.is_empty() {
             break;
@@ -678,7 +683,7 @@ mod tests {
         )
         .await
         .expect("earlier template");
-        converge_owner_placement(&fixture.app, &binding, &placement.template, None)
+        converge_owner_placement(&fixture.app, &binding, &placement.template)
             .await
             .expect("converged at placement");
         let converged = fixture.state.templates.lock().await[&key].clone();
@@ -691,7 +696,7 @@ mod tests {
             Some(placement.image.as_str())
         );
         // Converged templates are left alone; existing sandboxes are untouched.
-        converge_owner_placement(&fixture.app, &binding, &placement.template, None)
+        converge_owner_placement(&fixture.app, &binding, &placement.template)
             .await
             .expect("idempotent");
         assert_eq!(fixture.state.templates.lock().await[&key], converged);
@@ -703,7 +708,6 @@ mod tests {
                 &fixture.app,
                 &binding,
                 &placement.template,
-                None,
                 &admission,
             ),
         )
@@ -716,7 +720,7 @@ mod tests {
             vec![existing]
         );
         assert_eq!(
-            converge_owner_placement(&fixture.app, &binding, "system-agent", None)
+            converge_owner_placement(&fixture.app, &binding, "system-agent")
                 .await
                 .expect_err("only owner placements")
                 .0,
@@ -745,7 +749,7 @@ mod tests {
             .await
             .insert(key.clone(), foreign.clone());
         assert!(
-            converge_owner_placement(&fixture.app, &binding, &placement.template, None)
+            converge_owner_placement(&fixture.app, &binding, &placement.template)
                 .await
                 .is_err()
         );
@@ -770,67 +774,6 @@ mod tests {
             .await
             .expect("owned stale template removed");
         assert!(!fixture.state.templates.lock().await.contains_key(&key));
-    }
-
-    #[tokio::test]
-    async fn project_placements_converge_with_their_image_and_thread_resources() {
-        let mut fixture = crate::test_fixture::fixture().await;
-        let project = crate::config::test_project_placement(uuid::Uuid::new_v4());
-        let config = fixture
-            .app
-            .config
-            .as_ref()
-            .clone()
-            .with_project_placements(vec![project.clone()]);
-        let thread = config.owner_placements[0].clone();
-        fixture.app.config = std::sync::Arc::new(config);
-        let binding = fixture
-            .app
-            .store
-            .prepare("tenant-a")
-            .expect("private fixture binding");
-        converge_owner_placement(&fixture.app, &binding, &project.template, None)
-            .await
-            .expect("project template converged at placement");
-        let key = format!("tenant-a/{}", project.template);
-        let template = fixture.state.templates.lock().await[&key].clone();
-        let workload = template
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.workload.as_ref())
-            .expect("workload");
-        assert_eq!(workload.image, project.image);
-        assert_eq!(workload.resources, Some(thread.resources.resources()));
-        // A project without a configured snapshot gets the thread-minion image and
-        // resources under its own template name.
-        let other = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
-        converge_owner_placement(&fixture.app, &binding, &other, None)
-            .await
-            .expect("unconfigured project template converged as thread-minion");
-        let template = fixture.state.templates.lock().await[&format!("tenant-a/{other}")].clone();
-        let workload = template
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.workload.as_ref())
-            .expect("workload");
-        assert_eq!(workload.image, thread.image);
-        assert_eq!(workload.resources, Some(thread.resources.resources()));
-        assert_eq!(
-            converge_owner_placement(&fixture.app, &binding, "project-x", None)
-                .await
-                .expect_err("not a project template")
-                .0,
-            StatusCode::FORBIDDEN
-        );
-        // Tenant removal deletes both project templates, configured or not.
-        let mut client = crate::provision::admin_client(&fixture.app)
-            .await
-            .expect("fixture admin client");
-        remove_project_templates(&mut client, &binding)
-            .await
-            .expect("project templates removed");
-        let left = fixture.state.templates.lock().await;
-        assert!(!left.contains_key(&key) && !left.contains_key(&format!("tenant-a/{other}")));
     }
 
     #[test]

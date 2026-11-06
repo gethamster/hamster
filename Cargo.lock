@@ -2599,14 +2599,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "system-sandbox-recipe"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "system-setup"
 version = "0.1.13"
 dependencies = [
@@ -2630,7 +2622,6 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "system-identity",
- "system-sandbox-recipe",
  "tar",
  "tempfile",
  "tokio",

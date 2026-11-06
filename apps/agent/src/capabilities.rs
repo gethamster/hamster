@@ -158,8 +158,6 @@ where
                         crate::preview::open(client, serde_json::from_value(args)?).await
                     } else if name == "thread_screenshot" {
                         crate::screenshot::take(client, serde_json::from_value(args)?).await
-                    } else if name == "snapshot_trial" {
-                        crate::snapshot_trial::execute(client, serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -415,13 +413,6 @@ pub async fn native_tools(
             "team.validation",
             Collaboration,
             "Run one validation command (argv, e.g. [\"npm\",\"test\"] or [\"python3\",\"-m\",\"pytest\"]) in this thread's code workspace. The runtime executes it and records the command, exit code, git revision, toolchain and output tail in System; a missing toolchain is recorded without running. Run it after the final commit. Only passing records validate a completion; a coding session's own report of tests does not."
-        );
-        tool!(
-            crate::snapshot_trial::Input,
-            "snapshot_trial",
-            "team.snapshot_trial",
-            Collaboration,
-            "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
         );
         tool!(
             crate::preview::Open,

@@ -1,4 +1,4 @@
-//! Git bundles of exact commits for a snapshot build sandbox that holds no
+//! Git bundles of exact commits for an isolated build that holds no
 //! source credential. Studio fetches each commit with its own credential (one
 //! commit deep, so a bundle holds no history) into a temporary bare repository
 //! and writes a bundle with `refs/commit/<commit>` for each commit. The sandbox
@@ -12,9 +12,6 @@ use std::{path::Path, path::PathBuf, process::Stdio, time::Duration};
 pub(crate) const MAX_BUNDLE: u64 = 4 * 1024 * 1024 * 1024;
 /// The longest one git step (a fetch or the bundle) may take.
 const STEP: Duration = Duration::from_secs(10 * 60);
-
-/// The longest a read-only file check may take.
-const FILE_CHECK: Duration = Duration::from_secs(60);
 
 /// What a bundle holds.
 pub(crate) enum Want<'a> {
@@ -33,6 +30,32 @@ pub(crate) struct Bundle {
 }
 
 impl Bundle {
+    /// Materialize one frozen shallow revision without hooks or host Git config.
+    pub(crate) async fn checkout(&self, into: &Path, commit: &str) -> AppResult<String> {
+        if self.size == 0 || !self.commits.iter().any(|included| included == commit) {
+            return Err(AppError::NotFound);
+        }
+        std::fs::create_dir(into).map_err(|error| AppError::Internal(error.into()))?;
+        git(into, None, &["init", "--quiet"]).await?;
+        std::fs::write(into.join(".git/shallow"), self.commits.join("\n") + "\n")
+            .map_err(|error| AppError::Internal(error.into()))?;
+        git(
+            into,
+            None,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "fetch",
+                "--quiet",
+                self.path().to_str().ok_or(AppError::NotFound)?,
+                "+refs/commit/*:refs/commit/*",
+            ],
+        )
+        .await?;
+        git(into, None, &["checkout", "--detach", "--quiet", commit]).await?;
+        git(into, None, &["rev-parse", "HEAD^{tree}"]).await
+    }
+
     pub(crate) fn path(&self) -> PathBuf {
         self.directory.path().join("source.bundle")
     }
@@ -142,7 +165,7 @@ pub(crate) async fn create(
         .len();
     if size > MAX_BUNDLE {
         return Err(AppError::Invalid(
-            "The repository is larger than a snapshot build can take.".into(),
+            "The repository exceeds the source bundle transfer allowance.".into(),
         ));
     }
     Ok(Bundle {
@@ -150,57 +173,6 @@ pub(crate) async fn create(
         commits,
         size,
     })
-}
-
-/// Whether `path` exists in `commit`, the tip of `branch` on `remote`: reads
-/// the tip one commit deep into a temporary bare repository (no checkout, no
-/// hooks) and lists the path in its tree. Read-only; fails when the branch tip
-/// is no longer `commit`, so a caller retries instead of trusting a stale answer.
-pub(crate) async fn has_file(
-    remote: &str,
-    authorization: Option<&str>,
-    branch: &str,
-    commit: &str,
-    path: &str,
-) -> AppResult<bool> {
-    tokio::time::timeout(FILE_CHECK, async {
-        let directory = tempfile::tempdir().map_err(|e| AppError::Internal(e.into()))?;
-        let repository = directory.path();
-        git(repository, None, &["init", "--bare", "--quiet"]).await?;
-        git(
-            repository,
-            authorization,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--depth=1",
-                remote,
-                &format!("+refs/heads/{branch}:refs/heads/tip"),
-            ],
-        )
-        .await?;
-        let fetched = git(
-            repository,
-            None,
-            &["rev-parse", "--verify", "refs/heads/tip^{commit}"],
-        )
-        .await?;
-        if !fetched.eq_ignore_ascii_case(commit) {
-            return Err(AppError::Unavailable(
-                "The branch moved while Studio read it.".into(),
-            ));
-        }
-        let listed = git(
-            repository,
-            None,
-            &["ls-tree", "--name-only", &fetched, "--", path],
-        )
-        .await?;
-        Ok(listed == path)
-    })
-    .await
-    .map_err(|_| AppError::Unavailable("Reading the source timed out.".into()))?
 }
 
 /// Runs one hardened git step and returns its trimmed stdout (at most 64 KiB).
@@ -291,51 +263,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_check_reads_the_tip_and_fails_closed() {
-        let fixture = tempfile::tempdir().unwrap();
-        let source = fixture.path().join("source");
-        std::fs::create_dir_all(source.join(".system")).unwrap();
-        run(&source, &["init", "--quiet"]);
-        std::fs::write(source.join("file"), "1").unwrap();
-        run(&source, &["add", "file"]);
-        run(&source, &["commit", "--quiet", "-m", "first"]);
-        let without = run(&source, &["rev-parse", "HEAD"]);
-        let remote = format!("file://{}", source.display());
-        let recipe = ".system/sandbox.Dockerfile";
-        assert!(
-            !has_file(&remote, None, "main", &without, recipe)
-                .await
-                .unwrap()
-        );
-        std::fs::write(source.join(recipe), "FROM scratch").unwrap();
-        run(&source, &["add", recipe]);
-        run(&source, &["commit", "--quiet", "-m", "recipe"]);
-        let with = run(&source, &["rev-parse", "HEAD"]);
-        assert!(
-            has_file(&remote, None, "main", &with, recipe)
-                .await
-                .unwrap()
-        );
-        // A stale commit, a missing branch and a missing remote are errors.
-        assert!(
-            has_file(&remote, None, "main", &without, recipe)
-                .await
-                .is_err()
-        );
-        assert!(
-            has_file(&remote, None, "gone", &with, recipe)
-                .await
-                .is_err()
-        );
-        let missing = format!("file://{}", fixture.path().join("none").display());
-        assert!(
-            has_file(&missing, None, "main", &with, recipe)
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
     async fn a_bundle_keeps_the_commit_ids_without_history() {
         let fixture = tempfile::tempdir().unwrap();
         let source = fixture.path().join("source");
@@ -359,6 +286,10 @@ mod tests {
         let out = fixture.path().join("tip");
         assert_eq!(clone(&tip.path(), &commits[2], &out), commits[2]);
         assert_eq!(std::fs::read_to_string(out.join("file")).unwrap(), "3");
+        let prepared = fixture.path().join("prepared");
+        let tree = tip.checkout(&prepared, &commits[2]).await.unwrap();
+        assert_eq!(tree, run(&out, &["rev-parse", "HEAD^{tree}"]));
+        assert_eq!(std::fs::read_to_string(prepared.join("file")).unwrap(), "3");
         assert_eq!(run(&out, &["rev-list", "--count", "HEAD"]), "1");
 
         // Exact commits; an unknown one is left out.

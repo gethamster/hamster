@@ -11,7 +11,6 @@ WORKDIR /src/apps/studio/server
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
 COPY packages/product-inventory /src/packages/product-inventory
-COPY apps/agent/extensions/sandbox-recipe /src/apps/agent/extensions/sandbox-recipe
 COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
@@ -22,10 +21,11 @@ RUN --mount=type=cache,id=studio-cargo-registry,target=/usr/local/cargo/registry
     cargo build --release --locked && cp target/release/studio /studio
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=web /src/web/dist /app/web
+COPY packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
 COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 10001:10001
 ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web

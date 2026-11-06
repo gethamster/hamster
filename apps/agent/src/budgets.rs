@@ -468,6 +468,8 @@ impl LanguageModel for BudgetedModel {
     }
 }
 
+// Keep the metering context explicit at this internal stream boundary.
+#[allow(clippy::too_many_arguments)]
 async fn metered_stream(
     client: StudioClient,
     model: SharedModel,

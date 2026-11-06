@@ -645,35 +645,6 @@ impl Placement for SandboxAccess {
             .map(|_| ())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn run(
-        &self,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-        command: Vec<String>,
-        timeout: std::time::Duration,
-        sink: &mut (dyn std::io::Write + Send),
-        limit: u64,
-    ) -> Result<crate::minion_owner::placement::Run> {
-        let mut written = 0u64;
-        self.stream(
-            authority,
-            name,
-            id,
-            command,
-            Vec::new(),
-            i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
-            &mut |bytes| {
-                written = written.saturating_add(bytes.len() as u64);
-                ensure!(written <= limit, "sandbox command output exceeds limit");
-                sink.write_all(bytes)?;
-                Ok(())
-            },
-        )
-        .await
-    }
-
     async fn forward(
         &self,
         authority: &Authority,
