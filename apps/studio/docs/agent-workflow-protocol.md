@@ -236,7 +236,7 @@ are served at `/mcp` with the same grant as the tools.
 | Event | Argument | `change` |
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
+| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, the agent-written `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, `studioUrl` and `context`: one line that quotes the thread's title, the question asked (on `question`) or its latest update, so the person can follow the change without opening Studio. `context` is listed in `untrusted`. |
 | `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time, as `read knowledge/<documentId>` reports it; only while it is proposed and Studio can tell) and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,

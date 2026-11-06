@@ -256,11 +256,17 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "threadId": status["threadId"],
         "change": change,
         "state": status["state"],
+        "title": status["title"],
         "progress": progress,
         "questions": questions,
         "results": results,
         "deliveries": deliveries,
     });
+    if data["title"].is_string() {
+        truncate_field(&mut data, "title");
+    } else if let Some(object) = data.as_object_mut() {
+        object.remove("title");
+    }
     let carried: Vec<&str> = THREAD_UNTRUSTED
         .into_iter()
         .filter(|field| data.get(field).is_some())
@@ -359,9 +365,10 @@ fn call(tool: &str, path: String) -> Value {
 /// Adds facts about the change for receivers that hand events to an agent: `summary`, one
 /// plain-language line, and as data the System MCP call that reads the current state
 /// (`readWith`) and, when this member can act on the change, the call that does
-/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). Built only from the change
-/// and IDs, never from agent-written text. It says nothing about how to respond: the
-/// person's own instructions for the watch decide that.
+/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). These are built only from
+/// the change and IDs, never from agent-written text. A thread change also gets `context`,
+/// quotes from the thread listed in `untrusted`, so the person needn't open Studio. Nothing
+/// says how to respond: the person's own instructions for the watch decide that.
 pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) {
     let (summary, read, act) = facts(event, change, data, actor);
     data["summary"] = json!(summary);
@@ -369,6 +376,53 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     if let Some((field, act)) = act {
         data[field] = act;
     }
+    if event == super::THREAD_UPDATED
+        && let Some(context) = thread_context(change, data, actor)
+    {
+        data["context"] = json!(context);
+        if let Some(untrusted) = data["untrusted"].as_array_mut() {
+            untrusted.push(json!("context"));
+        } else {
+            data["untrusted"] = json!(["context"]);
+        }
+    }
+}
+
+/// Longest quote `context` takes from one thread field: enough to read in a chat line.
+const CONTEXT_QUOTE: usize = 280;
+
+/// What a thread change is about, quoted from the thread, so a person sees it where the event
+/// lands instead of opening Studio. Agent-written: the payload lists it in `untrusted`.
+fn thread_context(change: &str, data: &Value, actor: uuid::Uuid) -> Option<String> {
+    let quote = |text: &str| {
+        let text = text.trim();
+        let mut chars = text.chars();
+        let kept: String = chars.by_ref().take(CONTEXT_QUOTE).collect();
+        let more = if chars.next().is_some() { "…" } else { "" };
+        (!kept.is_empty()).then(|| format!("\"{kept}{more}\""))
+    };
+    let field = |key: &str| data[key].as_str().and_then(quote);
+    let mut parts = Vec::new();
+    if let Some(title) = field("title") {
+        parts.push(format!("Thread: {title}."));
+    }
+    if change == "question" {
+        let questions = data["questions"].as_array().into_iter().flatten();
+        let asked: Vec<&Value> = questions.collect();
+        let mine = asked
+            .iter()
+            .find(|q| q["respondentId"].as_str() == Some(actor.to_string().as_str()));
+        if let Some(question) = mine
+            .or(asked.first())
+            .and_then(|q| q["question"].as_str())
+            .and_then(quote)
+        {
+            parts.push(format!("Question: {question}."));
+        }
+    } else if let Some(progress) = field("progress") {
+        parts.push(format!("Latest update: {progress}."));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 type Facts = (&'static str, String, Option<(&'static str, Value)>);
@@ -552,6 +606,25 @@ mod tests {
             "A delivery thread asked a teammate a question."
         );
         assert!(data.get("answerWith").is_none(), "{data}");
+        // The change carries its context, quoted and marked untrusted, so no one opens Studio.
+        let mut data = json!({"threadId": thread, "title": "Approval flow", "untrusted": ["title", "questions"],
+            "questions": [{"id":"q1","question":"Which steps stay human-only?","respondentId": uuid::Uuid::new_v4()}]});
+        describe(super::super::THREAD_UPDATED, "question", &mut data, me);
+        assert_eq!(
+            data["context"],
+            "Thread: \"Approval flow\". Question: \"Which steps stay human-only?\"."
+        );
+        assert_eq!(data["untrusted"], json!(["title", "questions", "context"]));
+        let mut data = json!({"threadId": thread, "progress": "x".repeat(300)});
+        describe(super::super::THREAD_UPDATED, "ready", &mut data, me);
+        let context = data["context"].as_str().unwrap();
+        assert!(
+            context.starts_with("Latest update: \"xxx") && context.ends_with("…\"."),
+            "{context}"
+        );
+        let mut data = json!({"threadId": thread});
+        describe(super::super::THREAD_UPDATED, "started", &mut data, me);
+        assert!(data.get("context").is_none(), "{data}");
         let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1"}]});
         describe(super::super::THREAD_UPDATED, "blocked", &mut data, me);
         assert_eq!(
