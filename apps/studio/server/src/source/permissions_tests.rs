@@ -1,0 +1,210 @@
+use super::*;
+use sqlx::PgPool;
+
+async fn member(pool: &PgPool, org: Uuid, actions: &[&str]) -> anyhow::Result<CurrentUser> {
+    let user = Uuid::new_v4();
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Git permission fixture')")
+        .bind(user)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,$3,$4)")
+        .bind(role)
+        .bind(org)
+        .bind(format!("Git fixture {role}"))
+        .bind(actions)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(user).bind(role).execute(pool).await?;
+    Ok(CurrentUser {
+        user_id: user,
+        session_id: Uuid::new_v4(),
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_git_source_roles_enforce_read_write_merge_and_denials() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("source_permissions", exercise).await
+}
+
+async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Git permissions','git-permissions')")
+        .bind(project).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(owner).execute(&pool).await?;
+    let reader = member(&pool, org, &["git_read"]).await?;
+    let writer = member(&pool, org, &["git_read", "git_write"]).await?;
+    let merger = member(&pool, org, &["git_read", "git_write", "git_merge"]).await?;
+    let administrator = member(&pool, org, &["manage_org"]).await?;
+
+    let ours = Uuid::new_v4();
+    let github = Uuid::new_v4();
+    for (id, provider) in [(ours, "our_git"), (github, "github")] {
+        sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,$3,'fixture','refs/heads/main',$4,$5,$6,now())")
+            .bind(id).bind(project).bind(provider).bind("a".repeat(40))
+            .bind("b".repeat(40)).bind(format!("fixture:{provider}")).execute(&pool).await?;
+    }
+    let changes = list(State(state.clone()), reader, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["changes"][0]["provider"], "our_git");
+    assert!(matches!(
+        detail(
+            State(state.clone()),
+            reader,
+            Path((org, project, format!("revision:{github}")))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    let changes = list(State(state.clone()), administrator, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["changes"][0]["provider"], "github");
+    assert!(matches!(
+        detail(
+            State(state.clone()),
+            administrator,
+            Path((org, project, format!("revision:{ours}")))
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        submissions::submit(
+            State(state.clone()),
+            reader,
+            Path((org, project)),
+            Json(submissions::Input {
+                operation_id: Uuid::new_v4(),
+                thread_id: Uuid::new_v4(),
+                head_sha: "invalid".into(),
+            })
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        submissions::submit(
+            State(state.clone()),
+            writer,
+            Path((org, project)),
+            Json(submissions::Input {
+                operation_id: Uuid::new_v4(),
+                thread_id: Uuid::new_v4(),
+                head_sha: "invalid".into(),
+            })
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+
+    let repository = Uuid::new_v4();
+    let thread = Uuid::new_v4();
+    let submission = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,'{}','active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'fixture/permissions','main')")
+        .bind(repository).bind(project).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",
+    )
+    .bind(thread)
+    .bind(org)
+    .bind(project)
+    .bind(owner)
+    .execute(&pool)
+    .await?;
+    let head = "c".repeat(40);
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(submission).bind(project).bind(thread).bind(repository)
+        .bind("a".repeat(40)).bind(&head).bind("b".repeat(40)).bind(writer.user_id).execute(&pool).await?;
+
+    for (user, can_review, can_approve) in [
+        (reader, false, false),
+        (writer, true, false),
+        (merger, true, true),
+    ] {
+        let rows = list(State(state.clone()), user, Path((org, project)))
+            .await?
+            .0;
+        let pending = rows["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["state"] == "pending")
+            .unwrap();
+        assert_eq!(pending["canReview"], can_review);
+        assert_eq!(pending["canApprove"], can_approve);
+    }
+    for user in [reader, writer, administrator] {
+        assert!(matches!(
+            submissions::approve(
+                State(state.clone()),
+                user,
+                Path((org, project, submission)),
+                Json(submissions::Approval {
+                    head_sha: head.clone()
+                })
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    let _ = submissions::approve(
+        State(state.clone()),
+        merger,
+        Path((org, project, submission)),
+        Json(submissions::Approval {
+            head_sha: head.clone(),
+        }),
+    )
+    .await?;
+    let approved: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(submission)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(approved, "approved");
+
+    // An explicit project denial overrides inherited Git permission and organization administration.
+    let deny_role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Deny merging',ARRAY['git_merge'])")
+        .bind(deny_role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(merger.user_id).bind(deny_role).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization administrator'")
+        .bind(Uuid::new_v4()).bind(org).bind(merger.user_id).execute(&pool).await?;
+    assert!(matches!(
+        submissions::approve(
+            State(state.clone()),
+            merger,
+            Path((org, project, submission)),
+            Json(submissions::Approval { head_sha: head })
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(reader.user_id)
+        .execute(&pool)
+        .await?;
+    assert!(matches!(
+        list(State(state), reader, Path((org, project))).await,
+        Err(AppError::Forbidden)
+    ));
+    Ok(())
+}

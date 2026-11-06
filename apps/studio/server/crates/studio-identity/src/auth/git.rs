@@ -1,0 +1,504 @@
+//! Verify Git credentials with their issuer before applying Studio project roles.
+use super::{identity::ZitadelClient, tenant_roles};
+use crate::{AppState, error::AppError};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use sqlx::Row;
+use std::{collections::HashSet, time::Duration};
+use uuid::Uuid;
+
+pub(super) fn router() -> Router<AppState> {
+    Router::new().route("/internal/git/authorize", get(authorize))
+}
+
+struct Config {
+    auth_url: url::Url,
+    services: HashSet<String>,
+    organization: Option<Uuid>,
+}
+impl Config {
+    fn from_env() -> Result<Self, StatusCode> {
+        let auth_url =
+            std::env::var("STUDIO_GIT_AUTH_URL").map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let services =
+            std::env::var("STUDIO_GIT_SERVICE_PRINCIPALS_JSON").unwrap_or_else(|_| "[]".into());
+        Ok(Self {
+            auth_url: auth_url_checked(&auth_url)?,
+            services: serde_json::from_str(&services)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
+            organization: std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
+                .ok()
+                .and_then(|value| Uuid::parse_str(&value).ok())
+                .filter(|id| !id.is_nil()),
+        })
+    }
+}
+
+fn auth_url_checked(value: &str) -> Result<url::Url, StatusCode> {
+    let url = url::Url::parse(value).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let loopback = url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if !loopback
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/_auth/me"
+    {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    Ok(url)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    Admin,
+}
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    repository: Option<String>,
+    access: Access,
+}
+
+fn one_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, StatusCode> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next().ok_or(StatusCode::FORBIDDEN)?;
+    if values.next().is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    value.to_str().map_err(|_| StatusCode::FORBIDDEN)
+}
+
+fn target(headers: &HeaderMap) -> Result<Target, StatusCode> {
+    let original = one_header(headers, "x-original-uri")?;
+    if original.len() > 8192 || original.contains(['\\', '#']) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let uri: Uri = original.parse().map_err(|_| StatusCode::FORBIDDEN)?;
+    if uri.scheme().is_some() || uri.authority().is_some() || uri.path().contains('%') {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let method: Method = one_header(headers, "x-original-method")?
+        .parse()
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let path = uri
+        .path()
+        .strip_prefix("/git")
+        .filter(|p| p.is_empty() || p.starts_with('/'))
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let parts: Vec<&str> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    if path.contains("//") || parts.iter().any(|p| matches!(*p, "." | "..")) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let safe = matches!(method, Method::GET | Method::HEAD);
+    let global = parts.len() <= 1
+        || parts == ["services", "setup.json"]
+        || parts == ["services", "api", "instance"]
+        || parts == ["api", "v1"]
+        || parts == ["api", "v1", "me"]
+        || parts == ["api", "v1", "authenticate"]
+        || parts == ["api-browser", "v1", "me"]
+        || parts == ["api-browser", "v1", "authenticate"]
+        || parts == ["api", "v1", "owners"]
+        || (parts.len() == 5 && parts.starts_with(&["api", "v1", "owners"]) && parts[4] == "repos")
+        || parts == ["services", "api", "owners"]
+        || (parts.len() == 4 && parts.starts_with(&["services", "api", "owners"]));
+    if global {
+        return if safe {
+            Ok(Target {
+                repository: None,
+                access: Access::Read,
+            })
+        } else {
+            Err(StatusCode::FORBIDDEN)
+        };
+    }
+    let repo_parts = &parts[..];
+    if repo_parts.len() < 2 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let owner = repo_parts[0];
+    let repo = repo_parts[1].strip_suffix(".git").unwrap_or(repo_parts[1]);
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.len() <= 255
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && s != "."
+            && s != ".."
+    };
+    if !valid(owner) || !valid(repo) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let tail = &repo_parts[2..];
+    let tail = if tail
+        .first()
+        .is_some_and(|s| matches!(*s, "api" | "api-browser"))
+    {
+        &tail[1..]
+    } else {
+        tail
+    };
+    let operation = tail.join("/");
+    let service: Vec<_> = url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .filter(|(key, _)| key == "service")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    if service.len() > 1
+        || service
+            .iter()
+            .any(|s| !matches!(s.as_str(), "git-upload-pack" | "git-receive-pack"))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let access =
+        if operation == "info/refs" && service.first().is_some_and(|s| s == "git-receive-pack") {
+            if !safe {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            Access::Write
+        } else if safe
+            || (method == Method::POST
+                && matches!(
+                    operation.as_str(),
+                    "git-upload-pack" | "info/lfs/objects/batch"
+                ))
+        {
+            // LFS batch only describes transfers; upload PUT and verify remain writes.
+            Access::Read
+        } else if (method == Method::POST
+            && matches!(operation.as_str(), "git-receive-pack" | "info/lfs/verify"))
+            || (method == Method::PUT && operation.starts_with("info/lfs/objects/"))
+        {
+            Access::Write
+        } else if matches!(method, Method::PUT | Method::DELETE | Method::POST)
+            && (operation.is_empty()
+                || operation == "policy"
+                || operation.starts_with("policy/")
+                || operation == "settings"
+                || operation.starts_with("settings/"))
+        {
+            Access::Admin
+        } else {
+            return Err(StatusCode::FORBIDDEN);
+        };
+    Ok(Target {
+        repository: Some(format!("{owner}/{repo}")),
+        access,
+    })
+}
+
+#[derive(Deserialize)]
+struct Principal {
+    principal: String,
+    write: bool,
+}
+fn transport() -> Result<reqwest::Client, StatusCode> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn host_json(
+    client: &reqwest::Client,
+    config: &Config,
+    headers: &HeaderMap,
+    path: &str,
+    limit: usize,
+) -> Result<serde_json::Value, StatusCode> {
+    let url = config
+        .auth_url
+        .join(path)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let mut request = client.get(url);
+    for name in [header::AUTHORIZATION, header::COOKIE] {
+        let mut values = headers.get_all(&name).iter();
+        if let Some(value) = values.next() {
+            if values.next().is_some() {
+                return Err(StatusCode::UNAUTHORIZED);
+            }
+            request = request.header(name, value);
+        }
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if response.status() == StatusCode::UNAUTHORIZED || response.status() == StatusCode::FORBIDDEN {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    if response.status() != StatusCode::OK {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn authenticate(
+    client: &reqwest::Client,
+    config: &Config,
+    headers: &HeaderMap,
+) -> Result<Principal, StatusCode> {
+    let value = host_json(client, config, headers, "/_auth/me", 8192).await?;
+    let principal: Principal =
+        serde_json::from_value(value).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if principal.principal.is_empty() || principal.principal.len() > 320 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(principal)
+}
+
+fn listing_owner(headers: &HeaderMap) -> Option<Option<String>> {
+    let uri: Uri = one_header(headers, "x-original-uri").ok()?.parse().ok()?;
+    let path = uri.path().strip_prefix("/git")?.trim_end_matches('/');
+    if matches!(path, "/services/api/owners" | "/api/v1/owners") {
+        return Some(None);
+    }
+    if let Some(owner) = path.strip_prefix("/services/api/owners/") {
+        return Some(Some(owner.into()));
+    }
+    let owner = path
+        .strip_prefix("/api/v1/owners/")?
+        .strip_suffix("/repos")?;
+    Some(Some(owner.into()))
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+async fn listed_repositories(
+    client: &reqwest::Client,
+    config: &Config,
+    headers: &HeaderMap,
+) -> Result<Vec<String>, StatusCode> {
+    let Some(owner) = listing_owner(headers) else {
+        return Ok(Vec::new());
+    };
+    let owners = match owner {
+        Some(owner) if valid_name(&owner) => vec![owner],
+        Some(_) => return Err(StatusCode::FORBIDDEN),
+        None => {
+            let value = host_json(client, config, headers, "/services/api/owners", 65536).await?;
+            serde_json::from_value::<Vec<String>>(value)
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        }
+    };
+    if owners.len() > 100 || owners.iter().any(|owner| !valid_name(owner)) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let mut repositories = Vec::new();
+    for owner in owners {
+        let path = format!("/services/api/owners/{owner}");
+        let value = host_json(client, config, headers, &path, 65536).await?;
+        let names: Vec<String> =
+            serde_json::from_value(value).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if repositories.len() + names.len() > 1000 || names.iter().any(|name| !valid_name(name)) {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        repositories.extend(names.into_iter().map(|name| format!("{owner}/{name}")));
+    }
+    Ok(repositories)
+}
+
+async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let result = match Config::from_env() {
+        Ok(config) => authorize_request(&state, &headers, &config, None).await,
+        Err(status) => Err(status),
+    };
+    let mut response = result
+        .map_or_else(|status| status, |()| StatusCode::NO_CONTENT)
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn authorize_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    config: &Config,
+    identity: Option<&ZitadelClient>,
+) -> Result<(), StatusCode> {
+    let target = target(headers)?;
+    let client = transport()?;
+    let principal = authenticate(&client, config, headers).await?;
+    if target.access != Access::Read && !principal.write {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if config.services.contains(&principal.principal) {
+        return Ok(());
+    }
+    if target.access == Access::Admin {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let owned;
+    let identity = match identity {
+        Some(identity) => identity,
+        None => {
+            owned = ZitadelClient::for_state(state).map_err(unavailable)?;
+            &owned
+        }
+    };
+    let repositories = if target.repository.is_none() {
+        listed_repositories(&client, config, headers).await?
+    } else {
+        Vec::new()
+    };
+    authorize_human(
+        state,
+        identity,
+        config,
+        &principal.principal,
+        &target,
+        &repositories,
+    )
+    .await
+}
+
+fn unavailable(_: AppError) -> StatusCode {
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
+async fn authorize_human(
+    state: &AppState,
+    identity: &ZitadelClient,
+    config: &Config,
+    email: &str,
+    target: &Target,
+    listed: &[String],
+) -> Result<(), StatusCode> {
+    let users = sqlx::query("SELECT u.id,e.subject FROM users u JOIN external_identities e ON e.user_id=u.id WHERE u.active AND e.issuer=$1 AND lower(u.email)=lower($2)")
+        .bind(&identity.config.issuer).bind(email).fetch_all(&state.pool).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if users.len() != 1 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let user: Uuid = users[0].get("id");
+    let subject: String = users[0].get("subject");
+    let provider = identity
+        .request(
+            reqwest::Method::GET,
+            &format!(
+                "/v2/users/{}",
+                super::identity::segment(&subject).map_err(unavailable)?
+            ),
+            None,
+        )
+        .await
+        .map_err(unavailable)?;
+    if provider["user"]["userId"] != subject
+        || provider["user"]["state"] != "USER_STATE_ACTIVE"
+        || provider["user"]["human"]["email"]["isVerified"] != true
+        || !provider["user"]["human"]["email"]["email"]
+            .as_str()
+            .is_some_and(|value| value.eq_ignore_ascii_case(email))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let role = tenant_roles::current(identity, &subject)
+        .await
+        .map_err(unavailable)?;
+    if role != tenant_roles::CurrentRole::Unmanaged && !role.grants_membership() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut transaction = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    tenant_roles::synchronize(state, &mut transaction, user, role)
+        .await
+        .map_err(unavailable)?;
+    let mut targets = vec![(
+        scope(state, config, target).await?,
+        if target.access == Access::Write {
+            "git_write"
+        } else {
+            "git_read"
+        },
+    )];
+    for repository in listed {
+        let target = Target {
+            repository: Some(repository.clone()),
+            access: Access::Read,
+        };
+        targets.push((scope(state, config, &target).await?, "git_read"));
+    }
+    for ((org, resource), action) in targets {
+        match state
+            .authz
+            .check_in_tx(&mut transaction, user, org, resource, action)
+            .await
+        {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            Err(error) => return Err(unavailable(error)),
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(())
+}
+
+async fn scope(
+    state: &AppState,
+    config: &Config,
+    target: &Target,
+) -> Result<(Uuid, Uuid), StatusCode> {
+    if let Some(repository) = &target.repository {
+        let rows = sqlx::query("SELECT p.org_id,p.id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git'")
+            .bind(repository).fetch_all(&state.pool).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if rows.len() != 1 {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok((rows[0].get("org_id"), rows[0].get("id")))
+    } else {
+        let org = config.organization.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        Ok((org, org))
+    }
+}
+
+#[cfg(test)]
+#[path = "git_tests.rs"]
+mod tests;
