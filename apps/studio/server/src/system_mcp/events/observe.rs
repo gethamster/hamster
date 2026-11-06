@@ -249,7 +249,7 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|d| d["state"] != "delivered")
+        .filter(|d| d["state"] != "delivered" && d["state"] != "withdrawn")
         .cloned()
         .collect();
     let mut data = json!({

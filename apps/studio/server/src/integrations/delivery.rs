@@ -73,7 +73,7 @@ async fn refuse_native_delivery_retry(
     };
     state.authz.check(actor, org, id, permission).await?;
     let latest: Option<Uuid> = sqlx::query_scalar(
-        "SELECT d.id FROM team_work w JOIN team_deliveries d ON d.thread_id=w.thread_id WHERE w.thread_id=$1 ORDER BY d.sequence DESC LIMIT 1",
+        "SELECT d.id FROM team_work w JOIN team_deliveries d ON d.thread_id=w.thread_id WHERE w.thread_id=$1 AND d.state<>'withdrawn' ORDER BY d.sequence DESC LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&state.pool)
