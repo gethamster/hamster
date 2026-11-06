@@ -112,7 +112,9 @@ fn repair_meta(path: &str, meta: Mapping) -> (Mapping, bool) {
 /// key that happens to share the name (say a `links` list of URLs) stays where it is.
 fn owned_shape(key: &str, value: &Yaml) -> bool {
     match key {
-        "status" => value.as_str().is_some_and(|s| okf::Status::parse(s.trim()).is_some()),
+        "status" => value
+            .as_str()
+            .is_some_and(|s| okf::Status::parse(s.trim()).is_some()),
         "links" => value
             .as_sequence()
             .is_some_and(|items| items.iter().all(|item| item.get("rel").is_some())),
@@ -183,7 +185,8 @@ mod tests {
 
     #[test]
     fn unrelated_top_level_keys_with_owned_names_stay() {
-        let content = "---\ntype: feature\nstatus: in progress\nlinks: [https://example.com]\n---\nx\n";
+        let content =
+            "---\ntype: feature\nstatus: in progress\nlinks: [https://example.com]\n---\nx\n";
         assert_eq!(repair("features/a.md", content), None);
     }
 
@@ -191,8 +194,14 @@ mod tests {
     fn infers_a_missing_type_from_the_folder() {
         let typed = |path, content| okf::parse(&repair(path, content).unwrap()).unwrap().kind;
         assert_eq!(typed("scope/a.md", "---\ntitle: A\n---\nx\n"), "scope");
-        assert_eq!(typed("decisions/a.md", "---\ntype: \"\"\n---\nx\n"), "decision");
+        assert_eq!(
+            typed("decisions/a.md", "---\ntype: \"\"\n---\nx\n"),
+            "decision"
+        );
         assert_eq!(typed("notes/a.md", "---\ntitle: A\n---\nx\n"), "note");
-        assert_eq!(typed("methods/a.md", "# Method\n\nNo frontmatter.\n"), "method");
+        assert_eq!(
+            typed("methods/a.md", "# Method\n\nNo frontmatter.\n"),
+            "method"
+        );
     }
 }
