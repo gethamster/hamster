@@ -177,3 +177,26 @@ fn source_variables_are_explicit_and_cannot_inject_json() -> Result<()> {
     assert_eq!(resolve_source(b"{}", |_| None)?, b"{}");
     Ok(())
 }
+
+#[test]
+fn a_linux_point_preserves_the_mac_revision() -> Result<()> {
+    let mut source = manifest();
+    let studio = &mut source["tracks"]["developer-preview"]["components"]["studio"];
+    let original = studio["source_commit"].as_str().unwrap().to_owned();
+    let next = "b".repeat(40);
+    studio["target_revisions"] = json!({
+        "local-linux-x86_64": {"version": "next", "source_commit": next}
+    });
+    let parsed = Manifest::parse(&serde_json::to_vec(&source)?)?;
+    let preview = &parsed.tracks[&Track::DeveloperPreview];
+    let studio = &preview.components["studio"];
+    assert_eq!(
+        studio.revision_for("local-linux-x86_64"),
+        ("next", next.as_str())
+    );
+    assert_eq!(studio.revision_for("local-darwin-arm64").1, original);
+    source["tracks"]["developer-preview"]["components"]["studio"]["target_revisions"]["absent"] =
+        json!({"version": "next", "source_commit": next});
+    assert!(Manifest::parse(&serde_json::to_vec(&source)?).is_err());
+    Ok(())
+}
