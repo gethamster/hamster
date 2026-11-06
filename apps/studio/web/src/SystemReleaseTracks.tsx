@@ -7,6 +7,7 @@ import { EmptyList } from './components/EmptyList';
 import { DetailRow } from './components/DetailRow';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { DividedList } from './components/DividedList';
+import { LoadingPulse } from './components/LoadingPulse';
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -34,7 +35,7 @@ export function SystemReleaseTracks({ selected, onSelect }: { selected: string |
  return <div className="release-workspace" aria-busy={busy}>
   {data?.policy==='automatic'&&<p className="text-sm text-muted-foreground">Automatic promotion</p>}
   {error&&<div role="alert" className="release-notice"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh()}>Try again</Button></div>}
-  {!data&&!error&&<p role="status" className="text-sm text-muted-foreground">Loading tracks…</p>}
+  {!data&&!error&&<LoadingPulse label="Loading tracks…" />}
   {data&&!data.available&&<EmptyList message="System tracks aren’t connected to this installation."/>}
   {data?.available&&<>
    <div className="release-track-grid">{tracks.map((track,index)=>{const next=tracks[index+1];const diff=next?track.components.filter(item=>changed(item,next.components.find(other=>other.id===item.id))):[];const removedCount=next?.components.filter(item=>!track.components.some(current=>current.id===item.id)).length??0;const differenceCount=diff.length+removedCount;return <Button key={track.id} variant="outline" className="release-track-card" aria-pressed={active?.id===track.id} onClick={()=>onSelect(track.id)}>

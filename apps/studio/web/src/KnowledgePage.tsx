@@ -11,6 +11,7 @@ import { ListDisplay } from "./components/ListDisplay";
 import { FileList } from "./components/FileList";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useListLayout } from "./components/useListLayout";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
@@ -142,7 +143,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
           rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
           {docError && <p role="alert">{docError}</p>}</>
         : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
-          {docError ? <p role="alert">{docError}</p> : <p role="status">Loading…</p>}</> : null}
+          {docError ? <p role="alert">{docError}</p> : <LoadingPulse label="Loading…" />}</> : null}
     </Panel>
   </ReorderablePanels>;
 }

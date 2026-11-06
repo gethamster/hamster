@@ -3,6 +3,7 @@ import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
+import { LoadingPulse } from '@/components/LoadingPulse';
 import { PeopleSettings } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
@@ -57,7 +58,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       <p>{error}</p>
       {!data && retryable && <Button variant="secondary" onClick={() => { setError(''); void load(); }}>Try again</Button>}
     </div>}
-    {!data && !error && <p role="status" className="py-5 text-sm text-muted-foreground">Loading {pageTitles[page].toLowerCase()}…</p>}
+    {!data && !error && <LoadingPulse label={`Loading ${pageTitles[page].toLowerCase()}…`} />}
     {props && <>
       {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={refresh} />}
       {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}

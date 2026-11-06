@@ -5,6 +5,7 @@ import { PageHeader } from './components/PageHeader';
 import { PageShell } from './components/PageShell';
 import { PillPicker } from './components/PillPicker';
 import { Button } from './components/ui/button';
+import { LoadingPulse } from './components/LoadingPulse';
 
 type ConsentView = {
   client: { name: string; verified: boolean; redirectHost: string };
@@ -66,7 +67,7 @@ export function AgentConsent() {
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
       <PageHeader title={view ? `Connect ${view.client.name}` : 'Connect your agent'} />
-      {loading && <p role="status">Loading connection request…</p>}
+      {loading && <LoadingPulse label="Loading connection request…" />}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {signedOut && <>
         <p>Sign in to this System instance to continue.</p>

@@ -9,6 +9,7 @@ import { Button } from './components/ui/button';
 import { DetailRow } from './components/DetailRow';
 import { DividedList } from './components/DividedList';
 import { EmptyList } from './components/EmptyList';
+import { LoadingPulse } from './components/LoadingPulse';
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -45,7 +46,7 @@ export function EmailConfirmations() {
     <p>Email text is sent to your agent only after you confirm it here.</p>
     {error && emails.length > 0 && <p role="alert">{error} <Button variant="outline" disabled={!!busy} onClick={() => setRefresh(value => value + 1)}>Refresh</Button></p>}
     {/* A failed load shows its error in place of the empty state, never both. */}
-    {loading ? <p role="status">Loading email requests…</p> : !emails.length ? error ? <EmptyList role="alert" message={error} action={{ label: 'Refresh', disabled: !!busy, onClick: () => setRefresh(value => value + 1) }} /> : <EmptyList message="No email requests need confirmation." /> : <DividedList aria-label="Email requests">
+    {loading ? <LoadingPulse label="Loading email requests…" /> : !emails.length ? error ? <EmptyList role="alert" message={error} action={{ label: 'Refresh', disabled: !!busy, onClick: () => setRefresh(value => value + 1) }} /> : <EmptyList message="No email requests need confirmation." /> : <DividedList aria-label="Email requests">
       {emails.map(email => <DetailRow key={email.id} icon={<Mail size={18} />} title={email.subject || 'No subject'} meta={`From ${email.sender} · ${email.targetTitle}`} actions={<div className="flex gap-2">
         <Button variant="outline" disabled={!!busy} onClick={() => void respond(email, 'decline')}>{busy?.id === email.id && busy.decision === 'decline' ? 'Declining…' : 'Decline'}</Button>
         <Button disabled={!!busy || Date.parse(email.expiresAt) <= Date.now()} onClick={() => void respond(email, 'confirm')}>{busy?.id === email.id && busy.decision === 'confirm' ? 'Sending…' : 'Send to my agent'}</Button>

@@ -10,6 +10,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
+import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 
@@ -84,7 +85,7 @@ export function Providers() {
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
       : <PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading providers…</p>}
+    {!data && !error && <LoadingPulse label="Loading providers…" />}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>void act(refresh)}>Try again</Button>}
     {adding&&!provider&&<>
       <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
