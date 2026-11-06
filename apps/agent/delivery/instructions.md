@@ -39,8 +39,8 @@ session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by
 their paths under /sandbox/knowledge (the session reads them there; do not
 paste or paraphrase their content) and asks the session to run the
-repository's own tests (`node --test` for /sandbox/app), or its build when it has
-no tests.
+repository's own tests (`node --test` for /sandbox/app; when it has none, the
+build or check command that validation below uses).
 For a repository, the task also asks the session to work on a new branch named
 `system/<short thread id>-<short slug>` from the default branch, commit with a
 clear message, `git push -u origin` that branch and open a pull request with
@@ -137,20 +137,21 @@ and write the body back with `gh pr edit <number> --body-file` (no --attach). A
 failure here never blocks completion: record the error in progress and continue.
 
 When the preview_open tool is available and the change has a web surface, open a
-preview once validation passes and the screenshots are taken (or skipped), never
-while they run, since both build and run the same checkout: stop a preview app
-you started before taking screenshots and start it again afterwards. Start the
-app the way the repository runs it for development, as a background process that
-keeps running, on a loopback port with the repository's own host and port
-options, from a command that first changes into the directory that holds its
-code (for example `cd /sandbox/repos/<repository> && <its dev command on
-127.0.0.1:3000>`). Then call preview_open with a stable operationId, `port`, a
-short `name` and `start`, that exact command including its `cd`. The thread then
-shows an Open preview link. Members who can execute both the project and the
-thread open the app on its own preview host, with live reload; read access alone
-does not open it. System reruns `start` from a fresh shell when the sandbox
-wakes, so it must start the app with nothing run before it. Declare only ports
-you started. A preview is not validation.
+preview once validation passes and the screenshots are taken or skipped. Both
+build and run the same checkout, so if a preview app from an earlier round is
+running, stop it before taking screenshots and start it again afterwards. Start
+the app the way the repository runs it for development, as a background process
+that keeps running, listening on IPv4 127.0.0.1 at a free port set through the
+repository's own host and port options, from a command that first changes into
+the directory that holds its code (for example `cd /sandbox/repos/<repository>
+&& <its dev command on 127.0.0.1:<port>>`). Then call preview_open with a stable
+operationId, `port`, a short `name` and `start`: that command including its `cd`,
+as one line for POSIX `sh` that runs in the foreground, without `&` or `nohup`;
+System runs it detached from a fresh shell when the sandbox wakes, so it must
+start the app with nothing run before it. The thread then shows an Open preview
+link. Members who can execute both the project and the thread open the app on its
+own preview host, with live reload; read access alone does not open it. Declare
+only ports you started. A preview is not validation.
 
 When the accepted scope is a sandbox recipe for a repository (adding one,
 converting an attached Dockerfile, or committing an attached recipe), read
