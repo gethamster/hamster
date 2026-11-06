@@ -447,7 +447,7 @@ async fn authorize_human(
         .await
         .map_err(unavailable)?;
     let mut targets = vec![(
-        scope(state, config, target).await?,
+        scope(&mut transaction, config, target).await?,
         if target.access == Access::Write {
             "git_write"
         } else {
@@ -459,7 +459,7 @@ async fn authorize_human(
             repository: Some(repository.clone()),
             access: Access::Read,
         };
-        targets.push((scope(state, config, &target).await?, "git_read"));
+        targets.push((scope(&mut transaction, config, &target).await?, "git_read"));
     }
     for ((org, resource), action) in targets {
         match state
@@ -482,13 +482,13 @@ async fn authorize_human(
 }
 
 async fn scope(
-    state: &AppState,
+    connection: &mut sqlx::PgConnection,
     config: &Config,
     target: &Target,
 ) -> Result<(Uuid, Uuid), StatusCode> {
     if let Some(repository) = &target.repository {
         let rows = sqlx::query("SELECT p.org_id,p.id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git'")
-            .bind(repository).fetch_all(&state.pool).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            .bind(repository).fetch_all(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         if rows.len() != 1 {
             return Err(StatusCode::FORBIDDEN);
         }
