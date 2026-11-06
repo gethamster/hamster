@@ -1678,9 +1678,19 @@ async fn backstopped(
     grant: Uuid,
 ) -> anyhow::Result<()> {
     let checkpoint = "c".repeat(64);
-    // Oldest first: idle with an observation, idle without one, used 5 minutes ago.
+    // Oldest first: idle with an observation, idle without one, used 5 minutes ago
+    // within its hold, used 5 minutes ago past the hold ceiling (an open tab whose
+    // runtime died), and used 5 minutes ago with no hold started (that runtime never
+    // asked to suspend). Each tuple is (days since update, minutes since use,
+    // observed, minutes since the hold started or 0 for none).
     let mut threads = Vec::new();
-    for (age, used, observed) in [(3, 120, true), (2, 120, false), (1, 5, true)] {
+    for (age, used, observed, hold) in [
+        (3, 120, true, 0),
+        (2, 120, false, 0),
+        (1, 5, true, 5),
+        (5, 5, true, 61),
+        (6, 5, true, 0),
+    ] {
         let thread = bare_thread(pool, (org, project, actor, grant), "completed").await?;
         let sandbox = thread.to_string();
         if observed {
@@ -1690,8 +1700,8 @@ async fn backstopped(
                 .execute(pool)
                 .await?;
         }
-        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,preview_hold_started_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-idle',now()-make_interval(mins=>$3),CASE WHEN $3<10 THEN now()-make_interval(mins=>$3) END,now()-make_interval(days=>$4))")
-            .bind(thread).bind(&sandbox).bind(used).bind(age).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,preview_hold_started_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-idle',now()-make_interval(mins=>$3),CASE WHEN $5>0 THEN now()-make_interval(mins=>$5) END,now()-make_interval(days=>$4))")
+            .bind(thread).bind(&sandbox).bind(used).bind(age).bind(hold).execute(pool).await?;
         sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-idle','http://127.0.0.1:1/','{3000}')")
             .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
         threads.push(thread);
@@ -1724,14 +1734,14 @@ async fn backstopped(
         .bind(thread)
         .fetch_one(pool)
     };
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert!(idle_one(state).await?);
     }
     assert!(
         !idle_one(state).await?,
         "a skip is recorded once per hold period"
     );
-    let [idle, unobserved, held] = threads[..] else {
+    let [idle, unobserved, held, capped, unheld] = threads[..] else {
         unreachable!()
     };
     assert_eq!(phase(idle).await?, "suspend_requested");
@@ -1759,6 +1769,22 @@ async fn backstopped(
         "no observed checkpoint: skipped and recorded, never invented"
     );
     assert_eq!(phase(held).await?, "active", "a held thread is left alone");
+    assert_eq!(
+        phase(capped).await?,
+        "suspend_requested",
+        "use past the hold ceiling no longer keeps the sandbox up"
+    );
+    let unheld_hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(unheld)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (phase(unheld).await?, unheld_hold.is_some()),
+        ("active".into(), true),
+        "use with no hold starts one, so the ceiling applies to it too"
+    );
     // The runtime's own suspension, with its own checkpoint, ends cleanly every time.
     let binding: Uuid =
         sqlx::query_scalar("SELECT id FROM team_delivery_bindings WHERE thread_id=$1")
