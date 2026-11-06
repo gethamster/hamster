@@ -6,7 +6,7 @@ use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
     observe::{
         DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
-        invocation_payload, thread_payload,
+        invocation_payload, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -17,7 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::external_agents,
     knowledge_files::{self, acceptance},
-    system_mcp::links,
+    system_mcp::{links, mcp_apps},
     webhooks::{Delivery, Secret, Sender},
 };
 use chrono::{DateTime, Utc};
@@ -249,6 +249,11 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
+    // A connection with cards shows a delivered thread, or one whose change moved, on its card.
+    let cards = offer.name == THREAD_UPDATED
+        && mcp_apps::enabled(state, grant)
+            .await
+            .is_some_and(|host| mcp_apps::cards(&host));
     let mut complete = true;
     for (resource, at, read) in changed {
         let mut status = match read {
@@ -302,6 +307,9 @@ pub(super) async fn observe<K: Observed>(
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             describe(&subscription.event, change, &mut data, grant.actor_id);
+            if cards {
+                with_card(&subscription.event, change, &mut data);
+            }
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",

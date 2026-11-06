@@ -294,28 +294,23 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     if status["pullRequest"].is_string() {
         data["pullRequest"] = status["pullRequest"].clone();
     }
-    // The links `links::annotate` gave the read: each walkthrough item, and each preview the
-    // member can open.
-    for (field, keys) in [
-        ("screenshots", &["index", "caption", "side"][..]),
-        ("previews", &["name"][..]),
-    ] {
-        let linked: Vec<Value> = status[field]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|item| item["url"].is_string())
-            .map(|item| {
-                let mut linked = json!({"url": item["url"]});
-                for key in keys.iter().filter(|key| !item[**key].is_null()) {
-                    linked[*key] = item[*key].clone();
-                }
-                linked
-            })
-            .collect();
-        if !linked.is_empty() {
-            data[field] = json!(linked);
-        }
+    // Each preview the member can open, as `links::annotate` linked it. Walkthrough images are
+    // never links: the thread's card shows them.
+    let previews: Vec<Value> = status["previews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["url"].is_string())
+        .map(|item| {
+            let mut linked = json!({"url": item["url"]});
+            if !item["name"].is_null() {
+                linked["name"] = item["name"].clone();
+            }
+            linked
+        })
+        .collect();
+    if !previews.is_empty() {
+        data["previews"] = json!(previews);
     }
     let carried: Vec<&str> = THREAD_UNTRUSTED
         .into_iter()
@@ -502,6 +497,25 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     }
 }
 
+/// For a connection with cards: a thread that delivered or whose change moved also gets
+/// `showWith`, the `show_thread` call for its card, the only place a chat shows its
+/// walkthrough images, and its summary says to show it.
+pub fn with_card(event: &str, change: &str, data: &mut Value) {
+    if event != super::THREAD_UPDATED
+        || !matches!(
+            change,
+            "completed" | "submitted" | "approved" | "merged" | "held"
+        )
+    {
+        return;
+    }
+    let summary = data["summary"].as_str().unwrap_or_default();
+    data["summary"] = json!(format!(
+        "{summary} Show it to the person with showWith: its card shows the walkthrough images and the change."
+    ));
+    data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
+}
+
 type Facts = (&'static str, String, Option<(&'static str, Value)>);
 
 fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
@@ -615,7 +629,7 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                 }),
         ),
         "completed" => (
-            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough: each image after its caption.",
+            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough images.",
             read,
             None,
         ),
@@ -958,6 +972,36 @@ mod tests {
         );
     }
 
+    /// On a connection with cards, a delivered thread, or one whose change moved, is shown on
+    /// its card; other changes, and decisions, keep their plain facts.
+    #[test]
+    fn a_delivered_thread_event_offers_its_card() {
+        let (me, thread) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for change in ["completed", "submitted", "approved", "merged", "held"] {
+            let mut data = json!({"threadId": thread, "questions": []});
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            with_card(super::super::THREAD_UPDATED, change, &mut data);
+            assert_eq!(
+                data["showWith"],
+                json!({"tool":"show_thread","arguments":{"thread_id":thread}}),
+                "{change}"
+            );
+            assert!(data["summary"].as_str().unwrap().ends_with("Show it to the person with showWith: its card shows the walkthrough images and the change."));
+            assert_eq!(data["readWith"]["tool"], "read", "{change}");
+        }
+        for (event, change) in [
+            (super::super::THREAD_UPDATED, "progress"),
+            (super::super::THREAD_UPDATED, "failed"),
+            (super::super::DECISION_REQUESTED, "requested"),
+        ] {
+            let mut data = json!({"threadId": thread, "documentId": thread, "questions": []});
+            describe(event, change, &mut data, me);
+            let before = data.clone();
+            with_card(event, change, &mut data);
+            assert_eq!(data, before, "{event} {change}");
+        }
+    }
+
     /// A thread whose change couldn't be read keeps the change it last recorded, so the
     /// thread's own events still go out and the change is neither gone nor news again.
     #[test]
@@ -1133,33 +1177,26 @@ mod tests {
     }
 
     #[test]
-    fn a_delivered_thread_payload_links_its_pull_request_screenshots_and_preview() {
+    fn a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images() {
         let mut status = thread("completed", json!([]), 1);
         status["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
         status["screenshots"] = json!([
             {"id":"b","index":0,"caption":"Gray button","side":"before","generation":1,"url":"https://studio.example/b"},
-            {"id":"a","index":1,"caption":"Green button","side":"after","url":"https://studio.example/a"},
-            {"id":"m","index":2,"caption":"On a phone","url":"https://studio.example/m"}
         ]);
         status["previews"] = json!([{"name":"web","port":5173,"url":"https://studio.example/p"},{"name":"api","port":3000}]);
         let data = thread_payload("completed", &status);
         assert_eq!(data["pullRequest"], "https://github.com/acme/shop/pull/42");
-        assert_eq!(
-            data["screenshots"],
-            json!([
-                {"index":0,"caption":"Gray button","side":"before","url":"https://studio.example/b"},
-                {"index":1,"caption":"Green button","side":"after","url":"https://studio.example/a"},
-                {"index":2,"caption":"On a phone","url":"https://studio.example/m"}
-            ])
-        );
+        // The walkthrough is the card's, never a link the model could render as an image.
+        assert!(data.get("screenshots").is_none(), "{data}");
         assert_eq!(
             data["previews"],
             json!([{"name":"web","url":"https://studio.example/p"}])
         );
-        let untrusted = data["untrusted"].as_array().unwrap();
         assert!(
-            untrusted.contains(&json!("pullRequest")) && untrusted.contains(&json!("screenshots")),
-            "captions are the agent's text"
+            data["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("pullRequest"))
         );
         let quiet = thread_payload("completed", &thread("completed", json!([]), 1));
         for field in ["pullRequest", "screenshots", "previews"] {

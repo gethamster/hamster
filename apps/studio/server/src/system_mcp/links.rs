@@ -97,11 +97,12 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
                 result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
             }
+            // A walkthrough image is never a link the model could render: ChatGPT gates an
+            // image URL OpenAI hasn't seen in public, and the image needs a Studio session. The
+            // image blocks and the card's widget-only data carry the images instead.
             for shot in result["screenshots"].as_array_mut().into_iter().flatten() {
-                if let Some(shot_id) = uuid(&shot["id"]) {
-                    shot["url"] = json!(format!(
-                        "{origin}/api/v1/threads/{id}/screenshots/{shot_id}"
-                    ));
+                if let Some(shot) = shot.as_object_mut() {
+                    shot.remove("path");
                 }
             }
             // An app preview opens only where Studio's thread page offers it: running, and
@@ -180,18 +181,12 @@ mod tests {
             format!("https://studio.example/#thread={thread_id}")
         );
         let shot = Uuid::new_v4();
-        let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"label":"after"},{"id":"../evil"}],
+        let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"label":"after","path":format!("/api/v1/threads/{thread_id}/screenshots/{shot}")}],
             "previews":[{"port":5173,"active":true,"canOpen":true},{"port":3000,"active":false,"canOpen":true},{"port":4000,"active":true,"canOpen":false},{"port":80,"active":true,"canOpen":true}]});
         annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(status["studioUrl"], threads[0]["studioUrl"]);
-        assert_eq!(
-            status["screenshots"][0]["url"],
-            format!("https://studio.example/api/v1/threads/{thread_id}/screenshots/{shot}")
-        );
-        assert!(
-            status["screenshots"][1].get("url").is_none(),
-            "only UUIDs are linked"
-        );
+        // A walkthrough image is never a URL or path the model can render: only the card draws it.
+        assert_eq!(status["screenshots"][0], json!({"id":shot,"label":"after"}));
         assert_eq!(
             status["previews"][0]["url"],
             format!("https://studio.example/sandbox-previews/open/{thread_id}/5173")
