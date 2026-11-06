@@ -151,6 +151,17 @@ pub(crate) async fn status(
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
+/// Marks the project's threads whose summary links the pull request `url` as changed, so the
+/// events sweep re-reads them and announces its merge: a pull request merging is no team-work
+/// change of its own.
+pub(crate) async fn touch_linking(state: &AppState, project: Uuid, url: &str) -> AppResult<()> {
+    sqlx::query("UPDATE team_work SET updated_at=now() WHERE project_id=$1 AND progress ~* ($2 || '([^0-9]|$)')")
+        .bind(project)
+        .bind(regex::escape(url))
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}
 pub(crate) async fn external(
     state: &AppState,
     grant: &Grant,

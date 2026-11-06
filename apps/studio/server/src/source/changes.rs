@@ -407,13 +407,7 @@ async fn approve_as(
             if change.state == "merged"
                 && let Some(url) = &change.url
             {
-                // The thread that opened it shows the merge: the events sweep re-reads threads
-                // whose team work moved, and a pull request's merge is no team-work change.
-                sqlx::query("UPDATE team_work SET updated_at=now() WHERE project_id=$1 AND progress ~* ($2 || '([^0-9]|$)')")
-                    .bind(project)
-                    .bind(regex::escape(url))
-                    .execute(&state.pool)
-                    .await?;
+                crate::team_work::touch_linking(state, project, url).await?;
             }
             Ok(change)
         }

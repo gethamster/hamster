@@ -9,7 +9,8 @@ import { ListRow } from './components/ListRow';
 import { SearchInput } from './components/SearchInput';
 import { EmptyList } from './components/EmptyList';
 import { useListLayout } from './components/useListLayout';
-import { changeLabels, navigateReleases, type ReleaseChange } from './release-changes';
+import { changeLabels } from './change-labels.mjs';
+import { navigateReleases, type ReleaseChange } from './release-changes';
 
 const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'In progress', states: ['available', 'draft'] },

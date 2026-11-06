@@ -252,7 +252,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         next_step(&delivered),
         format!(
-            "Delivered. The change is ready to submit for review — submit it on the card or in Studio: {}",
+            "Delivered. The change is ready to submit for review — open it in Studio to submit it: {}",
             link(&live)
         )
     );
@@ -325,8 +325,8 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"change_id": live, "head_sha": head, "operation_id": Uuid::new_v4()}),
     )
     .await?;
-    assert!(
-        unapproved["structuredContent"]["error"]["code"].is_string(),
+    assert_eq!(
+        unapproved["structuredContent"]["error"]["code"], "invalid_input",
         "{unapproved}"
     );
     // A made-up approval, or a card given none, is a conflict: the card re-reads for a new one.
@@ -515,8 +515,23 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
             )
         }
     };
-    let ask = |thread: Uuid, operation: Uuid| json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": operation});
-    let refused = call(&blind, "ask_for_changes", ask(thread, Uuid::new_v4())).await?;
+    let ask = |thread: Uuid, operation: Uuid, approval: &str| json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": operation, "approval": approval});
+    let ask_binding = approvals::ask_binding(&thread.to_string());
+    // A finished thread's card carries the approval for asking.
+    let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
+    let ask_approval = card["_meta"][approvals::APPROVAL_META]["ask_for_changes"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!ask_approval.is_empty(), "{}", card["_meta"]);
+    let blind_approval =
+        approvals::mint(&pool, &blind, ChangeAction::AskForChanges, &ask_binding, "").await?;
+    let refused = call(
+        &blind,
+        "ask_for_changes",
+        ask(thread, Uuid::new_v4(), &blind_approval),
+    )
+    .await?;
     assert_eq!(
         (
             &refused["structuredContent"]["error"]["code"],
@@ -529,10 +544,44 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{refused}"
     );
     assert_eq!(commands(blind.actor_id).await?, 0);
+    // Without the card's approval, with a made-up one, or with an expired one, nothing is sent.
+    let unapproved = call(&full, "ask_for_changes", json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": Uuid::new_v4()})).await?;
+    assert_eq!(
+        unapproved["structuredContent"]["error"]["code"], "invalid_input",
+        "{unapproved}"
+    );
+    let made_up = call(
+        &full,
+        "ask_for_changes",
+        ask(thread, Uuid::new_v4(), "made-up"),
+    )
+    .await?;
+    assert_eq!(
+        made_up["structuredContent"]["error"]["code"], "conflict",
+        "{made_up}"
+    );
+    let stale =
+        approvals::mint(&pool, &full, ChangeAction::AskForChanges, &ask_binding, "").await?;
+    sqlx::query("UPDATE mcp_card_approvals SET expires_at=now()-interval '1 second' WHERE approval_hash=sha256($1::bytea)")
+        .bind(stale.as_bytes())
+        .execute(&pool)
+        .await?;
+    let expired = call(
+        &full,
+        "ask_for_changes",
+        ask(thread, Uuid::new_v4(), &stale),
+    )
+    .await?;
+    assert_eq!(
+        expired["structuredContent"]["error"]["recovery"],
+        "This card was open too long. Try again.",
+        "{expired}"
+    );
+    assert_eq!(commands(full.actor_id).await?, 0);
     let elsewhere = call(
         &full,
         "ask_for_changes",
-        ask(Uuid::new_v4(), Uuid::new_v4()),
+        ask(Uuid::new_v4(), Uuid::new_v4(), &ask_approval),
     )
     .await?;
     assert_eq!(
@@ -546,10 +595,15 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let operation = Uuid::new_v4();
-    let asked = call(&full, "ask_for_changes", ask(thread, operation)).await?;
+    let asked = call(
+        &full,
+        "ask_for_changes",
+        ask(thread, operation, &ask_approval),
+    )
+    .await?;
     let stored: Value = sqlx::query_scalar("SELECT request FROM commands WHERE actor_id=$1 AND operation_id=$2 AND kind='external:message'")
         .bind(full.actor_id)
-        .bind(format!("{DECIDE_KEY_PREFIX}{operation}"))
+        .bind(format!("{CARD_KEY_PREFIX}{operation}"))
         .fetch_one(&pool)
         .await?;
     assert_eq!(
@@ -584,7 +638,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let audited_asks: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='mcp_apps.ask_for_changes'")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(audited_asks, 3, "each ask is audited, refused or not");
+    assert_eq!(audited_asks, 5, "each ask is audited, refused or not");
     daemon.kill().await?;
     Ok(())
 }

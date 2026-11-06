@@ -61,11 +61,10 @@ export type ThreadCard = {
   /** Set only while the thread's preview opens. */
   previewUrl: string;
   change: SourceChange | null;
-  /** The one-time approval for the change's step, from widget-only `_meta`; "" when none was given. */
-  approvals: { submit: string; approve: string };
+  /** The card's one-time approvals, from widget-only `_meta`: for the change's step, and for asking on a finished
+   * thread; "" when none was given. */
+  approvals: { submit: string; approve: string; ask: string };
   walkthrough: { rows: WalkthroughImage[][]; images: WalkthroughImage[] };
-  /** The decision the thread delivers, linked when its project is known. */
-  provenance: { title: string; studioUrl: string } | null;
 };
 export type SourceChange = {
   id: string;
@@ -129,7 +128,7 @@ export const THREAD_WORDS: {
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
   openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openInReleases: string; reviewInReleases: string;
   needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
-  walkthrough: string; changes: string; moreFiles: (count: number) => string; scope: string;
+  walkthrough: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
   send: string; sending: string; sent: string; asked: string;
   closed: { blocked: string; failed: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;

@@ -414,21 +414,6 @@ export function sourceChange(value, studioOrigin) {
   };
 }
 
-/** The decision a thread delivers, from its scope binding: its title, and its Studio page when the project is known. */
-function provenance(binding, change, studioOrigin) {
-  const scope = object(object(binding).scope);
-  const title = text(scope.title);
-  if (!title) return null;
-  let project = "";
-  try {
-    project = new URLSearchParams(new URL(change?.studioUrl || "x:").hash.split("?")[1] ?? "").get("project") ?? "";
-  } catch {
-    // No change link: the chip names the decision without linking it.
-  }
-  const id = text(scope.fileId);
-  return { title, studioUrl: studioOrigin && project && id ? `${studioOrigin}/#${knowledgeHash({ project, doc: id })}` : "" };
-}
-
 export function threadCard(data, meta) {
   const source = object(data);
   const attention = object(source.attention);
@@ -471,9 +456,8 @@ export function threadCard(data, meta) {
     // Studio adds a preview's `url` only while it opens; it must be Studio's own.
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
     change,
-    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
+    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change), ask: text(approval.ask_for_changes) },
     walkthrough: walkthroughFromMeta(meta),
-    provenance: provenance(source.scopeBinding, change, studioOrigin),
   };
 }
 
@@ -504,7 +488,6 @@ export const THREAD_WORDS = {
   walkthrough: "Walkthrough",
   changes: "Changes",
   moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Studio`,
-  scope: "Delivers",
   message: "Message the thread",
   messageHelp: "The thread's agent takes this as its next instruction.",
   messagePlaceholder: "What should the agent do next?",

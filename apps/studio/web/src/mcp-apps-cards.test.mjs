@@ -330,7 +330,6 @@ test("a delivered thread's walkthrough comes from widget-only image data, a Befo
   assert.deepEqual(card.walkthrough.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
   assert.equal(card.walkthrough.images.length, 3);
   assert.equal(threadMeta(card), "Delivered · 3 screenshots · 1 file +3 \u22121");
-  assert.deepEqual(card.provenance, { title: "Green Get started button", studioUrl: `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${DOC}` });
 });
 
 test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
@@ -376,9 +375,9 @@ test("without a change, a delivered thread keeps its pull request and preview; a
 
 test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
-  assert.deepEqual(withApproval({ approve_change: "card-only" }).approvals, { submit: "", approve: "card-only" });
-  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "" });
-  assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "" });
+  assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });
+  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "", ask: "" });
+  assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "", ask: "" });
 });
 
 test("the composer follows Studio's: an open thread's agent takes a message, a finished one asks Chief for a follow-up", () => {

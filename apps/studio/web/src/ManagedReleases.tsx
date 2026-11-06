@@ -13,7 +13,8 @@ import { ImportedSourceReview } from './ImportedSourceReview';
 import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
-import { changeLabels, changeAction, loadChange, loadChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { changeLabels } from './change-labels.mjs';
+import { changeAction, loadChange, loadChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import './releases.css';
 
 export function ManagedReleases(props: ProjectSettingsProps) {

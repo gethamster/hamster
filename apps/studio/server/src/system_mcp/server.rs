@@ -324,7 +324,7 @@ impl SystemMcp {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let key = format!(
             "{}{}",
-            mcp_apps::DECIDE_KEY_PREFIX,
+            mcp_apps::CARD_KEY_PREFIX,
             call.arguments["operationId"].as_str().unwrap_or_default()
         );
         let outcome = self.decide_now(&call.arguments, access, &key).await;
@@ -437,7 +437,8 @@ impl SystemMcp {
             Err(refusal) => tools::result(refusal, true),
         };
         let mut result = self.with_walkthrough(&call, access, result).await;
-        if card == mcp_apps::Card::ShowThread {
+        // Only a host whose cards carry the person's own actions gets their approvals.
+        if card == mcp_apps::Card::ShowThread && mcp_apps::decides(host) {
             mcp_apps::approvals::for_card(&self.state.pool, &access.grant, &mut result).await;
         }
         Ok(result)
@@ -451,7 +452,7 @@ impl SystemMcp {
             Err(refused) => return Ok(refused),
         };
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-        let key = format!("{}{operation}", mcp_apps::DECIDE_KEY_PREFIX);
+        let key = format!("{}{operation}", mcp_apps::CARD_KEY_PREFIX);
         let outcome = acceptance::decide_as_member(
             &self.state,
             &access.grant,
@@ -493,7 +494,7 @@ impl SystemMcp {
             mcp_apps::ChangeRequest::Review { operation, .. }
             | mcp_apps::ChangeRequest::Ask { operation, .. } => *operation,
         };
-        let key = format!("{}{operation}", mcp_apps::DECIDE_KEY_PREFIX);
+        let key = format!("{}{operation}", mcp_apps::CARD_KEY_PREFIX);
         let outcome = self.change_now(action, request, access, &key).await;
         let recorded = agent_access::audit_operation(
             &self.state,
@@ -562,9 +563,22 @@ impl SystemMcp {
                 Ok(receipt)
             }
             mcp_apps::ChangeRequest::Ask {
-                thread, message, ..
+                thread,
+                message,
+                operation,
+                approval,
             } => {
                 crate::team_work::in_project(&self.state, grant, thread).await?;
+                mcp_apps::approvals::spend(
+                    &self.state.pool,
+                    grant,
+                    action,
+                    &mcp_apps::approvals::ask_binding(&thread.to_string()),
+                    "",
+                    operation,
+                    &approval,
+                )
+                .await?;
                 let member = crate::member_state(&self.state).await?;
                 crate::workspace::commands::execute_member(
                     &member,

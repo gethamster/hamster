@@ -36,16 +36,11 @@ pub(super) async fn pull_request(
     project: Uuid,
     url: &str,
 ) -> AppResult<Option<(i64, u64)>> {
-    let Some(path) = url.strip_prefix("https://github.com/") else {
+    let Some((full_name, number)) =
+        crate::github::pull_request_number(url).filter(|(_, number)| *number > 0)
+    else {
         return Ok(None);
     };
-    let [owner, name, "pull", number] = path.split('/').collect::<Vec<_>>()[..] else {
-        return Ok(None);
-    };
-    let Some(number) = number.parse::<u64>().ok().filter(|number| *number > 0) else {
-        return Ok(None);
-    };
-    let full_name = format!("{owner}/{name}");
     Ok(repositories(state, org, project)
         .await?
         .into_iter()
