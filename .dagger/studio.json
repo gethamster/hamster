@@ -14,15 +14,19 @@
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",
-    "apps/agent/extensions/sandbox-recipe",
     "apps/studio",
     "dagger.json",
+    "distribution/dependency-preparation",
+    "packages/dependency-preparation",
     "packages/identity",
     "packages/product-inventory",
     "packages/provider-library",
+    "scripts/dependency-preparation-package.py",
+    "scripts/local-dependency-preparation.py",
     "scripts/managed-studio.py",
     "scripts/native-host-amd64.py",
     "scripts/native-local-darwin-build.py",
-    "scripts/native-local-darwin.py"
+    "scripts/native-local-darwin.py",
+    "scripts/preparation-python.py"
   ]
 }
