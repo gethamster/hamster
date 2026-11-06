@@ -232,8 +232,8 @@ pub(super) async fn download(
 }
 
 /// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
-/// can read the thread; None when it took none, or when they are too busy to fit a tool
-/// result. Anyone else gets 404.
+/// can read the thread; None when it took none, none of them can be decoded, or they are too
+/// busy to fit a tool result. Anyone else gets 404.
 pub(crate) async fn collage(
     state: &AppState,
     actor: Uuid,

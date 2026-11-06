@@ -1,7 +1,10 @@
 //! The image an assistant gets with a delivered thread: its screenshots side by side, each
 //! under its label, as one JPEG small enough for a tool result (claude.ai keeps about
 //! 150,000 characters of one; two 1 MiB PNGs in base64 are 2.8 million).
-use image::{ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder, imageops};
+use image::{
+    DynamicImage, ImageFormat, ImageReader, Limits, Rgb, RgbImage, codecs::jpeg::JpegEncoder,
+    imageops,
+};
 use std::io::Cursor;
 
 /// Each screenshot's width: a pair is 1024 px wide.
@@ -43,15 +46,13 @@ pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec
         let width = shot.width().min(SHARE);
         let height = (u64::from(shot.height()) * u64::from(width) / u64::from(shot.width()))
             .clamp(1, MAX_HEIGHT.into()) as u32;
-        // Only the rows that stay after scaling are converted and scaled.
+        // Only the rows that stay after scaling are scaled, straight from the decoded image.
         let rows = (u64::from(height) * u64::from(shot.width()))
             .div_ceil(u64::from(width))
             .min(shot.height().into()) as u32;
-        let top = shot.crop_imm(0, 0, shot.width(), rows).to_rgb8();
-        panels.push((
-            *label,
-            imageops::resize(&top, width, height, imageops::FilterType::Triangle),
-        ));
+        let top = imageops::crop_imm(&shot, 0, 0, shot.width(), rows);
+        let scaled = imageops::resize(&*top, width, height, imageops::FilterType::Triangle);
+        panels.push((*label, DynamicImage::ImageRgba8(scaled).to_rgb8()));
     }
     if panels.is_empty() {
         return Ok(None);
