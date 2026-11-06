@@ -59,6 +59,25 @@ def installed(pin, platform):
         return None
 
 
+def retained_binaries(root, pins, platform):
+    # Controller/interpreter upgrades do not recompile an unchanged Releases worker.
+    for record in sorted(root.glob('*/tools.json')):
+        try:
+            previous = json.loads(record.with_name('sources.json').read_text())
+            expected = hashlib.sha256(json.dumps([previous, platform], sort_keys=True).encode()).hexdigest()
+            if record.parent.name != expected or any(previous[key] != pins[key] for key in ['releases', 'rust_image', 'ubuntu_image']):
+                continue
+            candidate = json.loads(record.read_text())
+            host = Path(candidate['releases_binary'])
+            worker = Path(candidate['runtime']['worker_binary'])
+            if candidate['runtime']['platform'] != platform: continue
+            if sha(host) == candidate['files'][str(host)] and sha(worker) == candidate['runtime']['worker_sha256']:
+                return host, worker
+        except (OSError, KeyError, ValueError):
+            continue
+    return None
+
+
 def prepare(system, root, platform):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     pins = json.loads((system / 'distribution/dependency-preparation/sources.json').read_text())
@@ -68,6 +87,7 @@ def prepare(system, root, platform):
         identity = hashlib.sha256(json.dumps([pins, platform], sort_keys=True).encode()).hexdigest()
         tools = root / identity
         tools.mkdir(exist_ok=True)
+        (tools / 'sources.json').write_text(json.dumps(pins, sort_keys=True) + '\n')
         cached = tools / 'tools.json'
         if result is None and cached.is_file():
             candidate = json.loads(cached.read_text())
@@ -76,50 +96,56 @@ def prepare(system, root, platform):
                 if sha(Path(candidate['runtime']['worker_binary'])) == candidate['runtime']['worker_sha256']:
                     result = candidate
         if result is None:
-            releases = checkout(root, 'releases', pins['releases'])
             sre = checkout(root, 'sre', pins['sre'])
-            # Build host control plane and Linux worker outside all Delivery environments.
-            target = tools / 'host-target'
-            environment = {key: value for key, value in os.environ.items()
-                           if not (key.startswith('CARGO_') and key != 'CARGO_HOME')
-                           and key not in ('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN')}
-            environment.update(CARGO_INCREMENTAL='0', CARGO_PROFILE_RELEASE_DEBUG='0', CARGO_BUILD_JOBS='2')
-            run(['cargo', 'build', '--locked', '--release', '--bin', 'releases', '--manifest-path', releases / 'Cargo.toml',
-                 '--target-dir', target], env=environment)
-            host = tools / 'releases-host'
-            shutil.copy2(target / 'release/releases', host)
-            shutil.rmtree(target)
-            linux_target = tools / 'linux-target'
-            linux_target.mkdir(exist_ok=True)
-            if shutil.disk_usage(root).free < 8 * 1024**3:
-                raise OSError('At least 8 GiB of free disk is required to provision the Linux preparation tools')
-            builder_image = 'system-preparation-tools:' + hashlib.sha256((identity + str(root)).encode()).hexdigest()[:24]
-            with tempfile.TemporaryDirectory(dir=tools) as context:
-                context = Path(context)
-                (context / 'Dockerfile').write_text(
-                    'FROM ' + pins['rust_image'] + ' AS toolchain\n'
-                    'FROM ' + pins['ubuntu_image'] + '\n'
-                    'RUN apt-get update && apt-get install -y --no-install-recommends build-essential clang ca-certificates git pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*\n'
-                    'COPY --from=toolchain /usr/local/rustup /usr/local/rustup\n'
-                    'COPY --from=toolchain /usr/local/cargo /usr/local/cargo\n'
-                    'ENV PATH=/usr/local/cargo/bin:$PATH RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo RUSTUP_TOOLCHAIN=1.98.0\n')
-                run(['docker', 'build', '--platform', platform, '--label', 'system.preparation-tools=' + identity,
-                     '--tag', builder_image, context])
-            # No Docker socket, credentials, or other project directories enter this builder.
-            # The rust image and source revision are installation pins.
-            try:
-                run(['docker', 'run', '--rm', '--platform', platform,
-                     '--mount', 'type=bind,source=' + str(releases) + ',target=/source,readonly',
-                     '--mount', 'type=bind,source=' + str(linux_target) + ',target=/target',
-                     '--env', 'CARGO_TARGET_DIR=/target', '--env', 'CARGO_INCREMENTAL=0',
-                     '--env', 'CARGO_PROFILE_RELEASE_DEBUG=0', '--env', 'CARGO_BUILD_JOBS=2',
-                     builder_image, 'cargo', 'build', '--locked', '--release', '--bin', 'releases',
-                     '--manifest-path', '/source/Cargo.toml'])
-                worker = tools / 'releases-linux'
-                shutil.copy2(linux_target / 'release/releases', worker)
-                shutil.rmtree(linux_target)
-            finally:
-                subprocess.run(['docker', 'image', 'rm', builder_image], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            retained = retained_binaries(root, pins, platform)
+            if retained is not None:
+                host, worker = tools / 'releases-host', tools / 'releases-linux'
+                if retained[0] != host: shutil.copy2(retained[0], host)
+                if retained[1] != worker: shutil.copy2(retained[1], worker)
+            else:
+                releases = checkout(root, 'releases', pins['releases'])
+                # Build host control plane and Linux worker outside all Delivery environments.
+                target = tools / 'host-target'
+                environment = {key: value for key, value in os.environ.items()
+                               if not (key.startswith('CARGO_') and key != 'CARGO_HOME')
+                               and key not in ('ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN')}
+                environment.update(CARGO_INCREMENTAL='0', CARGO_PROFILE_RELEASE_DEBUG='0', CARGO_BUILD_JOBS='2')
+                run(['cargo', 'build', '--locked', '--release', '--bin', 'releases', '--manifest-path', releases / 'Cargo.toml',
+                     '--target-dir', target], env=environment)
+                host = tools / 'releases-host'
+                shutil.copy2(target / 'release/releases', host)
+                shutil.rmtree(target)
+                linux_target = tools / 'linux-target'
+                linux_target.mkdir(exist_ok=True)
+                if shutil.disk_usage(root).free < 8 * 1024**3:
+                    raise OSError('At least 8 GiB of free disk is required to provision the Linux preparation tools')
+                builder_image = 'system-preparation-tools:' + hashlib.sha256((identity + str(root)).encode()).hexdigest()[:24]
+                with tempfile.TemporaryDirectory(dir=tools) as context:
+                    context = Path(context)
+                    (context / 'Dockerfile').write_text(
+                        'FROM ' + pins['rust_image'] + ' AS toolchain\n'
+                        'FROM ' + pins['ubuntu_image'] + '\n'
+                        'RUN apt-get update && apt-get install -y --no-install-recommends build-essential clang ca-certificates git pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*\n'
+                        'COPY --from=toolchain /usr/local/rustup /usr/local/rustup\n'
+                        'COPY --from=toolchain /usr/local/cargo /usr/local/cargo\n'
+                        'ENV PATH=/usr/local/cargo/bin:$PATH RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo RUSTUP_TOOLCHAIN=1.98.0\n')
+                    run(['docker', 'build', '--platform', platform, '--label', 'system.preparation-tools=' + identity,
+                         '--tag', builder_image, context])
+                # No Docker socket, credentials, or other project directories enter this builder.
+                # The rust image and source revision are installation pins.
+                try:
+                    run(['docker', 'run', '--rm', '--platform', platform,
+                         '--mount', 'type=bind,source=' + str(releases) + ',target=/source,readonly',
+                         '--mount', 'type=bind,source=' + str(linux_target) + ',target=/target',
+                         '--env', 'CARGO_TARGET_DIR=/target', '--env', 'CARGO_INCREMENTAL=0',
+                         '--env', 'CARGO_PROFILE_RELEASE_DEBUG=0', '--env', 'CARGO_BUILD_JOBS=2',
+                         builder_image, 'cargo', 'build', '--locked', '--release', '--bin', 'releases',
+                         '--manifest-path', '/source/Cargo.toml'])
+                    worker = tools / 'releases-linux'
+                    shutil.copy2(linux_target / 'release/releases', worker)
+                    shutil.rmtree(linux_target)
+                finally:
+                    subprocess.run(['docker', 'image', 'rm', builder_image], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             controller = tools / 'controller'
             controller.mkdir(exist_ok=True)
             for file in (sre / 'managed-releases').glob('*.py'):
@@ -161,7 +187,9 @@ def prepare(system, root, platform):
         # our content-addressed tool directories, never installed System resources.
         import re
         for previous in root.iterdir():
-            if previous != tools and previous.is_dir() and not previous.is_symlink() and re.fullmatch('[a-f0-9]{64}', previous.name):
+            obsolete_tool = previous != tools and re.fullmatch('[a-f0-9]{64}', previous.name)
+            obsolete_source = any(re.fullmatch(name + '-[a-f0-9]{40}', previous.name) and previous.name != name + '-' + pins[name]['commit'] for name in ['releases', 'sre'])
+            if previous.is_dir() and not previous.is_symlink() and (obsolete_tool or obsolete_source):
                 shutil.rmtree(previous)
         return output
 
