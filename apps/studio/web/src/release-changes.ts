@@ -1,19 +1,17 @@
 import { apiSession, ApiError, request } from './api';
+import type { ChangeState } from './change-labels.mjs';
 
 export type ReleaseChange = {
   id: string; provider: 'our_git' | 'github'; title: string;
   repositoryId: string; repository: string; branch: string; baseBranch: string;
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
-  state: 'available' | 'pending' | 'approved' | 'merging' | 'merged' | 'held' | 'closed' | 'draft';
+  state: ChangeState;
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean;
   checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
 };
-export const changeLabels: Record<ReleaseChange['state'], string> = {
-  available: 'Changes available', pending: 'Awaiting approval', approved: 'Approved', merging: 'Merging',
-  merged: 'Merged', held: 'Needs attention', closed: 'Closed', draft: 'Draft',
-};
+export { changeLabels } from './change-labels.mjs';
 
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes`;

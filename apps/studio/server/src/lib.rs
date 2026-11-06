@@ -80,6 +80,15 @@ fn health_response(
     response
 }
 
+/// The state a member acts in from their agent host: their own unscoped policy, never the
+/// connection's grant-scoped one. The grant only fixes who acts, and in which org and project.
+pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState> {
+    Ok(AppState {
+        authz: std::sync::Arc::new(authz::Authorization::new(state.pool.clone()).await?),
+        ..state.clone()
+    })
+}
+
 pub fn router(state: AppState) -> Router {
     let counters = std::sync::Arc::new(release_health::Counters::new());
     let web = ServeDir::new(&state.config.web_dir)

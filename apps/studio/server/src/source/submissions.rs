@@ -73,16 +73,27 @@ pub(super) async fn submit(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
-    state
-        .authz
-        .check(user.user_id, org, project, "git_write")
-        .await?;
+    submit_as(&state, user.user_id, org, project, input)
+        .await
+        .map(Json)
+}
+
+/// Freeze the thread's exact commit for review as `actor`, who needs `git_write`. The
+/// operation id names the submission: the same submission again is the same one.
+pub(super) async fn submit_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    input: Input,
+) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "git_write").await?;
     if !matches!(input.head_sha.len(), 40 | 64)
         || !input.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
     {
         return Err(AppError::Invalid("Provide the exact thread commit.".into()));
     }
-    let binding = repository(&state, org, project, input.thread_id).await?;
+    let binding = repository(state, org, project, input.thread_id).await?;
     if let Some(row) =
         sqlx::query("SELECT project_id,thread_id,head_sha FROM source_submissions WHERE id=$1")
             .bind(input.operation_id)
@@ -95,7 +106,7 @@ pub(super) async fn submit(
         {
             return Err(AppError::Conflict("Submission identity was reused.".into()));
         }
-        return Ok(Json(json!({"id":input.operation_id})));
+        return Ok(json!({"id":input.operation_id}));
     }
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
@@ -123,12 +134,12 @@ pub(super) async fn submit(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, project, "git_write")
+        .check_in_tx(&mut tx, actor, org, project, "git_write")
         .await?;
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(input.operation_id).bind(project).bind(input.thread_id).bind(binding.repository_id.parse::<Uuid>().map_err(|_|AppError::Forbidden)?).bind(base).bind(head).bind(tree).bind(user.user_id).execute(&mut *tx).await?;
+        .bind(input.operation_id).bind(project).bind(input.thread_id).bind(binding.repository_id.parse::<Uuid>().map_err(|_|AppError::Forbidden)?).bind(base).bind(head).bind(tree).bind(actor).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(json!({"id":input.operation_id})))
+    Ok(json!({"id":input.operation_id}))
 }
 
 #[derive(Deserialize)]
@@ -142,10 +153,25 @@ pub(super) async fn approve(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Json(input): Json<Approval>,
 ) -> AppResult<Json<Value>> {
+    approve_as(&state, user.user_id, org, project, id, input)
+        .await
+        .map(Json)
+}
+
+/// Approve the exact submitted commit as `actor`, who needs `git_merge`. The merge worker
+/// (`merge::run`) merges it.
+pub(super) async fn approve_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    input: Approval,
+) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
+        .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
     let row=sqlx::query("SELECT s.head_sha,s.state FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<String, _>("head_sha") != input.head_sha {
@@ -158,18 +184,18 @@ pub(super) async fn approve(
             "Source changed. Reconcile the thread and submit again.".into(),
         ));
     }
-    sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(user.user_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
-        user.user_id,
+        actor,
         project,
         "source.approve",
         json!({"submissionId":id,"headSha":input.head_sha}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"id":id})))
+    Ok(json!({"id":id}))
 }
 
 /// Read the frozen submission, so review never silently follows a moving branch.

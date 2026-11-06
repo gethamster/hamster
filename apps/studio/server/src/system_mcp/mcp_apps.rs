@@ -37,6 +37,9 @@ pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VI
 pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
+/// The widget-only result `_meta` key of a delivered thread card's walkthrough: each image as
+/// `{caption, side, src}`, `src` a JPEG `data:` URL. Never model-visible.
+pub const WALKTHROUGH_META: &str = "supabuild/walkthrough";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
@@ -97,9 +100,13 @@ pub fn routed(host: &agent_access::Host) -> bool {
     host.pinned && cards(host)
 }
 
-/// Whether this host's cards may carry a person's decision: every pinned card host. The
-/// person can also ask their agent to decide (`update knowledge/<documentId>/decision`), so
-/// a host that shows `decide_proposal` to its model grants nothing the person couldn't ask for.
+/// Whether this host's cards may carry a person's own action: every pinned card host. The
+/// guard is that the host is pinned and that the host keeps app-only tools (`decide_proposal`
+/// and the change actions) from its model, showing them only to the person on the card.
+/// Studio can't see who clicked: an agent on a host that ignored visibility could call them
+/// with the member's authority. `decide_proposal` matches what the person can already ask
+/// their agent for (`update knowledge/<documentId>/decision`); the change actions have no
+/// agent path.
 pub fn decides(host: &agent_access::Host) -> bool {
     routed(host)
 }
@@ -301,6 +308,257 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
     ))
 }
 
+/// A delivery thread's change, reviewed from its card by the person themselves: submitting
+/// the change for approval, approving it, or asking the thread for changes. Each is app-only,
+/// on every host that decides on cards, and runs on the member's own policy, as Studio does,
+/// audited as an agent operation. Like `decide_proposal`, none is a `Card` and no `openai/*`
+/// key names it. Submitting and approving also spend the card's one-time approval
+/// (`approvals`), which only the card sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeAction {
+    Submit,
+    Approve,
+    AskForChanges,
+}
+
+/// A change action's checked arguments.
+pub enum ChangeRequest {
+    /// Submit or approve one change at its exact head; approving a pull request also names
+    /// the exact base it was reviewed against. `approval` is the card's, for this action.
+    Review {
+        change_id: String,
+        head_sha: String,
+        base_sha: Option<String>,
+        operation: Uuid,
+        approval: String,
+    },
+    /// The person's message to the thread, as Studio's composer sends it.
+    Ask {
+        thread: Uuid,
+        message: String,
+        operation: Uuid,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewInput {
+    change_id: String,
+    head_sha: String,
+    base_sha: Option<String>,
+    operation_id: Uuid,
+    approval: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskInput {
+    thread_id: Uuid,
+    message: String,
+    operation_id: Uuid,
+}
+
+impl ChangeAction {
+    pub const ALL: [ChangeAction; 3] = [
+        ChangeAction::Submit,
+        ChangeAction::Approve,
+        ChangeAction::AskForChanges,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ChangeAction::Submit => "submit_change",
+            ChangeAction::Approve => "approve_change",
+            ChangeAction::AskForChanges => "ask_for_changes",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.name() == name)
+    }
+
+    /// The action's audit label: an `agent.operation` row with this operation, outside the
+    /// `external_agents` catalogue.
+    pub fn audit(self) -> &'static str {
+        match self {
+            ChangeAction::Submit => "mcp_apps.submit_change",
+            ChangeAction::Approve => "mcp_apps.approve_change",
+            ChangeAction::AskForChanges => "mcp_apps.ask_for_changes",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            ChangeAction::Submit => "Submit change",
+            ChangeAction::Approve => "Approve change",
+            ChangeAction::AskForChanges => "Ask for changes",
+        }
+    }
+
+    fn description(self) -> &'static str {
+        match self {
+            ChangeAction::Submit => {
+                "Submit a delivery thread's change for approval at its exact commit, as the person's own review."
+            }
+            ChangeAction::Approve => {
+                "Approve a submitted change at its exact commit for merging, as the person's own approval."
+            }
+            ChangeAction::AskForChanges => {
+                "Send the person's own message to a delivery thread, as Studio's composer does."
+            }
+        }
+    }
+
+    fn input_schema(self) -> Value {
+        let uuid =
+            |description: &str| json!({"type":"string","format":"uuid","description":description});
+        let operation = uuid("A new id for each click; the same id records one action");
+        let sha = |description: &str| json!({"type":"string","pattern":"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$","description":description});
+        let head = sha("The exact commit the person reviewed");
+        // An empty one is from a card given none: spending refuses it as a conflict, so the
+        // card re-reads and gets one.
+        let approval = json!({"type":"string","maxLength":64,"description":"The card's one-time approval for this action, from its show_thread result"});
+        let (properties, required) = match self {
+            ChangeAction::Submit => (
+                json!({
+                    "change_id": {"type":"string","pattern":"^thread:[0-9a-fA-F-]{36}$","description":"The thread's live change, thread:<threadId>"},
+                    "head_sha": head, "operation_id": operation, "approval": approval,
+                }),
+                &["change_id", "head_sha", "operation_id", "approval"][..],
+            ),
+            ChangeAction::Approve => (
+                json!({
+                    "change_id": {"type":"string","maxLength":200,"pattern":"^((submission|thread|revision):[0-9a-fA-F-]{36}|github:[1-9][0-9]*:[1-9][0-9]*)$","description":"The change to approve: submission:<submissionId>, or github:<repositoryId>:<number> for a pull request"},
+                    "head_sha": head, "operation_id": operation, "approval": approval,
+                    "base_sha": sha("A pull request's exact base, its sourceChange.baseSha; required for github: changes"),
+                }),
+                &["change_id", "head_sha", "operation_id", "approval"][..],
+            ),
+            ChangeAction::AskForChanges => (
+                json!({
+                    "thread_id": uuid("The delivery thread's id"),
+                    "message": {"type":"string","minLength":1,"maxLength":4000,"description":"The person's message, in their words"},
+                    "operation_id": operation,
+                }),
+                &["thread_id", "message", "operation_id"][..],
+            ),
+        };
+        json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+    }
+
+    fn receipt_schema(self) -> Value {
+        let string = || json!({"type":"string"});
+        match self {
+            ChangeAction::Submit | ChangeAction::Approve => json!({
+                "type": "object",
+                "properties": {
+                    "changeId": string(), "state": string(), "headSha": string(),
+                    "mergeSha": {"type":["string","null"]}, "studioUrl": string(),
+                },
+                "required": ["changeId", "state", "headSha", "mergeSha", "studioUrl"],
+            }),
+            ChangeAction::AskForChanges => json!({
+                "type": "object",
+                "properties": {"threadId": string(), "sent": {"type":"boolean"}, "studioUrl": string()},
+                "required": ["threadId", "sent", "studioUrl"],
+            }),
+        }
+    }
+
+    pub fn definition(self) -> Tool {
+        let output = json!({"type":"object","anyOf":[self.receipt_schema(), refusal_schema()]});
+        let meta = json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}});
+        Tool::new(self.name(), self.description(), object(self.input_schema()))
+            .with_title(self.title())
+            .with_raw_output_schema(object(output).into())
+            .with_annotations(
+                ToolAnnotations::with_title(self.title())
+                    .read_only(false)
+                    .destructive(false)
+                    .idempotent(true)
+                    .open_world(false),
+            )
+            .with_meta(MetaObject(object(meta)))
+    }
+
+    /// The action's compiled input schema, keyed by action.
+    fn validator(self) -> Option<&'static jsonschema::Validator> {
+        type Compiled = Vec<(ChangeAction, Option<jsonschema::Validator>)>;
+        static INPUTS: LazyLock<Compiled> = LazyLock::new(|| {
+            ChangeAction::ALL
+                .into_iter()
+                .map(|action| (action, compile(action.name(), &action.input_schema())))
+                .collect()
+        });
+        INPUTS
+            .iter()
+            .find(|(action, _)| *action == self)
+            .and_then(|(_, validator)| validator.as_ref())
+    }
+
+    /// The action's checked arguments, or the refusal for arguments that don't fit.
+    pub fn request(self, arguments: &Value) -> Result<ChangeRequest, Value> {
+        let validator = self.validator();
+        Ok(match self {
+            ChangeAction::Submit | ChangeAction::Approve => {
+                let input: ReviewInput =
+                    checked(self.name(), validator, arguments).map_err(refusal)?;
+                ChangeRequest::Review {
+                    change_id: input.change_id,
+                    head_sha: input.head_sha,
+                    base_sha: input.base_sha,
+                    operation: input.operation_id,
+                    approval: input.approval,
+                }
+            }
+            ChangeAction::AskForChanges => {
+                let input: AskInput =
+                    checked(self.name(), validator, arguments).map_err(refusal)?;
+                ChangeRequest::Ask {
+                    thread: input.thread_id,
+                    message: input.message,
+                    operation: input.operation_id,
+                }
+            }
+        })
+    }
+
+    /// The action's receipt, or its refusal with the path tools' codes, statuses and masking.
+    /// Its `recovery` is the card's wording for the person.
+    pub fn outcome(self, outcome: crate::error::AppResult<Value>) -> Value {
+        let error = match outcome {
+            Ok(receipt) => return tools::result(receipt, false),
+            Err(error) => error,
+        };
+        let expired = matches!(&error, crate::error::AppError::Conflict(message) if message == approvals::EXPIRED);
+        let (status, message) = tools::failure(error);
+        let code = tools::code(status);
+        let recovery = match (self, code) {
+            _ if expired => "This card was open too long. Try again.",
+            (ChangeAction::Submit, "forbidden") => {
+                "You need write access to Git on this project to submit it."
+            }
+            (ChangeAction::Approve, "forbidden") => {
+                "You need merge access to Git on this project to approve it."
+            }
+            (ChangeAction::AskForChanges, "forbidden") => "You need comment access on this thread.",
+            (ChangeAction::AskForChanges, "conflict") => {
+                "That message conflicts with an earlier one. Try again."
+            }
+            (_, "conflict") => "This change moved since you looked. Review it again.",
+            (_, "not_found") => "This change is gone or already handled.",
+            (_, "unavailable" | "internal") => {
+                "Studio couldn't confirm this. Check the change before trying again."
+            }
+            _ => "Studio couldn't do that. Review it in Studio.",
+        };
+        refusal(tools::result(
+            tools::error(code, status, &message, recovery),
+            true,
+        ))
+    }
+}
+
 /// What a successful card result is, for the view: one per card, and two for `show_thread`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -425,6 +683,7 @@ impl Kind {
                     "questions": array(),
                     "deliveries": array(),
                     "recovery": {},
+                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the member can read Git here, or the GitHub pull request its delivery opened when they administer the organization. Its state, exact revision, changed files and what the member may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),
                 }),
@@ -1007,3 +1266,8 @@ async fn cross_origin(mut response: Response) -> Response {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod change_tests;
+
+pub mod approvals;

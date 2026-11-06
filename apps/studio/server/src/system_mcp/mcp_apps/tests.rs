@@ -23,7 +23,7 @@ fn tools_json() -> Vec<Value> {
         .collect()
 }
 
-fn conforms(card: Card, result: &Value) -> Result<(), String> {
+pub(super) fn conforms(card: Card, result: &Value) -> Result<(), String> {
     let validator = jsonschema::validator_for(&card.output_schema()).unwrap();
     let issues: Vec<String> = validator
         .iter_errors(&result["structuredContent"])
@@ -615,6 +615,159 @@ fn decide_proposal_is_app_only() {
     }
 }
 
+/// The change actions are app-only like `decide_proposal`: no model reads them, no
+/// `openai/*` key names them, and each receipt and refusal fits its own outputSchema, with the
+/// card's recovery wording.
+#[test]
+fn change_actions_are_app_only_and_fit_their_output_schema() {
+    use crate::error::AppError;
+    let model_text: Vec<&str> = [
+        crate::system_mcp::server::INSTRUCTIONS,
+        ROUTING,
+        tools::ONTOLOGY,
+    ]
+    .into_iter()
+    .chain(Card::ALL.into_iter().map(Card::description))
+    .collect();
+    let id = Uuid::new_v4();
+    let head = "a".repeat(40);
+    for action in ChangeAction::ALL {
+        let tool = serde_json::to_value(action.definition()).unwrap();
+        assert_eq!(tool["name"], action.name());
+        assert_eq!(
+            tool["_meta"],
+            json!({"ui": {"resourceUri": *VIEW_URI, "visibility": ["app"]}}),
+            "{}",
+            action.name()
+        );
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+        assert_eq!(tool["annotations"]["readOnlyHint"], false);
+        for text in &model_text {
+            assert!(!text.contains(action.name()), "{text}");
+        }
+        let validator = jsonschema::validator_for(&tool["outputSchema"]).unwrap();
+        let fits = |result: &Value| {
+            let issues: Vec<String> = validator
+                .iter_errors(&result["structuredContent"])
+                .map(|e| e.to_string())
+                .collect();
+            assert!(issues.is_empty(), "{issues:?} in {result}");
+        };
+        let receipt = match action {
+            ChangeAction::AskForChanges => {
+                json!({"threadId": id, "sent": true, "studioUrl": "https://studio.example/#thread=x"})
+            }
+            _ => {
+                json!({"changeId": format!("submission:{id}"), "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": "https://studio.example/#releases"})
+            }
+        };
+        let done = action.outcome(Ok(receipt));
+        assert_eq!(done["isError"], false, "{done}");
+        fits(&done);
+        let recovery = |error: AppError| {
+            let refused = action.outcome(Err(error));
+            fits(&refused);
+            (
+                refused["isError"].clone(),
+                refused["structuredContent"]["error"]["recovery"].clone(),
+            )
+        };
+        let forbidden = match action {
+            ChangeAction::Submit => "You need write access to Git on this project to submit it.",
+            ChangeAction::Approve => "You need merge access to Git on this project to approve it.",
+            ChangeAction::AskForChanges => "You need comment access on this thread.",
+        };
+        let conflict = match action {
+            ChangeAction::AskForChanges => "That message conflicts with an earlier one. Try again.",
+            _ => "This change moved since you looked. Review it again.",
+        };
+        assert_eq!(
+            recovery(AppError::Forbidden),
+            (json!(false), json!(forbidden))
+        );
+        assert_eq!(
+            recovery(AppError::Conflict("Moved.".into())),
+            (json!(false), json!(conflict))
+        );
+        // An approval that only ran out of time says so, not that the change moved.
+        assert_eq!(
+            recovery(AppError::Conflict(approvals::EXPIRED.into())),
+            (
+                json!(false),
+                json!("This card was open too long. Try again.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::NotFound),
+            (
+                json!(false),
+                json!("This change is gone or already handled.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::Unavailable("storage".into())),
+            (
+                json!(true),
+                json!("Studio couldn't confirm this. Check the change before trying again.")
+            )
+        );
+        assert_eq!(
+            recovery(AppError::Invalid("No.".into())),
+            (
+                json!(false),
+                json!("Studio couldn't do that. Review it in Studio.")
+            )
+        );
+        let invalid = action.request(&json!({"extra": 1})).err().unwrap();
+        assert_eq!(invalid["isError"], false, "{invalid}");
+        assert_eq!(
+            invalid["structuredContent"]["error"]["code"],
+            "invalid_input"
+        );
+        fits(&invalid);
+    }
+    let op = Uuid::new_v4();
+    assert!(matches!(
+        ChangeAction::Submit.request(&json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "a"})),
+        Ok(ChangeRequest::Review { operation, approval, .. }) if operation == op && approval == "a"
+    ));
+    for refused in [
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": "abc", "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": "x", "approval": "a"}),
+        // Only the card has an approval.
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "x".repeat(65)}),
+    ] {
+        assert!(ChangeAction::Submit.request(&refused).is_err(), "{refused}");
+    }
+    assert!(
+        ChangeAction::Approve
+            .request(&json!({"change_id": format!("submission:{id}"), "head_sha": "b".repeat(64), "operation_id": op, "approval": "a"}))
+            .is_ok()
+    );
+    for refused in [
+        json!({"change_id": "submission:../x", "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op}),
+    ] {
+        assert!(
+            ChangeAction::Approve.request(&refused).is_err(),
+            "{refused}"
+        );
+    }
+    assert!(matches!(
+        ChangeAction::AskForChanges.request(&json!({"thread_id": id, "message": "Make it blue.", "operation_id": op})),
+        Ok(ChangeRequest::Ask { thread, .. }) if thread == id
+    ));
+    for message in [String::new(), "x".repeat(4001)] {
+        assert!(
+            ChangeAction::AskForChanges
+                .request(&json!({"thread_id": id, "message": message, "operation_id": op}))
+                .is_err()
+        );
+    }
+}
+
 /// Every card's result carries its structured content as text, so a host that renders no
 /// card still gives the model the Studio link.
 #[test]
@@ -715,13 +868,16 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let chatgpt = || grant_for("chatgpt-fixture");
     let listed = rpc(chatgpt(), "tools/list", json!({})).await?;
     let listed = listed["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(listed.len(), 14);
+    assert_eq!(listed.len(), 17);
     assert_eq!(
         listed[7..13],
         tools_json()[..],
         "the SDK passes every card field through"
     );
     assert_eq!(listed[13], serde_json::to_value(decide_definition())?);
+    for (listed, action) in listed[14..].iter().zip(ChangeAction::ALL) {
+        assert_eq!(listed, &serde_json::to_value(action.definition())?);
+    }
     let resources = rpc(chatgpt(), "resources/list", json!({})).await?;
     let resources = resources["result"]["resources"].as_array().unwrap().clone();
     assert_eq!(resources.len(), 2);
@@ -768,8 +924,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 14, "{listed}");
+    assert_eq!(names.len(), 17, "{listed}");
     assert!(names.contains(&DECIDE), "{listed}");
+    for action in ChangeAction::ALL {
+        assert!(names.contains(&action.name()), "{listed}");
+    }
     let handshake = rpc(claude(), "initialize", initialize.clone()).await?;
     assert_eq!(
         handshake["result"]["instructions"],
@@ -785,7 +944,11 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         let listed = rpc(grant_for(client), "tools/list", json!({})).await?;
         let tools = listed["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 13, "{kind}: cards, never decide");
-        assert!(tools.iter().all(|tool| tool["name"] != DECIDE), "{kind}");
+        assert!(
+            tools.iter().all(|tool| tool["name"] != DECIDE
+                && ChangeAction::parse(tool["name"].as_str().unwrap()).is_none()),
+            "{kind}"
+        );
         let handshake = rpc(grant_for(client), "initialize", initialize.clone()).await?;
         assert_eq!(
             handshake["result"]["instructions"],
@@ -802,6 +965,17 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         .await?;
         assert_eq!(decide["error"]["code"], -32602, "{kind}: {decide}");
         assert_eq!(decide["error"]["message"], tools::unknown_tool(DECIDE));
+        for action in ChangeAction::ALL {
+            let refused = call_as(
+                state.clone(),
+                grant_for(client),
+                None,
+                action.name(),
+                json!({}),
+            )
+            .await?;
+            assert_eq!(refused["error"]["code"], -32602, "{kind}: {refused}");
+        }
     }
 
     let other = || grant_for("claude-code");
@@ -948,7 +1122,11 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
 
 /// A member's grant as a ChatGPT connection: its connection's client registered only
 /// ChatGPT's callback.
-async fn as_chatgpt(pool: &sqlx::PgPool, grant: &mut Grant, client: &str) -> anyhow::Result<()> {
+pub(super) async fn as_chatgpt(
+    pool: &sqlx::PgPool,
+    grant: &mut Grant,
+    client: &str,
+) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,'ChatGPT',$2,now()+interval '1 day') ON CONFLICT DO NOTHING")
         .bind(client)
         .bind(vec![agent_access::CHATGPT_REDIRECT_URI])
@@ -1225,8 +1403,11 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             (&resolved["sandbox_name"], &resolved["ready"]),
             (&json!("tm-delivered"), &json!(true))
         );
-        // claude.ai keeps about 150,000 characters of a tool result.
-        let size = delivered.to_string().len();
+        // claude.ai keeps about 150,000 characters of a tool result; a card's widget-only
+        // `_meta` is not the model's.
+        let mut model = delivered.clone();
+        model.as_object_mut().unwrap().remove("_meta");
+        let size = model.to_string().len();
         assert!(size < 150_000, "{size} characters");
         let [before, after] = images(&delivered)
             .try_into()
@@ -1245,9 +1426,19 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .iter()
             .map(|block| block["type"].as_str().unwrap())
             .collect();
-        assert_eq!(kinds, ["text", "text", "image", "text", "image"]);
+        assert_eq!(kinds, ["text", "text", "text", "image", "text", "image"]);
+        let next = content[1]["text"].as_str().unwrap();
+        assert!(
+            next.starts_with(
+                "Delivered. Pull request: https://github.com/acme/shop/pull/42. Preview: "
+            ) && next.ends_with(&format!(
+                "Studio: {}",
+                status["studioUrl"].as_str().unwrap()
+            )),
+            "the next step in words, after the JSON: {next}"
+        );
         assert_eq!(
-            (&content[1]["text"], &content[3]["text"]),
+            (&content[2]["text"], &content[4]["text"]),
             (
                 &json!(
                     "Walkthrough image 1 of 2, captioned by the delivery agent: \"Before · before view\""
@@ -1258,6 +1449,33 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             ),
             "each image follows its caption"
         );
+        // Only the card carries the same images for its own view, never as a link.
+        match delivered["_meta"][WALKTHROUGH_META].as_array() {
+            Some(shown) => {
+                assert_eq!(delivered["_meta"][CARD_META]["kind"], "thread");
+                let sides: Vec<(&Value, &Value)> = shown
+                    .iter()
+                    .map(|shot| (&shot["caption"], &shot["side"]))
+                    .collect();
+                assert_eq!(
+                    sides,
+                    [
+                        (&json!("Before · before view"), &json!("before")),
+                        (&json!("After · after view"), &json!("after"))
+                    ]
+                );
+                for (shot, image) in shown.iter().zip([3, 5]) {
+                    assert_eq!(
+                        shot["src"].as_str().unwrap(),
+                        format!(
+                            "data:image/jpeg;base64,{}",
+                            content[image]["data"].as_str().unwrap()
+                        )
+                    );
+                }
+            }
+            None => assert!(delivered.get("_meta").is_none(), "a read has no card"),
+        }
     }
     // Asleep, it keeps the link while it is retained: opening it wakes the sandbox.
     sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
@@ -1299,7 +1517,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A status that leaves too little room for the image keeps its text alone: grown so the
     // text fits the cap and the text with the caption and image would not. The status holds
     // it twice.
-    let added = 2 + shown["content"][1].to_string().len() + shown["content"][2].to_string().len();
+    let added = 2 + shown["content"][2].to_string().len() + shown["content"][3].to_string().len();
     let text = shown.to_string().len() - added;
     let grow = (150_000 - text - added / 2) / 2;
     sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
@@ -1315,7 +1533,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let bare_status = read(&bare_owner, bare).await?;
     assert!(
-        images(&bare_status).is_empty() && bare_status["content"].as_array().unwrap().len() == 1,
+        images(&bare_status).is_empty() && bare_status["content"].as_array().unwrap().len() == 2,
         "no screenshots, text only"
     );
     let refused = read(&outsider, thread).await?;

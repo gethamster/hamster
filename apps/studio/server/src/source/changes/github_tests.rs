@@ -93,10 +93,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .bind(org)
     .execute(&pool)
     .await?;
-    let user = CurrentUser {
-        user_id: actor,
-        session_id: Uuid::new_v4(),
-    };
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,1,'owner','Organization',$2)").bind(org).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,9,'owner/repo','main',$3)").bind(project_id).bind(org).bind(actor).execute(&pool).await?;
     let fixture = Arc::new(Mutex::new(Fixture {
@@ -131,7 +127,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let context = || Review {
         state: &state,
-        user,
+        actor,
         org,
         project_id,
         repository: &repo,
@@ -213,22 +209,103 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(fixture.lock().unwrap().reviews, 1);
     assert_eq!(fixture.lock().unwrap().merges, 1);
     assert!(matches!(
-        super::super::authorize(
-            &state,
-            &CurrentUser {
-                user_id: Uuid::new_v4(),
-                session_id: Uuid::new_v4()
-            },
-            org,
-            project_id
-        )
-        .await,
+        super::super::authorize(&state, Uuid::new_v4(), org, project_id).await,
         Err(AppError::Forbidden)
     ));
     assert!(matches!(
-        super::super::authorize(&state, &user, org, Uuid::new_v4()).await,
+        super::super::authorize(&state, actor, org, Uuid::new_v4()).await,
         Err(AppError::NotFound)
     ));
     server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_thread_pull_request_is_its_github_change_for_an_administrator()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_thread_change", thread_change).await
+}
+
+/// A thread's pull request URL names its change only in one of the project's selected
+/// repositories, and only a member with `manage_org` reads it, as on the Releases page.
+async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'GitHub thread','github-thread')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,1,'owner','Organization',$2)").bind(org).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,9,'owner/repo','main',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
+    for (url, change) in [
+        ("https://github.com/owner/repo/pull/7", Some((9, 7))),
+        ("https://github.com/Owner/Repo/pull/42", Some((9, 42))),
+        ("https://github.com/owner/other/pull/7", None),
+        ("https://github.com/owner/repo/pull/0", None),
+        ("https://github.com/owner/repo/issues/7", None),
+        ("https://gitlab.com/owner/repo/pull/7", None),
+    ] {
+        assert_eq!(
+            pull_request(&state, org, project, url).await?,
+            change,
+            "{url}"
+        );
+    }
+    assert_eq!(
+        pull_request(
+            &state,
+            org,
+            Uuid::new_v4(),
+            "https://github.com/owner/repo/pull/7"
+        )
+        .await?,
+        None,
+        "another project's repositories name nothing"
+    );
+    // A member who reads Git but can't manage the organization never reads the pull request.
+    let reader = Uuid::new_v4();
+    let role = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Git reader')")
+        .bind(reader)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(reader)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git reader fixture',ARRAY['read','git_read'])")
+        .bind(role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(reader).bind(role).execute(&pool).await?;
+    let thread = Uuid::new_v4();
+    let url = Some("https://github.com/owner/repo/pull/7");
+    for member in [reader, Uuid::new_v4()] {
+        assert!(
+            super::super::thread_change(&state, member, org, project, thread, url)
+                .await?
+                .is_none(),
+            "no manage_org, no pull request"
+        );
+    }
+    assert!(
+        super::super::thread_change(&state, actor, org, project, thread, None)
+            .await?
+            .is_none(),
+        "a thread without a pull request has no change"
+    );
+    // The administrator's read goes to GitHub for the pull request (`detail`), which this
+    // process has no GitHub App for: the change is looked up, never skipped.
+    assert!(
+        super::super::thread_change(&state, actor, org, project, thread, url)
+            .await
+            .is_err()
+    );
     Ok(())
 }

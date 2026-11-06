@@ -398,15 +398,15 @@ pub async fn changed_invocations(
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in the grant's project whose stored team-work state changed since
-/// `since`, oldest change first.
+/// Delivery threads in the grant's project whose stored team-work state, or whose Our Git
+/// submission (submitted, approved, merged or held), changed since `since`, oldest change first.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 ORDER BY updated_at LIMIT $5")
+    Ok(sqlx::query_as("SELECT thread_id,max(updated_at) AS updated_at FROM (SELECT thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=$2 AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=$2 AND s.project_id=$2 AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY thread_id ORDER BY max(updated_at) LIMIT $5")
         .bind(grant.org_id).bind(grant.project_id).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
 }

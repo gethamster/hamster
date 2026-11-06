@@ -3,6 +3,8 @@
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
+import { changeLabels } from "./change-labels.mjs";
+import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 
 export const INLINE_ROWS = 3;
 export const MORE_ROWS = 8;
@@ -362,7 +364,72 @@ export function distinctStage(state, stage) {
 // A pull request link as Studio writes it.
 const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-export function threadCard(data) {
+/** The widget-only walkthrough Studio puts beside a delivered thread's card (`_meta["supabuild/walkthrough"]`): rows
+ * of images in order, a Before / After pair side by side, each named by its caption. Only inline image data is drawn,
+ * never a URL. */
+export function walkthroughFromMeta(meta) {
+  const items = list(object(meta)["supabuild/walkthrough"]).map(object)
+    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the images.
+    .map((item, index) => {
+      const shown = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(text(item.src)) && walkthroughImage(index, item.caption, undefined, text(item.src));
+      return shown ? { ...shown, side: { before: "Before", after: "After" }[text(item.side)] } : null;
+    })
+    .filter(Boolean);
+  return { rows: walkthroughRows(items), images: items.map(item => item.image) };
+}
+
+const CHANGE_STATES = new Set(Object.keys(changeLabels));
+const count = value => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+
+/** The thread's Source change (`sourceChange`) as the card shows it, or null. Its Studio link must be Studio's own. */
+export function sourceChange(value, studioOrigin) {
+  const data = object(value);
+  const state = text(data.state);
+  if (!text(data.id) || !CHANGE_STATES.has(state)) return null;
+  const access = object(data.access);
+  const files = list(data.files).map(object).filter(file => text(file.path))
+    .map(file => ({ path: text(file.path), additions: count(file.additions), deletions: count(file.deletions) }));
+  const studioUrl = text(data.studioUrl);
+  return {
+    id: text(data.id),
+    provider: text(data.provider),
+    state,
+    label: changeLabels[state],
+    canReview: data.canReview === true,
+    canApprove: data.canApprove === true,
+    access: { review: access.review === true, approve: access.approve === true },
+    repository: text(data.repository),
+    branch: text(data.branch),
+    baseBranch: text(data.baseBranch),
+    headSha: text(data.headSha),
+    baseSha: text(data.baseSha),
+    mergeSha: text(data.mergeSha),
+    blockers: list(data.blockers).map(text).filter(Boolean),
+    files,
+    fileCount: Math.max(count(data.fileCount), files.length),
+    additions: count(data.additions),
+    deletions: count(data.deletions),
+    project: text(data.project),
+    studioUrl: studioOrigin && isStudioUrl(studioUrl, studioOrigin) ? studioUrl : "",
+  };
+}
+
+/** The decision a thread delivers, from its scope binding: its title, and its Studio page when the project is known. */
+function provenance(binding, change, studioOrigin) {
+  const scope = object(object(binding).scope);
+  const title = text(scope.title);
+  if (!title) return null;
+  let project = "";
+  try {
+    project = new URLSearchParams(new URL(change?.studioUrl || "x:").hash.split("?")[1] ?? "").get("project") ?? "";
+  } catch {
+    // No change link: the chip names the decision without linking it.
+  }
+  const id = text(scope.fileId);
+  return { title, studioUrl: studioOrigin && project && id ? `${studioOrigin}/#${knowledgeHash({ project, doc: id })}` : "" };
+}
+
+export function threadCard(data, meta) {
   const source = object(data);
   const attention = object(source.attention);
   const waiting = object(attention.waitingFor);
@@ -378,26 +445,165 @@ export function threadCard(data) {
   try {
     studioOrigin = new URL(studioUrl).origin;
   } catch {
-    // No Studio link: no preview is offered either.
+    // No Studio link: no preview or change link is offered either.
   }
+  const change = sourceChange(source.sourceChange, studioOrigin);
+  // The one-time approval for the change's step, which only the card sees (`_meta`, never the model): submitting and
+  // approving send it back.
+  const approval = object(object(meta)["supabuild/approval"]);
+  const openQuestions = questions.filter(item => !item.answer);
   return {
     kind: "thread",
     threadId: text(source.threadId),
     title: displayTitle(source, "Untitled thread"),
     state: text(attention.state) || "Working",
     stage: distinctStage(text(attention.state) || "Working", text(attention.stage)),
+    work: text(source.state),
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
     progress: text(source.progress),
     questions,
-    openQuestions: questions.filter(item => !item.answer),
+    openQuestions,
     deliveries,
     latestDelivery: deliveries.reduce((latest, item) => !latest || (item.sequence ?? 0) >= (latest.sequence ?? 0) ? item : latest, null),
     studioUrl,
     pullRequestUrl: PULL_REQUEST.test(text(source.pullRequest)) ? text(source.pullRequest) : "",
     // Studio adds a preview's `url` only while it opens; it must be Studio's own.
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
+    change,
+    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
+    walkthrough: walkthroughFromMeta(meta),
+    provenance: provenance(source.scopeBinding, change, studioOrigin),
   };
+}
+
+/** The thread card's words for the change review and the composer, in one place. */
+export const THREAD_WORDS = {
+  delivered: "Delivered",
+  screenshots: count => `${count} ${count === 1 ? "screenshot" : "screenshots"}`,
+  files: (count, additions, deletions) => `${count} ${count === 1 ? "file" : "files"} +${additions} \u2212${deletions}`,
+  mergingInto: base => base ? `Merging into ${base}` : "Merging",
+  mergedInto: base => base ? `Merged into ${base}` : "Merged",
+  mergedAs: sha => `Merged as ${sha.slice(0, 12)}`,
+  submit: "Submit for review",
+  submitting: "Submitting…",
+  submitted: "Submitted for review",
+  approve: "Approve and merge",
+  approving: "Approving…",
+  approved: "Approved. Merging now.",
+  openPreview: "Open preview",
+  openPullRequest: "Open pull request",
+  openInStudio: "Open in Studio",
+  reviewInStudio: "Review in Studio",
+  openInReleases: "Open in Releases",
+  reviewInReleases: "Review in Releases",
+  needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
+  needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
+  needsAdmin: "Approving a pull request here needs organization admin access in Studio.",
+  held: "This change needs attention in Studio.",
+  walkthrough: "Walkthrough",
+  changes: "Changes",
+  moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Studio`,
+  scope: "Delivers",
+  message: "Message the thread",
+  messageHelp: "The thread's agent takes this as its next instruction.",
+  messagePlaceholder: "What should the agent do next?",
+  ask: "Ask for changes",
+  askHelp: "Chief starts a follow-up thread with these changes.",
+  askPlaceholder: "What should change?",
+  send: "Send",
+  sending: "Sending…",
+  sent: "Sent to the thread.",
+  asked: "Asked for changes. Chief is starting a follow-up thread.",
+  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. Open it in Studio to retry it." },
+  answerFirst: "To answer a question, reply in this chat.",
+  chatCantRun: "This chat couldn’t run that. Review it in Studio.",
+  refused: "Studio couldn’t do that. Review it in Studio.",
+  notSent: "Your message wasn’t sent. Try again.",
+};
+
+/** What the change asks of this person next: `act` (submit or approve) when they can do it here, else `note`, the
+ * plain reason they can't (a missing permission or Studio's blocker); both empty when nothing waits on them. */
+export function changeStep(change) {
+  if (!change) return { act: "", note: "" };
+  const blocker = change.blockers[0] ?? "";
+  switch (change.state) {
+    case "available":
+      if (change.canReview) return { act: "submit", note: "" };
+      return { act: "", note: !change.access.review ? THREAD_WORDS.needsWrite(change.project) : blocker };
+    case "pending":
+      if (change.canApprove) return { act: "approve", note: "" };
+      if (!change.access.approve) return { act: "", note: change.provider === "github" ? THREAD_WORDS.needsAdmin : THREAD_WORDS.needsMerge(change.project, change.access.review) };
+      return { act: "", note: blocker };
+    case "held": return { act: "", note: blocker || THREAD_WORDS.held };
+    default: return { act: "", note: "" };
+  }
+}
+
+/** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
+ * preview, change: the change in Studio's Releases, studio: the thread in Studio). A change offers its next step and
+ * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
+ * delivered thread offers its pull request and preview, any other thread Studio. Never a button its person can't use. */
+export function threadActionPlan(card) {
+  const preview = card.previewUrl ? [{ key: "preview", label: THREAD_WORDS.openPreview }] : [];
+  const change = card.change;
+  const plan = (() => {
+    if (!change) {
+      const delivered = [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : []), ...preview];
+      return delivered.length ? delivered : [{ key: "studio", label: THREAD_WORDS.openInStudio }];
+    }
+    // The change's page in Studio's Releases, named apart from the thread's own "Open in Studio"; the thread's page
+    // when the change has no link.
+    const releases = review => change.studioUrl
+      ? [{ key: "change", label: review ? THREAD_WORDS.reviewInReleases : THREAD_WORDS.openInReleases }]
+      : [{ key: "studio", label: review ? THREAD_WORDS.reviewInStudio : THREAD_WORDS.openInStudio }];
+    const { act } = changeStep(change);
+    if (act === "submit") return [{ key: "submit", label: THREAD_WORDS.submit }, ...preview];
+    if (act === "approve") return [{ key: "approve", label: THREAD_WORDS.approve }, ...preview];
+    switch (change.state) {
+      case "merged": return [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : releases(false)), ...preview];
+      case "held": return releases(false);
+      case "approved": case "merging": return preview.length ? preview : releases(false);
+      default: return [...preview, ...releases(true)];
+    }
+  })();
+  return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
+}
+
+/** The muted line under the title: what the pill doesn't say. With a change: Delivered, the screenshots, then the
+ * files (or where it merged); otherwise the stage when it says more than the pill, open questions and a delivery that
+ * hasn't landed. */
+export function threadMeta(card) {
+  const shots = card.walkthrough.images.length;
+  const change = card.change;
+  if (change) {
+    const where = change.state === "merged" ? THREAD_WORDS.mergedInto(change.baseBranch)
+      : change.state === "approved" || change.state === "merging" ? THREAD_WORDS.mergingInto(change.baseBranch)
+      : change.fileCount ? THREAD_WORDS.files(change.fileCount, change.additions, change.deletions) : "";
+    return [card.work === "completed" && THREAD_WORDS.delivered, shots > 0 && THREAD_WORDS.screenshots(shots), where].filter(Boolean).join(" · ");
+  }
+  const questions = card.openQuestions.length;
+  const delivery = card.latestDelivery && card.latestDelivery.state !== "delivered" ? card.latestDelivery : null;
+  return [
+    card.stage,
+    shots > 0 && THREAD_WORDS.screenshots(shots),
+    questions > 0 && `${questions} open ${questions === 1 ? "question" : "questions"}`,
+    delivery && `${delivery.sequence === null ? "Delivery" : `Delivery ${delivery.sequence}`}: ${(DELIVERY_LABELS[delivery.state] ?? "Pending").toLowerCase()}`,
+  ].filter(Boolean).join(" · ");
+}
+
+export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed", withdrawn: "Withdrawn" };
+
+/** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
+ * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, which
+ * starts a follow-up thread, as Studio's composer does), `closed` (blocked or failed: Studio only, with `note`), or
+ * none while a question waits for its answer or the thread hasn't started. */
+export function threadComposer(card) {
+  if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
+  if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
+  if (card.work === "completed") return { mode: "ask", note: "" };
+  if (card.work === "blocked" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
+  return { mode: "", note: "" };
 }
 
 export function threadsCard(data) {
@@ -511,7 +717,7 @@ export function cardModel(kind, result, input) {
     case "decisions": return decisionsCard(data);
     case "decision": return decisionCard(data);
     case "capture": return captureCard(data, input);
-    case "thread": return threadCard(data);
+    case "thread": return threadCard(data, result._meta);
     case "threads": return threadsCard(data);
     case "guidance": return guidanceCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };
@@ -571,17 +777,18 @@ function cancelledCard(result) {
  * missing or host-refused decision re-reads the card (`refresh`), which shows what is true now;
  * a host may turn any result into a rejection, so a host refusal is no verdict until the re-read says so. A refusal
  * that retrying can't help links `studioUrl`, the decision's Studio page, and the card offers that instead. A host
- * error that carries none of Studio's JSON never reached Studio, so it can be retried. */
-export function decideOutcome(result, studioUrl = "") {
+ * error that carries none of Studio's JSON never reached Studio, so it can be retried. The thread card's change actions
+ * (submit_change, approve_change, ask_for_changes) share it with their own `words` (`chatCantRun`, `refused`). */
+export function decideOutcome(result, studioUrl = "", words = CARD_WORDS) {
   const error = object(object(object(result).structuredContent).error);
   const code = typeof error.code === "string" ? error.code : "";
-  if (code === HOST_REFUSED) return { done: false, message: CARD_WORDS.chatCantRun, retry: false, refresh: true, studioUrl, host: true };
+  if (code === HOST_REFUSED) return { done: false, message: words.chatCantRun, retry: false, refresh: true, studioUrl, host: true };
   if (!code) return result.isError ? { done: false, message: CARD_WORDS.unreachable, retry: true, refresh: false } : { done: true, message: "", retry: false, refresh: false };
   const retry = error.retryable === true;
   // A schema refusal (`invalid_input`) is the input check every tool shares, worded for a model; every other refusal's
   // `recovery` is Studio's sentence for the card.
   const worded = code !== "invalid_input" && typeof error.recovery === "string" && error.recovery;
-  const outcome = { done: false, message: worded || CARD_WORDS.refused, retry, refresh: stale(code) };
+  const outcome = { done: false, message: worded || words.refused, retry, refresh: stale(code) };
   return retry ? outcome : { ...outcome, studioUrl };
 }
 

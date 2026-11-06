@@ -6,7 +6,6 @@ use super::okf::{self, Status};
 use super::*;
 use serde_yaml::Value as Yaml;
 use sqlx::{Postgres, Transaction};
-use std::sync::Arc;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -297,10 +296,7 @@ pub(crate) async fn member_approval(
     state: &AppState,
     grant: &Grant,
 ) -> AppResult<Option<AppState>> {
-    let member = AppState {
-        authz: Arc::new(crate::authz::Authorization::new(state.pool.clone()).await?),
-        ..state.clone()
-    };
+    let member = crate::member_state(state).await?;
     match member
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "approve")

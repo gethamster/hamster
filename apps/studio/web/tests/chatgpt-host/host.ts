@@ -21,8 +21,10 @@ import { hostChrome, hostStyles } from "../../src/mcp-apps-hosts";
  * result (a fixture name under /fixtures/, delivered as the tool result instead of calling the tool),
  * reject (tool names whose view calls the host answers with a bare JSON-RPC error, as ChatGPT
  * answers any `isError` result, without calling Studio), rejectOnce (the same for only the first
- * call of each named tool, like a brief outage).
- * Outcomes land in #host-* elements and body[data-status] for the harness to assert on.
+ * call of each named tool, like a brief outage), replies (JSON: tool name → the results its next
+ * calls get, in order, each a fixture name or a result, without calling Studio).
+ * Outcomes land in #host-* elements and body[data-status] for the harness to assert on; #host-calls
+ * lists every tool call the view made, with its arguments.
  */
 
 declare const __HARNESS_ORIGINS__: { host: string; sandbox: string; seeded: string; empty: string; claude: string; scratch: string };
@@ -46,6 +48,9 @@ const shape = params.get("host");
 const hostShape = shape === "desktop" || shape === "claude" ? shape : "chatgpt";
 const rejected = new Set((params.get("reject") ?? "").split(",").filter(Boolean));
 const rejectOnce = new Set((params.get("rejectOnce") ?? "").split(",").filter(Boolean));
+const replies = JSON.parse(params.get("replies") ?? "{}") as Record<string, (string | CallToolResult)[]>;
+const calls: { name: string; arguments: unknown }[] = [];
+const fixtureResult = async (name: string) => (await fetch(`/fixtures/${encodeURIComponent(name)}.json`)).json();
 document.body.dataset.displayMode = initialMode;
 document.documentElement.dataset.theme = theme;
 document.documentElement.dataset.host = hostShape;
@@ -162,20 +167,21 @@ async function main(): Promise<void> {
   const { promise: initialized, resolve: onInitialized } = Promise.withResolvers<void>();
   bridge.oninitialized = () => onInitialized();
   await bridge.connect(new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!));
-  // connect() points tools/call at the client; the rejection knobs and Desktop's result shape wrap that forwarding.
-  if (rejected.size || rejectOnce.size || hostShape === "desktop") {
-    bridge.oncalltool = async (call) => {
-      if (rejected.has(call.name) || rejectOnce.delete(call.name)) throw new Error(`{"detail":"Error calling MCP tool ${call.name}"}`);
-      return asHost((await client.callTool(call)) as CallToolResult);
-    };
-  }
+  // connect() points tools/call at the client; the rejection and reply knobs, the call log and Desktop's result shape
+  // wrap that forwarding.
+  bridge.oncalltool = async (call) => {
+    calls.push({ name: call.name, arguments: call.arguments ?? {} });
+    $("host-calls").textContent = JSON.stringify(calls);
+    if (rejected.has(call.name) || rejectOnce.delete(call.name)) throw new Error(`{"detail":"Error calling MCP tool ${call.name}"}`);
+    const reply = replies[call.name]?.shift();
+    if (reply !== undefined) return asHost((typeof reply === "string" ? await fixtureResult(reply) : reply) as CallToolResult);
+    return asHost((await client.callTool(call)) as CallToolResult);
+  };
   await bridge.sendSandboxResourceReady({ html: resource.html, ...(resource.csp ? { csp: resource.csp } : {}) });
   await initialized;
 
   bridge.sendToolInput({ arguments: toolArgs });
-  const result = fixture
-    ? await (await fetch(`/fixtures/${encodeURIComponent(fixture)}.json`)).json()
-    : await client.callTool({ name: toolName, arguments: toolArgs });
+  const result = fixture ? await fixtureResult(fixture) : await client.callTool({ name: toolName, arguments: toolArgs });
   $("tool-text").textContent = (result.content as { type: string; text?: string }[])
     .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
     .join("\n");

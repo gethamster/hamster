@@ -19,6 +19,7 @@ mod selection;
 mod snapshot_source;
 pub(crate) use snapshot_source::{RECIPE, SnapshotSource, dependency_bundle, project_sources};
 mod changes;
+pub(crate) use changes::{approve_as_member, submit_as_member, thread_change};
 mod status;
 mod submissions;
 pub(crate) use bindings::thread_repositories;
