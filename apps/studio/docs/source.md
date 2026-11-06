@@ -26,12 +26,19 @@ and suspended membership apply to Git as they do to other project operations.
 | Permission | Operations |
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
-| Write Git | Push branches and submit changes for review |
+| Write Git | Push branches permitted by the Git host and submit changes for review |
 | Merge Git | Approve reviewed Source changes and imported revisions |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
-workflow. Merge Git uses Source's reviewed merge path; it does not bypass the
-Git host's branch protections. GitHub retains its existing authorization.
+workflow. Merge Git controls Source's reviewed merge path. A person can also
+push a fast-forward update directly to `main`, without creating a Studio thread,
+when the Git host's protected-branch policy explicitly allows that identity.
+Direct pushes require Write Git and that host allowance; Merge Git alone does
+not bypass branch protection. Keep force-pushes, branch deletion, and tag
+rewrites prohibited. GitHub retains its existing authorization.
+
+Direct pushes do not create a Source approval record. Review the imported
+revision through Source before using it with managed Releases.
 
 ZITADEL remains the identity and tenant-membership authority. Fine-grained Git
 permissions remain in Studio's role model. Each human Git authorization checks
