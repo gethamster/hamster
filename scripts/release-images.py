@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_IMAGE = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
@@ -151,15 +152,20 @@ def build(args):
     require(output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() == commit,
             'Checkout differs from the requested source commit')
     reference = entry['reference']
-    exists = subprocess.run(['docker', 'buildx', 'imagetools', 'inspect', reference], capture_output=True)
-    require(exists.returncode != 0, 'Image tag already exists in the immutable repository; select a new tag')
     with tempfile.TemporaryDirectory(prefix='release-image-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
         context = bundle_context(Path(temporary)) if entry['context'] == 'bundles' else ROOT
-        # A single-platform manifest, as Cloud Build pushed, whatever the daemon's image store.
-        run(['docker', 'build', '--provenance=false', '--sbom=false', *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
+        run(['docker', 'build', '--provenance=false', '--sbom=false', '--platform=linux/amd64',
+             *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
             cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))
+        archive = Path(temporary) / (entry['key'] + '.docker.tar')
+        run(['docker', 'save', '--output', str(archive), reference])
+        receipt = json.loads(output([sys.executable, str(args.r2_publisher),
+                                    '--component', entry['key'], '--target', 'linux-x86_64',
+                                    '--source-commit', commit, '--artifact', str(archive)], text=True))
+        print(json.dumps(receipt, sort_keys=True), flush=True)
+    # Keep the registry image for the existing Kubernetes consumer after the R2 upload.
     run(['docker', 'push', '--quiet', reference])
-    result = dict(key=entry['key'], image=entry['image'], source_commit=commit, **record(reference, commit))
+    result = dict(key=entry['key'], image=entry['image'], source_commit=commit, r2=receipt, **record(reference, commit))
     Path(args.output).write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
     print(json.dumps(result, sort_keys=True))
 
@@ -235,6 +241,7 @@ def main():
     built.add_argument('--entry', required=True)
     built.add_argument('--source-commit', required=True)
     built.add_argument('--output', required=True)
+    built.add_argument('--r2-publisher', required=True, type=Path)
     snapshotted = commands.add_parser('snapshot')
     snapshotted.add_argument('--base', required=True)
     snapshotted.add_argument('--system', required=True)

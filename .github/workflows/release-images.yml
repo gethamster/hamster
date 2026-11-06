@@ -137,13 +137,42 @@ jobs:
           workload_identity_provider: ${{ vars.SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.SYSTEM_IMAGE_SERVICE_ACCOUNT }}
           create_credentials_file: false
+      - name: Create read-only release tooling token
+        id: release-tools-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.OSS_CI_APP_ID }}
+          private-key: ${{ secrets.OSS_CI_APP_PRIVATE_KEY }}
+          owner: gethamster
+          repositories: oss-sre
+          permission-contents: read
+      - uses: actions/checkout@v4
+        with:
+          repository: gethamster/oss-sre
+          ref: dafc5bee4eb4c15bf148099631d7213afc22e414
+          path: release-tools
+          token: ${{ steps.release-tools-token.outputs.token }}
+          persist-credentials: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.SYSTEM_IMAGE_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Prepare R2 storage client
+        run: |
+          python3 -m venv "$RUNNER_TEMP/release-storage"
+          "$RUNNER_TEMP/release-storage/bin/pip" install -r release-tools/scripts/release-requirements.txt
+          mkdir -m 700 "$RUNNER_TEMP/release-upload-state"
       - name: Start from an empty build state
         run: |
           docker buildx prune --all --force
           docker image prune --all --force
-      - name: Build, push and record
+      - name: Build Linux x86_64 and publish directly to R2
         env:
           ENTRY: ${{ toJSON(matrix) }}
+          SYSTEM_R2_SECRET_PROJECT: ${{ vars.SYSTEM_R2_SECRET_PROJECT }}
+          SYSTEM_R2_SECRET_NAME: ${{ vars.SYSTEM_R2_SECRET_NAME }}
+          SYSTEM_R2_UPLOAD_STATE: ${{ runner.temp }}/release-upload-state
           SOURCE_COMMIT: ${{ inputs.source_commit }}
           ACCESS_TOKEN: ${{ steps.gcp.outputs.access_token }}
           SDK_READ_TOKEN: ${{ steps.sdk-token.outputs.token }}
@@ -155,7 +184,7 @@ jobs:
           printf '%s' "$ACCESS_TOKEN" | docker login -u oauth2accesstoken --password-stdin "${SYSTEM_IMAGE_REGISTRY%%/*}" >/dev/null
           unset ACCESS_TOKEN
           mkdir -p "$RUNNER_TEMP/release-image"
-          python3 -B scripts/release-images.py build --entry "$ENTRY" --source-commit "$SOURCE_COMMIT" \
+          "$RUNNER_TEMP/release-storage/bin/python" -B scripts/release-images.py build --r2-publisher release-tools/scripts/publish-component-artifact.py --entry "$ENTRY" --source-commit "$SOURCE_COMMIT" \
             --output "$RUNNER_TEMP/release-image/${{ matrix.key }}.json"
       - uses: actions/upload-artifact@v4
         with:
