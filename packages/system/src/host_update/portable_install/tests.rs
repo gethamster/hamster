@@ -344,6 +344,27 @@ fn tracked_linux_install_verifies_its_platform_and_public_catalog() -> Result<()
         "https://dl.tryhamster.dev/releases/v1/system-native-local-linux-x86_64.json".into();
     fixture.manifest["artifacts"]["studio"]["uri"] =
         "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
+    let mut catalog: Value = serde_json::from_slice(&fixture.catalog)?;
+    catalog["profile"]["artifacts"]["studio"]["platform"] =
+        json!({"os":"linux", "architecture":"x86_64"});
+    fixture.catalog = serde_json::to_vec(&catalog)?;
+    fixture.manifest["catalog"]["sha256"] = hash(&fixture.catalog).into();
+    fixture.manifest["catalog"]["bytes"] = fixture.catalog.len().into();
+    fixture.objects.insert(
+        "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into(),
+        b"synthetic artifact; never executed".to_vec(),
+    );
+    fixture.refresh()?;
+    let installed = acquire_from(
+        "v1",
+        "local",
+        &fixture.staging()?,
+        &fixture,
+        &fixture.pem,
+        "linux-x86_64",
+    )?
+    .context("signed Linux installation")?;
+    assert_eq!(fs::read(installed.catalog_path)?, fixture.catalog);
     let envelope = fixture.envelope()?;
     let release = verified(&envelope, "local", None, &fixture.pem, "linux-x86_64")?;
     assert_eq!(release.platform, "linux-x86_64");
