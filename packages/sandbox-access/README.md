@@ -260,8 +260,8 @@ Studio permission even when the client stops consuming response data. It
 checks at least every 25 seconds with a five-second authority deadline, and
 cancels both request and response directions on failure. A bounded response
 producer drops the upstream stream independently of client backpressure. Gatekeeper calls are limited to 120/minute per tenant, with a separate
-120/minute per tenant for ForwardTcp streams, and 128 total
-concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
+600/minute per tenant and caller role (runtime and owner) for ForwardTcp
+streams, and 128 total concurrent calls; uncompressed protobuf messages are bounded to 16 MiB.
 
 Gateway response headers have a 720-second deadline for Create/Start/Stop/Delete
 Sandbox so real VM provisioning can complete. Other methods retain a 30-second
@@ -562,6 +562,18 @@ Studio on `127.0.0.1:17311`. Both server certificates must include the IP SAN
 installation’s Zitadel TLS trust. Enrollment still requires a Google ID token
 with the exact `google_audience` and an allowlisted verified service-account email.
 The independent Studio web OAuth client is separate from this machine identity.
+
+A single Mac installation with no Google identity sets
+`"local_provisioner_token_file": "/absolute/path/provisioner-token"` in the `local`
+profile instead. The file holds one owner-only (mode `0600`) bearer token of at
+least 32 printable ASCII bytes, read once at startup; Access refuses to start if
+group or others can read it. Enrollment then accepts exactly
+`Authorization: Bearer <token>` (compared in constant time) and refuses Google ID
+tokens. The setting is rejected for `hosted` and `standalone`, for a non-loopback
+`listen`, and for a relative path. With it set, `google_audience` and
+`provisioner_emails` may be omitted; without it they behave as before. The local
+profile also needs no `snapshot_registry`, `snapshot_push` or
+`owner_installation_providers`.
 
 Enroll `PUT /v1/tenants/<instance_id>/workspace` with the actual Studio public CA PEM
 the registered runtime/owner identity, and, if supplied, the exact fixed

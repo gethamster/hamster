@@ -76,6 +76,9 @@ const HOST_TOKENS: [studio: string, host: McpUiStyleVariableKey][] = [
   ["--ring", "--color-ring-primary"],
   ["--radius", "--border-radius-lg"],
   ["--sb-button-radius", "--border-radius-md"],
+  ["--sb-title", "--font-heading-md-size"],
+  ["--sb-title--line-height", "--font-heading-md-line-height"],
+  ["--sb-title-weight", "--font-weight-semibold"],
   ["--background", "--color-background-primary"],
 ];
 
@@ -185,6 +188,16 @@ export const bridge = {
   async expand(): Promise<void> {
     const result = await guard(app.requestDisplayMode({ mode: "fullscreen" }));
     if (result) applyHostContext({ displayMode: result.mode });
+  },
+
+  /** Whether the host shows the view fullscreen now. */
+  isFullscreen(): boolean {
+    return state.hostContext.displayMode === "fullscreen";
+  },
+
+  /** The host's locale for dates ("Nov 5"), when it sends one. */
+  locale(): string | undefined {
+    return state.hostContext.locale;
   },
 
   /** Replaces what the model knows about this card. Always sent: an update overwrites the last one. */

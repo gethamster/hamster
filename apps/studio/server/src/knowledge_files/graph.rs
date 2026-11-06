@@ -143,13 +143,23 @@ impl Graph {
                             .and_then(|p| by_path.get(&p).copied())
                     });
                 match to {
-                    Some(to) if to != node.id => edges.push(Edge {
+                    // One relation to one document is one edge: a body link to a document the
+                    // front matter already `references` adds nothing, and the first link (with
+                    // its cardinality) stands. A body link to a document named under another
+                    // relation is still its own `references` edge.
+                    Some(to)
+                        if to == node.id
+                            || edges
+                                .iter()
+                                .rev()
+                                .take_while(|e: &&Edge| e.from == node.id)
+                                .any(|e: &Edge| e.to == to && e.rel == link.rel) => {}
+                    Some(to) => edges.push(Edge {
                         from: node.id,
                         to,
                         rel: link.rel.clone(),
                         cardinality: link.cardinality,
                     }),
-                    Some(_) => {}
                     None => dangling.push((node.id, link.rel.clone(), link.target.clone())),
                 }
             }
@@ -322,6 +332,14 @@ impl Graph {
             summary["term"] = term_json(term);
         }
         summary
+    }
+
+    /// A document's own rationale: why it holds, as written in its front matter.
+    pub fn rationale(&self, id: Uuid) -> Option<&str> {
+        self.nodes
+            .get(&id)
+            .and_then(|n| n.concept.as_ref())
+            .and_then(|c| c.rationale.as_deref())
     }
 
     pub fn snippet(&self, id: Uuid, query: &str) -> String {

@@ -1,7 +1,9 @@
 import { Pin, PinOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+export type Section =
+  "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
 export type PinTarget = {
-  section: "Threads" | "Prototypes" | "Approvals" | "Releases" | "Artifacts";
+  section: Section;
   threadId: string;
   id: string;
   title: string;
@@ -18,7 +20,7 @@ export function PinButton({
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label={pinned ? "Unpin from menu" : "Pin to menu"}
+      aria-label="Pin to menu"
       title={pinned ? "Unpin from menu" : "Pin to menu"}
       aria-pressed={pinned}
       onClick={onClick}

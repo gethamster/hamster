@@ -123,15 +123,76 @@ fi
 # do not reliably tolerate a half-copied cache, so the agent starts after it. GNU cp
 # (the Ubuntu base) shares blocks where the volume supports it (--reflink=auto) and
 # copies bytes otherwise.
+#
+# The Cargo seed holds the crate archives of every workspace the snapshot knows.
+# A thread copies only the archives that the Cargo.lock files of its clones (above)
+# name; cargo downloads any other crate from crates.io as usual. Extracted sources
+# (registry/src, git/checkouts) are never copied: cargo re-creates them offline.
+seed_copy() {
+  cp -R --reflink=auto --preserve=mode,timestamps "$@"
+}
+# name-version.crate of every crates.io package in the clones' Cargo.lock files.
+cloned_crates() {
+  find /sandbox/repos -name Cargo.lock -not -path '*/target/*' -not -path '*/node_modules/*' \
+    -exec awk '/^\[\[package\]\]/ { n = ""; v = "" }
+      /^name = / { n = $3 } /^version = / { v = $3 }
+      /^source = "(registry|sparse)\+/ { gsub(/"/, "", n); gsub(/"/, "", v); print n "-" v ".crate" }' {} + \
+    2>/dev/null | sort -u
+}
+# Copy the Cargo seed $1 into the new directory $2, keeping only the cloned crates.
+seed_cargo() {
+  mkdir -p "$2/registry" || return 1
+  for entry in "$1"/.[!.]* "$1"/* "$1"/registry/*; do
+    [ -e "$entry" ] || continue
+    case ${entry#"$1"/} in
+      registry | registry/cache | registry/src | git) continue ;;
+      registry/*) seed_copy "$entry" "$2/registry/" || return 1 ;;
+      *) seed_copy "$entry" "$2/" || return 1 ;;
+    esac
+  done
+  if [ -d "$1/git/db" ]; then
+    mkdir -p "$2/git" && seed_copy "$1/git/db" "$2/git/" || return 1
+  fi
+  crates=$(cloned_crates)
+  for dir in "$1"/registry/cache/*/; do
+    [ -d "$dir" ] || continue
+    out=$2/registry/cache/$(basename "$dir")
+    mkdir -p "$out" || return 1
+    for crate in $crates; do
+      [ ! -f "$dir$crate" ] || seed_copy "$dir$crate" "$out/" || return 1
+    done
+  done
+}
 if [ -d /usr/local/share/system-minion/seed ]; then
   for seed in /usr/local/share/system-minion/seed/.[!.]* /usr/local/share/system-minion/seed/*; do
     [ -e "$seed" ] || continue
     target=/sandbox/${seed##*/}
     [ -e "$target" ] && continue
     rm -rf "$target.seeding"
-    cp -R --reflink=auto --preserve=mode,timestamps "$seed" "$target.seeding" && mv "$target.seeding" "$target" \
-      || echo "seeding $target failed" >&2
+    if [ "${seed##*/}" = .cargo ]; then
+      seed_cargo "$seed" "$target.seeding"
+    else
+      seed_copy "$seed" "$target.seeding"
+    fi && mv "$target.seeding" "$target" || echo "seeding $target failed" >&2
   done
+fi
+# The image's Rust toolchain is read-only, but RUSTUP_HOME is /sandbox/.rustup (see
+# DEFAULTS in apps/agent/src/sandbox_env.rs) so rust-toolchain.toml channels install
+# there. Link the image's toolchains in and make its own the default on every boot, so
+# an image update moves the default with it; links into an older image are removed.
+# Rustup never updates itself here. A failure leaves Rust usable through a pinned
+# channel and is never fatal.
+rust=/usr/local/toolchains/rust
+if [ -d "$rust/rustup/toolchains" ]; then
+  mkdir -p /sandbox/.rustup/toolchains
+  find /sandbox/.rustup/toolchains -maxdepth 1 -type l ! -exec test -e {} \; -delete
+  for toolchain in "$rust"/rustup/toolchains/*; do
+    ln -sfn "$toolchain" "/sandbox/.rustup/toolchains/${toolchain##*/}"
+  done
+  default=$(sed -n 's/^default_toolchain = "\(.*\)"/\1/p' "$rust/rustup/settings.toml")
+  RUSTUP_HOME=/sandbox/.rustup CARGO_HOME=/sandbox/.cargo sh -c \
+    "rustup default '$default' && rustup set auto-self-update disable && rustup set profile minimal" \
+    >/dev/null 2>&1 || echo "linking the image's Rust toolchain failed" >&2
 fi
 # Migration for retained environments: an earlier snapshot recipe vendored every crate
 # into /sandbox/.cargo and wrote a global cargo config with a source replacement and
@@ -143,6 +204,12 @@ if [ -f "$cargo_config" ] && grep -qx 'offline = true' "$cargo_config" \
   && grep -qF 'directory = "/sandbox/.cargo/vendor"' "$cargo_config"; then
   mv "$cargo_config" "$cargo_config.pre-snapshot" \
     && echo "moved the offline vendored cargo config to $cargo_config.pre-snapshot" >&2
+fi
+# The image's thread defaults for Cargo (see sandboxes/environments/Dockerfile), when
+# CARGO_HOME has no config of its own yet. A seeded or edited config is kept.
+if [ ! -e "$cargo_config" ] && [ -f /usr/local/share/system-minion/cargo-config.toml ]; then
+  mkdir -p /sandbox/.cargo && cp /usr/local/share/system-minion/cargo-config.toml "$cargo_config" \
+    || echo "writing $cargo_config failed" >&2
 fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub

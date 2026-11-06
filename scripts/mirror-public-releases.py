@@ -22,6 +22,10 @@ import publication_config
 PUBLIC_ORIGIN = "https://dl.tryhamster.dev"
 RELEASE_ASSET_REPOSITORY = "gethamster/oss-system"
 RETIRED_RELEASE_REPOSITORY = "gethamster/system"
+# The CLI accepts assets of both repositories (`github_asset` in host_update/model.rs).
+APPROVED_RELEASE_REPOSITORIES = {RELEASE_ASSET_REPOSITORY, RETIRED_RELEASE_REPOSITORY}
+# Targets the portable Mac CLI installs from a signed update manifest.
+PORTABLE_TARGET = re.compile(r"(local|standalone)-darwin-arm64\Z")
 SECRET_PROJECT = "oss-foundry"
 SECRET_NAME = "oss-r2-dl-writer"
 R2_ACCOUNT_ID = "c4f45ee61843660e3099d69196a2c1c6"
@@ -83,8 +87,73 @@ def checked_artifact(uri, value):
     return artifact_name(uri), value["sha256"], value["bytes"]
 
 
-def release_plan(catalog, payload, signature, public_key, install_script):
-    """Return the public object plan without fetching or changing remote state."""
+def approved_release_asset(uri):
+    """Return (tag, name) for a System GitHub release asset, as the CLI relocates it.
+
+    The CLI reads `releases/{tag}/{name}` on the public origin for every asset of
+    an approved System release repository (`public_asset` in
+    packages/system/src/host_update/portable_source.rs). Other URIs return None.
+    """
+    asset = github_release_asset(uri) if isinstance(uri, str) else None
+    if asset is None or asset[0] not in APPROVED_RELEASE_REPOSITORIES:
+        return None
+    _, tag, name = asset
+    require(SAFE_FILE.fullmatch(tag) is not None and SAFE_FILE.fullmatch(name) is not None,
+            "release asset URI has an unsafe tag or filename")
+    return tag, name
+
+
+def portable_manifest(raw):
+    """Decode a signed native update envelope already pinned by the signed tracks catalog."""
+    try:
+        envelope = json.loads(raw)
+        require(isinstance(envelope, dict) and set(envelope) == {"schema_version", "key_id", "payload", "signature"}
+                and envelope["schema_version"] == 1 and isinstance(envelope["payload"], str),
+                "native update envelope is malformed")
+        manifest = json.loads(base64.b64decode(envelope["payload"], validate=True))
+    except (ValueError, TypeError) as error:
+        raise ValueError("native update envelope is malformed") from error
+    require(isinstance(manifest, dict) and isinstance(manifest.get("catalog"), dict)
+            and isinstance(manifest.get("artifacts"), dict) and isinstance(manifest.get("release_id"), str),
+            "native update manifest has no catalog or artifacts")
+    return manifest
+
+
+def portable_sources(target, pin, target_manifests):
+    """Yield every object the CLI reads tag-keyed for one signed Mac target.
+
+    That is the update manifest itself, the native catalog it names, and every
+    archive it pins. The manifest bytes must match the signed tracks pin; the
+    catalog and archives are then bound by the manifest's own digests.
+    """
+    tag, _ = approved_release_asset(pin["uri"])
+    raw = target_manifests.get(pin["uri"])
+    require(raw is not None, f"signed {target} manifest bytes are required to mirror its catalog: {pin['uri']}")
+    require(len(raw) == pin["bytes"] and hmac.compare_digest(hashlib.sha256(raw).hexdigest(), pin["sha256"]),
+            f"{target} manifest bytes differ from the signed tracks pin")
+    manifest = portable_manifest(raw)
+    require(manifest["release_id"] == tag, f"{target} manifest release differs from its release tag")
+    catalog = manifest["catalog"]
+    require(approved_release_asset(catalog.get("uri")) is not None
+            and approved_release_asset(catalog["uri"])[0] == tag,
+            f"{target} catalog must be an asset of release {tag}")
+    yield catalog
+    for name, value in sorted(manifest["artifacts"].items()):
+        require(isinstance(value, dict), f"{target} artifact {name} is malformed")
+        uri = value.get("uri")
+        if isinstance(uri, str) and uri.startswith(PUBLIC_ORIGIN + "/"):
+            continue  # Already served from the public origin.
+        require(approved_release_asset(uri) is not None,
+                f"{target} artifact {name} is not a System release asset")
+        yield value
+
+
+def release_plan(catalog, payload, signature, public_key, install_script, target_manifests):
+    """Return the public object plan without fetching or changing remote state.
+
+    `target_manifests` maps each signed Mac target manifest URI to its exact
+    bytes, so the plan can include the catalog and archives that manifest pins.
+    """
     require(isinstance(catalog, dict) and isinstance(catalog.get("tracks"), dict)
             and catalog["tracks"], "signed catalog has no tracks")
     objects = {
@@ -95,15 +164,39 @@ def release_plan(catalog, payload, signature, public_key, install_script):
                        "content_type": "text/x-shellscript"},
     }
     releases = {}
+
+    def add(key, source, body=None):
+        name, digest, size = checked_artifact(source.get("uri"), source)
+        existing = releases.get(key)
+        if existing is not None:
+            require(existing["sha256"] == digest and existing["bytes"] == size,
+                    "different artifacts share a public release path")
+            return
+        releases[key] = {"source_uri": source["uri"], "sha256": digest, "bytes": size}
+        if body is not None:
+            releases[key]["body"] = body
+
+    def add_tagged(source, body=None):
+        # The CLI relocates a System release asset to releases/{tag}/{name}.
+        asset = approved_release_asset(source.get("uri"))
+        if asset is not None:
+            add(f"releases/{asset[0]}/{asset[1]}", source, body)
+
     for track, entry in catalog["tracks"].items():
         require(isinstance(track, str) and isinstance(entry, dict), "invalid track entry")
         version = entry.get("release_id")
         require(isinstance(version, str) and SAFE_FILE.fullmatch(version) is not None,
                 "track release ID is invalid")
         sources = []
-        for target in entry.get("targets", {}).values():
+        for target_name, target in entry.get("targets", {}).items():
             if isinstance(target, dict) and isinstance(target.get("manifest"), dict):
-                sources.append(target["manifest"])
+                pin = target["manifest"]
+                sources.append(pin)
+                if PORTABLE_TARGET.fullmatch(target_name) and approved_release_asset(pin.get("uri")) is not None:
+                    checked_artifact(pin.get("uri"), pin)
+                    for source in portable_sources(target_name, pin, target_manifests):
+                        add_tagged(source)
+                    add_tagged(pin, target_manifests[pin["uri"]])
         for component in entry.get("components", {}).values():
             if isinstance(component, dict):
                 sources.extend(component.get("artifacts", {}).values())
@@ -112,16 +205,13 @@ def release_plan(catalog, payload, signature, public_key, install_script):
             # are not files the public bootstrap installer can download.
             if isinstance(source.get("uri"), str) and source["uri"].startswith("oci://"):
                 continue
-            name, digest, size = checked_artifact(source.get("uri"), source)
-            key = f"releases/{version}/{name}"
-            existing = releases.get(key)
-            identity = {"source_uri": source["uri"], "sha256": digest, "bytes": size}
-            if existing is not None:
-                require(existing["sha256"] == digest and existing["bytes"] == size,
-                        "different artifacts share a public release path")
-                continue
-            releases[key] = identity
+            name, _, _ = checked_artifact(source.get("uri"), source)
+            add(f"releases/{version}/{name}", source)
+            add_tagged(source)
     objects.update(releases)
+    for key, object_plan in objects.items():
+        if key.endswith(".json"):
+            object_plan["content_type"] = "application/json"
     return objects
 
 
@@ -259,6 +349,35 @@ def download(uri, destination):
         raise RuntimeError(f"cannot download {uri}: {type(error).__name__}: {error}") from error
 
 
+def read_target_manifests(catalog, directory, scratch):
+    """Return the exact bytes of every signed Mac target manifest in the catalog.
+
+    With `directory`, each manifest is read from DIR/TAG/NAME, or DIR/NAME when
+    only one release is staged (an offline dry run); otherwise it is downloaded. Bytes are checked against the
+    signed pin in `release_plan`.
+    """
+    result = {}
+    for entry in catalog["tracks"].values():
+        for name, target in (entry.get("targets") or {}).items():
+            pin = target.get("manifest") if isinstance(target, dict) else None
+            if (not PORTABLE_TARGET.fullmatch(name) or not isinstance(pin, dict)
+                    or approved_release_asset(pin.get("uri")) is None or pin["uri"] in result):
+                continue
+            tag, file_name = approved_release_asset(pin["uri"])
+            if directory is not None:
+                # Tracks on different releases share a file name; DIR/TAG/NAME disambiguates.
+                path = directory / tag / file_name
+                if not path.is_file():
+                    path = directory / file_name
+                require(path.is_file(), f"staged manifest {path} is missing")
+            else:
+                path = scratch / f"manifest-{len(result)}.json"
+                download(pin["uri"], path)
+            require(path.stat().st_size <= 2 * 1024 * 1024, "target manifest is too large")
+            result[pin["uri"]] = path.read_bytes()
+    return result
+
+
 def verify_file(path, digest, size):
     require(path.stat().st_size == size, "downloaded artifact size differs from the signed catalog")
     actual = hashlib.file_digest(path.open("rb"), "sha256").hexdigest()
@@ -309,11 +428,12 @@ def s3_request(config, method, key, body=b"", cache_control=None, if_none_match=
 
 
 def publish(config, plan):
-    # The channel pointer must land after every releases/* object it references.
+    # Archives land before the manifests and catalogs that name them, and the
+    # channel pointer lands after every releases/* object it references.
     def order(key):
         if key.startswith("releases/"):
-            return 0
-        return {"channels/tracks.json": 2, "channels/tracks.json.sig": 3}.get(key, 1)
+            return 1 if key.endswith(".json") else 0
+        return {"channels/tracks.json": 3, "channels/tracks.json.sig": 4}.get(key, 2)
     for key in sorted(plan, key=order):
         object_plan = plan[key]
         immutable = key.startswith("releases/")
@@ -340,6 +460,8 @@ def main():
                         help="read and verify the signed GCS channel without writing to GCS")
     parser.add_argument("--public-key", type=Path, required=True)
     parser.add_argument("--install-script", type=Path, required=True)
+    parser.add_argument("--manifest-dir", type=Path,
+                        help="read signed Mac target manifests from DIR/TAG/NAME (or DIR/NAME) instead of downloading them")
     parser.add_argument("--plan", action="store_true", help="validate and print the object plan without remote writes")
     args = parser.parse_args()
     require(bool(args.envelope) != args.from_accepted_channel, "choose one signed catalog source")
@@ -350,7 +472,8 @@ def main():
             envelope = Path(temporary) / "tracks.json"
             envelope.write_bytes(read_accepted_channel())
         catalog, payload, signature = verified_envelope(envelope, args.public_key)
-    plan = release_plan(catalog, payload, signature, args.public_key, args.install_script)
+        manifests = read_target_manifests(catalog, args.manifest_dir, Path(temporary))
+    plan = release_plan(catalog, payload, signature, args.public_key, args.install_script, manifests)
     if args.plan:
         print(json.dumps({key: {name: value for name, value in object.items() if name != "body"}
                           for key, object in plan.items()}, sort_keys=True))

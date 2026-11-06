@@ -4,7 +4,7 @@ import { request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
-import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults, STANDING_GROUPS } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
@@ -25,7 +25,7 @@ function kindMatches(item: Summary, kinds: string[]) {
   return kinds.includes(item.type === "term" ? "vocabulary" : "other");
 }
 
-const standings = [["", "All"], ["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
+const standings = [["", "All"], ...STANDING_GROUPS];
 
 /** Browse canonical OKF documents and open their content in the shared panels. */
 export function KnowledgePage({ orgId }: { orgId?: string }) {
@@ -43,7 +43,8 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [layout, setLayout] = useListLayout("studio.knowledge-layout", "grid");
   const [view, setView] = useState<DocumentView | null>(null);
   const [rationale, setRationale] = useState("");
-  const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
+  const [docError, setDocError] = useState("");
   const [pending, setPending] = useState(false);
   const [reload, setReload] = useState(0);
 
@@ -58,7 +59,7 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
         setProjects(items);
 
       })
-      .catch(failure => setError(failure instanceof Error ? failure.message : "Projects are unavailable."));
+      .catch(failure => setListError(failure instanceof Error ? failure.message : "Projects are unavailable."));
   }, [orgId]);
   useEffect(() => {
     if (!projects.length) return;
@@ -78,34 +79,35 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
     const paths = knowledgeListPaths(route.project, query, standing);
     const timer = setTimeout(() => {
       void Promise.all(paths.map(path => request<{ results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })))
-        .then(values => { if (!controller.signal.aborted) { setResults(mergeKnowledgeResults(values, !!query.trim())); setError(""); } })
-        .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Search failed."); });
+        .then(values => { if (!controller.signal.aborted) { setResults(mergeKnowledgeResults(values, !!query.trim())); setListError(""); } })
+        .catch(failure => { if (!controller.signal.aborted) setListError(failure instanceof Error ? failure.message : "Search failed."); });
     }, 200);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [route.project, query, standing, reload]);
   useEffect(() => {
-    if (!route.project || !route.doc) { setView(null); return; }
     setView(null);
+    setDocError("");
+    if (!route.project || !route.doc) return;
     setRationale("");
     const controller = new AbortController();
     const revision = route.revision ? `?revision=${route.revision}` : "";
     void request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${route.doc}${revision}`, { signal: controller.signal })
-      .then(value => { setView(value); setError(""); })
-      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The document is unavailable."); });
+      .then(value => { setView(value); setDocError(""); })
+      .catch(failure => { if (!controller.signal.aborted) setDocError(failure instanceof Error ? failure.message : "The document is unavailable."); });
     return () => controller.abort();
   }, [route.project, route.doc, route.revision, reload]);
 
   const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
-    if (!withinTextLimit(rationale)) { setError("Keep the reason to 4,000 bytes or fewer."); return; }
-    setPending(true); setError("");
+    if (!withinTextLimit(rationale)) { setDocError("Keep the reason to 4,000 bytes or fewer."); return; }
+    setPending(true); setDocError("");
     try {
       await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
       window.location.hash = knowledgeHash({ project: route.project, doc: view.document.id });
       setReload(value => value + 1);
-    } catch (failure) { setError(failure instanceof Error ? failure.message : "The decision was not recorded."); }
+    } catch (failure) { setDocError(failure instanceof Error ? failure.message : "The decision was not recorded."); }
     finally { setPending(false); }
   }
 
@@ -124,21 +126,23 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
             options: [{ value: "vocabulary", label: "Vocabulary" }, { value: "other", label: "Other knowledge" }] }]}
         toolbarActions={<ListDisplay view={layout === "table" ? "table" : "grid"} onView={value => setLayout(value === "table" ? "table" : "grid")}
           viewLabel="Knowledge view" views={[{ value: "grid", label: "Grid", icon: Grid2X2 }, { value: "table", label: "Table", icon: Table2 }]} />}>
-        {error && <p role="alert">{error}</p>}
+        {listError && <p role="alert">{listError}</p>}
         <FileList label="Knowledge items" view={layout === "table" ? "table" : "grid"} selectedId={route.doc || undefined}
           files={results.filter(item => kindMatches(item, kinds)).map(item => ({ id: item.id, title: displayTitle(item), type: item.type || "", status: standingLabel(item.standing) }))}
           onOpen={id => { setCreating(false); open(id); }} />
       </ListPanel>
     </Panel>
     <Panel id="vocabulary" label="Vocabulary changed" hidden={!feed || !route.project} minWidth={320}>
-      {feed && route.project && <VocabularyChanges projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
+      {feed && route.project && <VocabularyChanges key={route.project} projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={320}>
       {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+        : view && view.document.id === route.doc && route.project ? <><KnowledgeDocument key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
           onSaved={updated => { setView(updated); setResults(items => items.map(item => item.id === updated.document.id ? { ...item, title: updated.document.title, revision: updated.revision } : item)); }}
           rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
-        : route.doc && !error ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div><p role="status">Loading…</p></> : null}
+          {docError && <p role="alert">{docError}</p>}</>
+        : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
+          {docError ? <p role="alert">{docError}</p> : <p role="status">Loading…</p>}</> : null}
     </Panel>
   </ReorderablePanels>;
 }

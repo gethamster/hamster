@@ -302,14 +302,34 @@ pub async fn claim(pool: &sqlx::PgPool, input: &ClaimRequest) -> AppResult<Value
         .await?;
     let id: Uuid = serde_json::from_value(row["id"].clone())
         .map_err(|error| AppError::Internal(error.into()))?;
+    let started_at: chrono::DateTime<chrono::Utc> =
+        serde_json::from_value(row["started_at"].clone())
+            .map_err(|error| AppError::Internal(error.into()))?;
     let recipe: Option<Vec<u8>> =
         sqlx::query_scalar("SELECT recipe FROM project_snapshot_trials WHERE id=$1")
             .bind(id)
             .fetch_one(pool)
             .await?;
-    let sources = crate::source::project_sources(pool, project)
-        .await
-        .unwrap_or_default();
+    // An unreadable source is a failed trial, not a trial without a repository.
+    let sources = match crate::source::project_sources(pool, project).await {
+        Ok(sources) => sources,
+        Err(error) => {
+            tracing::warn!(%error, %project, trial = %id, "snapshot sources unreadable at claim");
+            sqlx::query(
+                "UPDATE project_snapshot_trials SET status='failed',finished_at=now(),log_tail=$3
+                 WHERE id=$1 AND status='building' AND started_at=$2",
+            )
+            .bind(id)
+            .bind(started_at)
+            .bind(format!(
+                "Could not read this project's repositories: {}. Check Settings → Source, then try again.",
+                crate::project_snapshots::source_error_message(&error)
+            ))
+            .execute(pool)
+            .await?;
+            return Ok(json!({"claim": null}));
+        }
+    };
     Ok(json!({"claim": {
         "trial": view(&row),
         "projectId": project,

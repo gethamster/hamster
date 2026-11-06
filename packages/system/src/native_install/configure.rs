@@ -249,7 +249,17 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
         let parsed = url::Url::parse(&studio_origin)?;
         let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
         let issuer = if loopback {
-            format!("http://localhost:{identity_port}")
+            // OpenShell accepts a plain-HTTP OIDC issuer only on a numeric loopback
+            // address, so catalogs with local sandbox access name 127.0.0.1. An
+            // existing identity keeps the issuer its tokens already carry.
+            let template = issuer_template(&catalog.profile.services["identity"].arguments);
+            let recorded = recorded_issuer(state);
+            if let Some(reason) = issuer_hold(state, recorded.as_deref(), template) {
+                bail!(reason);
+            }
+            let numeric = template.is_some_and(|issuer| issuer.starts_with(NUMERIC_ISSUER));
+            let host = if numeric { "127.0.0.1" } else { "localhost" };
+            recorded.unwrap_or_else(|| format!("http://{host}:{identity_port}"))
         } else {
             studio_origin.clone()
         };
@@ -337,6 +347,85 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     *catalog = serde_json::from_value(value)?;
     Ok(())
 }
+const NUMERIC_ISSUER: &str = "http://127.0.0.1:";
+
+/// The signed `--issuer` value of the identity launcher, before substitution.
+pub(super) fn issuer_template(arguments: &[String]) -> Option<&str> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == "--issuer")
+        .map(|pair| pair[1].as_str())
+}
+
+/// The issuer an existing identity already carries in its users' tokens.
+pub(super) fn recorded_issuer(state: &Path) -> Option<String> {
+    fs::read(state.join("config/studio-identity/installation.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|proof| proof["issuer"].as_str().map(str::to_owned))
+}
+
+/// The port of a recorded plain-HTTP `localhost` issuer.
+fn localhost_issuer_port(recorded: &str) -> Option<u16> {
+    url::Url::parse(recorded)
+        .ok()
+        .filter(|issuer| issuer.scheme() == "http" && issuer.host_str() == Some("localhost"))?
+        .port()
+}
+
+fn issuer_remedy(state: &Path, port: u16) -> String {
+    let state = state.display();
+    format!(
+        "Its sign-in service was set up at http://localhost:{port}, and local sandbox access \
+         needs it at http://127.0.0.1:{port}; existing accounts cannot be moved automatically. \
+         To use the current release, stop this installation with \
+         `system stop --state-dir {state}`, then install into a new directory with \
+         `system install --state-dir <new directory>`. This installation's data stays in {state}."
+    )
+}
+
+/// Explain why an installation whose identity was created at `http://localhost`
+/// cannot take a catalog with local sandbox access.
+///
+/// That catalog's OpenShell gateway accepts a plain-HTTP issuer only on a numeric
+/// loopback address. Moving the issuer would change the identity's external domain
+/// and every Studio account, invitation and administrator keyed by it, so the
+/// installation keeps its current release instead.
+pub(super) fn issuer_hold(
+    state: &Path,
+    recorded: Option<&str>,
+    template: Option<&str>,
+) -> Option<String> {
+    template.filter(|issuer| issuer.starts_with(NUMERIC_ISSUER))?;
+    let port = localhost_issuer_port(recorded?)?;
+    Some(format!(
+        "This installation stays on its current release. {}",
+        issuer_remedy(state, port)
+    ))
+}
+
+/// Explain why an installed catalog from before local sandbox access cannot move to
+/// a release that provides it, which current Studio requires.
+/// Unlike [`issuer_hold`], this needs only the installed catalog, so it also applies
+/// where no target release is at hand.
+pub(super) fn legacy_issuer_hold(
+    state: &Path,
+    recorded: Option<&str>,
+    installed: &Catalog,
+) -> Option<String> {
+    let services = &installed.profile.services;
+    if !services.contains_key("identity") || services.contains_key("sandbox-access") {
+        return None;
+    }
+    let port = localhost_issuer_port(recorded?)?;
+    Some(format!(
+        "Studio in the current release requires local sandbox access, which this \
+         installation's release predates, and the current release cannot be applied over \
+         it. {}",
+        issuer_remedy(state, port)
+    ))
+}
+
 pub(super) fn write(catalog: &Catalog, state: &Path) -> Result<()> {
     for file in &catalog.files {
         let path = paths::under(state, &file.path)?;

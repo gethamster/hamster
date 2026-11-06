@@ -75,11 +75,6 @@ pub fn validate_config(config: &crate::config::Config) -> anyhow::Result<()> {
     }
     Ok(())
 }
-/// The only page a sign-in may return to: an agent's pending consent on this origin.
-pub(crate) fn consent_return(path: &str) -> Option<&str> {
-    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
-    (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
-}
 fn safe_url(url: &url::Url) -> bool {
     let loopback = match url.host() {
         Some(url::Host::Domain(host)) => host == "localhost",
@@ -279,11 +274,33 @@ impl OperationGuard {
     }
 }
 /// Hold through one admitted capability call, not through a background Run.
-/// Revocation waits for admitted calls; after it returns no new call can proceed.
+/// Revocation commits first, so no new call is admitted, then waits up to
+/// `REVOKE_DRAIN` for admitted calls to finish.
 pub async fn operation_guard(state: &AppState, id: Uuid) -> AppResult<OperationGuard> {
     connection_guard(state, id, true).await
 }
+/// Under the load balancer's 30s backend timeout, so a slow drain never fails the revoke.
+const REVOKE_DRAIN: &str = "10s";
+/// Wait for calls admitted before a committed revocation. A long-running call must not
+/// block the revocation itself: it is already in effect for every new call.
+async fn drain_revoked(state: &AppState, id: Uuid) {
+    let drained = async {
+        let guard = connection_guard_within(state, id, false, REVOKE_DRAIN).await?;
+        guard.commit().await
+    };
+    if let Err(error) = drained.await {
+        tracing::warn!(connection = %id, %error, "revoked agent connection still has calls in flight");
+    }
+}
 async fn connection_guard(state: &AppState, id: Uuid, shared: bool) -> AppResult<OperationGuard> {
+    connection_guard_within(state, id, shared, "30s").await
+}
+async fn connection_guard_within(
+    state: &AppState,
+    id: Uuid,
+    shared: bool,
+    timeout: &str,
+) -> AppResult<OperationGuard> {
     use sqlx::Connection;
     static READERS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::OnceLock::new();
@@ -300,7 +317,8 @@ async fn connection_guard(state: &AppState, id: Uuid, shared: bool) -> AppResult
             AppError::Unavailable("Agent operations are busy. Try again shortly.".into())
         })?;
     let mut connection = sqlx::PgConnection::connect_with(&state.pool.connect_options()).await?;
-    sqlx::query("SET statement_timeout='30s'")
+    sqlx::query("SELECT set_config('statement_timeout',$1,false)")
+        .bind(timeout)
         .execute(&mut connection)
         .await?;
     let query = if shared {
@@ -420,21 +438,4 @@ pub async fn audit_operation(
         .bind(serde_json::json!({"grantId":grant.id,"clientId":grant.client_id,"operation":operation,"operationId":key,"succeeded":succeeded}))
         .execute(&state.pool).await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn sign_in_returns_only_to_consent_on_this_origin() {
-        let ok = |path: &str| super::consent_return(path).is_some();
-        assert!(ok("/oauth/authorize?client_id=dcr_x&state=a%20b"));
-        assert!(!ok("/"));
-        assert!(!ok("//evil.example/oauth/authorize?x"));
-        assert!(!ok("https://evil.example/oauth/authorize?x"));
-        assert!(!ok("/oauth/authorize"));
-        assert!(!ok("/oauth/authorize?x\r\nSet-Cookie: a=b"));
-        assert!(!ok("/oauth/authorize?a b"));
-        assert!(!ok("/oauth/authorize?\\evil"));
-        assert!(!ok(&format!("/oauth/authorize?{}", "a".repeat(5000))));
-    }
 }

@@ -17,6 +17,17 @@ answer); `delete` removes or ends something (its one path is the cancel call for
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
+A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
+tool errors, returns something wrong or confusing, lacks what the task needs or has a
+misleading description, once per problem, and when the person asks to send feedback. It
+takes a `kind` (`broken`, `confusing`, `missing` or `idea`), a `body` saying what happened,
+and optionally the `tool`, what it `expected`, the `error` text and an `image` (base64
+`data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB). Studio records each
+report in `mcp_feedback` with the grant's member, project and OAuth client and the MCP
+client's name and version, stores the image in knowledge object storage, and audits the
+call as `feedback.send`. An identical report from the same member and project within a day
+is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
 tool search still load it. `search` and `read` are read-only and closed-world;
@@ -77,7 +88,7 @@ runs again.
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
 `method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
-`unavailable` or `internal`; `message` is Studio's wording (internal failures are never
+`rate_limited`, `unavailable` or `internal`; `message` is Studio's wording (internal failures are never
 described); `recovery` is the next step. A wrong path or verb also carries `allow`, the
 verbs that path takes, and `ontology`, the section of the contract that applies.
 
@@ -264,9 +275,9 @@ instructions a Studio-configured routine is given.
   proposed it and `studioUrl`) and offer to open it; `show_decision` runs only when the
   person asks, and its tool description says a `decision.requested` event is not that ask.
   The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
-  chat and a Dot share one connection), and a Dot run that called a card tool has ended
+  chat and a dot share one connection), and a dot run that called a card tool has ended
   with no reply (no documentation says whether that is a host limit), so text first means
-  the person hears about the decision either way. A Dot can wake without the event's data
+  the person hears about the decision either way. A dot can wake without the event's data
   (openai/codex#50714), so each event's description names the read that returns the
   current items: `read threads`, `read discovery/<invocationId>` or
   `read knowledge?standing=proposed`.
@@ -308,10 +319,11 @@ instructions a Studio-configured routine is given.
   `read help` reports a connection's webhooks and the steps its client needs. While a
   connection has no webhook and its client cannot subscribe itself, it also returns a
   `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT,
-  or Codex through the ChatGPT connection) subscribes itself, but only when the person asks
-  it to watch something: until it holds
-  a subscription, `read help` says the connection hears no events and its `suggestion`
+  a yes (create a webhook routine, then `update webhook`). An `openai` connection (ChatGPT)
+  subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
+  and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
+  and `read help` tells the person to ask from a Work chat or a dot. Until it holds a
+  subscription, `read help` says the connection hears no events and its `suggestion`
   offers to watch decisions, threads and Discovery asks and says how the agent will tell the
   person about each (a decision in text first, its card only on request). After a yes the
   agent calls `events/subscribe` and keeps what the person approved as the watch's

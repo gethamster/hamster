@@ -190,6 +190,18 @@ assembler. These commands do not sign, publish, install, or qualify a runtime.
 The existing authorized publisher emits the component event once every
 required target is available.
 
+Mac catalogs carry local sandbox access, because Studio places sandboxes only
+through it. `scripts/native-local-darwin-sandbox.py --catalog CURRENT --output
+CANDIDATE` adds the `openshell` (qualified OpenShell release),
+`local-sandbox-access` and `sandbox-images` components, the `openshell-gateway`
+and `sandbox-access` services, and the `system sandbox prepare` and
+`system sandbox enroll` initialisers. Prepare checks the user's Docker, loads
+the owner images, creates the gateway PKI and writes the gateway and access
+configuration from the installation's own identities; enroll registers the
+local tenant with a generated provisioner credential, so no Google identity is
+needed. The candidate is the `--catalog` input to `native-local-darwin.py
+assemble`.
+
 `scripts/portable-native-release.py` assembles the same schema-1 release payload
 used by the shared engine. It retains the complete native catalog and its
 recorded source identities. It does not build binaries, qualify a runtime,
@@ -248,6 +260,109 @@ the observed compatible schema ranges; missing ranges do not authorize a
 migration. Repeat assembly for the Studio scope with its own catalog and
 qualification evidence. Publish metadata and assets only after the full
 candidate passes the appropriate release gates.
+
+## Releasing a Mac track update
+
+`scripts/native-local-darwin-release.py` runs the commands above in order for
+one release of the local Mac target and the Linux system helper. It holds
+nothing release-specific: one work directory per release holds a
+`release.json` and everything the steps write. Nothing is uploaded by hand.
+Each Mac asset sits on a GitHub prerelease, and the scheduled public mirror
+copies everything the CLI reads to `dl.tryhamster.dev`
+(see [release tracks](release-tracks.md)).
+
+Use Python 3.11 or newer (the Command Line Tools Python 3.9 cannot negotiate
+TLS with `dl.tryhamster.dev`), with the operator environment exported:
+`SYSTEM_PROJECT_ID`, `SYSTEM_ARTIFACT_BUCKET`, `SYSTEM_STATE_BUCKET`,
+`SYSTEM_INSTANCE_ID`, and `SYSTEM_KMS_KEY` (the release signing key version)
+for `sign`.
+
+```json
+{
+  "source_commit": "FULL_ACCEPTED_COMMIT",
+  "release_tag": "v0.1.44-example.1",
+  "system_version": "0.1.13",
+  "payloads": "/private/release/payloads",
+  "tools_dir": "/clean/oss-sre/scripts",
+  "components": {
+    "system-helper": {"version": "0.1.13"},
+    "local-sandbox-access": {"kind": "application"},
+    "openshell": {"version": "0.1.6-system.6", "source_commit": "OPENSHELL_COMMIT",
+                  "release_assets": {"cli": "/private/openshell-aarch64-apple-darwin.tar.gz",
+                                     "gateway": "/private/openshell-gateway-aarch64-apple-darwin.tar.gz"}}
+  },
+  "linux": {}
+}
+```
+
+`components` names exactly the Mac payloads this release rebuilds. Each one is
+the directory `payloads/NAME`, in the layout its catalog entry expects (for
+example `bin/system` and `LICENSE`). A component's version defaults to
+`source_commit`. `kind` is required for components that the metadata producer
+does not classify, such as `local-sandbox-access` (application) and
+`sandbox-images` (dependency). `release_assets` records the original upstream
+archives of a qualified external release, as the OpenShell receipt requires.
+`linux` enables the Linux helper. Its payload defaults to
+`payloads/linux-system-helper` (`bin/system`, `lib/libgcc_s.so.1`, `LICENSE`).
+Optional `mac.generation`, `linux.generation`, `mac.backward_compatible`, and
+`baseline_track` (default `general-release`) override the defaults.
+
+Build the payloads from the clean accepted commit with the owners' existing
+commands before the first step. For the Mac helper and local sandbox access, run
+`cargo build --release --locked` for `--bin system` and in
+`packages/sandbox-access`. For the Linux helper, run the same build in the
+`rust` x86_64 Debian image and copy its `libgcc_s.so.1`. For the sandbox
+images, run `docker build --platform linux/arm64` of
+`sandboxes/environments/Dockerfile` for each image target, then `docker save`
+each image beside `images.json`. Then run each step with
+`--work /private/release/WORK`:
+
+```sh
+python3 scripts/native-local-darwin-release.py baseline --work "$WORK"
+python3 scripts/native-local-darwin-release.py receipts --work "$WORK"
+python3 scripts/native-local-darwin-release.py assemble --work "$WORK"
+python3 scripts/native-local-darwin-release.py linux --work "$WORK"
+python3 scripts/native-local-darwin-release.py sign --work "$WORK"
+python3 scripts/native-local-darwin-release.py stage --work "$WORK"            # prints
+python3 scripts/native-local-darwin-release.py stage --work "$WORK" --execute  # uploads
+python3 scripts/native-local-darwin-release.py tracks --work "$WORK"
+python3 scripts/native-local-darwin-release.py layout --work "$WORK" --check-origin
+```
+
+- `baseline` reads the selected track's Mac and Linux targets from
+  `distribution/tracks.json`. It downloads the signed manifests and catalogs,
+  then every Mac archive this release reuses, and verifies each one against its
+  signed pin.
+- `receipts` writes the owning receipt for each changed payload (file
+  inventory, source commit and tree, or upstream release assets).
+- `assemble` adds the [local sandbox overlay](#producing-mac-update-metadata)
+  when the baseline catalog does not have it yet. It assembles the Mac catalog
+  with `native-local-darwin.py assemble`, then writes unsigned metadata with
+  `portable-native-release.py`. Unchanged artifacts keep their signed pins, and
+  new archives join this release tag.
+- `linux` archives the Linux helper reproducibly and writes the
+  `RELEASE_TAG-linux` metadata against the signed Linux baseline.
+- `sign` signs each exact payload with `gcloud kms asymmetric-sign` and reruns
+  the producer with `--signature`, which verifies it and writes the envelope.
+- `stage` creates the GitHub prerelease and uploads the Mac envelope, catalog,
+  and new archives. It copies the Linux metadata and helper to the private
+  `releases/RELEASE_TAG-linux/` prefix with `--no-clobber`. Without
+  `--execute`, it only prints the commands.
+- `tracks` points developer-preview, and only developer-preview, at the new
+  Mac and Linux targets, with new component pins, the next generation, and
+  `release_id` derived as `update-release-tracks.py` derives it. The release
+  contracts in `tools_dir` validate the result. Open this as its own pull
+  request.
+- `layout` is the offline dry run of the public mirror for the staged tracks.
+  It fails if the plan omits any object the CLI reads: the update manifest,
+  catalog, and every archive at `releases/TAG/NAME`. `--check-origin` reports
+  which of them are already public.
+
+After developer-preview is published, promote one adjacent track per pull
+request: `publish-tracks.py prepare --source developer-preview --destination
+early-release`, then `--source early-release --destination general-release`.
+Each change is the source entry with the next generation and the destination's
+own feature flags.
 
 ## Frozen Mac release smoke
 

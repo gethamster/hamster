@@ -284,6 +284,7 @@ async fn current_identity_session_and_fragmented_forward_preserve_final_guest_by
         version: 1,
         docker: None,
         owner_workloads: vec![],
+        snapshot_prefixes: vec![],
     };
     let backend = LiveBackend {
         access: access.origin.clone(),

@@ -3,6 +3,7 @@ import { displayTitle } from "../display-title.mjs";
 import { ListToolbar } from "./ListToolbar";
 import { useState } from "react";
 import { FileList } from "./FileList";
+import { EmptyList } from "./EmptyList";
 import { PageContent } from "./PageContent";
 import { PanelContentHeader } from "./PanelContentHeader";
 import { ListDisplay } from "./ListDisplay";
@@ -29,6 +30,6 @@ export function FileBrowser({ files, onOpen }: {
         onGroup={value => setView(value === "cloud" ? "cloud" : value === "list" ? "list" : "grid")}
         groups={[{ value: "grid", label: "Icons" }, { value: "list", label: "List" }, { value: "cloud", label: "Pills" }]} />}
     />
-    <FileList view={view} files={visible} onOpen={onOpen} />
+    {visible.length ? <FileList view={view} files={visible} onOpen={onOpen} /> : <EmptyList message={files.length ? "No matching artifacts." : "No artifacts yet."} />}
   </PageContent>;
 }

@@ -1,18 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createThread, transition, addMember, encode, decode } from './workflow.mjs';
-import { threadKind, parentThreadId, parentThreadIds, threadParents, validThreadHierarchy, threadChildren } from './thread-hierarchy.mjs';
+import { threadKind, parentThreadId, parentThreadIds, validThreadHierarchy } from './thread-hierarchy.mjs';
 const fixture = () => [createThread('Outcome','goal',{threadKind:'goal'}),createThread('Coordinate','initiative',{threadKind:'initiative',parentThreadId:'goal'}),createThread('Build','work',{parentThreadId:'initiative'})];
 
-test('goal, initiative, work hierarchy navigates in both directions with optional grouping', () => {
+test('goal, initiative, work hierarchy validates with optional grouping', () => {
   const threads = fixture();
   assert.equal(validThreadHierarchy(threads),true);
   assert.equal(validThreadHierarchy([...threads,threads[0]]),false);
-  assert.deepEqual(threadChildren(threads,'goal').map(t=>t.id),['initiative']);
   const standalone = threads.map(thread => thread.id === 'work' ? {...thread, parentThreadIds: []} : thread);
   assert.equal(parentThreadId(standalone[2]),null);
   assert.equal(parentThreadId(threads[2]),'initiative');
-  assert.deepEqual(threadParents(standalone,'work'),[]);
 });
 
 

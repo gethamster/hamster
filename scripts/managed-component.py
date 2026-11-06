@@ -110,6 +110,20 @@ def normalize_adam(root, platform):
     (root / 'adam').rename(root / 'bin/adam')
 
 
+def normalize_openshell(root, gateway):
+    expected = {'bin/openshell', 'LICENSE', 'LICENSE-UPSTREAM'}
+    producer.require(set(producer.inventory(root)) == expected, 'Unexpected OpenShell CLI contents')
+    with tempfile.TemporaryDirectory(prefix='.openshell-gateway-', dir=root.parent) as temporary:
+        incoming = Path(temporary)
+        unpack(gateway, incoming)
+        expected = {'bin/openshell-gateway', 'LICENSE', 'LICENSE-UPSTREAM'}
+        producer.require(set(producer.inventory(incoming)) == expected, 'Unexpected OpenShell gateway contents')
+        for license_name in ('LICENSE', 'LICENSE-UPSTREAM'):
+            producer.require((root / license_name).read_bytes() == (incoming / license_name).read_bytes(),
+                             'OpenShell CLI and gateway licenses differ')
+        shutil.copy2(incoming / 'bin/openshell-gateway', root / 'bin/openshell-gateway')
+
+
 
 def agent_payload(plan, root, source, inputs):
     producer.require(source is not None and source.resolve() == source and source.is_dir(),
@@ -233,6 +247,15 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             unpack(artifact, root)
             if name == "adam":
                 normalize_adam(root, platform)
+            elif name == 'openshell':
+                producer.require(artifact_name.startswith('openshell-')
+                                 and not artifact_name.startswith('openshell-gateway-'),
+                                 'Select the OpenShell CLI archive')
+                inputs[-1].update(role='cli', asset=artifact_name)
+                gateway_name = artifact_name.replace('openshell-', 'openshell-gateway-', 1)
+                gateway = measured(gateway_name)
+                inputs[-1].update(role='gateway', asset=gateway_name)
+                normalize_openshell(root, gateway)
         else:
             producer.require(name == 'releases' and artifact_name == 'releases', 'Expected a native component archive')
             (root / 'bin').mkdir()

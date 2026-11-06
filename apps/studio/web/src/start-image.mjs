@@ -3,6 +3,7 @@
 // placement, as the server recorded it. Nothing here guesses an image.
 
 import { shortCommit } from './snapshot-state.mjs';
+import { timelineIndex } from './timeline-placement.mjs';
 
 /** Why access refused a recorded snapshot, in plain words. */
 const refusals = {
@@ -45,19 +46,11 @@ export function startImageLine(start) {
   return start.promoted ? `Moved to the Docker runtime: ${line}` : `${line[0].toUpperCase()}${line.slice(1)}`;
 }
 
-/**
- * Where each line goes in a time-ordered timeline: before the first message
- * newer than the start, or after every message (`messages.length`). Lines whose
- * time cannot be read go first. Returns `{ index, line, start }` in time order.
- */
+/** Where each line goes in the timeline (see `timelineIndex`): `{ index, line, start }` in time order. */
 export function startImagePlacements(messages, starts) {
   if (!Array.isArray(starts)) return [];
   return starts
-    .map(start => ({ start, line: startImageLine(start), at: Date.parse(start?.at) }))
+    .map(start => ({ start, line: startImageLine(start) }))
     .filter(placed => placed.line)
-    .map(({ start, line, at }) => {
-      if (Number.isNaN(at)) return { index: 0, line, start };
-      const later = messages.findIndex(message => Date.parse(message.at) > at);
-      return { index: later === -1 ? messages.length : later, line, start };
-    });
+    .map(({ start, line }) => ({ index: timelineIndex(messages, start?.at), line, start }));
 }

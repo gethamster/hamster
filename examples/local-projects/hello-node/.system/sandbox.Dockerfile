@@ -31,7 +31,7 @@ COPY package.json package-lock.json /tmp/deps/
 RUN cd /tmp/deps && npm ci --no-audit --no-fund --cache /sandbox/.npm \
  && printf 'cache=/sandbox/.npm\nprefer-offline=true\naudit=false\nfund=false\nupdate-notifier=false\n' \
     > "$(npm config get globalconfig)" \
- && mkdir -p /usr/local/share/system-minion/seed && cp -R /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
+ && mkdir -p /usr/local/share/system-minion/seed && mv /sandbox/.npm /usr/local/share/system-minion/seed/.npm \
  && chown -R 1000:1000 /usr/local/share/system-minion/seed/.npm && rm -rf /tmp/deps
 
 # The example application, for threads of a project without a linked repository.
@@ -43,7 +43,8 @@ RUN rm -rf ${APP} && mkdir -p ${APP}
 COPY package.json package-lock.json .gitignore index.js ./
 COPY test ./test
 # Installed from the cache, so `npm test` works at once.
-RUN npm ci && rm -rf /sandbox/.npm /usr/local/share/system-minion/seed/.npm/_logs && chown -R 1000:1000 ${APP}
+RUN npm ci --cache /usr/local/share/system-minion/seed/.npm && rm -rf /usr/local/share/system-minion/seed/.npm/_logs \
+ && chown -R 1000:1000 ${APP} /usr/local/share/system-minion/seed/.npm
 
 # The builder's offline check: it runs this with networking off, the environment of
 # /etc/system/sandbox.env, and a copy of the commit at /sandbox/repos/<repository>.

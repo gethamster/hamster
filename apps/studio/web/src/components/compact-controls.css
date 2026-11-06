@@ -10,3 +10,7 @@
 }
 .compact-controls input:not([type="checkbox"], [type="radio"], .field-shell *, .page-tabs *) { border-color: var(--stroke-default); border-radius: var(--radius-pill); }
 .compact-controls input:not([type="checkbox"], [type="radio"], .field-shell *, .page-tabs *):focus { border-color: var(--stroke-hover); }
+/* 16px (--text-prose) keeps iOS Safari from zooming the page when the field gains focus (as field-shell.css). */
+@media (pointer: coarse) {
+  .compact-controls input:not([type="checkbox"], [type="radio"], .field-shell *, .page-tabs *) { font-size: var(--text-prose); }
+}

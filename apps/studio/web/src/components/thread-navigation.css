@@ -1,21 +1,3 @@
-.thread-navigation-positioner { z-index: 100; }
-/* Surface comes from overlay.css. */
-.thread-navigation-popover {
-  width: min(280px, calc(100vw - var(--space-8)));
-  text-align: left;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-}
-.thread-navigation-label {
-  padding: var(--space-1_5) var(--space-2);
-  font-weight: var(--weight-medium);
-}
-.thread-navigation-empty {
-  padding: var(--space-2);
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-}
 .thread-message-action {
   display: inline-flex;
   margin-left: var(--space-1);
@@ -87,13 +69,3 @@
   align-items: center;
   gap: var(--space-1_5);
 }
-
-/* Offset the 28px button’s 16px icon while preserving its hit area. */
-.thread-back-flush {
-  margin-inline-start: calc(-1 * var(--space-1_5));
-}
-
-.thread-membership-row { display: flex; align-items: center; gap: var(--space-1); }
-.thread-membership-row > :first-child { flex: 1; min-width: 0; }
-.thread-membership-row > button:last-child { flex: 0 0 auto; width: var(--height-control-sm); }
-.thread-membership-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-1) var(--space-2) var(--space-2); }

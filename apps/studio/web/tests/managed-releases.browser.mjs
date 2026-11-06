@@ -21,7 +21,9 @@ const reply=(route,json,status=200)=>route.fulfill({status,contentType:'applicat
 const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
+let configurationEditable=true;
 const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
+await page.route('**/api/v1/**', route => reply(route, []));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'New project'}],
@@ -37,7 +39,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', ro
  if(path.includes('/project-2/'))return reply(route,{available:false,configuration:null,builds:[]});
  if(path.includes('/artifacts/'))return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','x-content-sha256':digest},body:artifact});
  if(path.includes('/builds/'))return reply(route,{build:builds[0],result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}],artifacts:[{name:'app.tar',size:artifact.length,sha256:digest}]}},publications:[{id:'publication',state:'failed',failure_code:'artifact_upload_failed'}]});
- if(route.request().method()==='GET')return reply(route,{available:true,configuration,builds,variablesChanged});
+ if(route.request().method()==='GET')return reply(route,{available:true,configuration,configurationEditable,builds,variablesChanged});
  assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
  const input=route.request().postDataJSON();
  if(input.expectedRevision!==configuration.revision)return reply(route,{error:'Release settings changed. Reload before saving.'},409);
@@ -47,9 +49,14 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', ro
 });
 try{
  await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html`);
+ await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
+ await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
+ assert.deepEqual(await page.locator('.desktop-navigation .nav-content > nav').evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), ['Chief','Threads','Knowledge','Signals','Releases']);
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
  await page.getByLabel('Recipe',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
- await page.getByRole('combobox',{name:'Managed Releases',exact:true}).click();
+ await page.getByRole('combobox',{name:'Release mode',exact:true}).click();
  await page.getByRole('option',{name:'Build only',exact:true}).click();
  await page.getByLabel('Recipe',{exact:true}).fill('ci/release.json');
  await page.getByLabel('Required checks',{exact:true}).fill('test, lint');
@@ -79,7 +86,9 @@ try{
  const download=await received;
  assert.equal(download.suggestedFilename(),'app.tar');
  assert.deepEqual(await readFile(await download.path()),artifact);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
  if(process.env.RELEASES_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_SCREENSHOT});
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
  configuration.revision++;
  await page.getByLabel('Recipe',{exact:true}).fill('stale.json');
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
@@ -90,21 +99,41 @@ try{
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
+ await page.waitForFunction(() => document.querySelector('.page-shell').getBoundingClientRect().left < 20 && document.documentElement.scrollWidth <= window.innerWidth);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
+ await page.getByLabel('Recipe',{exact:true}).waitFor({state:'hidden'});
  if(process.env.RELEASES_NARROW_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_NARROW_SCREENSHOT});
- await page.getByRole('combobox',{name:'Settings page',exact:true}).click();
- await page.getByRole('option',{name:'Second project · Releases',exact:true}).click();
- await page.getByRole('status').filter({hasText:'Managed Releases'}).getByText('Not configured',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+ await page.getByRole('combobox',{name:'Project',exact:true}).click();
+ await page.getByRole('option',{name:'Second project',exact:true}).click();
+ await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
+ await page.getByText('Releases aren’t configured for this project.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).count(),0);
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),0);
- await page.getByRole('combobox',{name:'Settings page',exact:true}).click();
- await page.getByRole('option',{name:'New project · Releases',exact:true}).click();
+ await page.getByRole('button',{name:'Open navigation',exact:true}).click();
+ await page.getByRole('combobox',{name:'Project',exact:true}).click();
+ await page.getByRole('option',{name:'New project',exact:true}).click();
+ await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
  await page.getByText('example/component · main',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
- await page.getByRole('combobox',{name:'Managed Releases',exact:true}).click();
+ await page.getByRole('combobox',{name:'Release mode',exact:true}).click();
  await page.getByRole('option',{name:'Build and publish',exact:true}).click();
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await page.getByText('Release settings saved.',{exact:true}).waitFor();
  if(process.env.RELEASES_INITIAL_SCREENSHOT)await page.screenshot({path:process.env.RELEASES_INITIAL_SCREENSHOT});
+ await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html#settings/projects/project-1/releases`);
+ await page.getByText('Build passed',{exact:true}).waitFor();
+ assert.match(page.url(), /#releases\?project=project-1$/);
+ assert.equal(await page.getByRole('dialog').count(),0);
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
+ configurationEditable=false;
+ variablesChanged=true;
+ await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
+ assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
+ assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
  assert.deepEqual(errors,[]);
  console.log('Release configuration, stale writes, separate publication status, project isolation, and narrow layout passed.');
 }finally{await browser.close();await server.close();}

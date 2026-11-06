@@ -58,6 +58,10 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 const MAX_ARCHIVE: u64 = 24 * 1024 * 1024 * 1024;
 /// Tries to download the image archive before the build fails.
 const DOWNLOAD_ATTEMPTS: u32 = 3;
+/// How often a detached build step is polled, and how many polls in a row may
+/// fail (about a minute) before the step counts as lost.
+const DETACHED_POLL: Duration = Duration::from_secs(5);
+const DETACHED_POLL_FAILURES: u32 = 12;
 /// The pause between download tries.
 const DOWNLOAD_BACKOFF: Duration = Duration::from_secs(5);
 /// How often a failed build sandbox placement is retried.
@@ -199,6 +203,42 @@ fn sandbox_name(project: Uuid) -> String {
 struct Placed {
     name: String,
     id: String,
+    /// The Studio record that fails this sandbox's claim. An owner that stops
+    /// mid-build never records its claim, which then shows "building" until the
+    /// lease ends; the next owner sends this at start (see `sweep_scratch`).
+    /// Studio refuses it unless that claim is still the latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interrupted: Option<Interrupted>,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct Interrupted {
+    path: String,
+    body: Value,
+}
+
+/// Starts with "The snapshot build could not run", which Studio's page reads as
+/// a builder problem rather than a recipe problem.
+const INTERRUPTED: &str = "The snapshot build could not run: the builder restarted while it was building. Rebuild to try again.";
+
+/// The record that fails `job`'s claim as interrupted.
+fn interrupted(job: &Job) -> Interrupted {
+    match &job.work {
+        Work::Trial { id, claimed_at, .. } => Interrupted {
+            path: format!("/internal/project-snapshot-trials/{id}/record"),
+            body: json!({"status": "failed", "logTail": INTERRUPTED, "claimedAt": claimed_at}),
+        },
+        Work::Build {
+            trigger,
+            claimed_at,
+            ..
+        } => Interrupted {
+            path: "/internal/project-snapshots/record".into(),
+            body: json!({"status": "failed", "fingerprint": "unknown", "sourceCommit": "0".repeat(40),
+                "logTail": INTERRUPTED, "projectId": job.project, "runtime": runtime_name(job.runtime),
+                "trigger": trigger, "claimedAt": claimed_at}),
+        },
+    }
 }
 
 /// A verify sandbox (`sv-`) placed on the target runtime and not yet deleted.
@@ -385,10 +425,62 @@ impl Builder {
         }
     }
 
+    /// Fails the claims an earlier owner was building when it stopped (see
+    /// [`Placed::interrupted`]) and keeps each record without its claim: the
+    /// sandbox itself is deleted before the project's next build, as before.
+    /// `false` while one could not be sent (Studio or identity not up yet).
+    async fn fail_interrupted(&self) -> bool {
+        let Ok(mut dir) = tokio::fs::read_dir(&self.scratch).await else {
+            return true;
+        };
+        let mut done = true;
+        while let Ok(Some(entry)) = dir.next_entry().await {
+            let path = entry.path();
+            if !path.to_string_lossy().ends_with(".sandbox.json") {
+                continue;
+            }
+            let Ok(bytes) = tokio::fs::read(&path).await else {
+                continue;
+            };
+            let Ok(mut placed) = serde_json::from_slice::<Placed>(&bytes) else {
+                continue;
+            };
+            let Some(claim) = placed.interrupted.take() else {
+                continue;
+            };
+            // A refusal means that claim was recorded or claimed again: nothing to fail.
+            let event = match self.post(&claim.path, claim.body).await {
+                Ok((status, _)) if status.is_success() => "interrupted_recorded",
+                Ok(_) => "interrupted_superseded",
+                Err(error) => {
+                    journal(
+                        json!({"event": "interrupted_unsent", "sandbox": placed.name, "error": format!("{error:#}")}),
+                    );
+                    done = false;
+                    continue;
+                }
+            };
+            journal(json!({"event": event, "sandbox": placed.name}));
+            if let Ok(bytes) = serde_json::to_vec(&placed) {
+                let _ = tokio::fs::write(&path, bytes).await;
+            }
+        }
+        done
+    }
+
     /// Claims and runs builds and trials until the process stops.
     pub async fn run(self) {
         self.sweep_scratch().await;
+        // Before the first claim, so this owner's own new claims are never in it.
+        let mut interrupted = true;
         loop {
+            if interrupted {
+                interrupted = !self.fail_interrupted().await;
+                if interrupted {
+                    tokio::time::sleep(POLL).await;
+                    continue;
+                }
+            }
             match self.next().await {
                 Ok(true) => continue,
                 Ok(false) => {}
@@ -636,6 +728,7 @@ impl Builder {
             serde_json::to_vec(&Placed {
                 name: name.clone(),
                 id: sandbox.id.clone(),
+                interrupted: Some(interrupted(job)),
             })?,
         )
         .await?;
@@ -826,6 +919,43 @@ impl Session<'_> {
         Ok((run.exit_code, stdout, run.stderr))
     }
 
+    /// [`Self::output`] for a long step: the script runs detached (see
+    /// [`stages::DETACH`]) and short polls read its result, so a broken exec
+    /// stream only costs a poll. A poll that fails is retried; the step ends
+    /// with the session deadline or after [`DETACHED_POLL_FAILURES`] failed
+    /// polls in a row.
+    async fn detached(
+        &self,
+        job: &str,
+        script: &str,
+        args: &[&str],
+    ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+        let mut launch = vec![job, script];
+        launch.extend_from_slice(args);
+        let (code, _, stderr) = self.output(stages::DETACH, &launch).await?;
+        ensure!(
+            code == 0,
+            "the build step {job} did not start: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        let mut failures = 0;
+        loop {
+            tokio::time::sleep(DETACHED_POLL.min(self.remaining()?)).await;
+            match self.output(stages::DETACHED_DONE, &[job]).await {
+                Ok((0, _, _)) => return self.output(stages::DETACHED_RESULT, &[job]).await,
+                Ok(_) => failures = 0,
+                Err(error) if failures + 1 < DETACHED_POLL_FAILURES => {
+                    failures += 1;
+                    journal(json!({"event": "step_poll_failed", "step": job,
+                        "attempt": failures, "error": format!("{error:#}")}));
+                }
+                Err(error) => {
+                    return Err(error.context(format!("the build step {job} stopped answering")));
+                }
+            }
+        }
+    }
+
     async fn log(&self, what: &str, code: i32, stderr: &[u8]) -> Result<String> {
         let (_, log, _) = self
             .output(
@@ -986,7 +1116,7 @@ impl Session<'_> {
         journal(json!({"event": "building", "project": job.project, "stages": stage_dirs}));
         let mut args = vec![daemon_base.as_str()];
         args.extend(stage_dirs.iter().map(String::as_str));
-        let (code, _, stderr) = self.output(STAGES, &args).await?;
+        let (code, _, stderr) = self.detached("stages", STAGES, &args).await?;
         if code != 0 {
             let what = match code {
                 EXIT_BUILD => "The image build failed",
@@ -1017,7 +1147,7 @@ impl Session<'_> {
         let save = matches!(job.work, Work::Build { .. });
         let mut args = vec![merged.as_str(), if save { "save" } else { "check" }];
         args.extend(dirs.iter().map(String::as_str));
-        let (code, _, stderr) = self.output(FINISH, &args).await?;
+        let (code, _, stderr) = self.detached("finish", FINISH, &args).await?;
         if code != 0 {
             let what = match code {
                 EXIT_CHECK => "An offline check (/etc/system/sandbox.verify.d, network off) failed",
@@ -1084,7 +1214,7 @@ impl Session<'_> {
     /// Mirrors the GitHub git dependencies of the stage `dir` for its
     /// `gitdeps` build context.
     async fn mirror(&self, job: &Job, dir: &str) -> Result<()> {
-        let (code, stdout, stderr) = self.output(GIT_DEPENDENCIES, &[dir]).await?;
+        let (code, stdout, stderr) = self.detached("gitdeps", GIT_DEPENDENCIES, &[dir]).await?;
         ensure!(
             code == 0,
             "reading the git dependencies of {dir} failed: {}",
@@ -1169,7 +1299,11 @@ impl Session<'_> {
         let pin = snapshot_base::pinned(thread).context("the thread image is not pinned")?;
         let repository = snapshot_base::cache_repository(pin);
         let (code, stdout, stderr) = self
-            .output(snapshot_base::LOAD, &[&base.config, manifest, &repository])
+            .detached(
+                "load",
+                snapshot_base::LOAD,
+                &[&base.config, manifest, &repository],
+            )
             .await?;
         ensure!(
             code == 0,
@@ -1591,6 +1725,16 @@ mod tests {
         assert!(
             matches!(&build.work, Work::Build { current: None, claimed_at: Some(at), .. } if at == "2026-01-01T00:00:00.123456+00:00")
         );
+        // An interrupted claim fails only that claim, as a builder problem.
+        let failed = interrupted(&build);
+        assert_eq!(failed.path, "/internal/project-snapshots/record");
+        assert_eq!(failed.body["claimedAt"], "2026-01-01T00:00:00.123456+00:00");
+        assert_eq!(failed.body["runtime"], "standard");
+        assert!(INTERRUPTED.starts_with("The snapshot build could not run"));
+        assert_eq!(interrupted(&trial).body["status"], "failed");
+        // A record written before `interrupted` existed still reads.
+        let old: Placed = serde_json::from_str(r#"{"name":"sb-x","id":"1"}"#).unwrap();
+        assert!(old.interrupted.is_none());
         assert_eq!(
             refusal(
                 reqwest::StatusCode::UNPROCESSABLE_ENTITY,

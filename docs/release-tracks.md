@@ -634,8 +634,15 @@ this workflow makes no licensing decision.
 After qualified GCS publication, automation mirrors the exact verified catalog
 to the public `oss-downloads` R2 bucket at `https://dl.tryhamster.dev`. It first
 copies each track's downloadable target manifests and component artifacts to
-`releases/<release_id>/<original-file-name>`, then writes the public
-verification key under `keys/` and `install.sh`, and finally
+`releases/<release_id>/<original-file-name>`, which `install.sh` reads. Every
+asset of a `gethamster/oss-system` or `gethamster/system` GitHub release is
+also copied to `releases/<release tag>/<original-file-name>`, the path the CLI
+reads in place of that GitHub URL. For each Mac target, the mirror reads the
+signed update manifest pinned by the track, checks it against that pin, and
+copies the native catalog and every archive the manifest names to their
+release-tag paths too. Archives land before the JSON that names them. The
+mirror then writes the public verification key under `keys/` and `install.sh`,
+and finally
 `channels/tracks.json` followed by `channels/tracks.json.sig`, so the public
 channel never references a missing artifact. Release objects are create-only;
 channel metadata and `install.sh` have short cache lifetimes. The mirror never
@@ -673,11 +680,12 @@ Users can install the exact bootstrap for the selected track with:
 
 ```sh
 curl -fsSL https://tryhamster.dev/install.sh | sh
-SUPABUILD_TRACK=early-release curl -fsSL https://tryhamster.dev/install.sh | sh
+curl -fsSL https://tryhamster.dev/install.sh | SYSTEM_TRACK=early-release sh
 ```
 
-`distribution/install.sh` defaults to `general-release`, also accepts
-`--track`, verifies the catalog signature with the embedded public key, and
+`distribution/install.sh` defaults to `general-release` (override with
+`SYSTEM_TRACK` or `--track`) and installs under `~/.local` (override with
+`SYSTEM_PREFIX` or `--prefix`), verifies the catalog signature with the embedded public key, and
 downloads only the signed bootstrap for the detected `darwin-arm64`,
 `linux-amd64`, or `linux-arm64` platform. A missing build fails rather than
 substituting another platform.

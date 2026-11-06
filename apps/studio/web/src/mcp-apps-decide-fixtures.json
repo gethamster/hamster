@@ -20,7 +20,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"forbidden\",\"message\":\"You do not have access to this action.\",\"recovery\":\"You need approve permission on this project to decide.\",\"retryable\":false,\"status\":403}}"
+        "text": "{\"error\":{\"code\":\"forbidden\",\"message\":\"You do not have access to this action.\",\"recovery\":\"You need approve permission to decide.\",\"retryable\":false,\"status\":403}}"
       }
     ],
     "structuredContent": {
@@ -29,7 +29,7 @@
         "status": 403,
         "message": "You do not have access to this action.",
         "retryable": false,
-        "recovery": "You need approve permission on this project to decide."
+        "recovery": "You need approve permission to decide."
       }
     },
     "isError": false
@@ -38,7 +38,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"conflict\",\"message\":\"Only a proposed record can be decided; author a new proposal instead.\",\"recovery\":\"It was already decided or changed.\",\"retryable\":false,\"status\":409}}"
+        "text": "{\"error\":{\"code\":\"conflict\",\"message\":\"Only a proposed record can be decided; author a new proposal instead.\",\"recovery\":\"Already decided or changed.\",\"retryable\":false,\"status\":409}}"
       }
     ],
     "structuredContent": {
@@ -47,7 +47,7 @@
         "status": 409,
         "message": "Only a proposed record can be decided; author a new proposal instead.",
         "retryable": false,
-        "recovery": "It was already decided or changed."
+        "recovery": "Already decided or changed."
       }
     },
     "isError": false
@@ -56,7 +56,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"The requested item was not found.\",\"recovery\":\"It was already decided or changed.\",\"retryable\":false,\"status\":404}}"
+        "text": "{\"error\":{\"code\":\"not_found\",\"message\":\"The requested item was not found.\",\"recovery\":\"Already decided or changed.\",\"retryable\":false,\"status\":404}}"
       }
     ],
     "structuredContent": {
@@ -65,7 +65,7 @@
         "status": 404,
         "message": "The requested item was not found.",
         "retryable": false,
-        "recovery": "It was already decided or changed."
+        "recovery": "Already decided or changed."
       }
     },
     "isError": false

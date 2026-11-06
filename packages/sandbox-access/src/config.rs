@@ -189,8 +189,20 @@ pub struct Config {
     #[serde(default)]
     pub owner_installation_providers: BTreeSet<String>,
     pub studio_endpoint_template: String,
+    /// Expected audience of the provisioner's Google ID token. May be empty when
+    /// `local_provisioner_token_file` is set, which replaces the Google path.
+    #[serde(default)]
     pub google_audience: String,
+    /// Allowlisted Google service accounts. May be empty when
+    /// `local_provisioner_token_file` is set.
+    #[serde(default)]
     pub provisioner_emails: BTreeSet<String>,
+    /// Absolute path of an owner-only file holding the single local provisioner
+    /// bearer token, for one Mac installation with no Google identity. Allowed only
+    /// in the local profile on a loopback listener; when set it is the only
+    /// provisioner credential and Google ID tokens are refused.
+    #[serde(default)]
+    pub local_provisioner_token_file: Option<PathBuf>,
     pub state_dir: PathBuf,
     pub service_identity_file: PathBuf,
     pub policy_identity_file: PathBuf,
@@ -513,16 +525,31 @@ impl Config {
             self.service_identity_file.is_absolute() && self.policy_identity_file.is_absolute(),
             "private service identity files must be absolute"
         );
-        ensure!(
-            !self.provisioner_emails.is_empty(),
-            "explicit provisioner identity required"
-        );
-        ensure!(
-            self.provisioner_emails
-                .iter()
-                .all(|e| e.ends_with(".iam.gserviceaccount.com")),
-            "only service-account provisioners accepted"
-        );
+        if let Some(path) = &self.local_provisioner_token_file {
+            ensure!(
+                local && self.listen.ip().is_loopback(),
+                "a local provisioner token requires the local profile on a loopback listener"
+            );
+            ensure!(
+                path.is_absolute(),
+                "local provisioner token path must be absolute"
+            );
+        } else {
+            ensure!(
+                !self.google_audience.is_empty(),
+                "google_audience required without a local provisioner token"
+            );
+            ensure!(
+                !self.provisioner_emails.is_empty(),
+                "explicit provisioner identity required"
+            );
+            ensure!(
+                self.provisioner_emails
+                    .iter()
+                    .all(|e| e.ends_with(".iam.gserviceaccount.com")),
+                "only service-account provisioners accepted"
+            );
+        }
         Ok(())
     }
 }
@@ -1102,6 +1129,125 @@ mod project_template_tests {
                 "listen": "127.0.0.1:1",
                 "standard_runtime": {"gateway_endpoint": "https://n"},
             })
+        );
+    }
+}
+
+#[cfg(test)]
+mod local_provisioner_tests {
+    use super::*;
+
+    /// A Mac installation: no Google identity, no Vertex, no snapshot registry.
+    async fn local() -> Config {
+        let fixture = crate::test_fixture::fixture().await;
+        Config {
+            deployment_profile: DeploymentProfile::Local,
+            instance_id: Some("local".into()),
+            listen: "127.0.0.1:17320".parse().expect("loopback"),
+            issuer: "http://127.0.0.1:17321".into(),
+            gateway_endpoint: "https://127.0.0.1:29670".into(),
+            studio_endpoint_template: "http://127.0.0.1:17311/internal/sandbox/authorize".into(),
+            google_audience: String::new(),
+            provisioner_emails: BTreeSet::new(),
+            local_provisioner_token_file: Some("/var/lib/system/provisioner-token".into()),
+            owner_installation_providers: BTreeSet::new(),
+            snapshot_registry: None,
+            snapshot_push: None,
+            ..fixture.app.config.as_ref().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn local_profile_needs_no_google_cloud_settings() {
+        local()
+            .await
+            .validate()
+            .expect("a local token replaces the Google provisioner, audience and registry");
+        let parsed: Config = serde_json::from_value(serde_json::json!({
+            "deployment_profile":"local","instance_id":"local","listen":"127.0.0.1:17320",
+            "issuer":"http://127.0.0.1:17321","audience":"a",
+            "gateway_endpoint":"https://127.0.0.1:29670",
+            "sandbox_image":format!("sha256:{}", "a".repeat(64)),
+            "owner_placements":[],
+            "studio_endpoint_template":"http://127.0.0.1:17311/internal/sandbox/authorize",
+            "state_dir":"/s","service_identity_file":"/a","policy_identity_file":"/b",
+            "private_ca_file":"/c","admin_client_cert_file":"/d","admin_client_key_file":"/e",
+            "local_provisioner_token_file":"/var/lib/system/provisioner-token"
+        }))
+        .expect("google_audience and provisioner_emails may be omitted");
+        assert!(parsed.provisioner_emails.is_empty() && parsed.google_audience.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_the_token_the_google_provisioner_is_still_required() {
+        let config = Config {
+            local_provisioner_token_file: None,
+            ..local().await
+        };
+        assert!(config.validate().is_err(), "empty allowlist");
+        assert!(
+            Config {
+                google_audience: String::new(),
+                provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
+                ..config.clone()
+            }
+            .validate()
+            .is_err(),
+            "empty audience"
+        );
+        assert!(
+            Config {
+                provisioner_emails: ["person@example.com".into()].into(),
+                ..config
+            }
+            .validate()
+            .is_err(),
+            "only service accounts"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_token_is_refused_outside_a_loopback_local_profile() {
+        let local = local().await;
+        let fixture = crate::test_fixture::fixture().await;
+        let hosted = Config {
+            local_provisioner_token_file: Some("/run/token".into()),
+            ..fixture.app.config.as_ref().clone()
+        };
+        assert!(hosted.validate().is_err(), "hosted");
+        let standalone = Config {
+            deployment_profile: DeploymentProfile::Standalone,
+            instance_id: Some("studio".into()),
+            issuer: "https://127.0.0.1:17321".into(),
+            google_audience: "https://127.0.0.1:17321".into(),
+            provisioner_emails: ["manager@example.iam.gserviceaccount.com".into()].into(),
+            studio_endpoint_template: "https://127.0.0.1:17311/internal/sandbox/authorize".into(),
+            ..local.clone()
+        };
+        Config {
+            local_provisioner_token_file: None,
+            ..standalone.clone()
+        }
+        .validate()
+        .expect("the standalone control is valid without the token");
+        assert!(standalone.validate().is_err(), "standalone");
+        assert!(
+            Config {
+                listen: "0.0.0.0:17320".parse().expect("address"),
+                ..local.clone()
+            }
+            .validate()
+            .is_err(),
+            "non-loopback listener"
+        );
+        assert!(
+            Config {
+                local_provisioner_token_file: Some("token".into()),
+                ..local
+            }
+            .validate()
+            .is_err(),
+            "relative path"
         );
     }
 }

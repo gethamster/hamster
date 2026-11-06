@@ -76,8 +76,11 @@ Rules:
   working directory. Use `COPY` paths relative to the project root. For a project with
   a linked repository, build from a checkout of its default branch, so the caches
   match the lockfiles threads clone.
-- Install every tool the project needs. The thread image has `node` but not `npm`;
-  Hello Node installs the `npm` of that exact Node release.
+- Install every tool the project needs that the thread image lacks or pins
+  differently. The image has Node (npm, pnpm, yarn, nvm), Bun, Go, Rust, Python with
+  uv and a C toolchain under `/usr/local/toolchains`, linked from `/usr/bin`; tools a
+  recipe links into `/usr/local/bin` come first on PATH. Hello Node installs its own
+  `npm` there.
 - Fill the dependency caches from the lockfiles, owned by `1000:1000`, at the path a
   thread uses (`/sandbox/.cargo`, `/sandbox/.npm`), then move them into the seed
   directory `/usr/local/share/system-minion/seed/` under the same name. Do not leave

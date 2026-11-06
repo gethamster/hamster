@@ -19,6 +19,16 @@ Studio organization and project UUIDs without a separate per-project credential
 entry. Existing `STUDIO_BACKEND_CREDENTIALS_JSON` grants remain authoritative
 for explicitly bound projects.
 
+To connect a Studio project to an existing release pipeline, its entry in
+`STUDIO_BACKEND_CREDENTIALS_JSON` can include
+`"releasesScope":{"tenantId":"release-tenant","projectId":"release-project"}`.
+The entry remains keyed by the Studio project UUID, with that project's
+`organizationId`, its original `tenantId`, and the existing `releasesToken`.
+Releases uses the explicit scope after checking the original organization and
+project grant. Delivery and Signals keep their existing project bindings.
+Connected pipelines expose their build history and artifact downloads read-only.
+Their owning control service continues to manage build settings and secret bindings.
+
 Set `RELEASES_SOURCE_BROKER_URL` to Studio's private
 `/internal/managed-releases` endpoint. Keep that service boundary private. Studio
 uses its existing GitHub App credentials; the App installation must include the
@@ -44,7 +54,7 @@ evidence. Publication retries reuse those retained artifacts.
 
 ## Build variables and secrets
 
-Project and environment values are configured in **Variables and Secrets**.
+Project and environment values are configured in **Variables and secrets**.
 Environment entries override project defaults by name before consumer bindings
 are applied. Saving **Releases** captures build variables and secret IDs/revisions;
 replacing a secret requires another settings save before a new build can use it.

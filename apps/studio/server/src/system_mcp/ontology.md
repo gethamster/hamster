@@ -6,6 +6,8 @@ Your team's System for one project. You have six tools: `create`, `read`, `updat
 is the whole contract: every path that exists, what each verb does on it, and what comes
 back. The tools name operations, not kinds of documents: your team's knowledge types are its
 own. `read` with path `/` returns this file again at any time.
+A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
+tools errors, misleads you or lacks what the task needs.
 
 - `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
@@ -117,9 +119,9 @@ Studio or on the proposal's card where the host offers Accept.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| search | `knowledge?q=<words>[&type=<type>,<type>][&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words, only of the given types when `type` is set; each result has its id, path, type, standing, score and snippet. |
+| search | `knowledge?q=<words>[&type=<type>,<type>][&standing=…][&limit=1-50][&revision=<revision>]` | none | Searches documents by words, only of the given types when `type` is set; each result has its id, path, type, standing, score, snippet and rationale. |
 | search | `knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]` | required: the feature request | The guidance a feature must follow: `applicableDecisions` and `method` are the complete required guidance, each with why it applies; `selection` reports completeness, gaps and omitted items. `vocabulary` lists the project's own names for what the request is about. With `term`, `coverage` says which of those phrases the vocabulary resolves, which are names to avoid, which are ambiguous and which are new. Also pending replacements, open proposals, relevant documents, open questions and related work. |
-| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type` and a one-line `snippet`. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
+| read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`, a one-line `snippet` and its `rationale`; a proposal also names who published its current content as `proposedBy`, as one document's read does. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`, and who decided it: `receipts`, the people's decisions on this document, newest first, each with `action`, the person's name as `actor`, `at`, their `rationale` and the `channel` it was made through (`studio`, `mcp-app` from an MCP App, or `system`), whatever `revision` you read. A proposal also names who published its current content as `proposedBy` (`actor`, `at`), or null when that can't be told. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
 | create | `knowledge/<document path>?key=<key>` | required: the document's full OKF Markdown, frontmatter first (`type` is required; give decisions `status: proposed`) | Publishes one new document at that path without an agent turn and returns its `documentId`, `revision` and `studioUrl`. Refused when the path already exists; a retry with the same key returns the same document. |
@@ -172,10 +174,10 @@ proposal is waiting for the person to decide.
 
 For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
 both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that
-supports MCP Events, such as ChatGPT, subscribes itself (`events/subscribe`) to what the
-person asks it to watch. Any other client, such as a Grok routine or a Cursor automation,
-gets events through a webhook: set it with `update webhook`, or the person adds it in Studio
-settings.
+supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with Cloud selected) or
+a dot, subscribes itself (`events/subscribe`) to what the person asks it to watch. Any other
+client, such as a Grok routine or a Cursor automation, gets events through a webhook: set it
+with `update webhook`, or the person adds it in Studio settings.
 
 ## webhook
 
@@ -200,5 +202,6 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `invalid_input` | A missing body or key, a malformed ID, or an unknown query name | Fix what `message` names. |
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
+| `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |

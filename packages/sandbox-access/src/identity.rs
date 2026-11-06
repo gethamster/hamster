@@ -1,9 +1,11 @@
 //! Scoped OpenShell machine tokens and authenticated platform provisioning.
 use crate::{ApiError, config::Config};
+use anyhow::Context;
 use axum::http::{HeaderMap, StatusCode};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -15,6 +17,9 @@ use tokio::sync::RwLock;
 pub struct Identity {
     policy: system_identity::ServiceClient,
     google: Arc<RwLock<Option<(Instant, JwkSet)>>>,
+    /// SHA-256 of the local provisioner token, read once at startup. When present
+    /// it is the only provisioner credential.
+    local_provisioner: Option<[u8; 32]>,
     authorities:
         Arc<tokio::sync::Mutex<std::collections::HashMap<String, system_identity::Authority>>>,
 }
@@ -35,9 +40,15 @@ impl Identity {
             service.audience() == config.audience && policy.audience() == config.audience,
             "service identities must use the configured resource audience"
         );
+        let local_provisioner = config
+            .local_provisioner_token_file
+            .as_deref()
+            .map(load_local_provisioner_token)
+            .transpose()?;
         Ok(Self {
             policy,
             google: Arc::new(RwLock::new(None)),
+            local_provisioner,
             authorities: Default::default(),
         })
     }
@@ -109,7 +120,9 @@ impl Identity {
             .await
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))
     }
-    /// Validate a Google service-account token against fresh, pinned Google JWKS.
+    /// Authenticate the platform provisioner: the local token when one is
+    /// configured (and then nothing else), otherwise a Google service-account
+    /// token checked against fresh, pinned Google JWKS.
     pub async fn provisioner(
         &self,
         config: &Config,
@@ -117,6 +130,15 @@ impl Identity {
         headers: &HeaderMap,
     ) -> Result<(), ApiError> {
         let token = bearer(headers)?;
+        if let Some(expected) = &self.local_provisioner {
+            use subtle::ConstantTimeEq;
+            let presented: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+            return if bool::from(presented.ct_eq(expected)) {
+                Ok(())
+            } else {
+                Err(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))
+            };
+        }
         let header = jsonwebtoken::decode_header(token)
             .map_err(|_| ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
         if header.alg != Algorithm::RS256 {
@@ -189,6 +211,37 @@ impl Identity {
         }
         Ok(())
     }
+}
+/// Read the local provisioner token once: a regular file, not readable by group or
+/// others, holding at least 32 bytes of printable ASCII after trimming. Only a
+/// digest is kept in memory.
+fn load_local_provisioner_token(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).context("open local provisioner token file")?;
+    let metadata = file
+        .metadata()
+        .context("stat local provisioner token file")?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.len() <= 4096,
+        "local provisioner token file must be a small regular file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            metadata.permissions().mode() & 0o077 == 0,
+            "local provisioner token file must not be accessible by group or others"
+        );
+    }
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)
+        .context("read local provisioner token file")?;
+    let token = contents.trim();
+    anyhow::ensure!(
+        token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()),
+        "local provisioner token must be at least 32 printable ASCII bytes"
+    );
+    Ok(Sha256::digest(token.as_bytes()).into())
 }
 pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
     ensure_single(headers, "authorization")?;

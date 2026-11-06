@@ -1,4 +1,4 @@
-use anyhow::Context;
+use anyhow::bail;
 use std::{path::PathBuf, time::Duration};
 use system_sandbox_preview::{App, config::Config, control_router, public_router};
 
@@ -7,10 +7,15 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-    let path = std::env::var_os("SANDBOX_PREVIEW_CONFIG")
-        .map(PathBuf::from)
-        .context("SANDBOX_PREVIEW_CONFIG is required")?;
-    let config = Config::load(&path)?;
+    // The JSON file serves hosted cohorts and standalone installs; a tenant
+    // namespace's own preview reads the runtime env it shares with the agent.
+    let config = match std::env::var_os("SANDBOX_PREVIEW_CONFIG") {
+        Some(path) => Config::load(&PathBuf::from(path))?,
+        None if std::env::var("SANDBOX_PREVIEW_SOURCE").as_deref() == Ok("tenant-env") => {
+            Config::from_env(|key| std::env::var(key).ok())?
+        }
+        None => bail!("SANDBOX_PREVIEW_CONFIG is required"),
+    };
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if arguments.as_slice() == ["check-config"] {
         println!("Preview configuration is valid.");

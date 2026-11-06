@@ -36,6 +36,7 @@ pub(super) async fn exercise(
     actor: Uuid,
 ) -> anyhow::Result<()> {
     let project = super::project(pool, org, actor, "snap-runtimes").await?;
+    super::link(pool, org, project, 43).await?;
     let base = format!("registry.example/thread-minion@sha256:{}", digest('c'));
     let docker = json!({"runtimes":[{"runtime":"docker","baseImage":base}]});
     let none = json!({"projectId": project, "runtime": "docker", "status": "none"});

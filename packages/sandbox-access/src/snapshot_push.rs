@@ -132,7 +132,10 @@ pub async fn upload(
     {
         return Err(refused(StatusCode::PAYLOAD_TOO_LARGE, "snapshot_too_large").into());
     }
-    let _permit = app.limits.admit(&binding.tenant_id).await?;
+    let _permit = app
+        .limits
+        .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
+        .await?;
     let directory = tempfile::tempdir()
         .map_err(|_| refused(StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"))?;
     let archive = directory.path().join("snapshot.tar");

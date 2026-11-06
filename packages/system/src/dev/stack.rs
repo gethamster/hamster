@@ -439,7 +439,7 @@ fn banner(layout: &Layout, secrets: &Secrets, model: bool) -> Result<String> {
         );
     }
     eprintln!(
-        "\n\x1b[1mSupabuild is running\x1b[0m\n\
+        "\n\x1b[1mSystem is running\x1b[0m\n\
          \n  Studio            {}\
          \n  Sign in (founder) {founder}\
          \n  Teammate          run `cargo dev login --teammate`\
@@ -578,7 +578,7 @@ pub fn status(layout: &Layout) -> Result<()> {
 /// Removes all local data: containers, volumes, sandboxes and private state.
 pub fn reset(layout: &Layout) -> Result<()> {
     reset_slot(slot(), &layout.state)?;
-    eprintln!("Local Supabuild data removed. `cargo dev` starts fresh.");
+    eprintln!("Local System data removed. `cargo dev` starts fresh.");
     Ok(())
 }
 
