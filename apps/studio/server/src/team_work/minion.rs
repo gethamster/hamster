@@ -385,10 +385,12 @@ fn past_hold() -> String {
 /// hold reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its
 /// runtime has died; use with no hold started starts one here, as the runtime's
 /// suspension request would. The suspension names the draft checkpoint the thread
-/// holds (`RECORDED_CHECKPOINT`).
-/// With none, Studio invents none: it records the skip and tries again after
-/// another hold period. Quiescence still waits for any turn to end before the owner
-/// stops it.
+/// holds (`RECORDED_CHECKPOINT`). With none, Studio invents none: it records the
+/// skip and looks again after another hold period, in case the runtime reports one.
+/// A thread still running then is recorded lost, so its desired state retires it as
+/// any lost completed thread: its code is on its pull request branch, and leaving it
+/// up would keep a sandbox running with no bound. Quiescence still waits for any turn
+/// to end before the owner stops a suspended one.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
     sqlx::query("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '10 minutes'")
         .execute(&state.pool)
@@ -403,13 +405,31 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
     let thread: Uuid = candidate.get("thread_id");
     let generation: i64 = candidate.get("generation");
     let Some(checkpoint) = candidate.get::<Option<String>, _>("checkpoint") else {
-        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4)")
-            .bind(candidate.get::<Uuid, _>("org_id"))
-            .bind(thread)
-            .bind(BACKSTOP_SKIPPED)
-            .bind(json!({"generation":generation,"reason":"no draft checkpoint observed for this generation"}))
-            .execute(&state.pool)
+        let org: Uuid = candidate.get("org_id");
+        // The candidate query skips a thread skipped in the last hold period, so any
+        // earlier skip of this generation is at least one period old.
+        let skipped_before: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4)")
+            .bind(org).bind(thread).bind(BACKSTOP_SKIPPED).bind(generation)
+            .fetch_one(&state.pool)
             .await?;
+        if !skipped_before {
+            sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4)")
+                .bind(org)
+                .bind(thread)
+                .bind(BACKSTOP_SKIPPED)
+                .bind(json!({"generation":generation,"reason":"no draft checkpoint observed for this generation"}))
+                .execute(&state.pool)
+                .await?;
+            return Ok(true);
+        }
+        let mut tx = state.pool.begin().await?;
+        let lost = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='lost',lost_reason='no draft checkpoint to suspend with',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {}", past_hold()))
+            .bind(thread).bind(generation).execute(&mut *tx).await?;
+        if lost.rows_affected() == 1 {
+            sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='no_checkpoint' WHERE thread_id=$1 AND state='active'")
+                .bind(thread).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         return Ok(true);
     };
     let mut tx = state.pool.begin().await?;

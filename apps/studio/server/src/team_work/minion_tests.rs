@@ -1881,6 +1881,30 @@ async fn backstopped(
         .is_err(),
         "nothing observed or recorded: refused, never invented"
     );
+    // Still running a backstop period after its skip, the unobserved thread is retired,
+    // not left up: a completed thread's code is on its pull request branch, and
+    // suspending needs a checkpoint Studio will not invent.
+    sqlx::query("UPDATE audit_events SET created_at=created_at-interval '71 minutes' WHERE resource_id=$1 AND action='thread.idle_backstop_skipped'")
+        .bind(unobserved)
+        .execute(pool)
+        .await?;
+    assert!(idle_one(state).await?);
+    assert!(!idle_one(state).await?);
+    let revoked: String = sqlx::query_scalar(
+        "SELECT state FROM team_delivery_bindings WHERE thread_id=$1 AND generation=1",
+    )
+    .bind(unobserved)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (phase(unobserved).await?, revoked),
+        ("lost".into(), "revoked".into())
+    );
+    assert_eq!(
+        desired_of(state, unobserved).await?,
+        wants("retire", "lost"),
+        "a thread Studio cannot suspend is retired"
+    );
     Ok(())
 }
 
