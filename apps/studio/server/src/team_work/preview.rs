@@ -92,34 +92,19 @@ fn arguments(args: &Value) -> AppResult<Declared<'_>> {
     })
 }
 
-/// `team.preview`: records a port the current generation's agent declared.
+/// `team.preview`: records a port the current generation's agent declared, in the
+/// operation's transaction, which holds the thread lock.
 ///
 /// An operation ID names one declaration, as `team.validation` does: a replay with
 /// the same port, name and start command returns its record, anything else is a
 /// conflict. A new operation for a port this generation already declared returns
 /// that first record, so the agent can declare again without tracking its IDs.
-pub(super) async fn open(
-    state: &AppState,
-    context: &ExecutionContext,
+pub(super) async fn record(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     binding: &minion::Binding,
     args: &Value,
 ) -> AppResult<Value> {
     let declared = arguments(args)?;
-    let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(
-            &mut tx,
-            context.actor_id,
-            context.organization_id,
-            binding.thread,
-            "execute",
-        )
-        .await?;
-    sqlx::query("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
-        .bind(binding.thread)
-        .fetch_one(&mut *tx)
-        .await?;
     let replay: Option<(Value, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
         "SELECT data,created_at FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4 AND data->>'operationId'=$5 ORDER BY id LIMIT 1",
     )
@@ -128,7 +113,7 @@ pub(super) async fn open(
     .bind(ACTION)
     .bind(binding.generation)
     .bind(declared.operation)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?;
     let existing = match replay {
         Some((data, at)) => {
@@ -150,7 +135,7 @@ pub(super) async fn open(
         .bind(ACTION)
         .bind(binding.generation)
         .bind(declared.port)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?,
     };
     let (data, at) = match existing {
@@ -163,7 +148,7 @@ pub(super) async fn open(
             .bind(binding.thread)
             .bind(ACTION)
             .bind(binding.generation)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
             if count >= MAX_PREVIEWS {
                 return Err(AppError::Conflict(format!(
@@ -179,17 +164,16 @@ pub(super) async fn open(
             .bind(binding.thread)
             .bind(ACTION)
             .bind(&data)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
             sqlx::query("UPDATE team_delivery_bindings SET preview_ports=array_append(preview_ports,$2) WHERE id=$1 AND NOT $2=ANY(preview_ports)")
                 .bind(binding.id)
                 .bind(declared.port)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             (data, at)
         }
     };
-    tx.commit().await?;
     let at_hand = Openable {
         latest: Some(binding.generation),
     };

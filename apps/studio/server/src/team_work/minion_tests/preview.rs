@@ -1,7 +1,7 @@
 //! Thread previews: the current generation's agent declares ports, members who can
 //! run the thread open them, their use holds suspension, and a wake restores them.
 use super::*;
-use crate::team_work::preview::{list, open, resolve};
+use crate::team_work::preview::{list, record, resolve};
 
 pub(super) const START: &str = "cd /sandbox/app && npm run dev";
 
@@ -36,20 +36,16 @@ async fn authorize(
     crate::integrations::sandbox_access::authorize_member(state, "contract", input).await
 }
 
-/// The thread agent's own context, as its delivery calls run.
-fn delivery(t: &Thread) -> crate::intelligence::ExecutionContext {
-    crate::intelligence::ExecutionContext {
-        organization_id: t.org,
-        actor_id: t.actor,
-        initiating_actor_id: t.actor,
-        conversation_id: Some(t.conversation),
-        audience: vec![t.actor],
-        project_id: Some(t.project),
-        resource_id: Some(t.thread),
-        policy_revision: 0,
-        external_grant_id: Some(t.grant),
-        capabilities: vec![],
-    }
+/// `team.preview` as the shared operation path runs it: in its own committed transaction.
+async fn open(
+    state: &AppState,
+    binding: &crate::team_work::minion::Binding,
+    args: &Value,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    let preview = record(&mut tx, binding, args).await?;
+    tx.commit().await?;
+    Ok(preview)
 }
 
 /// Each listed preview as `(generation, port, active, canOpen)`, oldest first.
@@ -76,8 +72,7 @@ async fn cards(
 /// the thread without having started it.
 pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> anyhow::Result<Uuid> {
     let (gen1, _) = active(state, t.binding).await?;
-    let delivery = delivery(t);
-    let opened = open(state, &delivery, &gen1, &declare(3000, "p-1"))
+    let opened = open(state, &gen1, &declare(3000, "p-1"))
         .await
         .map_err(|error| anyhow::anyhow!("the agent declares a preview: {error:?}"))?;
     assert_eq!(
@@ -89,14 +84,13 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         (&json!(true), &json!(START), &json!("tm-contract"))
     );
     assert_eq!(
-        open(state, &delivery, &gen1, &declare(3000, "p-1")).await?["preview"]["at"],
+        open(state, &gen1, &declare(3000, "p-1")).await?["preview"]["at"],
         opened["preview"]["at"],
         "an operation replays its declaration"
     );
     assert!(matches!(
         open(
             state,
-            &delivery,
             &gen1,
             &json!({"operationId":"p-1","port":3000,"name":"api","start":START})
         )
@@ -104,7 +98,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         Err(AppError::Conflict(_))
     ));
     assert_eq!(
-        open(state, &delivery, &gen1, &declare(3000, "p-2")).await?["preview"]["operationId"],
+        open(state, &gen1, &declare(3000, "p-2")).await?["preview"]["operationId"],
         "p-1",
         "one preview per generation and port"
     );
@@ -117,28 +111,21 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         json!({"operationId":"p-3","port":3005,"name":"web","start":null}),
     ] {
         assert!(matches!(
-            open(state, &delivery, &gen1, &invalid).await,
+            open(state, &gen1, &invalid).await,
             Err(AppError::Invalid(_))
         ));
     }
     open(
         state,
-        &delivery,
         &gen1,
         &json!({"operationId":"p-4","port":3001,"name":"api","start":START}),
     )
     .await?;
     for port in 3002..=3003 {
-        open(
-            state,
-            &delivery,
-            &gen1,
-            &declare(port, &format!("p-{port}")),
-        )
-        .await?;
+        open(state, &gen1, &declare(port, &format!("p-{port}"))).await?;
     }
     assert!(matches!(
-        open(state, &delivery, &gen1, &declare(3004, "p-5")).await,
+        open(state, &gen1, &declare(3004, "p-5")).await,
         Err(AppError::Conflict(_))
     ));
     let ports: Vec<i64> =
@@ -848,7 +835,7 @@ pub(super) async fn restored(
     );
     let b2: Uuid = serde_json::from_value(activation["bindingId"].clone())?;
     let (gen2, _) = active(state, b2).await?;
-    open(state, &delivery(t), &gen2, &declare(3000, "p-wake"))
+    open(state, &gen2, &declare(3000, "p-wake"))
         .await
         .map_err(|error| anyhow::anyhow!("the woken agent declares again: {error:?}"))?;
     let mut superseded = SLEEPING
