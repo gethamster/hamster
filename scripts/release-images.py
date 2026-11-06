@@ -69,6 +69,7 @@ def changed_images(paths):
     studio = json.loads((ROOT / '.dagger/studio.json').read_text())['source_paths']
     agent = json.loads((ROOT / '.dagger/agent.json').read_text())['source_paths']
     environment = ('sandboxes/environments', 'apps/agent', 'packages/identity',
+                   'packages/dependency-preparation/preparation.py',
                    'apps/studio/server/examples/thread-minion')
     inputs = {
         'studio': studio,
