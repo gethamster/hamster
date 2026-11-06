@@ -101,7 +101,12 @@ fn main() {
     }
     match role {
         runtime_role::Role::Discovery => __adam_main(),
-        runtime_role::Role::Delivery => delivery_runtime::main(),
+        runtime_role::Role::Delivery => {
+            if arguments.first().map(String::as_str) == Some("serve") {
+                system_agent::preview_runtime::start();
+            }
+            delivery_runtime::main()
+        }
     }
 }
 

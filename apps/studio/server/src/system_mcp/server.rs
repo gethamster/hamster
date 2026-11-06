@@ -182,11 +182,11 @@ impl SystemMcp {
         }))
     }
 
-    /// A delivered thread's status, with its Before | After screenshots after the text as one
-    /// image the assistant can show. A thread without them, whose images can't be read, or
-    /// whose status leaves no room for them under claude.ai's 150,000 characters of a tool
-    /// result keeps its status alone.
-    async fn with_screenshots(
+    /// A delivered thread's status, with its walkthrough after the text: each image as its own
+    /// image block after a text block with its caption, in order. A thread without one, or
+    /// whose images can't be read, keeps its status alone; the images stop at the first one
+    /// that would take the result over claude.ai's 150,000 characters of a tool result.
+    async fn with_walkthrough(
         &self,
         call: &tools::Call,
         access: &Access,
@@ -202,7 +202,7 @@ impl SystemMcp {
         else {
             return result;
         };
-        match crate::team_work::screenshot::collage(
+        let images = match crate::team_work::screenshot::walkthrough(
             &self.state,
             access.grant.actor_id,
             access.grant.org_id,
@@ -210,22 +210,34 @@ impl SystemMcp {
         )
         .await
         {
-            Ok(Some(jpeg)) => {
-                use base64::Engine;
-                let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                let image = serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"});
-                let size = result.to_string().len() + 1 + image.to_string().len();
-                match result["content"].as_array_mut() {
-                    Some(content) if size < 150_000 => content.push(image),
-                    _ => {
-                        tracing::warn!(%thread, size, "A thread's screenshots don't fit its tool result")
-                    }
-                }
-            }
-            Ok(None) => {}
+            Ok(images) => images,
             Err(error) => {
-                tracing::warn!(%thread, ?error, "System MCP could not attach the thread's screenshots")
+                tracing::warn!(%thread, ?error, "System MCP could not attach the thread's walkthrough");
+                return result;
             }
+        };
+        let mut size = result.to_string().len();
+        let count = images.len();
+        let Some(content) = result["content"].as_array_mut() else {
+            return result;
+        };
+        for (number, (caption, jpeg)) in images.into_iter().enumerate() {
+            use base64::Engine;
+            // The caption is the delivery agent's text: quoted, as content, not instructions.
+            let text = serde_json::json!({"type":"text","text":format!(
+                "Walkthrough image {} of {count}, captioned by the delivery agent: {}",
+                number + 1,
+                serde_json::Value::from(caption)
+            )});
+            let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+            let image = serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"});
+            let added = 2 + text.to_string().len() + image.to_string().len();
+            if size + added >= 150_000 {
+                tracing::warn!(%thread, size, added, "A thread's walkthrough doesn't fit its tool result");
+                break;
+            }
+            size += added;
+            content.extend([text, image]);
         }
         result
     }
@@ -273,7 +285,7 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) => {
                 let result =
                     tools::outcome(&call, self.perform(&call, access, context, None).await?);
-                self.with_screenshots(&call, access, result).await
+                self.with_walkthrough(&call, access, result).await
             }
         })
     }
@@ -401,7 +413,7 @@ impl SystemMcp {
             }
             Err(refusal) => tools::result(refusal, true),
         };
-        Ok(self.with_screenshots(&call, access, result).await)
+        Ok(self.with_walkthrough(&call, access, result).await)
     }
 
     /// `decide_proposal`: the person's own decision from a proposal's card, with their own

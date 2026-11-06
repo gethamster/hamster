@@ -223,6 +223,7 @@ mod lineage_tests {
             turn: None,
             lineage: SessionLineage::derive("session", None).unwrap(),
             external_grant: None,
+            allowed: None,
         };
         client.verify_identity(&auth, "session", &expected).unwrap();
         assert!(
@@ -270,7 +271,13 @@ pub struct StudioClient {
     turn: Option<String>,
     lineage: SessionLineage,
     external_grant: Option<String>,
+    /// `Some` for the runtime's own calls outside a model turn: only these capabilities.
+    allowed: Option<&'static [&'static str]>,
 }
+
+/// What the runtime calls outside a model turn: re-declaring restored previews, and the
+/// idle suspension with its code checkpoint.
+pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
 #[derive(Serialize)]
 struct Assertion<'a> {
@@ -508,23 +515,7 @@ impl StudioClient {
             !session_id.is_empty() && session_id.len() <= 256,
             "Invalid session identity"
         );
-        let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
-        let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
-        let private = base.scheme() == "http"
-            && base.host_str().is_some_and(|host| {
-                matches!(host, "localhost" | "127.0.0.1" | "[::1]")
-                    || (local && host == "host.docker.internal")
-                    || host.ends_with(".svc.cluster.local")
-            });
-        anyhow::ensure!(
-            (base.scheme() == "https" || private)
-                && base.username().is_empty()
-                && base.password().is_none()
-                && base.path() == "/"
-                && base.query().is_none()
-                && base.fragment().is_none(),
-            "Invalid Studio service URL"
-        );
+        let base = tools_url()?;
         let external_grant = match auth.attributes.get("studio_external_grant_id") {
             Some(AuthAttributeValue::One(value)) => {
                 uuid::Uuid::parse_str(value)?;
@@ -543,7 +534,51 @@ impl StudioClient {
             turn: None,
             lineage: SessionLineage::derive(session_id, None)?,
             external_grant,
+            allowed: None,
         })
+    }
+
+    /// The thread conversation's scope the owner placed in this generation's boot, for
+    /// runtime calls outside any turn, so limited to [`RUNTIME_CAPABILITIES`]. Studio
+    /// checks it against the binding's own record.
+    pub fn from_minion_session(scope: &crate::minion::Session) -> anyhow::Result<Self> {
+        Ok(Self {
+            http: crate::client_transport::scoped()?,
+            base: tools_url()?,
+            organization: scope.organization_id.to_string(),
+            conversation: scope.conversation_id.to_string(),
+            actor: scope.actor_id.to_string(),
+            session: scope.session_id.clone(),
+            turn: None,
+            lineage: SessionLineage::derive(&scope.session_id, None)?,
+            external_grant: Some(scope.external_grant_id.to_string()),
+            allowed: Some(RUNTIME_CAPABILITIES),
+        })
+    }
+
+    /// This client limited to [`RUNTIME_CAPABILITIES`], for calls outside a model turn.
+    pub fn runtime_only(self) -> Self {
+        Self {
+            allowed: Some(RUNTIME_CAPABILITIES),
+            ..self
+        }
+    }
+
+    /// A client for tests that never reach Studio.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            http: crate::client_transport::scoped().unwrap(),
+            base: "http://localhost/".parse().unwrap(),
+            organization: "org".into(),
+            conversation: "conversation".into(),
+            actor: "actor".into(),
+            session: "session".into(),
+            turn: None,
+            lineage: SessionLineage::derive("session", None).unwrap(),
+            external_grant: None,
+            allowed: None,
+        }
     }
 
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
@@ -556,6 +591,11 @@ impl StudioClient {
         anyhow::ensure!(
             !capability.is_empty() && capability.len() <= 100,
             "Invalid capability"
+        );
+        anyhow::ensure!(
+            self.allowed
+                .is_none_or(|allowed| allowed.contains(&capability)),
+            "{capability} is not available to the runtime outside a model turn"
         );
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
@@ -687,6 +727,50 @@ mod capability_result_tests {
         let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
         assert_eq!(ok["ok"], true);
     }
+}
+
+#[cfg(test)]
+mod runtime_scope_tests {
+    use super::{RUNTIME_CAPABILITIES, StudioClient};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_runtime_client_refuses_every_other_capability_before_calling_studio() {
+        let client = StudioClient::for_tests().runtime_only();
+        for capability in ["knowledge.read", "knowledge.publish", "team.get", "context"] {
+            let error = client.execute(capability, json!({})).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains("outside a model turn"),
+                "{capability} must be refused locally, got: {error:#}"
+            );
+        }
+        assert_eq!(
+            RUNTIME_CAPABILITIES,
+            ["team.preview", "team.code_checkpoint", "team.suspend"]
+        );
+    }
+}
+
+/// Studio's tool endpoint: HTTPS, or plain HTTP only to a private host.
+fn tools_url() -> anyhow::Result<url::Url> {
+    let base = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
+    let local = std::env::var("ADAM_LOCAL_MODE").ok().as_deref() == Some("loopback-compose");
+    let private = base.scheme() == "http"
+        && base.host_str().is_some_and(|host| {
+            matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+                || (local && host == "host.docker.internal")
+                || host.ends_with(".svc.cluster.local")
+        });
+    anyhow::ensure!(
+        (base.scheme() == "https" || private)
+            && base.username().is_empty()
+            && base.password().is_none()
+            && base.path() == "/"
+            && base.query().is_none()
+            && base.fragment().is_none(),
+        "Invalid Studio service URL"
+    );
+    Ok(base)
 }
 
 #[cfg(test)]

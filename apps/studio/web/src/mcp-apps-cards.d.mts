@@ -52,6 +52,9 @@ export type ThreadCard = {
   deliveries: ThreadDelivery[];
   latestDelivery: ThreadDelivery | null;
   studioUrl: string;
+  pullRequestUrl: string;
+  /** Set only while the thread's preview opens. */
+  previewUrl: string;
 };
 export type ThreadRow = { id: string; title: string; state: string; stage: string; studioUrl: string };
 export type ThreadsCard = { kind: "threads"; threads: ThreadRow[]; studioUrl: string };

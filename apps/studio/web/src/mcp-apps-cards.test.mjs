@@ -281,6 +281,25 @@ test("show_thread reads team status, and the threads list", () => {
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
 });
 
+test("a delivered thread links its pull request and open preview, and never draws the result's images", () => {
+  const status = {
+    threadId: DOC, title: "Green button", attention: { state: "Done" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,
+    pullRequest: "https://github.com/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 5173, active: true, url: `${ORIGIN}/sandbox-previews/open/${DOC}/5173` }],
+  };
+  // The walkthrough's images go to the assistant as image blocks; the card is status only.
+  const delivered = cardModel("thread", { structuredContent: status, content: [{ type: "text", text: "{}" }, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" }], isError: false });
+  assert.equal("image" in delivered, false);
+  assert.equal(delivered.pullRequestUrl, "https://github.com/acme/app/pull/92");
+  assert.equal(delivered.previewUrl, `${ORIGIN}/sandbox-previews/open/${DOC}/5173`);
+  // Each action needs its URL: no preview url (stopped), another origin, or a link that isn't a pull request offers nothing.
+  const bare = cardModel("thread", ok({ ...status, pullRequest: "https://evil.example/acme/app/pull/92",
+    previews: [{ port: 3000, active: false }, { port: 4000, url: `https://evil.example/sandbox-previews/open/${DOC}/4000` }] }));
+  assert.deepEqual([bare.pullRequestUrl, bare.previewUrl], ["", ""]);
+  const sparse = cardModel("thread", ok({ threadId: DOC }));
+  assert.deepEqual([sparse.pullRequestUrl, sparse.previewUrl], ["", ""]);
+});
+
 test("get_guidance explains why each item applies and flags gaps", () => {
   const card = cardModel("guidance", ok({
     applicableDecisions: [

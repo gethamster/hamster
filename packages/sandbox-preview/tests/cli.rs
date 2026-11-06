@@ -107,8 +107,11 @@ fn tenant_env_source_validates_the_namespace_runtime_env_without_a_config_file()
     );
     assert_eq!(output.stdout, b"Preview configuration is valid.\n");
     let output = run(Some("tenant-env"), None);
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("thread-minion"));
+    assert!(
+        output.status.success(),
+        "a tenant without a thread owner still starts: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     for source in [None, Some("tenant")] {
         let output = run(source, Some(&owners.to_string()));
         assert!(!output.status.success());

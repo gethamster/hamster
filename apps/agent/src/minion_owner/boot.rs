@@ -128,6 +128,37 @@ pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) ->
     Ok(())
 }
 
+/// Writes `previews.json`: the previous generation's previews, each with its start command,
+/// for the runtime to start again. Returns how many, and writes nothing when there are none.
+pub fn write_previews(files: &Files, activation: &Value) -> Result<usize> {
+    let previews: Vec<crate::preview::Restorable> = activation["previews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|preview| serde_json::from_value(preview.clone()).ok())
+        .filter(|preview: &crate::preview::Restorable| preview.validate().is_ok())
+        .collect();
+    if !previews.is_empty() {
+        private_file(
+            &files.path(crate::preview_runtime::PREVIEWS),
+            &serde_json::to_vec(&previews)?,
+        )?;
+    }
+    Ok(previews.len())
+}
+
+/// The thread conversation's scope, so the runtime can call Studio outside a turn.
+fn conversation_session(activation: &Value) -> Result<Option<crate::minion::Session>> {
+    let Some(scope) = activation.get("session").filter(|s| s.is_object()) else {
+        return Ok(None);
+    };
+    let mut scope = scope.clone();
+    scope["conversationId"] = activation["conversationId"].clone();
+    let session: crate::minion::Session = serde_json::from_value(scope)?;
+    session.validate()?;
+    Ok(Some(session))
+}
+
 /// A private directory of boot files, removed when dropped.
 pub struct Files {
     directory: PathBuf,
@@ -464,6 +495,12 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     let mut names = vec!["binding.json", "minion.env"];
+    if binding.thread_id().is_some()
+        && let Some(scope) = conversation_session(activation)?
+    {
+        private_file(&files.path("session.json"), &serde_json::to_vec(&scope)?)?;
+        names.push("session.json");
+    }
     private_file(
         &files.path("ready"),
         binding.generation.to_string().as_bytes(),
@@ -779,6 +816,22 @@ mod tests {
                 .unwrap();
         assert_eq!(workspace["threadId"], Value::Null);
         assert_eq!(workspace["workspaceId"], "p");
+    }
+
+    #[test]
+    fn the_conversation_session_reaches_the_boot_only_when_studio_names_one() {
+        let ids: Vec<String> = (0..4).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        let mut activation = json!({"conversationId": ids[0]});
+        assert!(conversation_session(&activation).unwrap().is_none());
+        activation["session"] = json!({"organizationId": ids[1], "actorId": ids[2],
+            "externalGrantId": ids[3], "sessionId": "harness-session"});
+        let placed =
+            serde_json::to_value(conversation_session(&activation).unwrap().unwrap()).unwrap();
+        assert_eq!(placed["conversationId"], ids[0]);
+        assert_eq!(placed["externalGrantId"], ids[3]);
+        assert_eq!(placed["sessionId"], "harness-session");
+        activation["session"]["sessionId"] = json!("");
+        assert!(conversation_session(&activation).is_err());
     }
 }
 

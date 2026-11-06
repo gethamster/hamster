@@ -44,6 +44,9 @@ pub struct Operation {
     pub providers: Vec<String>,
     /// Operator-pinned template an owner placement creates its sandbox from.
     pub workload_template: Option<String>,
+    /// The loopback port a ForwardTcp stream opens. Studio admits a member who did
+    /// not start a thread only to a port its agent declared for a preview.
+    pub forward_port: Option<u16>,
 }
 /// Per-call parser that prevents retargeting a bidirectional stream.
 pub struct Policy {
@@ -405,6 +408,14 @@ impl Policy {
             workload_template: (self.method == "CreateSandbox" && self.caller == Caller::Owner)
                 .then(|| text(&target, "workload_template"))
                 .transpose()?,
+            forward_port: if self.method == "ForwardTcp" && target.has_field_by_name("tcp") {
+                match nested(&target, "tcp")?.get_field_by_name("port").as_deref() {
+                    Some(Value::U32(port)) => Some(u16::try_from(*port)?),
+                    _ => bail!("missing target"),
+                }
+            } else {
+                None
+            },
         };
         self.operation = Some(operation.clone());
         Ok(operation)
@@ -563,6 +574,7 @@ impl Policy {
             update_profile: None,
             providers: Vec::new(),
             workload_template: None,
+            forward_port: None,
         };
         self.operation = Some(operation.clone());
         Ok(operation)
@@ -765,6 +777,36 @@ mod tests {
         assert!(policy.accept(&data).is_ok());
         assert!(policy.accept(&start).is_err());
     }
+    #[test]
+    fn forward_stream_names_its_tcp_port() {
+        let port = |target| {
+            let init = TcpForwardFrame {
+                payload: Some(tcp_forward_frame::Payload::Init(TcpForwardInit {
+                    sandbox: "tm-0123456789ab".into(),
+                    workspace: "mine".into(),
+                    target: Some(target),
+                    ..Default::default()
+                })),
+            }
+            .encode_to_vec();
+            Policy::new("ForwardTcp", "mine")
+                .expect("test fixture succeeds")
+                .accept(&init)
+                .map(|operation| operation.forward_port)
+        };
+        let tcp = |port| {
+            tcp_forward_init::Target::Tcp(TcpRelayTarget {
+                host: "127.0.0.1".into(),
+                port,
+            })
+        };
+        assert_eq!(port(tcp(3000)).expect("tcp target"), Some(3000));
+        assert_eq!(
+            port(tcp_forward_init::Target::Ssh(SshRelayTarget {})).expect("ssh target"),
+            None
+        );
+        assert!(port(tcp(70000)).is_err(), "a port must fit in u16");
+    }
     const PINNED: &str = "version: 1\nlandlock:\n  compatibility: hard_requirement\nnetwork_policies:\n  claude_code:\n    name: claude_code\n    binaries:\n      - path: /usr/local/bin/claude\n    endpoints:\n      - host: api.anthropic.com\n        port: 443\n        protocol: rest\n        access: read-write\n        enforcement: enforce\n";
     fn owner_rules() -> OwnerRules {
         let policy = system_sandbox_placement_policy::SandboxPolicy::parse(PINNED)
@@ -808,6 +850,29 @@ mod tests {
                     &["claude-sub-0123456789ab"]
                 ))
                 .is_err()
+        );
+    }
+    /// The placement crate's tag for `allow_encoded_slash` must be OpenShell's,
+    /// or the supervisor would still reject npm's `/@scope%2fname`.
+    #[test]
+    fn shipped_thread_policy_reaches_openshell_with_encoded_slash_on_npm_registries() {
+        let bytes = system_sandbox_placement_policy::SandboxPolicy::parse(include_str!(
+            "../../../apps/studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .expect("shipped thread policy")
+        .canonical();
+        let policy = crate::proto::openshell::sandbox::v1::SandboxPolicy::decode(bytes.as_slice())
+            .expect("OpenShell decodes the thread policy");
+        let allowed: BTreeSet<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_encoded_slash)
+            .map(|endpoint| endpoint.host.as_str())
+            .collect();
+        assert_eq!(
+            allowed,
+            BTreeSet::from(["registry.npmjs.org", "registry.yarnpkg.com"])
         );
     }
     fn placement(template: &str, policy: &str, providers: &[&str]) -> Vec<u8> {

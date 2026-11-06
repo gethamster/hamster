@@ -134,3 +134,66 @@ fn delivery_receives_the_sandbox_recipe_workflow_and_the_guide_stays_on_demand()
             .any(|content| content.contains("# Writing a sandbox recipe"))
     );
 }
+
+#[test]
+fn delivery_leaves_the_pull_requests_walkthrough_to_system() {
+    // GitHub's attachment upload refuses the member's GitHub App token; Studio adds them.
+    let instructions = source("delivery/instructions.md");
+    assert!(!instructions.contains("--attach"));
+    assert!(instructions.contains("System adds the walkthrough you sent to the pull request"));
+    // The session writes the body before System appends the images; a body that says
+    // none were taken contradicts the Walkthrough section beneath it.
+    assert!(
+        instructions.contains("System adds the thread's walkthrough to the pull request after")
+    );
+    assert!(instructions.contains("so the body does not say whether"));
+    assert!(!instructions.contains("Before / After section"));
+}
+
+#[test]
+fn delivery_chooses_a_captioned_walkthrough_rather_than_a_fixed_pair() {
+    // The agent picks what demonstrates the change; Before / After is one choice among them,
+    // and every image says what it shows.
+    let instructions = source("delivery/instructions.md");
+    for needle in [
+        "You choose what demonstrates the change",
+        "a caption",
+        "side before",
+        "set viewport 390 844",
+        "its index again with a new operationId",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+    assert!(!instructions.contains("Every such change gets a before and an after"));
+}
+
+#[test]
+fn delivery_frames_each_image_on_what_changed() {
+    // A full 1280 px viewport with wide gutters left the change a sliver at card width, and a
+    // full page ten viewports tall was unreadable anywhere.
+    let instructions = source("delivery/instructions.md");
+    for needle in [
+        "the element or region that changed",
+        "wide empty gutters",
+        "taller than about twice the viewport",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn delivery_captures_before_and_after_from_separate_servers_with_their_assets_loaded() {
+    // A live After shot captured the orphaned Before server: its `kill` hit the
+    // npm wrapper, the After server lost the port, and the page had no styles.
+    let instructions = source("delivery/instructions.md");
+    for needle in [
+        "a different free loopback port",
+        "setsid",
+        "kill -- -<pid>",
+        "until `curl` on its port fails",
+        "a same-origin stylesheet or script the page references",
+        "naturalWidth",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+}

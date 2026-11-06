@@ -44,6 +44,8 @@ pub mod coding_auth;
 pub mod knowledge_files;
 pub mod minion;
 pub mod minion_owner;
+pub mod preview;
+pub mod preview_runtime;
 pub mod recipe;
 pub mod sandbox_env;
 pub mod screenshot;

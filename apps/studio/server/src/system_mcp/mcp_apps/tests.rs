@@ -1087,7 +1087,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(listed["structuredContent"]["studioUrl"], page);
 
     // A delivered thread gives its pull request and, after the status text, its newest
-    // Before | After screenshots as one image; only to a member who can read it.
+    // walkthrough, each image after its caption; only to a member who can read it.
     let storage = crate::knowledge_files::Storage::configured()?;
     let png = |shade: u8| {
         let shot = image::RgbImage::from_pixel(1440, 900, image::Rgb([shade; 3]));
@@ -1103,21 +1103,25 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let bare_owner = member(&state, "Bare").await?;
     let (single, _) = work(&pool, &single_owner).await?;
     let (bare, _) = work(&pool, &bare_owner).await?;
-    for (org, shot_thread, generation, label, shade) in [
-        (owner.org_id, thread, 1, "before", 10),
-        (owner.org_id, thread, 2, "before", 200),
-        (owner.org_id, thread, 2, "after", 240),
-        (single_owner.org_id, single, 1, "after", 200),
+    let shot = |index: u64, side: &str, generation: i64, object: Value| {
+        json!({"id":Uuid::new_v4(),"index":index,"kind":"image","caption":format!("{side} view"),
+            "side":side,"generation":generation,"object":object})
+    };
+    for (org, shot_thread, generation, index, side, shade) in [
+        (owner.org_id, thread, 1, 0, "before", 10),
+        (owner.org_id, thread, 2, 0, "before", 200),
+        (owner.org_id, thread, 2, 1, "after", 240),
+        (single_owner.org_id, single, 1, 1, "after", 200),
     ] {
         let object = storage
             .put(
-                &format!("threads/{shot_thread}/screenshots/{generation}-{label}"),
+                &format!("threads/{shot_thread}/screenshots/{generation}-{index}"),
                 png(shade)?,
             )
             .await?;
         sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
             .bind(org).bind(shot_thread)
-            .bind(json!({"id":Uuid::new_v4(),"label":label,"generation":generation,"object":object}))
+            .bind(shot(index, side, generation, serde_json::to_value(object)?))
             .execute(&pool).await?;
     }
     // The single thread's Before is gone from storage: its After still stands alone.
@@ -1129,7 +1133,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     lost["key"] = json!(format!("threads/{single}/screenshots/missing"));
     sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
         .bind(single_owner.org_id).bind(single)
-        .bind(json!({"id":Uuid::new_v4(),"label":"before","generation":1,"object":lost}))
+        .bind(shot(0, "before", 1, lost))
         .execute(&pool).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
         .bind(owner.org_id).execute(&pool).await?;
@@ -1159,6 +1163,16 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         images(&read(&single_owner, single).await?).is_empty(),
         "a thread still working shows no images"
     );
+    // The delivered thread's sandbox is still up, serving the app its agent declared.
+    let sandbox = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-delivered')")
+        .bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-delivered','http://127.0.0.1:1/','{3000}')")
+        .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.preview',$3)")
+        .bind(owner.org_id).bind(thread)
+        .bind(json!({"port":3000,"name":"web","start":"npm run dev","generation":1,"operationId":"p-1"}))
+        .execute(&pool).await?;
     sqlx::query("UPDATE team_work SET state='completed',progress='Opened https://github.com/acme/shop/pull/42 with the CSV export.' WHERE thread_id = ANY($1)")
         .bind(vec![thread, single, bare]).execute(&pool).await?;
     let shots_of = format!(
@@ -1186,37 +1200,99 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             urls.iter().all(|url| url.starts_with(&shots_of)),
             "{urls:?}"
         );
+        // Its app preview links where it opens now: the delivered thread's sandbox runs.
+        assert_eq!(
+            status["previews"][0]["url"],
+            format!(
+                "{}/sandbox-previews/open/{thread}/3000",
+                state.config.origin().trim_end_matches('/')
+            ),
+            "{status}"
+        );
+        let resolved = crate::team_work::preview::resolve(&state, owner.actor_id, thread, 3000)
+            .await
+            .map_err(|error| anyhow::anyhow!("the delivered preview resolves: {error:?}"))?;
+        assert_eq!(
+            (&resolved["sandbox_name"], &resolved["ready"]),
+            (&json!("tm-delivered"), &json!(true))
+        );
         // claude.ai keeps about 150,000 characters of a tool result.
         let size = delivered.to_string().len();
         assert!(size < 150_000, "{size} characters");
-        let [collage] = images(&delivered)
+        let [before, after] = images(&delivered)
             .try_into()
-            .unwrap_or_else(|_| panic!("one image: {delivered}"));
-        // Two 1440×900 shots at 488 wide each, under a 40 px label band.
-        assert_eq!(collage.dimensions(), (1024, 16 + 40 + 305 + 16));
+            .unwrap_or_else(|_| panic!("the newest generation's two images: {delivered}"));
+        // Each 1440×900 shot whole, at 1024 wide, never stitched or labelled in its pixels.
+        assert_eq!(
+            (before.dimensions(), after.dimensions()),
+            ((1024, 640), (1024, 640))
+        );
         assert!(
-            collage.get_pixel(100, 200).0[0] > 150,
+            before.get_pixel(100, 200).0[0] > 150,
             "the newest generation's Before, not the first one's"
         );
-        let ink = |left: u32| {
-            (left..left + 140).any(|x| (16..44).any(|y| collage.get_pixel(x, y).0[0] < 100))
-        };
-        assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
+        let content = delivered["content"].as_array().unwrap();
+        let kinds: Vec<&str> = content
+            .iter()
+            .map(|block| block["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["text", "text", "image", "text", "image"]);
+        assert_eq!(
+            (&content[1]["text"], &content[3]["text"]),
+            (
+                &json!(
+                    "Walkthrough image 1 of 2, captioned by the delivery agent: \"Before · before view\""
+                ),
+                &json!(
+                    "Walkthrough image 2 of 2, captioned by the delivery agent: \"After · after view\""
+                )
+            ),
+            "each image follows its caption"
+        );
     }
+    // Asleep, it keeps the link while it is retained: opening it wakes the sandbox.
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspended' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let retained = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    let retained = &retained["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&retained["active"], retained["url"].is_string()),
+        (&json!(true), true),
+        "{retained}"
+    );
+    // Idle 14 days, it links only where its running generation declared the app.
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=2,last_preview_at=now()-interval '15 days' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let stale = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
+    let stale = &stale["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&stale["port"], &stale["active"], stale.get("url")),
+        (&json!(3000), &json!(false), None),
+        "{stale}"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET generation=1 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
     let shown = read(&single_owner, single).await?;
     let [after] = images(&shown)
         .try_into()
         .unwrap_or_else(|_| panic!("one image"));
     assert_eq!(
         after.dimensions(),
-        (16 + 488 + 16, 16 + 40 + 305 + 16),
-        "one shot stands alone, labelled"
+        (1024, 640),
+        "the After stands alone when the Before can't be read"
     );
     // A status that leaves too little room for the image keeps its text alone: grown so the
-    // text fits the cap and the text with the image would not. The status holds it twice.
-    let image = shown["content"][1]["data"].as_str().unwrap().len();
-    let text = shown.to_string().len() - image;
-    let grow = (150_000 - text - image / 2) / 2;
+    // text fits the cap and the text with the caption and image would not. The status holds
+    // it twice.
+    let added = 2 + shown["content"][1].to_string().len() + shown["content"][2].to_string().len();
+    let text = shown.to_string().len() - added;
+    let grow = (150_000 - text - added / 2) / 2;
     sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
         .bind(single)
         .bind("x".repeat(grow))
@@ -1238,8 +1314,13 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(images(&refused).is_empty());
     assert!(
         matches!(
-            crate::team_work::screenshot::collage(&state, outsider.actor_id, owner.org_id, thread)
-                .await,
+            crate::team_work::screenshot::walkthrough(
+                &state,
+                outsider.actor_id,
+                owner.org_id,
+                thread
+            )
+            .await,
             Err(crate::error::AppError::NotFound)
         ),
         "a non-reader gets no images"

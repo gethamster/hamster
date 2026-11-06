@@ -37,6 +37,30 @@ struct AuthorizationRequest {
     workload_template: Option<String>,
     #[serde(default)]
     runtime: Option<String>,
+    /// The app port a member's thread preview opens; it must be one the thread's
+    /// current generation declared. Only a `tm-` sandbox takes one.
+    #[serde(default)]
+    port: Option<u16>,
+    /// The OpenShell method sandbox access forwards. A member who did not start a
+    /// thread reaches its sandbox only for a preview's `GetSandbox` and `ForwardTcp`.
+    /// Optional so an older sandbox access still parses; without it that member is
+    /// refused.
+    #[serde(default)]
+    method: Option<String>,
+    /// The loopback port a `ForwardTcp` opens, from sandbox access. A member who did
+    /// not start a thread forwards only to a port its current generation declared.
+    #[serde(default)]
+    forward_port: Option<u16>,
+}
+
+/// The preview runtime's question before it opens a thread's app for a member.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreviewRequest {
+    tenant_id: String,
+    actor_id: Uuid,
+    thread_id: Uuid,
+    port: u16,
 }
 
 /// System's own actor for a project's team workspace placement (matches the owner).
@@ -44,7 +68,38 @@ pub(crate) const SYSTEM_PLACEMENT_ACTOR: Uuid =
     Uuid::from_u128(0x00000000_0000_4000_8000_000000000001);
 
 pub(super) fn router() -> Router<AppState> {
-    Router::new().route("/internal/sandbox/authorize", post(authorize))
+    Router::new()
+        .route("/internal/sandbox/authorize", post(authorize))
+        .route("/internal/sandbox/preview/resolve", post(resolve_preview))
+}
+
+async fn service_tenant(state: &AppState, headers: &HeaderMap) -> AppResult<String> {
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+        .map_err(|_| AppError::Unauthorized)?;
+    let caller = crate::agent_access::principal_auth(state, headers).await?;
+    if studio_core::env::var("SYSTEM_AGENT_SERVICE_SUBJECT")
+        .ok()
+        .as_deref()
+        != Some(caller.subject())
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(tenant)
+}
+
+/// The same caller as a member's sandbox authorization: the runtime has read the
+/// member's Studio session, and Studio decides what that member may open.
+async fn resolve_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<PreviewRequest>,
+) -> AppResult<Json<Value>> {
+    if service_tenant(&state, &headers).await? != input.tenant_id {
+        return Err(AppError::Forbidden);
+    }
+    crate::team_work::preview::resolve(&state, input.actor_id, input.thread_id, input.port)
+        .await
+        .map(Json)
 }
 
 async fn authorize(
@@ -61,6 +116,10 @@ async fn authorize(
         return authorize_request(&state.pool, &state.authz, &tenant, input)
             .await
             .map(Json);
+    }
+    // Only a member's preview names a port.
+    if input.port.is_some() {
+        return Err(AppError::Forbidden);
     }
     if Some(caller.subject()) == subject("SYSTEM_OWNER_SUBJECT").as_deref() {
         return authorize_placement(&state.pool, &tenant, input)
@@ -388,16 +447,6 @@ async fn authorize_request(
     } else {
         authz
     };
-    // This shared lock serializes against membership/policy revocation.
-    authz
-        .check_in_tx(
-            &mut tx,
-            input.actor_id,
-            input.organization_id,
-            input.conversation_id,
-            action,
-        )
-        .await?;
     let conversation=sqlx::query("SELECT c.project_id,c.execution_tenant,c.execution_project,p.backend_tenant_id,p.backend_project_id FROM agent_conversations c LEFT JOIN projects p ON p.id=c.project_id AND p.org_id=c.org_id WHERE c.id=$1 AND c.org_id=$2")
         .bind(input.conversation_id).bind(input.organization_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     let project: Option<Uuid> = conversation.get("project_id");
@@ -415,6 +464,60 @@ async fn authorize_request(
     {
         return Err(AppError::Forbidden);
     }
+    let owner = owner_reads::active(&mut tx, &input, project).await?;
+    // A thread's sandbox answers to the thread: a member who can run it, not only
+    // the starter whose private conversation drives it, may open its previews. The
+    // project check still applies, so a grant on the thread alone never reaches its
+    // sandbox. Only `read` and `execute` get here (`owner_reads::active`). Such a
+    // member gets the preview runtime's ask for a declared port, and sandbox
+    // access's `GetSandbox` and `ForwardTcp`, each checked as running the thread;
+    // every other method (exec, SSH, `UpdateConfig`, start, stop) stays with the
+    // starter, whose checks are the ones before thread previews.
+    let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
+    if input.port.is_some() && !thread {
+        return Err(AppError::Forbidden);
+    }
+    // A preview's forward opens only a port the thread's current generation declared.
+    let preview = thread
+        && (input.port.is_some()
+            || match input.method.as_deref() {
+                Some("GetSandbox") => true,
+                Some("ForwardTcp") => owner.as_ref().is_some_and(|owner| owner.forward_declared),
+                _ => false,
+            });
+    let member = owner.as_ref().is_some_and(|owner| !owner.starter);
+    if member && !preview {
+        return Err(AppError::Forbidden);
+    }
+    // A current owner placement's read or execute only reads, and sandbox access asks
+    // on every preview request, so it shares the organization's revision lock: it
+    // still serializes against membership/policy revocation, which takes it
+    // exclusively. Reserving a sandbox name below keeps the exclusive lock.
+    let reads;
+    let authz = if owner.is_some() {
+        reads = authz.for_callback_reads();
+        &reads
+    } else {
+        authz
+    };
+    // A member who did not start the thread gets only the preview, whatever the
+    // starter's conversation admits, so only the project and the thread decide it.
+    let via_preview = member
+        || match authz
+            .check_in_tx(
+                &mut tx,
+                input.actor_id,
+                input.organization_id,
+                input.conversation_id,
+                action,
+            )
+            .await
+        {
+            Ok(()) => false,
+            Err(AppError::Forbidden) if preview => true,
+            Err(error) => return Err(error),
+        };
+    let action = if via_preview { "execute" } else { action };
     if let Some(project) = project {
         authz
             .check_in_tx(
@@ -426,7 +529,12 @@ async fn authorize_request(
             )
             .await?;
     }
-    if let Some((resource, owner)) = owner_reads::active(&mut tx, &input, project).await? {
+    if let Some(owner_reads::Owner {
+        resource,
+        binding: owner,
+        ..
+    }) = owner
+    {
         authz
             .check_in_tx(
                 &mut tx,
@@ -436,6 +544,14 @@ async fn authorize_request(
                 action,
             )
             .await?;
+        if input.port.is_some() {
+            sqlx::query(
+                "UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1",
+            )
+            .bind(resource)
+            .execute(&mut *tx)
+            .await?;
+        }
         let revision: i64 =
             sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
                 .bind(input.organization_id)
@@ -484,6 +600,17 @@ async fn authorize_request(
         .await?;
     tx.commit().await?;
     Ok(json!({"authorized":true,"resource_id":resource,"auth_revision":revision}))
+}
+
+/// The runtime's member authorization, for contract tests outside this module.
+#[cfg(test)]
+pub(crate) async fn authorize_member(
+    state: &AppState,
+    tenant: &str,
+    input: Value,
+) -> AppResult<Value> {
+    let input = serde_json::from_value(input).map_err(|_| AppError::Forbidden)?;
+    authorize_request(&state.pool, &state.authz, tenant, input).await
 }
 
 #[cfg(test)]
