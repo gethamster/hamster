@@ -359,19 +359,10 @@ export function distinctStage(state, stage) {
   return RESTATED_STAGES[state]?.test(stage) ? "" : stage;
 }
 
-// The image types a delivered thread's Before | After can arrive as, and a pull request link as Studio writes it.
-const SHOT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+// A pull request link as Studio writes it.
 const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-/** The tool result's first image block as a `data:` URL, or "". */
-function shotImage(content) {
-  const image = list(content).map(object).find(block => block.type === "image");
-  const data = text(image?.data);
-  return image && SHOT_TYPES.has(image.mimeType) && /^[A-Za-z0-9+/]+={0,2}$/.test(data) ? `data:${image.mimeType};base64,${data}` : "";
-}
-
-/** `content` is the tool result's blocks: a delivered thread's Before | After comes as an image block. */
-export function threadCard(data, content) {
+export function threadCard(data) {
   const source = object(data);
   const attention = object(source.attention);
   const waiting = object(attention.waitingFor);
@@ -403,7 +394,6 @@ export function threadCard(data, content) {
     deliveries,
     latestDelivery: deliveries.reduce((latest, item) => !latest || (item.sequence ?? 0) >= (latest.sequence ?? 0) ? item : latest, null),
     studioUrl,
-    image: shotImage(content),
     pullRequestUrl: PULL_REQUEST.test(text(source.pullRequest)) ? text(source.pullRequest) : "",
     // Studio adds a preview's `url` only while it opens; it must be Studio's own.
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
@@ -521,7 +511,7 @@ export function cardModel(kind, result, input) {
     case "decisions": return decisionsCard(data);
     case "decision": return decisionCard(data);
     case "capture": return captureCard(data, input);
-    case "thread": return threadCard(data, result.content);
+    case "thread": return threadCard(data);
     case "threads": return threadsCard(data);
     case "guidance": return guidanceCard(data);
     default: return { kind: "error", code: "unknown_card", message: "This card can't show that result.", hint: "" };

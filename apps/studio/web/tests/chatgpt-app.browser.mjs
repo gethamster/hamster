@@ -346,7 +346,7 @@ async function startHost(tokens, project) {
       // A recorded capture started long ago; date it 12 s before this load so its elapsed time reads as live.
       if (result.structuredContent?.status === 'working') result.structuredContent.createdAt = new Date(Date.now() - 12_000).toISOString();
       // The text item is the same JSON (a Desktop-shaped host reads it instead), written here so it can't drift; a
-      // fixture's other blocks (a delivered thread's Before | After image) follow it as Studio sends them.
+      // fixture's other blocks (a delivered thread's walkthrough image) follow it as Studio sends them.
       result.content = [{ type: 'text', text: JSON.stringify(result.structuredContent) }, ...(result.content ?? []).filter(block => block.type !== 'text')];
       return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
     }
@@ -723,7 +723,7 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
-    if (cell.expectImage) check(await frame.locator('img.mcp-apps-shots').evaluate(img => img.complete && img.naturalWidth > 0).catch(() => false), 'the Before | After image did not load');
+    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image; the walkthrough goes to the assistant');
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
     }
@@ -845,9 +845,9 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
-      // A delivered thread: its Before | After image from the result, and its open preview and pull request.
-      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, expectImage: true, actions: ['Open preview', 'Open pull request'] },
-      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Before \| After/, expectImage: true, actions: ['Open preview', 'Open pull request'] },
+      // A delivered thread: status only, its walkthrough image left to the assistant; its pull request, then its open preview.
+      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
       { state: 'error', args: { thread_id: random } },
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [

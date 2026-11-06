@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
@@ -21,32 +20,35 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
     trailing={thread.state ? <StatusPill>{thread.state}</StatusPill> : undefined} onClick={() => void bridge.open(thread.studioUrl)} />)}</Rows>;
 }
 
-/** The thread's name, then where it stands: the state pill and the attention line. */
-function ThreadHeading({ card, trailing }: { card: ThreadCard; trailing?: ReactNode }) {
-  return <div className="mcp-apps-stack-tight">
-    <Heading title={card.title} trailing={trailing} />
-    <p className="mcp-apps-status"><StatusPill>{card.state}</StatusPill>{card.stage && <span>{card.stage}</span>}</p>
-  </div>;
+/** Where the delivered work lives outside Studio, its pull request first: the first is the card's one primary action. */
+function deliveredActions(card: ThreadCard): Action[] {
+  return ([[card.pullRequestUrl, "Open pull request"], [card.previewUrl, "Open preview"]] as const)
+    .filter(([url]) => url)
+    .map(([url, label], index) => ({ label, primary: index === 0, onClick: () => void bridge.open(url) }));
 }
 
-/** A delivered thread's Before | After, as the tool result carried it. */
-function Shots({ card }: { card: ThreadCard }) {
-  return card.image ? <img className="mcp-apps-shots" src={card.image} alt="Before and after screenshots of the delivered change" /> : null;
+/** The muted meta line: the stage when it says more than the pill, open questions, and a delivery that hasn't landed. */
+function meta(card: ThreadCard) {
+  const questions = card.openQuestions.length;
+  const delivery = card.latestDelivery && card.latestDelivery.state !== "delivered" ? card.latestDelivery : null;
+  return [
+    card.stage,
+    questions > 0 && `${questions} open ${questions === 1 ? "question" : "questions"}`,
+    delivery && `${deliveryTitle(delivery)}: ${deliveryLabel(delivery).toLowerCase()}`,
+  ].filter(Boolean).join(" · ");
 }
 
-/** Where the delivered work lives outside Studio: its preview while it opens (first), then its pull request. */
-function deliveredActions(card: ThreadCard): [preview: Action | false, pullRequest: Action | false] {
-  const link = (url: string, label: string, primary = false): Action | false => !!url && { label, primary, onClick: () => void bridge.open(url) };
-  return [link(card.previewUrl, "Open preview", true), link(card.pullRequestUrl, "Open pull request")];
-}
-
+/** The thread card, the decision card's anatomy: title and status pill on one row, a muted meta line, then at most two
+ * actions. A delivered thread's actions are its pull request and preview, and its title opens Studio; otherwise Open
+ * in Studio. The walkthrough's images go to the assistant, not into the card. */
 export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
+  const delivered = deliveredActions(card);
+  const line = meta(card);
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
-    <ThreadHeading card={card} />
+    <Heading title={card.title} pill={card.state} />
+    {line && <p className="mcp-apps-muted">{line}</p>}
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
-    {card.image && <Section label="Before | After"><Shots card={card} /></Section>}
-    <Actions actions={deliveredActions(card)} />
     <Section label="Questions">
       {card.questions.length ? <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
         subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>
@@ -58,22 +60,15 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
         subtitle={delivery.problem || undefined} trailing={<StatusPill>{deliveryLabel(delivery)}</StatusPill>} />)}</Rows>
         : <p className="mcp-apps-muted">No deliveries yet.</p>}
     </Section>
+    <Actions actions={delivered} />
   </CardFrame>;
   const [first] = card.openQuestions;
-  const [preview, pullRequest] = deliveredActions(card);
   return <CardFrame full={false}>
-    <ThreadHeading card={card} trailing={<ExpandButton />} />
+    <Heading title={card.title} pill={card.state} href={delivered.length ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
-    {(card.openQuestions.length > 0 || card.latestDelivery) && <p className="mcp-apps-muted">
-      {[
-        card.openQuestions.length > 0 && `${card.openQuestions.length} open ${card.openQuestions.length === 1 ? "question" : "questions"}`,
-        card.latestDelivery && `${deliveryTitle(card.latestDelivery)}: ${deliveryLabel(card.latestDelivery).toLowerCase()}`,
-      ].filter(Boolean).join(" · ")}
-    </p>}
-    <Shots card={card} />
-    {/* Two actions inline: an open preview takes Studio's place where Expand still offers Studio; otherwise Studio stays. */}
-    <Actions actions={bridge.canExpand() && preview ? [preview, pullRequest] : [studioAction(card.studioUrl), preview ? { ...preview, primary: false } : pullRequest]} />
+    {line && <p className="mcp-apps-muted">{line}</p>}
+    <Actions actions={delivered.length ? delivered : [studioAction(card.studioUrl)]} />
   </CardFrame>;
 }
 
