@@ -576,7 +576,34 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         );
         tx.rollback().await?;
     }
+    // While held, the runtime has reported suspending, but the workspace reads as
+    // held for the preview, not as pausing.
+    let observed: Option<Value> =
+        sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
+            .bind(t.thread)
+            .fetch_one(pool)
+            .await?;
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(json!({"phase":"suspending","generation":1}))
+        .execute(pool)
+        .await?;
+    used(1, 1).execute(pool).await?;
+    let workspace = &Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"];
+    assert_eq!(
+        (&workspace["phase"], &workspace["previewHeld"]),
+        (&json!("suspending"), &json!(true))
+    );
     used(11, 0).execute(pool).await?;
+    assert_eq!(
+        Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"]["previewHeld"],
+        false
+    );
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(observed)
+        .execute(pool)
+        .await?;
     Ok(runner)
 }
 

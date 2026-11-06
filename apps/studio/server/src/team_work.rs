@@ -63,8 +63,10 @@ pub(crate) async fn status(
     thread: Uuid,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
+    // previewHeld: Studio is holding the runtime's suspension while a member uses
+    // the preview, so a "suspending" observation is not yet pausing.
     let work = sqlx::query(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase='active' AND e.preview_hold_started_at IS NOT NULL)) AS workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
     )
     .bind(thread)
     .bind(org)
