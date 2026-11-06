@@ -391,7 +391,7 @@ pub(crate) async fn browser_message(
     thread: Uuid,
     message: &str,
     op: &str,
-) -> AppResult<Value> {
+) -> AppResult<()> {
     let args = json!({ "message": message });
     let message = text(&args, "message", 16000)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -415,7 +415,7 @@ pub(crate) async fn browser_message(
             error => error,
         })?;
     tx.commit().await?;
-    status(state, actor, org, thread).await
+    Ok(())
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have

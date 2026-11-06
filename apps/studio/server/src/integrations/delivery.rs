@@ -184,8 +184,12 @@ async fn dispatch_as(
         }
         // A member's message to a thread whose delivery agent can take one steers that
         // agent; a replay stays where its first send went. Discussions, documents, an open
-        // question and blocked or finished deliveries stay with Chief.
-        if context.is_none() && origin == AnswerOrigin::BrowserHuman {
+        // question, blocked or finished deliveries and forwarded discussion messages,
+        // which carry their provenance, stay with Chief.
+        if context.is_none()
+            && origin == AnswerOrigin::BrowserHuman
+            && payload.get("provenance").is_none()
+        {
             let delivering: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3) OR (EXISTS(SELECT 1 FROM team_work w WHERE w.thread_id=$1 AND w.state IN ('queued','running','ready') AND NOT EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id=$1 AND q.answer IS NULL)) AND NOT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$4 AND actor_id=$2 AND operation_id=$3 AND action='agent_message'))")
                 .bind(id).bind(actor).bind(operation_id).bind(org).fetch_one(&state.pool).await?;
             if delivering {
