@@ -95,8 +95,8 @@ progress.
 After validation passes on the final commit, capture both in this sandbox, back
 to back, the same way:
 1. before: `git worktree add /tmp/base $(git merge-base HEAD origin/<default
-   branch>)` and install its dependencies the way the repository does; after: the
-   repository at the final commit.
+   branch>)` and install its dependencies with the repository's lockfile
+   command; after: the repository at the final commit.
 2. Start the app the way the repository starts it, with the same command for
    both, on a free loopback port `<port>` apart from any app already running,
    using the repository's own host and port options; prefer its production build
