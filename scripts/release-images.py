@@ -120,6 +120,16 @@ def bundle_context(directory):
     return context
 
 
+def tracked_context(directory, commit):
+    context = directory / 'context'
+    context.mkdir()
+    archive = directory / 'source.tar'
+    run(['git', '-C', str(ROOT), 'archive', '--output', str(archive), commit])
+    run(['tar', '-xf', str(archive), '-C', str(context)])
+    archive.unlink()
+    return context
+
+
 def repository_of(reference):
     return reference.rsplit(':', 1)[0]
 
@@ -153,7 +163,8 @@ def build(args):
             'Checkout differs from the requested source commit')
     reference = entry['reference']
     with tempfile.TemporaryDirectory(prefix='release-image-', dir=os.environ.get('RUNNER_TEMP')) as temporary:
-        context = bundle_context(Path(temporary)) if entry['context'] == 'bundles' else ROOT
+        directory = Path(temporary)
+        context = bundle_context(directory) if entry['context'] == 'bundles' else tracked_context(directory, commit)
         run(['docker', 'build', '--provenance=false', '--sbom=false', '--platform=linux/amd64',
              *entry['arguments'], f'--label={REVISION_LABEL}={commit}', f'--tag={reference}', '.'],
             cwd=context, env=dict(os.environ, DOCKER_BUILDKIT='1'))
