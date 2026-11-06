@@ -24,6 +24,7 @@ let variablesChanged=false;
 let configurationEditable=true;
 const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
 await page.route('**/api/v1/**', route => reply(route, []));
+await page.route('**/projects/*/source', route => reply(route, {ourGitAvailable:false,repositories:[]}));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'New project'}],

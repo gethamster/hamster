@@ -15,6 +15,7 @@ const submitted = [];
 const approvals = [];
 const imported = {repositoryId:"repo-1",baseSha:"a".repeat(40),commitSha:"b".repeat(40),treeSha:"c".repeat(40),diff:"Pinned dependency change"};
 await page.route('**/api/**', route => reply(route, []));
+await page.route('**/projects/*/releases', route => reply(route, {available:false,configuration:null,builds:[]}));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
@@ -36,6 +37,10 @@ try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/source`);
   await page.getByRole('combobox', { name: 'Source provider settings', exact: true }).click();
   await page.getByRole('option', { name: 'Our Git', exact: true }).click();
+  await page.getByText('fixture/repo', {exact:true}).waitFor();
+  assert.equal(await page.getByRole('button', {name:'Review imported revision', exact:true}).count(), 0);
+  await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html`);
+  await page.getByRole('navigation', {name:'Releases', exact:true}).getByRole('button', {name:'Releases', exact:true}).click();
   const submit = page.getByRole('button', { name: 'Submit for review', exact: true });
   await submit.waitFor();
   assert.equal(await submit.isDisabled(), true, 'review needs a delivery thread');

@@ -1,3 +1,4 @@
+import { ReleaseApprovals } from './ReleaseApprovals';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Package } from 'lucide-react';
@@ -84,6 +85,7 @@ function ProjectReleases({ orgId, projectId }: { orgId: string; projectId: strin
       {form && <Button variant="outline" size="sm" aria-expanded={settingsOpen} aria-controls={settingsId} onClick={() => setSettingsOpen(open => !open)}>Build settings</Button>}
     </>} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <ReleaseApprovals org={orgId} project={projectId} />
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {data && !data.available && <EmptyList message="Releases aren’t configured for this project." />}
