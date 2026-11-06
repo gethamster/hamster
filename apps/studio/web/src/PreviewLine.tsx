@@ -3,6 +3,7 @@ import { AppWindow } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { post } from "./api";
 import type { PreviewLineValue } from "./preview-line.mjs";
+import "./timeline-card.css";
 import "./preview-line.css";
 
 /** One timeline card for an app the thread's sandbox serves; it opens in this tab. */
@@ -16,9 +17,9 @@ export function PreviewLine({ line }: { line: PreviewLineValue }) {
     post(line.wake, {}).catch(() => { woken.current = false; });
   };
   return (
-    <div className="preview-line" data-active={line.active ? "true" : "false"}>
-      <AppWindow size={16} aria-hidden="true" />
-      <span className="preview-line-label">{line.label}</span>
+    <div className="timeline-card preview-line" data-active={line.active ? "true" : "false"}>
+      <AppWindow size={16} aria-hidden="true" className="timeline-card-icon" />
+      <span className="timeline-card-label">{line.label}</span>
       {line.href && (
         <Button nativeButton={false} variant="outline" size="sm"
           render={<a href={line.href} onPointerEnter={wake} onFocus={wake} />}>

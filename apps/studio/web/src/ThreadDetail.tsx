@@ -4,8 +4,8 @@ import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
-import { screenshotPairs } from "./screenshot-line.mjs";
-import { ScreenshotLine } from "./ScreenshotLine";
+import { walkthroughs } from "./walkthrough-line.mjs";
+import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { useActionFeedback } from "./components/ActionFeedback";
@@ -165,12 +165,12 @@ export function Detail({
     : [];
   const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
     .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
-  // Each sandbox's Before | After screenshots sit at the newer shot's time, like the start images.
+  // Each sandbox's walkthrough sits at its newest item's time, like the start images.
   const screenshots = conversation.id === thread.id
-    ? screenshotPairs(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.screenshots)
+    ? walkthroughs(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.screenshots)
     : [];
   const screenshotsAt = (index: number) => screenshots.filter(placed => placed.index === index)
-    .map(placed => <ScreenshotLine key={placed.pair.key} pair={placed.pair} />);
+    .map(placed => <WalkthroughLine key={placed.walkthrough.key} walkthrough={placed.walkthrough} />);
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
