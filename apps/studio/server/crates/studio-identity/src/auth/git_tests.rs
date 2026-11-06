@@ -210,6 +210,12 @@ async fn service_bypass_still_requires_verified_identity_and_write_capability() 
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and loopback identity fixtures"]
 async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyhow::Result<()> {
     studio_db::test_util::isolated("git_permissions", |pool| async move {
+        // Authorization must not acquire another connection while holding its transaction.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(2))
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await?;
         let state = super::super::identity_tests::state(pool.clone()).await?;
         let user = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Git member','member@example.test')").bind(user).execute(&pool).await?;
