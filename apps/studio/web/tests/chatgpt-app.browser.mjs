@@ -727,6 +727,11 @@ async function runCell(browser, cell) {
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
     }
+    // An inline card keeps a way into Studio: without Open in Studio in its actions, its title links there.
+    if (cell.titleLink) {
+      const titles = await frame.locator('.mcp-apps-heading a[href]').evaluateAll(links => links.map(link => link.getAttribute('href')));
+      check(titles.length === 1 && titles[0].startsWith(`${origin}/`), `the title doesn't open Studio, and no action does: ${titles.join(', ')}`);
+    }
     if (mode === 'inline') {
       check(!facts.nestedScroll.length, `nested scroll: ${facts.nestedScroll.join(', ')}`);
       check(facts.actionCount <= 2, `${facts.actionCount} inline actions`);
@@ -845,8 +850,9 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
-      // A delivered thread: status only, its walkthrough image left to the assistant; its pull request, then its open preview.
-      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      // A delivered thread: status only, its walkthrough image left to the assistant; its pull request, then its open preview,
+      // and its title opens Studio.
+      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, titleLink: true, actions: ['Open pull request', 'Open preview'] },
       { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
       { state: 'error', args: { thread_id: random } },
     ] },
