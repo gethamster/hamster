@@ -1800,6 +1800,55 @@ async fn backstopped(
         wants("stop", "suspended"),
         "a backstopped delivered thread is retained"
     );
+    // A woken generation's runtime saved no draft, so it names none: Studio records
+    // the one its thread last stopped with, and refuses where there is none.
+    let quiet = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+    let stopped_with = "f".repeat(64);
+    let (q1, q2) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',2,$2,'tm-idle',now()-interval '30 minutes',now())")
+        .bind(quiet).bind(quiet.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports,state) VALUES($1,$3,1,$4,'tm-idle','http://127.0.0.1:1/','{3000}','revoked'),($2,$3,2,$4,'tm-idle','http://127.0.0.1:1/','{3000}','active')")
+        .bind(q1).bind(q2).bind(quiet).bind(quiet.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint,acknowledged_at,stopped_at) VALUES($1,1,$2,'minion-suspend',$3,now(),now())")
+        .bind(quiet).bind(q1).bind(&stopped_with).execute(pool).await?;
+    let (live, _) = active(state, q2).await?;
+    let mut tx = pool.begin().await?;
+    assert!(
+        !request_suspension(
+            &mut tx,
+            &live,
+            &json!({"operationId":format!("minion-suspend:{q2}"),"generation":2})
+        )
+        .await?
+    );
+    tx.commit().await?;
+    let recorded: String = sqlx::query_scalar(
+        "SELECT draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=2",
+    )
+    .bind(quiet)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        recorded, stopped_with,
+        "no draft saved: the one it stopped with"
+    );
+    let unsaved: Uuid =
+        sqlx::query_scalar("SELECT id FROM team_delivery_bindings WHERE thread_id=$1")
+            .bind(unobserved)
+            .fetch_one(pool)
+            .await?;
+    let (live, _) = active(state, unsaved).await?;
+    let mut tx = pool.begin().await?;
+    assert!(
+        request_suspension(
+            &mut tx,
+            &live,
+            &json!({"operationId":format!("minion-suspend:{unsaved}"),"generation":1})
+        )
+        .await
+        .is_err(),
+        "nothing observed or recorded: refused, never invented"
+    );
     Ok(())
 }
 

@@ -213,11 +213,12 @@ async fn suspend_when_idle(client: StudioClient, binding: &'static Binding) {
     };
     // Studio answers `held` before recording anything, so each ask names the knowledge
     // copy this process last saved: the held suspension's, or a later turn's edit. A
-    // woken generation that saved none sends the empty draft.
+    // woken generation that saved none names none, and Studio records the draft its
+    // thread holds.
     let suspend = || {
         let draft = saved_checkpoint();
         let client = &client;
-        async move { request_suspension(client, binding, &draft).await }
+        async move { request_suspension(client, binding, draft.as_deref()).await }
     };
     retry_suspension(idle, suspend, tokio::time::sleep).await;
 }

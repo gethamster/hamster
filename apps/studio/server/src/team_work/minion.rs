@@ -157,7 +157,10 @@ pub(crate) async fn admission_ready(
 ///
 /// Returns `true` when the request is held instead: a member used a preview of
 /// this thread in the last 10 minutes, and the hold has lasted under 60 minutes.
-/// The agent asks again; nothing is recorded until a request is not held.
+/// The agent asks again; nothing is recorded until a request is not held. A runtime
+/// that saved no draft (a woken generation runs no turn) names no checkpoint, and the
+/// suspension records the one its thread holds (`RECORDED_CHECKPOINT`); with none,
+/// it is refused.
 pub(crate) async fn request_suspension(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     binding: &Binding,
@@ -165,7 +168,12 @@ pub(crate) async fn request_suspension(
 ) -> AppResult<bool> {
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
-    let checkpoint = text(args, "draftCheckpoint", 64)?;
+    let checkpoint = match args.get("draftCheckpoint") {
+        Some(_) => text(args, "draftCheckpoint", 64)?.to_owned(),
+        None => sqlx::query_scalar::<_, Option<String>>(&format!("SELECT {RECORDED_CHECKPOINT} FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.generation=$2"))
+            .bind(binding.thread).bind(binding.generation).fetch_optional(&mut **tx).await?.flatten()
+            .ok_or_else(|| AppError::Invalid("No draft checkpoint was saved or recorded for this generation.".into()))?,
+    };
     if checkpoint.len() != 64 || !checkpoint.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::Invalid(
             "Invalid private draft checkpoint hash.".into(),
@@ -353,19 +361,22 @@ async fn quiescence(state: &AppState, row: &sqlx::postgres::PgRow) -> AppResult<
 const BACKSTOP: &str = "backstop:";
 /// Audit action recording an idle thread Studio could not suspend.
 const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
+/// The draft checkpoint thread environment `e` (with its work `w`) holds: the one
+/// this generation last observed. A generation that observed none edited no draft
+/// (every draft save reports one), so its draft is the one its thread last stopped
+/// with, as after a member's wake, which runs no turn. NULL when there is neither.
+const RECORDED_CHECKPOINT: &str = "CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' ELSE (SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1) END";
 
 /// Suspend one completed thread its runtime left running, as `workspace::idle_one`
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
 /// idle loop is otherwise its only suspender. It qualifies once no preview was used
 /// for 70 minutes, past any hold (10 minutes of use, held at most 60). The
-/// suspension names the draft checkpoint this generation last observed. A generation
-/// that observed none edited no draft (every draft save reports one), so its draft
-/// is the one its thread last stopped with, as for a member's wake, which runs no
-/// turn. With neither, Studio invents none: it records the skip and tries again after
+/// suspension names the draft checkpoint the thread holds (`RECORDED_CHECKPOINT`).
+/// With none, Studio invents none: it records the skip and tries again after
 /// another hold period. Quiescence still waits for any turn to end before the owner
 /// stops it.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let candidate = sqlx::query("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' ELSE (SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1) END AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1")
+    let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1"))
         .bind(BACKSTOP_SKIPPED)
         .fetch_optional(&state.pool)
         .await?;

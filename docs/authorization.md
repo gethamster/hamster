@@ -115,8 +115,11 @@ the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay w
 the starter's own checks. Without the method or the port, that member is refused.
 While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
-again until it is accepted. Every declaration names the command that starts the
-app, so a sleeping thread's latest previews keep their link, which wakes it. Its
+again until it is accepted. A runtime that saved no draft (a woken generation runs
+no turn) names no draft checkpoint, and Studio records the one the thread last
+observed or stopped with, refusing when there is none. Every declaration names
+the command that starts the app, so a sleeping thread's latest previews keep their
+link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
 that declaration ends the earlier previews. Outside a turn the runtime may call
 only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension ends

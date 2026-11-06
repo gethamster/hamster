@@ -190,14 +190,10 @@ fn record_saved(checkpoint: String) {
     }
 }
 
-/// The checkpoint of the knowledge copy this process last saved, or of the empty
-/// draft when it saved none.
-pub fn saved_checkpoint() -> String {
-    SAVED
-        .lock()
-        .ok()
-        .and_then(|saved| saved.clone())
-        .unwrap_or_else(|| draft_checkpoint(b""))
+/// The checkpoint of the knowledge copy this process last saved; none when it saved
+/// none (a woken generation runs no turn), and Studio records the one the thread holds.
+pub fn saved_checkpoint() -> Option<String> {
+    SAVED.lock().ok().and_then(|saved| saved.clone())
 }
 /// Mirror the exact published revision to disk, plus a map of where things are.
 /// Unchanged revisions are left as they are; the published tree is not a draft.
@@ -650,7 +646,8 @@ pub async fn execute(
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
-            let requested = request_suspension(&client, binding, &draft_checkpoint(&saved)).await?;
+            let requested =
+                request_suspension(&client, binding, Some(&draft_checkpoint(&saved))).await?;
             if requested["held"] == true {
                 crate::preview_runtime::arm(client.clone(), binding);
                 return Ok(
@@ -966,12 +963,13 @@ pub async fn execute(
 
 /// Ask the owner to stop this thread generation. A minion cannot stop its own compute:
 /// it saves the code and requests suspension; the owner stops it after acknowledgement.
-/// `draft` is the private working copy whose digest the request records. Studio answers
-/// `{"held":true}` instead while a member is using one of the thread's previews.
+/// `draft_checkpoint` is the digest of the private working copy, or none when this
+/// process saved none. Studio answers `{"held":true}` instead while a member is using
+/// one of the thread's previews.
 pub async fn request_suspension(
     client: &StudioClient,
     binding: &crate::minion::Binding,
-    draft_checkpoint: &str,
+    draft_checkpoint: Option<&str>,
 ) -> anyhow::Result<Value> {
     // Active coding work must finish or be cancelled before idling.
     ensure!(
@@ -983,14 +981,12 @@ pub async fn request_suspension(
     let code = crate::code_checkpoint::save(client, true)
         .await
         .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-    let receipt = client
-        .execute(
-            "team.suspend",
-            json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
-                "generation":binding.generation,
-                "draftCheckpoint":draft_checkpoint}),
-        )
-        .await?;
+    let mut args = json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
+        "generation":binding.generation});
+    if let Some(draft) = draft_checkpoint {
+        args["draftCheckpoint"] = json!(draft);
+    }
+    let receipt = client.execute("team.suspend", args).await?;
     Ok(json!({"held":receipt["held"] == true,"receipt":receipt,"codeCheckpoint":code}))
 }
 
@@ -1172,13 +1168,14 @@ mod tests {
     use super::*;
     #[test]
     fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
-        // No copy saved yet: a woken generation asks with the empty draft.
-        assert_eq!(saved_checkpoint(), format!("{:x}", Sha256::digest(b"")));
+        // No copy saved yet: a woken generation names none, and Studio records the
+        // one its thread holds.
+        assert_eq!(saved_checkpoint(), None);
         for state in [r#"{"files":[]}"#, r#"{"files":[{"id":"a"}]}"#] {
             record_saved(draft_checkpoint(state.as_bytes()));
             assert_eq!(
                 saved_checkpoint(),
-                format!("{:x}", Sha256::digest(state.as_bytes())),
+                Some(format!("{:x}", Sha256::digest(state.as_bytes()))),
                 "the latest saved copy, not the one a held suspension saw"
             );
         }
