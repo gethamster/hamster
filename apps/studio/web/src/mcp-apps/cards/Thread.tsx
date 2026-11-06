@@ -72,7 +72,7 @@ function useChangeActions(card: ThreadCard) {
     pending.current = operation;
     const tool = action === "submit" ? "submit_change" : "approve_change";
     const result = await bridge.callTool(tool, { change_id: change.id, head_sha: change.headSha, operation_id: operation.id,
-      ...(action === "approve" && change.baseSha ? { base_sha: change.baseSha } : {}) });
+      approval: card.approvals[action], ...(action === "approve" && change.baseSha ? { base_sha: change.baseSha } : {}) });
     const outcome = decideOutcome(result, change.studioUrl || card.studioUrl, THREAD_WORDS);
     if (outcome.done) void bridge.updateModelContext(`The person ${action === "submit" ? "submitted for review" : "approved and merged"} the change from ${fence(card.title)} on its card.`);
     const read = outcome.done || outcome.refresh ? await refresh(card.threadId) : null;

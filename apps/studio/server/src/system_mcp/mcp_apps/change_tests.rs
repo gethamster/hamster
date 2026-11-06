@@ -259,6 +259,21 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
     assert_eq!(conforms(Card::ShowThread, &card), Ok(()));
     assert_eq!(card["structuredContent"]["sourceChange"], *change);
+    // The card alone gets a one-time approval for the step its person may take: in widget-only
+    // `_meta`, never in what the model reads, and never on the path tool's read.
+    let offered = &card["_meta"][approvals::APPROVAL_META];
+    let submit_approval = offered["submit_change"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        !submit_approval.is_empty() && offered.get("approve_change").is_none(),
+        "{offered}"
+    );
+    for model_visible in [&card["content"], &card["structuredContent"]] {
+        assert!(!model_visible.to_string().contains(&submit_approval));
+    }
+    assert!(delivered.get("_meta").is_none(), "{delivered}");
     // Reading Git without write: the same change, nothing to submit.
     let read_only = read(&reader).await?;
     let change = &read_only["structuredContent"]["sourceChange"];
@@ -302,9 +317,36 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         )
     };
-    let submit =
-        |operation: Uuid| json!({"change_id": live, "head_sha": head, "operation_id": operation});
-    let refused = call(&reader, "submit_change", submit(Uuid::new_v4())).await?;
+    let submit = |operation: Uuid, approval: &str| json!({"change_id": live, "head_sha": head, "operation_id": operation, "approval": approval});
+    // Without the card's approval, or with a made-up one, nothing is submitted.
+    let unapproved = call(
+        &full,
+        "submit_change",
+        json!({"change_id": live, "head_sha": head, "operation_id": Uuid::new_v4()}),
+    )
+    .await?;
+    assert!(
+        unapproved["structuredContent"]["error"]["code"].is_string(),
+        "{unapproved}"
+    );
+    // A made-up approval, or a card given none, is a conflict: the card re-reads for a new one.
+    for approval in ["made-up", ""] {
+        let refused = call(&full, "submit_change", submit(Uuid::new_v4(), approval)).await?;
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "conflict",
+            "{refused}"
+        );
+    }
+    assert_eq!(submissions().await?, 0);
+    // The card offers a reader no submit; an approval made for them is still refused by Git.
+    let reader_approval =
+        approvals::mint(&pool, &reader, ChangeAction::Submit, &live, &head).await?;
+    let refused = call(
+        &reader,
+        "submit_change",
+        submit(Uuid::new_v4(), &reader_approval),
+    )
+    .await?;
     assert_eq!(refused["isError"], false, "{refused}");
     assert_eq!(
         (
@@ -321,18 +363,30 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::query_scalar("SELECT now()").fetch_one(&pool).await?;
     let operation = Uuid::new_v4();
     let submission = format!("submission:{operation}");
-    let submitted = call(&full, "submit_change", submit(operation)).await?;
+    let submitted = call(&full, "submit_change", submit(operation, &submit_approval)).await?;
     assert_eq!(
         submitted["structuredContent"],
         json!({"changeId": submission, "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": link(&submission)}),
         "{submitted}"
     );
-    let replayed = call(&full, "submit_change", submit(operation)).await?;
+    let replayed = call(&full, "submit_change", submit(operation, &submit_approval)).await?;
     assert_eq!(
         replayed["structuredContent"],
         submitted["structuredContent"]
     );
     assert_eq!(submissions().await?, 1, "the same click is one submission");
+    // A spent approval is refused for any other operation.
+    let reused = call(
+        &full,
+        "submit_change",
+        submit(Uuid::new_v4(), &submit_approval),
+    )
+    .await?;
+    assert_eq!(
+        reused["structuredContent"]["error"]["code"], "conflict",
+        "{reused}"
+    );
+    assert_eq!(submissions().await?, 1);
     let requested_by: Uuid =
         sqlx::query_scalar("SELECT requested_by FROM source_submissions WHERE id=$1")
             .bind(operation)
@@ -360,14 +414,40 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(changed.iter().any(|(id, _)| *id == thread), "{changed:?}");
 
     // (c) Approving needs git_merge and the exact submitted commit.
-    let approve = |sha: &str| json!({"change_id": submission, "head_sha": sha, "operation_id": Uuid::new_v4()});
-    let refused = call(&reader, "approve_change", approve(&head)).await?;
+    let card = call(&full, "show_thread", json!({"thread_id": thread})).await?;
+    let offered = &card["_meta"][approvals::APPROVAL_META];
+    let approve_approval = offered["approve_change"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        !approve_approval.is_empty() && offered.get("submit_change").is_none(),
+        "{offered}"
+    );
+    let approve = |sha: &str, approval: &str| json!({"change_id": submission, "head_sha": sha, "operation_id": Uuid::new_v4(), "approval": approval});
+    let reader_approval =
+        approvals::mint(&pool, &reader, ChangeAction::Approve, &submission, &head).await?;
+    let refused = call(&reader, "approve_change", approve(&head, &reader_approval)).await?;
     assert_eq!(
         refused["structuredContent"]["error"]["recovery"],
         "You need merge access to Git on this project to approve it.",
         "{refused}"
     );
-    let stale = call(&full, "approve_change", approve(&"b".repeat(40))).await?;
+    // Another head's approval can't approve this one, and Git refuses a head that moved.
+    let elsewhere = call(
+        &full,
+        "approve_change",
+        approve(&"b".repeat(40), &approve_approval),
+    )
+    .await?;
+    assert_eq!(
+        elsewhere["structuredContent"]["error"]["code"], "conflict",
+        "{elsewhere}"
+    );
+    let moved = "b".repeat(40);
+    let stale_approval =
+        approvals::mint(&pool, &full, ChangeAction::Approve, &submission, &moved).await?;
+    let stale = call(&full, "approve_change", approve(&moved, &stale_approval)).await?;
     assert_eq!(stale["isError"], false, "{stale}");
     assert_eq!(
         (
@@ -379,7 +459,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &json!("This change moved since you looked. Review it again.")
         )
     );
-    let approved = call(&full, "approve_change", approve(&head)).await?;
+    let approved = call(&full, "approve_change", approve(&head, &approve_approval)).await?;
     assert_eq!(
         (
             &approved["structuredContent"]["changeId"],

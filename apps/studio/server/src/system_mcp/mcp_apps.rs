@@ -312,7 +312,8 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
 /// the change for approval, approving it, or asking the thread for changes. Each is app-only,
 /// on every host that decides on cards, and runs on the member's own policy, as Studio does,
 /// audited as an agent operation. Like `decide_proposal`, none is a `Card` and no `openai/*`
-/// key names it.
+/// key names it. Submitting and approving also spend the card's one-time approval
+/// (`approvals`), which only the card sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeAction {
     Submit,
@@ -323,12 +324,13 @@ pub enum ChangeAction {
 /// A change action's checked arguments.
 pub enum ChangeRequest {
     /// Submit or approve one change at its exact head; approving a pull request also names
-    /// the exact base it was reviewed against.
+    /// the exact base it was reviewed against. `approval` is the card's, for this action.
     Review {
         change_id: String,
         head_sha: String,
         base_sha: Option<String>,
         operation: Uuid,
+        approval: String,
     },
     /// The person's message to the thread, as Studio's composer sends it.
     Ask {
@@ -345,6 +347,7 @@ struct ReviewInput {
     head_sha: String,
     base_sha: Option<String>,
     operation_id: Uuid,
+    approval: String,
 }
 
 #[derive(Deserialize)]
@@ -412,21 +415,24 @@ impl ChangeAction {
         let operation = uuid("A new id for each click; the same id records one action");
         let sha = |description: &str| json!({"type":"string","pattern":"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$","description":description});
         let head = sha("The exact commit the person reviewed");
+        // An empty one is from a card given none: spending refuses it as a conflict, so the
+        // card re-reads and gets one.
+        let approval = json!({"type":"string","maxLength":64,"description":"The card's one-time approval for this action, from its show_thread result"});
         let (properties, required) = match self {
             ChangeAction::Submit => (
                 json!({
                     "change_id": {"type":"string","pattern":"^thread:[0-9a-fA-F-]{36}$","description":"The thread's live change, thread:<threadId>"},
-                    "head_sha": head, "operation_id": operation,
+                    "head_sha": head, "operation_id": operation, "approval": approval,
                 }),
-                ["change_id", "head_sha", "operation_id"],
+                &["change_id", "head_sha", "operation_id", "approval"][..],
             ),
             ChangeAction::Approve => (
                 json!({
                     "change_id": {"type":"string","maxLength":200,"pattern":"^((submission|thread|revision):[0-9a-fA-F-]{36}|github:[1-9][0-9]*:[1-9][0-9]*)$","description":"The change to approve: submission:<submissionId>, or github:<repositoryId>:<number> for a pull request"},
-                    "head_sha": head, "operation_id": operation,
+                    "head_sha": head, "operation_id": operation, "approval": approval,
                     "base_sha": sha("A pull request's exact base, its sourceChange.baseSha; required for github: changes"),
                 }),
-                ["change_id", "head_sha", "operation_id"],
+                &["change_id", "head_sha", "operation_id", "approval"][..],
             ),
             ChangeAction::AskForChanges => (
                 json!({
@@ -434,7 +440,7 @@ impl ChangeAction {
                     "message": {"type":"string","minLength":1,"maxLength":4000,"description":"The person's message, in their words"},
                     "operation_id": operation,
                 }),
-                ["thread_id", "message", "operation_id"],
+                &["thread_id", "message", "operation_id"][..],
             ),
         };
         json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
@@ -502,6 +508,7 @@ impl ChangeAction {
                     head_sha: input.head_sha,
                     base_sha: input.base_sha,
                     operation: input.operation_id,
+                    approval: input.approval,
                 }
             }
             ChangeAction::AskForChanges => {
@@ -1260,3 +1267,5 @@ mod tests;
 
 #[cfg(test)]
 mod change_tests;
+
+pub mod approvals;

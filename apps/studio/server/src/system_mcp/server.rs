@@ -436,7 +436,11 @@ impl SystemMcp {
             }
             Err(refusal) => tools::result(refusal, true),
         };
-        Ok(self.with_walkthrough(&call, access, result).await)
+        let mut result = self.with_walkthrough(&call, access, result).await;
+        if card == mcp_apps::Card::ShowThread {
+            mcp_apps::approvals::for_card(&self.state.pool, &access.grant, &mut result).await;
+        }
+        Ok(result)
     }
 
     /// `decide_proposal`: the person's own decision from a proposal's card, with their own
@@ -520,7 +524,18 @@ impl SystemMcp {
                 head_sha,
                 base_sha,
                 operation,
+                approval,
             } => {
+                mcp_apps::approvals::spend(
+                    &self.state.pool,
+                    grant,
+                    action,
+                    &change_id,
+                    &head_sha,
+                    operation,
+                    &approval,
+                )
+                .await?;
                 let mut receipt = if action == mcp_apps::ChangeAction::Approve {
                     crate::source::approve_as_member(
                         &self.state,

@@ -711,26 +711,33 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     }
     let op = Uuid::new_v4();
     assert!(matches!(
-        ChangeAction::Submit.request(&json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op})),
-        Ok(ChangeRequest::Review { operation, .. }) if operation == op
+        ChangeAction::Submit.request(&json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "a"})),
+        Ok(ChangeRequest::Review { operation, approval, .. }) if operation == op && approval == "a"
     ));
     for refused in [
-        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op}),
-        json!({"change_id": format!("thread:{id}"), "head_sha": "abc", "operation_id": op}),
-        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": "x"}),
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": "abc", "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": "x", "approval": "a"}),
+        // Only the card has an approval.
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op}),
+        json!({"change_id": format!("thread:{id}"), "head_sha": head, "operation_id": op, "approval": "x".repeat(65)}),
     ] {
         assert!(ChangeAction::Submit.request(&refused).is_err(), "{refused}");
     }
     assert!(
         ChangeAction::Approve
-            .request(&json!({"change_id": format!("submission:{id}"), "head_sha": "b".repeat(64), "operation_id": op}))
+            .request(&json!({"change_id": format!("submission:{id}"), "head_sha": "b".repeat(64), "operation_id": op, "approval": "a"}))
             .is_ok()
     );
-    assert!(
-        ChangeAction::Approve
-            .request(&json!({"change_id": "submission:../x", "head_sha": head, "operation_id": op}))
-            .is_err()
-    );
+    for refused in [
+        json!({"change_id": "submission:../x", "head_sha": head, "operation_id": op, "approval": "a"}),
+        json!({"change_id": format!("submission:{id}"), "head_sha": head, "operation_id": op}),
+    ] {
+        assert!(
+            ChangeAction::Approve.request(&refused).is_err(),
+            "{refused}"
+        );
+    }
     assert!(matches!(
         ChangeAction::AskForChanges.request(&json!({"thread_id": id, "message": "Make it blue.", "operation_id": op})),
         Ok(ChangeRequest::Ask { thread, .. }) if thread == id

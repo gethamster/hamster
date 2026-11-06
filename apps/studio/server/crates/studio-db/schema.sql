@@ -1621,6 +1621,22 @@ CREATE TABLE public.local_credentials (
 );
 
 --
+-- Name: mcp_card_approvals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mcp_card_approvals (
+    approval_hash bytea NOT NULL,
+    actor_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    action text NOT NULL,
+    change_id text NOT NULL,
+    head_sha text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    operation_id uuid,
+    CONSTRAINT mcp_card_approvals_action_check CHECK ((action = ANY (ARRAY['submit_change'::text, 'approve_change'::text])))
+);
+
+--
 -- Name: mcp_event_observations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3807,6 +3823,13 @@ ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
 
 --
+-- Name: mcp_card_approvals mcp_card_approvals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_card_approvals
+    ADD CONSTRAINT mcp_card_approvals_pkey PRIMARY KEY (approval_hash);
+
+--
 -- Name: mcp_event_observations mcp_event_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4753,6 +4776,12 @@ CREATE INDEX knowledge_draft_tree_latest ON public.knowledge_draft_checkpoints U
 --
 
 CREATE INDEX knowledge_file_acceptances_file ON public.knowledge_file_acceptances USING btree (project_id, file_id, accepted_at);
+
+--
+-- Name: mcp_card_approvals_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX mcp_card_approvals_expires_at ON public.mcp_card_approvals USING btree (expires_at);
 
 --
 -- Name: mcp_event_subscriptions_grant; Type: INDEX; Schema: public; Owner: -

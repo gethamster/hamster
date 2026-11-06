@@ -448,6 +448,9 @@ export function threadCard(data, meta) {
     // No Studio link: no preview or change link is offered either.
   }
   const change = sourceChange(source.sourceChange, studioOrigin);
+  // The one-time approval for the change's step, which only the card sees (`_meta`, never the model): submitting and
+  // approving send it back.
+  const approval = object(object(meta)["supabuild/approval"]);
   const openQuestions = questions.filter(item => !item.answer);
   return {
     kind: "thread",
@@ -468,6 +471,7 @@ export function threadCard(data, meta) {
     // Studio adds a preview's `url` only while it opens; it must be Studio's own.
     previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
     change,
+    approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change) },
     walkthrough: walkthroughFromMeta(meta),
     provenance: provenance(source.scopeBinding, change, studioOrigin),
   };

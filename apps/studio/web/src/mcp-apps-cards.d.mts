@@ -61,6 +61,8 @@ export type ThreadCard = {
   /** Set only while the thread's preview opens. */
   previewUrl: string;
   change: SourceChange | null;
+  /** The one-time approval for the change's step, from widget-only `_meta`; "" when none was given. */
+  approvals: { submit: string; approve: string };
   walkthrough: { rows: WalkthroughImage[][]; images: WalkthroughImage[] };
   /** The decision the thread delivers, linked when its project is known. */
   provenance: { title: string; studioUrl: string } | null;

@@ -374,6 +374,13 @@ test("without a change, a delivered thread keeps its pull request and preview; a
   assert.equal(delivered(change("pending", { studioUrl: "https://evil.example/#releases" })).change.studioUrl, "");
 });
 
+test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
+  const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
+  assert.deepEqual(withApproval({ approve_change: "card-only" }).approvals, { submit: "", approve: "card-only" });
+  assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "" });
+  assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "" });
+});
+
 test("the composer follows Studio's: an open thread's agent takes a message, a finished one asks Chief for a follow-up", () => {
   const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
