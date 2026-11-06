@@ -58,7 +58,7 @@
     "transport": "Disposable CONNECT proxy to real local TLS server; no external destination allowed",
     "certificate_bypass": "Only isolated headless test browser, never production transport",
     "verified": [
-      "real top-level POST and 303 redirect",
+      "real top-level POST answered by a 200 page that refreshes to the app",
       "independent Secure HttpOnly host-only preview cookie",
       "no tenant cookie on preview host",
       "guest parent-domain __Host cookie tossing rejected",

@@ -25,9 +25,10 @@ struct Input {
     domain: String,
     #[serde(default = "default_preview_host_prefix")]
     preview_host_prefix: String,
-    /// Set only by the tenant-env source; a file config previews on `domain`.
+    /// Set only by the tenant-env source, whose previews live on
+    /// `TENANT_PREVIEW_DOMAIN`; a file config previews on `domain`.
     #[serde(skip)]
-    preview_domain: Option<String>,
+    tenant_previews: bool,
     access_origin: String,
     access_ca_pem: String,
     #[serde(default)]
@@ -382,7 +383,7 @@ impl Config {
             instance_id: None,
             domain: "tryhamster.dev".into(),
             preview_host_prefix,
-            preview_domain: Some(TENANT_PREVIEW_DOMAIN.into()),
+            tenant_previews: true,
             access_origin: required("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
             access_ca_pem: public_file(&required("SYSTEM_AGENT_OPENSHELL_CA_FILE")?)?,
             snapshot_registry: optional("SANDBOX_PREVIEW_SNAPSHOT_REGISTRY"),
@@ -459,12 +460,11 @@ impl Config {
             !standalone || input.tenants.len() == 1,
             "one standalone tenant required"
         );
-        let preview_domain = input.preview_domain.unwrap_or_else(|| input.domain.clone());
-        ensure!(
-            preview_domain == input.domain
-                || (!standalone && preview_domain == TENANT_PREVIEW_DOMAIN),
-            "invalid preview domain"
-        );
+        let preview_domain = if input.tenant_previews {
+            TENANT_PREVIEW_DOMAIN.to_owned()
+        } else {
+            input.domain.clone()
+        };
         if crate::policy::cohort_suffix(&input.preview_host_prefix).is_none()
             && let Some(owner) = input.preview_host_prefix.strip_prefix("pv-")
         {
