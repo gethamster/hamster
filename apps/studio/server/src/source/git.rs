@@ -41,6 +41,37 @@ impl Checkout {
             .await?;
         Ok(checkout)
     }
+    /// An untouched delivery thread has no branch yet; it is not a source error.
+    pub async fn fetch_if_exists(
+        remote: &str,
+        base: &str,
+        branch: &str,
+    ) -> AppResult<Option<Self>> {
+        let checkout = Self::empty(remote).await?;
+        let reference = format!("refs/heads/{branch}");
+        let refs = checkout
+            .run(&["ls-remote", "--heads", "origin", &reference], None, None)
+            .await?;
+        if refs.is_empty() {
+            return Ok(None);
+        }
+        checkout
+            .run(
+                &[
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--depth=1000",
+                    "origin",
+                    &format!("+refs/heads/{base}:refs/heads/base"),
+                    &format!("+{reference}:refs/heads/submission"),
+                ],
+                None,
+                None,
+            )
+            .await?;
+        Ok(Some(checkout))
+    }
     pub fn path(&self) -> &Path {
         self.directory.path()
     }
