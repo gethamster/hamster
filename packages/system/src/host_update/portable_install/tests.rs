@@ -354,7 +354,7 @@ fn tracked_linux_install_verifies_its_platform_and_public_catalog() -> Result<()
         fixture.manifest["catalog"]["sha256"] = hash(&fixture.catalog).into();
         fixture.manifest["catalog"]["bytes"] = fixture.catalog.len().into();
         fixture.objects.insert(
-            format!("{prefix}/studio.tar.gz").into(),
+            format!("{prefix}/studio.tar.gz"),
             b"synthetic artifact; never executed".to_vec(),
         );
         fixture.refresh()?;
