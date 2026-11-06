@@ -28,6 +28,7 @@ pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec
 
 impl Owner {
     /// A capability signal is a request, never permission to change policy or identity.
+    /// True when this pass is done: a promotion was requested or the environment lost.
     pub(super) async fn poll_docker(
         &mut self,
         key: &str,
@@ -46,10 +47,22 @@ impl Owner {
                 .sandbox_id
                 .as_deref()
                 .context("placement identity missing")?;
-            let requests = self
+            // A failed poll must not stop the presence check that follows: a gone,
+            // failed or unreachable sandbox is found there and recovered.
+            let requests = match self
                 .placement
                 .docker_requests(authority, &record.name, id)
-                .await?;
+                .await
+            {
+                Ok(requests) => {
+                    self.exec_failing_since.remove(key);
+                    requests
+                }
+                Err(error) => {
+                    let generation = work["generation"].as_i64().context("generation missing")?;
+                    return Ok(self.exec_failed(key, &record, generation, &error).await);
+                }
+            };
             if requests.is_empty() {
                 return Ok(false);
             }
