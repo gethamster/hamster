@@ -64,8 +64,28 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             }
         }
         "team.get" => {
-            if let Some(id) = uuid(&result["threadId"]) {
-                result["studioUrl"] = json!(thread(origin, &id));
+            let Some(id) = uuid(&result["threadId"]) else {
+                return;
+            };
+            result["studioUrl"] = json!(thread(origin, &id));
+            for shot in result["screenshots"].as_array_mut().into_iter().flatten() {
+                if let Some(shot_id) = uuid(&shot["id"]) {
+                    shot["url"] = json!(format!(
+                        "{origin}/api/v1/threads/{id}/screenshots/{shot_id}"
+                    ));
+                }
+            }
+            // An app preview opens only where Studio's thread page offers it: running, and
+            // the member may open it.
+            for preview in result["previews"].as_array_mut().into_iter().flatten() {
+                if preview["active"] == true
+                    && preview["canOpen"] == true
+                    && let Some(port) = preview["port"]
+                        .as_u64()
+                        .filter(|port| (1024..=65535).contains(port))
+                {
+                    preview["url"] = json!(format!("{origin}/sandbox-previews/open/{id}/{port}"));
+                }
             }
         }
         "threads.list" => {
@@ -130,9 +150,30 @@ mod tests {
             threads[0]["studioUrl"],
             format!("https://studio.example/#thread={thread_id}")
         );
-        let mut status = json!({"threadId":thread_id});
+        let shot = Uuid::new_v4();
+        let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"label":"after"},{"id":"../evil"}],
+            "previews":[{"port":5173,"active":true,"canOpen":true},{"port":3000,"active":false,"canOpen":true},{"port":4000,"active":true,"canOpen":false},{"port":80,"active":true,"canOpen":true}]});
         annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(status["studioUrl"], threads[0]["studioUrl"]);
+        assert_eq!(
+            status["screenshots"][0]["url"],
+            format!("https://studio.example/api/v1/threads/{thread_id}/screenshots/{shot}")
+        );
+        assert!(
+            status["screenshots"][1].get("url").is_none(),
+            "only UUIDs are linked"
+        );
+        assert_eq!(
+            status["previews"][0]["url"],
+            format!("https://studio.example/sandbox-previews/open/{thread_id}/5173")
+        );
+        for (index, why) in [
+            (1, "stopped"),
+            (2, "not the member's to open"),
+            (3, "not an app port"),
+        ] {
+            assert!(status["previews"][index].get("url").is_none(), "{why}");
+        }
         let mut untouched = json!({"id":doc});
         annotate("chief.get", &mut untouched, ORIGIN, project);
         assert!(untouched.get("studioUrl").is_none());
