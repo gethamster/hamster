@@ -439,6 +439,7 @@ fn public_release_discovery_accepts_immutable_r2_and_github_assets() -> Result<(
         "https://dl.tryhamster.dev/releases/",
         "https://github.com/gethamster/oss-system/releases/download/",
         "https://github.com/gethamster/system/releases/download/",
+        "gs://system-test-artifacts/releases/",
     ] {
         assert_eq!(
             public_release_tag(&format!("{prefix}v1/system-update-local-darwin-arm64.json"))?,
@@ -452,9 +453,16 @@ fn public_release_discovery_accepts_immutable_r2_and_github_assets() -> Result<(
         "https://dl.tryhamster.dev/releases/../manifest.json",
         "https://dl.tryhamster.dev/releases/v1/manifest.json?token=private",
         "https://dl.tryhamster.dev.example.test/releases/v1/manifest.json",
+        "gs://system-test-artifacts/channels/tracks.json",
+        "gs://system-test-artifacts/releases/v1/nested/manifest.json",
+        "gs://system-test-artifacts/releases/../manifest.json",
     ] {
         assert!(public_release_tag(uri).is_err(), "accepted {uri}");
     }
+    assert_eq!(
+        public_asset("gs://system-test-artifacts/releases/v1/catalog.json")?,
+        "https://dl.tryhamster.dev/releases/v1/catalog.json"
+    );
     Ok(())
 }
 
