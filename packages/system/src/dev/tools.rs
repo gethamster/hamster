@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 const RELEASE: &str =
-    "https://github.com/gethamster/oss-openshell/releases/download/v0.1.6-system.3";
+    "https://github.com/gethamster/oss-openshell/releases/download/v0.1.6-system.6";
 
-pub const VERSION: &str = "0.1.6-system.3";
+pub const VERSION: &str = "0.1.6-system.6";
 
 pub fn verify(bin: &Path) -> Result<()> {
     for tool in ["openshell", "openshell-gateway"] {
@@ -34,31 +34,31 @@ fn archives() -> Result<[(&'static str, &'static str); 2]> {
         ("macos", "aarch64") => Ok([
             (
                 "openshell-aarch64-apple-darwin.tar.gz",
-                "bd99ec17ccc0be9307b9475cda106dab0e184cccecc65bad4d4412050fc279d2",
+                "b7adf709133d1427026267ae195bb253e7366afe1781676977f7e5fbe718ad82",
             ),
             (
                 "openshell-gateway-aarch64-apple-darwin.tar.gz",
-                "73c97ad5423d16cbc7d13040b7d56f1a838653b9b7ec828970022d374eb25f90",
+                "37096ad2ce826d52fdfbae2dea13ed2ac886df53d139cb52765c110a0bb7340d",
             ),
         ]),
         ("linux", "x86_64") => Ok([
             (
                 "openshell-x86_64-unknown-linux-musl.tar.gz",
-                "dc2e65df7278004127c03540d77619c0cda02d0f7cbc7bc4a023fd9e087e08e5",
+                "dde991da1567a1f08a42ea422a2e09e8a0e16ca66be9181dad195f11ff6b6b6b",
             ),
             (
                 "openshell-gateway-x86_64-unknown-linux-gnu.tar.gz",
-                "d689c5971c0c029ec2b8e052175fe13b92051752e89463d5bb2d6bda33b66d55",
+                "bb31844b9909bbb787d02d61474e5631c37735d4741508398093dd20b885c98f",
             ),
         ]),
         ("linux", "aarch64") => Ok([
             (
                 "openshell-aarch64-unknown-linux-musl.tar.gz",
-                "8934b9b95ba6df7fd37df35b65e71c64fbfaae50ada508d3cc92d61a83cd2684",
+                "58cb95c300e128ce5ae1d4fd5a3ecaec384fa66367000f54f755c30c2a145683",
             ),
             (
                 "openshell-gateway-aarch64-unknown-linux-gnu.tar.gz",
-                "39f301a390b5fdb788cb9b225c58c9576a2aeb78001ce2ccb405582e083a205e",
+                "3ff57ea930a1e33475b3608ca22a4957ab6bea1986fefef5f4fc2620593f2bf4",
             ),
         ]),
         (os, arch) => bail!("no qualified OpenShell {VERSION} download for {os}/{arch}"),
