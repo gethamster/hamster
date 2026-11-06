@@ -2,8 +2,27 @@
   "schema_version": 1,
   "module": ".",
   "build": "build-studio",
-  "checks": {"package": "test-studio"},
+  "checks": {
+    "package": "test-studio"
+  },
   "source_argument": "source-identity",
   "inputs_argument": "source-inputs",
-  "variables_argument": "variables"
+  "variables_argument": "variables",
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "apps/agent/extensions/sandbox-recipe",
+    "apps/studio",
+    "dagger.json",
+    "packages/identity",
+    "packages/product-inventory",
+    "packages/provider-library",
+    "scripts/managed-studio.py",
+    "scripts/native-host-amd64.py",
+    "scripts/native-local-darwin-build.py",
+    "scripts/native-local-darwin.py"
+  ]
 }
