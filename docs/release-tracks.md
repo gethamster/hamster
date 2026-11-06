@@ -446,7 +446,9 @@ submits a signed event naming its previous component digest, immutable new
 release, and regenerated target metadata. The workflow verifies the event and
 proposes only the developer-preview update through a protected pull request.
 Duplicate events reuse the current selection; stale conflicting events fail.
-Unchanged component artifacts are retained.
+Unchanged component artifacts are retained. Target artifact verification runs in
+the existing qualification smoke after the private developer-preview channel is
+published.
 
 Verified native candidate publication emits these events automatically through
 the SRE publisher. Its bounded `channels/component-events.json` outbox points
