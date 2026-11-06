@@ -168,6 +168,9 @@ pub(crate) async fn request_suspension(
 ) -> AppResult<bool> {
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
+    if args["generation"].as_i64() != Some(binding.generation) {
+        return Err(AppError::Conflict("Stale minion generation.".into()));
+    }
     let checkpoint = match args.get("draftCheckpoint") {
         Some(_) => text(args, "draftCheckpoint", 64)?.to_owned(),
         None => sqlx::query_scalar::<_, Option<String>>(&format!("SELECT {RECORDED_CHECKPOINT} FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.generation=$2"))
@@ -178,9 +181,6 @@ pub(crate) async fn request_suspension(
         return Err(AppError::Invalid(
             "Invalid private draft checkpoint hash.".into(),
         ));
-    }
-    if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
     }
     let prior = sqlx::query("SELECT operation_id,draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=$2")
         .bind(binding.thread).bind(binding.generation).fetch_optional(&mut **tx).await?;
@@ -362,10 +362,11 @@ const BACKSTOP: &str = "backstop:";
 /// Audit action recording an idle thread Studio could not suspend.
 const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
 /// The draft checkpoint thread environment `e` (with its work `w`) holds: the one
-/// this generation last observed. A generation that observed none edited no draft
-/// (every draft save reports one), so its draft is the one its thread last stopped
-/// with, as after a member's wake, which runs no turn. NULL when there is neither.
-const RECORDED_CHECKPOINT: &str = "CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' ELSE (SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1) END";
+/// this generation last observed. A generation that observed none, or observed no
+/// draft file, edited no draft (every draft save reports one), so its draft is the
+/// one its thread last stopped with, as after a member's wake, which runs no turn.
+/// NULL when there is neither.
+const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
 
 /// Suspend one completed thread its runtime left running, as `workspace::idle_one`
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's

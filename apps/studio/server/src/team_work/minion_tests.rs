@@ -1801,8 +1801,14 @@ async fn backstopped(
         "a backstopped delivered thread is retained"
     );
     // A woken generation's runtime saved no draft, so it names none: Studio records
-    // the one its thread last stopped with, and refuses where there is none.
+    // the one its thread last stopped with (also when this generation observed no
+    // draft file), and refuses where there is none.
     let quiet = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(quiet)
+        .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":quiet.to_string(),"sandboxName":"tm-idle","generation":2,"phase":"active","draftCheckpoint":null}))
+        .execute(pool)
+        .await?;
     let stopped_with = "f".repeat(64);
     let (q1, q2) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',2,$2,'tm-idle',now()-interval '30 minutes',now())")
