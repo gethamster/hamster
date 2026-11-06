@@ -53,8 +53,9 @@ async fn before_and_after_screenshots_become_walkthrough_items() -> anyhow::Resu
         let expected: Vec<String> = sqlx::query_scalar(
             "SELECT data::text FROM (VALUES (1,$1::jsonb),(2,$2::jsonb),(3,$3::jsonb)) rows(n,data) ORDER BY n",
         )
-        .bind(r#"{"id":"b","index":0,"kind":"image","caption":"Before","side":"before","generation":1,"object":{"key":"k","version":"v"}}"#)
-        .bind(r#"{"id":"a","index":1,"kind":"image","caption":"After","side":"after","generation":1,"object":{"key":"k","version":"v"}}"#)
+        // Shown with its side first ("Before · …"), a caption never repeats the side.
+        .bind(r#"{"id":"b","index":0,"kind":"image","caption":"The base commit","side":"before","generation":1,"object":{"key":"k","version":"v"}}"#)
+        .bind(r#"{"id":"a","index":1,"kind":"image","caption":"The final commit","side":"after","generation":1,"object":{"key":"k","version":"v"}}"#)
         .bind(r#"{"label":"before"}"#)
         .fetch_all(&pool)
         .await?;

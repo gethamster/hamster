@@ -67,6 +67,10 @@ pub(super) fn fit(png: &[u8], budget: usize) -> image::ImageResult<Option<Vec<u8
             return Ok(Some(jpeg));
         }
     }
+    tracing::warn!(
+        budget,
+        "A walkthrough image doesn't fit its share of a tool result"
+    );
     Ok(None)
 }
 
