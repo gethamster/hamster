@@ -210,7 +210,8 @@ fn item(
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
-/// generation declares. A completed or retired thread opens none.
+/// generation declares. A completed thread's open while its sandbox still runs, and a
+/// retired thread opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,
@@ -219,7 +220,7 @@ struct Openable {
 impl Openable {
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
         let latest: Option<Option<i64>> = sqlx::query_scalar(
-            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed'",
+            "SELECT (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR e.phase='active')",
         )
         .bind(thread)
         .fetch_optional(db)

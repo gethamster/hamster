@@ -1159,6 +1159,16 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         images(&read(&single_owner, single).await?).is_empty(),
         "a thread still working shows no images"
     );
+    // The delivered thread's sandbox is still up, serving the app its agent declared.
+    let sandbox = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-delivered')")
+        .bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-delivered','http://127.0.0.1:1/','{3000}')")
+        .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.preview',$3)")
+        .bind(owner.org_id).bind(thread)
+        .bind(json!({"port":3000,"name":"web","start":"npm run dev","generation":1,"operationId":"p-1"}))
+        .execute(&pool).await?;
     sqlx::query("UPDATE team_work SET state='completed',progress='Opened https://github.com/acme/shop/pull/42 with the CSV export.' WHERE thread_id = ANY($1)")
         .bind(vec![thread, single, bare]).execute(&pool).await?;
     let shots_of = format!(
@@ -1185,6 +1195,22 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(
             urls.iter().all(|url| url.starts_with(&shots_of)),
             "{urls:?}"
+        );
+        // Its app preview links where it opens now: the delivered thread's sandbox runs.
+        assert_eq!(
+            status["previews"][0]["url"],
+            format!(
+                "{}/sandbox-previews/open/{thread}/3000",
+                state.config.origin().trim_end_matches('/')
+            ),
+            "{status}"
+        );
+        let resolved = crate::team_work::preview::resolve(&state, owner.actor_id, thread, 3000)
+            .await
+            .map_err(|error| anyhow::anyhow!("the delivered preview resolves: {error:?}"))?;
+        assert_eq!(
+            (&resolved["sandbox_name"], &resolved["ready"]),
+            (&json!("tm-delivered"), &json!(true))
         );
         // claude.ai keeps about 150,000 characters of a tool result.
         let size = delivered.to_string().len();

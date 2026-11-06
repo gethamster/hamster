@@ -568,7 +568,8 @@ const SLEEPING: [(i64, i64, bool, bool); 4] = [
 ];
 
 /// A sleeping thread keeps its previews' links, and opening one asks for one wake,
-/// like a delivery. A completed thread's previews have stopped.
+/// like a delivery. A completed thread's sleeping sandbox is not woken: its previews
+/// have stopped.
 pub(super) async fn woken(
     state: &AppState,
     pool: &PgPool,

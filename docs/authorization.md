@@ -123,9 +123,11 @@ only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension end
 the conversation's harness session, so every activation names the runtime's session
 by its binding, and Studio admits those three on the current generation's binding
 key alone (a turn's calls of them pass the same way). Every other capability still
-needs the conversation's current session. A completed thread's
-previews have stopped, and resolving one is not found. Studio serves no preview
-traffic.
+needs the conversation's current session. A completed thread's latest previews
+open while its sandbox is still active, so the delivered thread's link in Studio
+and in an assistant's `read threads/<id>` works until its idle suspension. Once a
+completed thread's sandbox sleeps, its previews have stopped: resolving one is not
+found and nothing wakes it. Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
