@@ -70,7 +70,7 @@ def integration_ready(repository, sha, event, number=None, base=None):
     return statuses['total_count'] == 0 or statuses['state'] == 'success'
 
 
-def advance_proposal(repository, number, branch, expected):
+def advance_proposal(repository, number, branch, expected, *, point=False):
     """Revisit the same durable PR; never enable unguarded repository auto-merge."""
     pr = api(repository, f'pulls/{number}')
     result = {'status': 'held', 'url': pr['html_url'], 'state': pr['state']}
@@ -98,13 +98,18 @@ def advance_proposal(repository, number, branch, expected):
         except subprocess.CalledProcessError:
             return dict(result, reason='Proposal base update requires resolution')
         return dict(result, reason='Updated proposal base; awaiting exact-head integration')
-    if not integration_ready(repository, head, 'pull_request', number, base):
+    if not point and not integration_ready(repository, head, 'pull_request', number, base):
         return dict(result, reason='Exact proposal integration is missing, pending, or unsuccessful')
     observed = api(repository, f'pulls/{number}')
     if (observed['state'] != 'open' or observed['head']['sha'] != head
             or api(repository, 'git/ref/heads/main')['object']['sha'] != base):
         return dict(result, reason='Proposal head or main changed during verification')
-    run('gh', 'pr', 'merge', '--repo', repository, '--squash', '--match-head-commit', head, str(number))
+    try:
+        run('gh', 'pr', 'merge', '--repo', repository, '--squash', '--match-head-commit', head, str(number))
+    except subprocess.CalledProcessError:
+        if not point:
+            raise
+        return dict(result, reason='GitHub has not accepted the point proposal')
     return dict(result, status='merged', state='merged', head=head)
 
 
@@ -150,17 +155,18 @@ def pending_component(root, tools):
             # Keep failed inputs durable in the producer outbox; another component
             # can still advance. Never echo the signed payload or private context.
             print(json.dumps({'component': component, 'event_digest': artifact['sha256'], 'status': 'held',
-                              'reason': 'signature, expected component pin, or target validation failed'}), flush=True)
+                              'reason': 'signature or component update contract failed'}), flush=True)
             continue
         if load_catalog(proposed) != load_catalog('distribution/tracks.json'):
             return proposed
     return None
 
 
-def propose(path, repository):
+def propose(path, repository, *, advance=True):
     source = Path('distribution/tracks.json')
     candidate = catalog_template(load_catalog(path))
-    if candidate == json.loads(source.read_bytes()):
+    current = json.loads(source.read_bytes())
+    if candidate == current:
         return {'status': 'current'}
     fingerprint = hashlib.sha256(json.dumps(candidate, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     branch = 'codex/release-track-' + fingerprint[:24]
@@ -168,7 +174,13 @@ def propose(path, repository):
     existing = json.loads(run('gh', 'pr', 'list', '--repo', repository, '--head', branch,
                               '--state', 'all', '--json', 'number,url,state', '--limit', '1'))
     if existing:
-        return advance_proposal(repository, existing[0]['number'], branch, candidate)
+        if not advance:
+            return {'status': 'proposed', 'url': existing[0]['url']}
+        spec = importlib.util.spec_from_file_location('public_point', Path(__file__).with_name('mirror-public-releases.py'))
+        mirror = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mirror)
+        options = {'point': True} if mirror.direct_preview_point(current, candidate) else {}
+        return advance_proposal(repository, existing[0]['number'], branch, candidate, **options)
     run('git', 'switch', '-c', branch)
     source.write_text(json.dumps(candidate, indent=2, ensure_ascii=False) + '\n')
     run('git', 'add', '--', str(source))
@@ -177,7 +189,7 @@ def propose(path, repository):
     run('git', 'push', '-u', 'origin', branch)
     url = run('gh', 'pr', 'create', '--repo', repository, '--head', branch, '--base', 'main',
               '--title', 'Update qualified System release tracks', '--body',
-              'Updates the canonical track manifest from an authenticated component publication or an exact qualified promotion. Required integration checks must pass before publication.')
+              'Updates the canonical track manifest from an authenticated component publication or a qualified promotion. Developer preview target validation runs after publication.')
     return {'status': 'proposed', 'url': url}
 
 
@@ -241,7 +253,8 @@ def smoke_candidate(payload, result, key, tools, directory, commit, repository):
     target_dir.mkdir()
     verifier.verify_targets({'tracks': {'developer-preview': entry}}, {'targets': entry['targets']},
                             rollout.tracks, rollout.release, key, target_dir, metadata_store=storage)
-    studio_commit = entry['components']['studio']['source_commit']
+    studio = entry['components']['studio']
+    studio_commit = studio.get('target_revisions', {}).get('kubernetes-linux-x86_64', studio)['source_commit']
     # The ignored test is only a harness. Its production evaluator and wire
     # types must be exactly those in the selected Studio component.
     for file in ('features.rs', 'wire.rs'):
@@ -385,10 +398,30 @@ def publish_private_mirror(path, commit, repository, tools, key):
     raise RuntimeError('Immutable private release conflicts with accepted manifest')
 
 
-def publish_public_mirror(envelope, key):
+def publish_public_mirror(envelope, key, tools):
     """Mirror the exact qualified envelope after the SRE GCS publication succeeds."""
     run('python3', 'scripts/mirror-public-releases.py', '--envelope', str(envelope),
-        '--public-key', str(key), '--install-script', 'distribution/install.sh')
+        '--public-key', str(key), '--install-script', 'distribution/install.sh', '--tools-dir', str(tools))
+
+
+def public_preview_visible(expected, key):
+    """Read the signed public channel through the same origin as an installation."""
+    r2 = importlib.import_module('r2_release')
+    rollout = importlib.import_module('track_rollout')
+    uri = r2.ORIGIN + '/channels/tracks.json'
+    current = r2.read_public(uri)
+    if not current:
+        return False
+    data = current[0]
+    value = json.loads(data)
+    if 'tracks' in value:
+        signature = r2.read_public(uri + '.sig', limit=128)
+        if not signature:
+            return False
+        data = json.dumps({'schema_version': 1, 'key_id': 'system-releases-v1',
+                           'payload': base64.b64encode(data).decode(),
+                           'signature': base64.b64encode(signature[0]).decode()}).encode()
+    return rollout.verify(data, key)['tracks']['developer-preview'] == expected
 
 
 def main():
@@ -440,16 +473,14 @@ def main():
                 raise ValueError('signed component event URI is required')
             run('python3', 'scripts/update-release-tracks.py', '--event-uri', args.event_uri,
                 '--tools-dir', str(tools), '--output', str(proposal))
+            print(json.dumps(propose(proposal, repository, advance=False)))
+            return
         else:
             envelope = root / 'tracks.json'
             if args.operation == 'preflight':
                 run('python3', str(publisher), 'sign', '--payload', str(accepted),
                     '--envelope', str(envelope), '--public-key', str(key), '--repository', '.', '--commit', commit)
                 print(json.dumps(preflight(envelope, key, tools, root)))
-                return
-            pending = None if args.operation == 'baseline' else pending_component(root, tools)
-            if pending:
-                print(json.dumps(propose(pending, repository)))
                 return
             # The protected workflow already runs release-tool checks. The signer
             # verifies accepted ancestry and an unchanged canonical catalog;
@@ -476,6 +507,7 @@ def main():
                                   'baseline_digest': record['baseline_repair']['entry_digest']}))
                 return
             published = False
+            public_published = False
             attempt, smokes = 0, 0
             while attempt < args.observations:
                 output = run('python3', str(publisher), 'cycle', '--repository', '.', '--commit', commit,
@@ -486,6 +518,17 @@ def main():
                 print(output, flush=True)
                 result = json.loads(output)
                 published = result.get('published') is True
+                if published and not public_published:
+                    if operator_config.release_prefix() != 'https://dl.tryhamster.dev':
+                        publish_public_mirror(envelope, key, tools)
+                    if not public_preview_visible(accepted_source['tracks']['developer-preview'], key):
+                        print(json.dumps({'status': 'waiting-for-public-preview', 'published': True}))
+                        return
+                    public_published = True
+                    pending = pending_component(root, tools)
+                    if pending:
+                        print(json.dumps(propose(pending, repository)))
+                        return
                 if result.get('status') == 'smoke-required':
                     smoke_candidate(proposal, result, key, tools, root, commit, repository)
                     proposal.unlink()
@@ -523,7 +566,6 @@ def main():
             if published:
                 result['publication_uri'] = operator_config.release_prefix() + '/channels/tracks.json'
                 result['private_mirror'] = publish_private_mirror(envelope, commit, repository, tools, key)
-                publish_public_mirror(envelope, key)
                 result['public_mirror'] = 'https://dl.tryhamster.dev'
         print(json.dumps(result))
 

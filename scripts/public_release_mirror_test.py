@@ -68,6 +68,36 @@ class MirrorPlanTests(unittest.TestCase):
             install.write_text("#!/bin/sh\n")
             return mirror.release_plan(catalog, b"catalog", b"signature", key, install, manifests)
 
+    def test_direct_preview_writes_only_the_signed_channel(self):
+        target, name = "local-linux-x86_64", "studio"
+        old = {"schema_version": 1, "tracks": {"developer-preview": {
+            "feature_flags": {}, "components": {name: {"artifacts": {target: artifact(
+                mirror.PUBLIC_ORIGIN + "/releases/v1/studio.tar.gz", b"old")}}},
+            "targets": {target: {"components": [name], "manifest": artifact(
+                mirror.PUBLIC_ORIGIN + "/releases/v1/target.json", b"old-target")}},
+        }}}
+        next_value = json.loads(json.dumps(old))
+        preview = next_value["tracks"]["developer-preview"]
+        preview["components"][name]["artifacts"][target] = artifact(
+            mirror.PUBLIC_ORIGIN + "/releases/components/studio/new.tar.gz", b"new")
+        preview["components"][name]["target_revisions"] = {target: {
+            "version": "v2", "source_commit": "a" * 40}}
+        preview["targets"][target]["manifest"] = artifact(
+            mirror.PUBLIC_ORIGIN + "/releases/v2/target.json", b"new-target")
+        payload, signature = json.dumps(next_value).encode(), b"new-signature"
+        uri = mirror.PUBLIC_ORIGIN + "/channels/tracks.json"
+        storage = mock.Mock()
+        storage.get.side_effect = [(json.dumps(old).encode(), "old-payload"), (b"old-signature", "old-sig")]
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+                mirror, "verified_envelope", return_value=(old, None, None)):
+            self.assertTrue(mirror.publish_direct_preview(
+                storage, next_value, payload, signature, Path("unused"), Path(temporary)))
+            self.assertEqual([(call.args[1], call.args[2], call.args[0].read_bytes())
+                              for call in storage.put.call_args_list],
+                             [(uri, "old-payload", payload), (uri + ".sig", "old-sig", signature)])
+        next_value["tracks"]["early-release"] = {}
+        self.assertFalse(mirror.direct_preview_point(old, next_value))
+
     def test_mac_target_publishes_everything_the_cli_reads_at_release_tag_paths(self):
         tag = "v2.0.0-mac.1"
         catalog, manifests = mac_release(tag)
