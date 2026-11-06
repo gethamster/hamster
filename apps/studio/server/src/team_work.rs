@@ -147,6 +147,10 @@ pub(crate) async fn status(
         json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
+/// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
+const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
+/// Set on a `team.get` status whose source change could not be read this time.
+pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 pub(crate) async fn external(
     state: &AppState,
     grant: &Grant,
@@ -169,20 +173,34 @@ pub(crate) async fn external(
         let mut status = status(state, grant.actor_id, grant.org_id, thread).await?;
         // The thread's source change (its Our Git branch, or the pull request it opened), on
         // the member's own Git access. Only this agent read carries it, not `status`, which
-        // Studio's web reads too. A failed read leaves it out; the status still stands.
-        let change = crate::source::thread_change(
-            state,
-            grant.actor_id,
-            grant.org_id,
-            grant.project_id,
-            thread,
-            status["pullRequest"].as_str(),
+        // Studio's web reads too. A failed or slow read leaves it out and says so
+        // (`CHANGE_UNAVAILABLE`), so the events sweep never takes it for no change; the status
+        // still stands.
+        let read = tokio::time::timeout(
+            CHANGE_READ,
+            crate::source::thread_change(
+                state,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                thread,
+                status["pullRequest"].as_str(),
+            ),
         )
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%thread, %error, "A thread's source change could not be read");
-            None
-        });
+        .await;
+        let change = match read {
+            Ok(Ok(change)) => change,
+            Ok(Err(error)) => {
+                tracing::warn!(%thread, %error, "A thread's source change could not be read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                None
+            }
+            Err(_) => {
+                tracing::warn!(%thread, "A thread's source change took too long to read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                None
+            }
+        };
         status["sourceChange"] = json!(change);
         return Ok(status);
     }

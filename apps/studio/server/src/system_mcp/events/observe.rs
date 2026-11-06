@@ -161,8 +161,9 @@ pub struct ThreadKey {
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
-    /// Where the thread's change stands once submitted: pending (an Our Git submission; an open
-    /// pull request was never submitted here), approved, merged or held; empty before that.
+    /// Where the thread's change stands once it is in review: an Our Git submission pending,
+    /// approved, merged or held, or a pull request merged (one already open was never
+    /// submitted here). Empty before that, and for a live branch no one submitted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
@@ -183,16 +184,20 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
-            source: match status["sourceChange"]["state"].as_str() {
-                Some("pending")
-                    if !status["sourceChange"]["id"]
-                        .as_str()
-                        .is_some_and(|id| id.starts_with("submission:")) =>
-                {
-                    String::new()
+            source: {
+                let change = &status["sourceChange"];
+                let id = change["id"].as_str().unwrap_or_default();
+                match change["state"].as_str() {
+                    Some(state @ ("pending" | "approved" | "merged" | "held"))
+                        if id.starts_with("submission:") =>
+                    {
+                        state.to_owned()
+                    }
+                    Some(state @ ("approved" | "merged" | "held")) if id.starts_with("github:") => {
+                        state.to_owned()
+                    }
+                    _ => String::new(),
                 }
-                Some(state @ ("pending" | "approved" | "merged" | "held")) => state.to_owned(),
-                _ => String::new(),
             },
         }
     }
@@ -940,6 +945,12 @@ mod tests {
             ThreadKey::changes(Some(&pull("pending")), &pull("merged")),
             vec!["merged"]
         );
+        // A live branch no one submitted is never news, merged or held by its own Git history.
+        for state in ["available", "merged", "held"] {
+            let mut status = delivered(Some((state, false)));
+            status["sourceChange"]["id"] = json!("thread:t");
+            assert_eq!(ThreadKey::of(&status), done, "{state}");
+        }
         assert!(
             !serde_json::to_string(&ThreadKey::of(&delivered(None)))
                 .unwrap()

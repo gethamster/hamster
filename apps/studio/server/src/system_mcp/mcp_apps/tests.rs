@@ -689,7 +689,10 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
         );
         assert_eq!(
             recovery(AppError::Unavailable("storage".into())),
-            (json!(true), json!("Nothing changed. Try again."))
+            (
+                json!(true),
+                json!("Studio couldn't confirm this. Check the change before trying again.")
+            )
         );
         assert_eq!(
             recovery(AppError::Invalid("No.".into())),

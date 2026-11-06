@@ -100,9 +100,13 @@ pub fn routed(host: &agent_access::Host) -> bool {
     host.pinned && cards(host)
 }
 
-/// Whether this host's cards may carry a person's decision: every pinned card host. The
-/// person can also ask their agent to decide (`update knowledge/<documentId>/decision`), so
-/// a host that shows `decide_proposal` to its model grants nothing the person couldn't ask for.
+/// Whether this host's cards may carry a person's own action: every pinned card host. The
+/// guard is that the host is pinned and that the host keeps app-only tools (`decide_proposal`
+/// and the change actions) from its model, showing them only to the person on the card.
+/// Studio can't see who clicked: an agent on a host that ignored visibility could call them
+/// with the member's authority. `decide_proposal` matches what the person can already ask
+/// their agent for (`update knowledge/<documentId>/decision`); the change actions have no
+/// agent path.
 pub fn decides(host: &agent_access::Host) -> bool {
     routed(host)
 }
@@ -534,7 +538,9 @@ impl ChangeAction {
             }
             (_, "conflict") => "This change moved since you looked. Review it again.",
             (_, "not_found") => "This change is gone or already handled.",
-            (_, "unavailable" | "internal") => "Nothing changed. Try again.",
+            (_, "unavailable" | "internal") => {
+                "Studio couldn't confirm this. Check the change before trying again."
+            }
             _ => "Studio couldn't do that. Review it in Studio.",
         };
         refusal(tools::result(

@@ -267,6 +267,13 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
+        // A thread whose change couldn't be read this time isn't recorded: its change would
+        // read as gone. The next sweep reads it again.
+        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+            tracing::warn!(%resource, "MCP Events thread change read pending");
+            complete = false;
+            continue;
+        }
         // A thread's payload carries the screenshot and preview links its read tool gives.
         if offer.name == THREAD_UPDATED {
             links::annotate(

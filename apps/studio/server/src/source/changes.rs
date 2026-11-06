@@ -402,7 +402,20 @@ async fn approve_as(
             Ok(current.apply(change))
         }
         ChangeId::Github(repository, number) => {
-            github::approve(state, actor, org, project, repository, number, input).await
+            let change =
+                github::approve(state, actor, org, project, repository, number, input).await?;
+            if change.state == "merged"
+                && let Some(url) = &change.url
+            {
+                // The thread that opened it shows the merge: the events sweep re-reads threads
+                // whose team work moved, and a pull request's merge is no team-work change.
+                sqlx::query("UPDATE team_work SET updated_at=now() WHERE project_id=$1 AND progress ~* ($2 || '([^0-9]|$)')")
+                    .bind(project)
+                    .bind(regex::escape(url))
+                    .execute(&state.pool)
+                    .await?;
+            }
+            Ok(change)
         }
         ChangeId::Thread(_) => Err(AppError::Conflict(
             "Review the exact change before approving it.".into(),
@@ -415,6 +428,14 @@ async fn approve_as(
 
 fn stale() -> AppError {
     AppError::Conflict("Source changed. Review the current revision before approving it.".into())
+}
+
+/// Whether a pull request's head branch is this thread's own: the delivery agent names it
+/// `system/<short thread id>-<slug>` (apps/agent/delivery/instructions.md); a branch naming the
+/// whole thread id is its own too. Another thread's pull request linked in its summary isn't.
+fn delivery_branch(branch: &str, thread: Uuid) -> bool {
+    let id = thread.to_string();
+    branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)
 }
 
 /// The changed files a thread's change lists; `fileCount` counts them all.
@@ -447,7 +468,9 @@ pub(crate) async fn thread_change(
             match pull_request.filter(|_| permissions.github) {
                 Some(url) => match github::pull_request(&member, org, project, url).await? {
                     Some((repository, number)) => {
-                        Some(github::detail(&member, org, project, repository, number, true).await?)
+                        let change =
+                            github::detail(&member, org, project, repository, number, true).await?;
+                        delivery_branch(&change.branch, thread).then_some(change)
                     }
                     None => None,
                 },
@@ -609,6 +632,21 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread's pull request is its own only on its delivery branch.
+    #[test]
+    fn a_pull_request_is_a_thread_change_only_on_its_delivery_branch() {
+        let thread: Uuid = "1a2b3c4d-0000-4000-8000-00000000000a".parse().unwrap();
+        for (branch, own) in [
+            ("system/1a2b3c4d-csv-export", true),
+            ("feature/1a2b3c4d-0000-4000-8000-00000000000a", true),
+            ("system/1a2b3c4e-csv-export", false),
+            ("system/1a2b3c4dx", false),
+            ("main", false),
+        ] {
+            assert_eq!(delivery_branch(branch, thread), own, "{branch}");
+        }
+    }
     #[test]
     fn change_ids_are_bounded_provider_identities() {
         assert!(matches!(
