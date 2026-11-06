@@ -217,8 +217,8 @@ fn item(
 /// `e` is the thread's environment. The grant clause repeats the revocation, expiry,
 /// token and active-account checks of `agent_access::active_grant` in SQL, because
 /// the owner's desired state decides every environment in one query; keep the two in
-/// step. It leaves out that function's policy check, which `starter_can_run` applies
-/// before any link opens.
+/// step. It leaves out that function's policy check and its filter on smoke-test
+/// accounts, both of which `starter_can_run` applies before any link opens.
 pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active))";
 
 /// Which of a thread's previews open: those of the latest generation that declared
