@@ -636,12 +636,26 @@ pub(super) async fn woken(
         .bind(expires)
         .execute(pool)
         .await?;
-    let resolved = resolve(state, runner, t.thread, 3000).await?;
-    assert_eq!(resolved["ready"], false);
+    let last_use = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_preview_at FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(t.thread)
+        .fetch_one(pool)
+        .await
+    };
+    let before = last_use().await?;
+    // Pointing at the link wakes the sandbox, but only an open counts as use.
+    let pointed = crate::team_work::preview::locate(state, runner, t.thread, 3000, false).await?;
+    assert_eq!(pointed["ready"], false);
     assert_eq!(
         desired_of(state, t.thread).await?,
         wants("run", "suspended")
     );
+    assert_eq!(last_use().await?, before, "pointing is not use");
+    let resolved = resolve(state, runner, t.thread, 3000).await?;
+    assert_eq!(resolved["ready"], false);
+    assert!(last_use().await? > before, "opening is use");
     sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=NULL WHERE thread_id=$1")
         .bind(t.thread)
         .execute(pool)

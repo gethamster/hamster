@@ -374,6 +374,18 @@ pub(crate) async fn resolve(
     thread: Uuid,
     port: u16,
 ) -> AppResult<Value> {
+    locate(state, actor, thread, port, true).await
+}
+
+/// `resolve`, recording a use only when the member `opened` the preview: pointing at
+/// the link wakes the sandbox but holds no suspension.
+pub(super) async fn locate(
+    state: &AppState,
+    actor: Uuid,
+    thread: Uuid,
+    port: u16,
+    opened: bool,
+) -> AppResult<Value> {
     let work: Option<(Uuid, Uuid, Uuid)> = sqlx::query_as(
         "SELECT org_id,project_id,conversation_id FROM team_work WHERE thread_id=$1",
     )
@@ -419,8 +431,9 @@ pub(crate) async fn resolve(
     .bind(i64::from(port))
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now(),wake_requested_at=CASE WHEN phase='suspended' THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END WHERE thread_id=$1")
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=CASE WHEN $2 THEN now() ELSE last_preview_at END,wake_requested_at=CASE WHEN phase='suspended' THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END WHERE thread_id=$1")
         .bind(thread)
+        .bind(opened)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -432,12 +445,13 @@ pub(crate) async fn resolve(
     }))
 }
 
-/// A member pointing at "Open preview": wake the sandbox before the click.
+/// A member pointing at "Open preview": wake the sandbox before the click, without
+/// counting it as use.
 async fn wake(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((thread, port)): Path<(Uuid, u16)>,
 ) -> AppResult<Json<Value>> {
-    let resolved = resolve(&state, user.user_id, thread, port).await?;
+    let resolved = locate(&state, user.user_id, thread, port, false).await?;
     Ok(Json(json!({"ready": resolved["ready"]})))
 }
