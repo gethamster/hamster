@@ -53,7 +53,7 @@ pub fn start() {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(run(path)),
+                Ok(runtime) => runtime.block_on(run(path, studio())),
                 Err(error) => eprintln!("Preview restore is unavailable: {error}"),
             }
         });
@@ -77,15 +77,12 @@ pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::tas
     Some(runtime.spawn(suspend_when_idle(client.runtime_only(), binding)))
 }
 
-async fn run(path: PathBuf) {
-    let previews = match read(&path) {
-        Ok(previews) => previews,
-        Err(error) => {
-            tracing::warn!(failure = %format!("{error:#}"), "Previews were not restored");
-            return;
-        }
-    };
-    let studio = studio();
+async fn run(path: PathBuf, studio: Option<(StudioClient, &'static Binding)>) {
+    // Restore nothing rather than skip the loop: nothing else suspends a woken thread.
+    let previews = read(&path).unwrap_or_else(|error| {
+        tracing::warn!(failure = %format!("{error:#}"), "Previews were not restored");
+        Vec::new()
+    });
     let restores = previews.iter().map(|preview| async {
         if let Err(error) = restore(preview, studio.as_ref()).await {
             tracing::warn!(port = preview.port, failure = %format!("{error:#}"),
@@ -307,6 +304,21 @@ mod tests {
             .unwrap()
         });
         let binding = &*BINDING;
+        // A boot whose previews cannot be read still runs the loop: nothing else
+        // suspends a woken thread.
+        let unreadable = tokio::spawn(run(
+            PathBuf::from("/nonexistent/previews.json"),
+            Some((StudioClient::for_tests(), binding)),
+        ));
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !unreadable.is_finished(),
+            "an unreadable previews.json still runs the idle loop"
+        );
+        unreadable.abort();
+        ARMED.store(false, Ordering::SeqCst);
         let running = arm(StudioClient::for_tests(), binding).expect("the loop starts");
         for _ in 0..16 {
             tokio::task::yield_now().await;
