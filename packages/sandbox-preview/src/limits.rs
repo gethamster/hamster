@@ -1,4 +1,4 @@
-//! Fixed bounds for validated enrolled identities and concurrent response streams.
+//! Fixed per-tenant call windows and concurrent response streams.
 use crate::{Error, Result};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
