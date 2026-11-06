@@ -18,11 +18,33 @@ pub struct Artifact {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct TargetRevision {
+    pub version: String,
+    pub source_commit: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Component {
     pub version: String,
     pub source_commit: String,
     #[serde(deserialize_with = "unique_map")]
     pub artifacts: BTreeMap<String, Artifact>,
+    #[serde(
+        default,
+        deserialize_with = "unique_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub target_revisions: BTreeMap<String, TargetRevision>,
+}
+
+impl Component {
+    pub fn revision_for(&self, target: &str) -> (&str, &str) {
+        self.target_revisions.get(target).map_or(
+            (self.version.as_str(), self.source_commit.as_str()),
+            |revision| (revision.version.as_str(), revision.source_commit.as_str()),
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -254,6 +276,14 @@ impl TrackRelease {
                 !component.artifacts.is_empty(),
                 "component has no artifacts"
             );
+            ensure!(
+                component.target_revisions.iter().all(|(target, revision)| {
+                    component.artifacts.contains_key(target)
+                        && identifier(&revision.version)
+                        && hex(&revision.source_commit, 40)
+                }),
+                "invalid target-specific component revision"
+            );
             for (target, artifact) in &component.artifacts {
                 ensure!(
                     self.targets.contains_key(target),
@@ -320,9 +350,10 @@ impl TrackRelease {
                 .artifacts
                 .get(id)
                 .context("native manifest omits required component")?;
+            let (version, source_commit) = component.revision_for(target);
             ensure!(
-                component.version == pin.version
-                    && component.source_commit == pin.source_commit
+                version == pin.version
+                    && source_commit == pin.source_commit
                     && artifact.uri == pin.uri
                     && artifact.sha256 == pin.sha256
                     && artifact.bytes == pin.bytes,
