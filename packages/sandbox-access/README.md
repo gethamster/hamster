@@ -153,6 +153,13 @@ and `workload_template_version` (a decimal string). Snapshots verify these
 templates twice and include the tuples in the snapshot fingerprint. Callers
 cannot supply these operator-owned choices.
 
+`POST /v1/owner/workloads` (the enrolled owner's token) returns the same tuples
+as `{"tenant_id", "owner_workloads"}` after converging each runtime's configured
+owner placements, as a placement by the owner already does. A release that
+changes only owner images changes no principal, so the runtime reads the new
+pins for its preview through the owner instead of re-enrolling through the
+provisioner. Runtime and Studio callers are refused.
+
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
 process profiles with reference markers. The normal gateway uses the private

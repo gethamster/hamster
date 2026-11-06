@@ -78,6 +78,8 @@ for the user and report what changed.
 opening or updating a pull request. A pull request adds at most one Studio migration.
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
+[live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live
+validation, driving a running `cargo dev` stack through the real System MCP before merging.
 
 Contributor-only and documentation changes use the lightweight CI path. Pull
 requests and pushes to `main` run each application job only when that

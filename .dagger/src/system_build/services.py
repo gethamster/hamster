@@ -15,7 +15,7 @@ def model_broker(source, platform):
             .with_mounted_cache('/usr/local/cargo/registry', dag.cache_volume('system-service-registry'))
             .with_mounted_cache('/target', dag.cache_volume('system-model-broker-target'))
             .with_env_variable('CARGO_TARGET_DIR', '/target')
-            .with_env_variable('CARGO_BUILD_JOBS', '2').with_env_variable('CARGO_INCREMENTAL', '0')
+            .with_env_variable('CARGO_INCREMENTAL', '0')
             .with_directory('/source', source, exclude=['target', '.git', 'dist-native'])
             .with_workdir('/source'))
 
