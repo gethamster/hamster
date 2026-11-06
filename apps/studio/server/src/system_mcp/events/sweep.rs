@@ -3,7 +3,8 @@
 //! the same operation its read tool runs under the subscribing grant, and deliver each change.
 //! The request path never waits on it; deliveries run on their own tasks.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, RELEASE_APPROVAL_REQUESTED, SUBSCRIPTION_HEADER,
+    THREAD_UPDATED, event_id,
     observe::{
         DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
         invocation_payload, thread_payload,
@@ -75,6 +76,36 @@ impl Observed for DecisionKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         decision_payload(change, status)
+    }
+}
+
+#[derive(Serialize, serde::Deserialize)]
+struct ReleaseApprovalKey;
+
+impl Observed for ReleaseApprovalKey {
+    fn of(_status: &Value) -> Self {
+        Self
+    }
+    fn changes(previous: Option<&Self>, _now: &Self) -> Vec<&'static str> {
+        if previous.is_none() {
+            vec!["requested"]
+        } else {
+            Vec::new()
+        }
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        let path = format!(
+            "releases/approvals/{}",
+            status["submissionId"].as_str().unwrap_or_default()
+        );
+        json!({
+            "submissionId": status["submissionId"],
+            "headSha": status["headSha"],
+            "change": change,
+            "summary": "A source revision is waiting for release approval.",
+            "readWith": {"tool": "read", "arguments": {"path": path}},
+            "approveWith": {"tool": "update", "arguments": {"path": path, "body": status["headSha"]}},
+        })
     }
 }
 
@@ -170,6 +201,17 @@ async fn sweep_grant(
                 )
                 .await
             }
+            RELEASE_APPROVAL_REQUESTED => {
+                observe::<ReleaseApprovalKey>(
+                    state,
+                    &grant,
+                    subscription,
+                    &mut approval,
+                    now,
+                    &mut outgoing,
+                )
+                .await
+            }
             _ => Ok(()),
         };
         if let Err(error) = observed {
@@ -247,6 +289,42 @@ pub(super) async fn observe<K: Observed>(
                 None => return Ok(()),
             }
         }
+        RELEASE_APPROVAL_REQUESTED => {
+            match external_agents::authorize_release_approver(state, grant).await {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+            let rows: Vec<(Uuid, DateTime<Utc>, String)> = sqlx::query_as(
+                "SELECT s.id, s.created_at, s.head_sha
+                 FROM source_submissions s JOIN projects p ON p.id = s.project_id
+                 WHERE p.org_id = $1 AND p.id = $2 AND s.state = 'pending'
+                   AND ($3::uuid IS NULL OR s.id = $3)
+                   AND NOT EXISTS (SELECT 1 FROM mcp_event_observations o
+                                   WHERE o.subscription_id = $4 AND o.resource_id = s.id)
+                 ORDER BY s.created_at, s.id LIMIT 50",
+            )
+            .bind(grant.org_id)
+            .bind(grant.project_id)
+            .bind(only)
+            .bind(&subscription.id)
+            .fetch_all(&state.pool)
+            .await?;
+            (
+                rows.into_iter()
+                    .map(|(id, at, sha)| {
+                        (
+                            id,
+                            at,
+                            Some(json!({
+                                "submissionId": id, "headSha": sha
+                            })),
+                        )
+                    })
+                    .collect(),
+                now,
+            )
+        }
         _ => return Ok(()),
     };
     let mut complete = true;
@@ -281,7 +359,15 @@ pub(super) async fn observe<K: Observed>(
         for change in K::changes(previous.as_ref(), &observed) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
-            describe(&subscription.event, change, &mut data, grant.actor_id);
+            if offer.name == RELEASE_APPROVAL_REQUESTED {
+                data["studioUrl"] = json!(format!(
+                    "{}/#releases?project={}",
+                    state.config.origin().trim_end_matches('/'),
+                    grant.project_id
+                ));
+            } else {
+                describe(&subscription.event, change, &mut data, grant.actor_id);
+            }
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
                     "{}/#thread={resource}",

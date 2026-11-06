@@ -3,7 +3,9 @@
 //! or by the connection's own agent with `update webhook`. The receiver proves nothing beyond answering a signed test event with 2xx;
 //! an optional `Authorization` value is sent with every event, as the receiver expects.
 //! Also serves `read help`: what this connection's client needs to receive events.
-use super::{DECISION_REQUESTED, DISCOVERY_UPDATED, THREAD_UPDATED, store, sweep};
+use super::{
+    DECISION_REQUESTED, DISCOVERY_UPDATED, RELEASE_APPROVAL_REQUESTED, THREAD_UPDATED, store, sweep,
+};
 use crate::{
     AppState,
     agent_access::{self, Grant},
@@ -197,15 +199,16 @@ pub(super) async fn configure(
     let mut events: Vec<&str> = Vec::new();
     for event in &input.events {
         match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED)
+            name @ (THREAD_UPDATED
+            | DISCOVERY_UPDATED
+            | DECISION_REQUESTED
+            | RELEASE_APPROVAL_REQUESTED)
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
-                return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated and decision.requested.",
-                ));
+                return Err(invalid("Choose one or more supported event names."));
             }
         }
     }
@@ -356,6 +359,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "events": {
             "thread.updated": "A delivery thread started, reported progress, asked someone a question, is ready, blocked, completed or failed.",
             "discovery.updated": "A Discovery agent ask you started needs your input, reported progress, answered or failed.",
+            "release.approval.requested": "A source revision is waiting for approval from a project’s organization manager.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
         },
         "steps": steps,
@@ -393,16 +397,16 @@ fn suggestion(receiver: &str) -> Value {
 /// How a ChatGPT watch responds to each event, which the person approves with their yes:
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision is told in text first and its card opens only on request.
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it and its Studio link, and I offer to open it. I open its decision card only when you ask. When a delivery thread or a Discovery ask needs your answer, I tell you the question and send your answer back. Progress, completion and failures get a line each.";
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it and its Studio link, and I offer to open it. I open its decision card only when you ask. When a delivery thread or a Discovery ask needs your answer, I tell you the question and send your answer back. For a release approval, I read the exact changes and ask you before submitting an approval. Progress, completion and failures get a line each.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.
 fn watch_suggestion() -> Value {
     json!({
-        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a proposal is waiting for you to accept or reject it, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
+        "ask": format!("Do you want me to watch {PRODUCT} for you? I can tell you here when a release or proposal is waiting for your approval, and when a delivery thread or a Discovery ask needs your answer, makes progress, completes or fails. {WATCH_INSTRUCTIONS} Tell me which of these to watch, and anything you want told differently."),
         "howToAsk": "Ask the person this one time. Let them choose what to watch, and how you tell them, with their yes.",
         "onYes": [
-            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks.",
+            "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks, and release.approval.requested for release approvals.",
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
         ],
         "onNo": format!("Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),

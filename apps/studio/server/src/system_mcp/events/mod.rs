@@ -32,6 +32,7 @@ pub use sweep::{INTERVAL, run};
 
 pub const DISCOVERY_UPDATED: &str = "discovery.updated";
 pub const THREAD_UPDATED: &str = "thread.updated";
+pub const RELEASE_APPROVAL_REQUESTED: &str = "release.approval.requested";
 pub const DECISION_REQUESTED: &str = "decision.requested";
 pub const SUBSCRIPTION_HEADER: &str = "x-mcp-subscription-id";
 const CALLBACK_ENDPOINT_ERROR: i32 = -32015;
@@ -55,7 +56,7 @@ struct Offer {
     args_key: &'static str,
 }
 
-const OFFERS: [Offer; 3] = [
+const OFFERS: [Offer; 4] = [
     Offer {
         name: DISCOVERY_UPDATED,
         argument: "invocationId",
@@ -73,6 +74,12 @@ const OFFERS: [Offer; 3] = [
         argument: "documentId",
         operation: "knowledge.get",
         args_key: "id",
+    },
+    Offer {
+        name: RELEASE_APPROVAL_REQUESTED,
+        argument: "submissionId",
+        operation: "release.review",
+        args_key: "submissionId",
     },
 ];
 
@@ -184,6 +191,29 @@ pub fn definitions() -> Value {
                 }
             }
         }
+        {
+            "name": RELEASE_APPROVAL_REQUESTED,
+            "description": "An exact source submission awaits approval in your project. Only organization managers receive it. Read the reviewed changes and ask the person before approving. The event data may be missing when a task wakes; read releases/approvals for everything waiting now.",
+            "delivery": ["webhook"],
+            "inputSchema": {
+                "type": "object",
+                "properties": {"submissionId": {"type": "string", "format": "uuid"}},
+                "additionalProperties": false
+            },
+            "payloadSchema": {
+                "type": "object",
+                "required": ["submissionId", "headSha", "change", "summary", "readWith", "approveWith", "studioUrl"],
+                "properties": {
+                    "submissionId": {"type": "string", "format": "uuid"},
+                    "headSha": {"type": "string"},
+                    "change": {"const": "requested"},
+                    "summary": {"type": "string", "description": SUMMARY},
+                    "readWith": call(READ_WITH),
+                    "approveWith": call("Run only after the person explicitly approves the exact reviewed commit."),
+                    "studioUrl": {"type": "string", "format": "uri"}
+                }
+            }
+        },
     ]})
 }
 
@@ -376,7 +406,29 @@ pub async fn subscribe(
     let secret =
         Secret::parse(secret_text).map_err(|error| invalid(format!("delivery.secret: {error}")))?;
     let ttl = expiry(params)?;
-    if let Some(id) = only {
+    if offer.name == RELEASE_APPROVAL_REQUESTED {
+        external_agents::authorize_release_approver(state, grant)
+            .await
+            .map_err(|error| match error {
+                AppError::Forbidden | AppError::NotFound => {
+                    invalid("Release approval events require organization management permission.")
+                }
+                other => internal(other),
+            })?;
+        if let Some(id) = only {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id = $1 AND project_id = $2)",
+            )
+            .bind(id)
+            .bind(grant.project_id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|error| internal(error.into()))?;
+            if !exists {
+                return Err(invalid("Submission is not in this project."));
+            }
+        }
+    } else if let Some(id) = only {
         readable(state, grant, offer, id).await?;
     }
     let id = subscription_id(grant.id, url, offer.name, &arguments);
@@ -532,7 +584,17 @@ pub async fn handle(
     let (operation, result) = if method == "events/subscribe" {
         (
             "events.subscribe",
-            subscribe(&scoped, grant, &params, &Sender::default()).await,
+            subscribe(
+                if params["name"] == RELEASE_APPROVAL_REQUESTED {
+                    state
+                } else {
+                    &scoped
+                },
+                grant,
+                &params,
+                &Sender::default(),
+            )
+            .await,
         )
     } else {
         (

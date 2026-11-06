@@ -39,6 +39,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "- update discovery/<invocationId>/requests/<requestId>[?option=<optionId>], body = the answer\n",
     "- delete discovery/<invocationId>: the cancel call; a finished ask comes back unchanged and a running one is refused (conflict), as stopping a turn isn't supported yet\n\n",
     "threads (delivery threads; the Discovery agent starts them):\n",
+    "- read releases/approvals; read releases/approvals/<submissionId>; update releases/approvals/<submissionId> (exact SHA after explicit approval)\n",
     "- read threads; read threads/<threadId> (attention.waitingFor says what it needs)\n",
     "- read threads/<threadId>/questions; read threads/<threadId>/deliveries\n",
     "- message threads/<threadId>?key=<key>, body = guidance for the thread's agent\n",

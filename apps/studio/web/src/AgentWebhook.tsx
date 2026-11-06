@@ -11,6 +11,7 @@ import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, typ
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
   { value: 'discovery.updated', label: 'Discovery asks: input needed, progress, answers' },
+  { value: 'release.approval.requested', label: 'Release approvals: a source revision waiting for your approval' },
   { value: 'decision.requested', label: 'Decisions: a proposal waiting for you to accept or reject' },
 ];
 

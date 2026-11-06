@@ -69,6 +69,14 @@ pub(crate) async fn perform(
     result
 }
 
+pub(crate) async fn authorize_release_approver(state: &AppState, grant: &Grant) -> AppResult<()> {
+    scoped(&scoped_state(state, grant), grant, grant.project_id).await?;
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .await
+}
+
 async fn release_approval(
     state: &AppState,
     grant: &Grant,
@@ -76,7 +84,7 @@ async fn release_approval(
     args: &Value,
 ) -> AppResult<Value> {
     use crate::source::submissions;
-    scoped(&scoped_state(state, grant), grant, grant.project_id).await?;
+    authorize_release_approver(state, grant).await?;
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     if operation == "release.approvals" {
         return submissions::pending(state, actor, org, project)

@@ -189,12 +189,18 @@ fn every_event_is_listed_for_webhook_delivery() {
         .collect();
     assert_eq!(
         names,
-        vec![DISCOVERY_UPDATED, THREAD_UPDATED, DECISION_REQUESTED]
+        vec![
+            DISCOVERY_UPDATED,
+            THREAD_UPDATED,
+            DECISION_REQUESTED,
+            RELEASE_APPROVAL_REQUESTED
+        ]
     );
     for (event, list) in listed["events"].as_array().unwrap().iter().zip([
         "read discovery/<invocationId>",
         "read threads",
         "read knowledge?standing=proposed",
+        "read releases/approvals",
     ]) {
         assert_eq!(event["delivery"], json!(["webhook"]));
         assert_eq!(event["inputSchema"]["additionalProperties"], false);
