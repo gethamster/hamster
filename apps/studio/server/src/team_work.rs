@@ -1128,8 +1128,8 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     };
     let thread: Uuid = row.get("thread_id");
     let grant = agent_access::active_grant(state, row.get("grant_id")).await;
-    let lifecycle = match grant {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => "blocked",
+    let (lifecycle, progress) = match grant {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
         Err(error) => return Err(error),
         Ok(grant) => {
             let scoped = AppState {
@@ -1144,19 +1144,112 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
             let history =
                 conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id"))
                     .await?;
-            let delivered: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
-            )
-            .bind(thread)
-            .fetch_one(&state.pool)
-            .await?;
-            observed_lifecycle(&history, usize::try_from(delivered).unwrap_or(usize::MAX))
+            match parked_on_session_limit(&history) {
+                // Every message re-parks on the pending request, so it is answered here
+                // rather than reported as waiting for a message.
+                // A harness that is unreachable or still starting, or a request answered
+                // meanwhile (a conflict), is looked at again on a later pass without holding
+                // back other threads. Only an answer System may not give blocks the thread.
+                Some(Ok(request)) => match conversations::continue_team_session(
+                    &scoped,
+                    row.get("actor_id"),
+                    row.get("conversation_id"),
+                    &request,
+                )
+                .await
+                {
+                    Ok(()) => ("running", None),
+                    Err(
+                        error @ (AppError::Unavailable(_)
+                        | AppError::AgentSessionStarting
+                        | AppError::Conflict(_)),
+                    ) => {
+                        tracing::warn!(%error, %thread, "delivery session continuation pending");
+                        ("running", None)
+                    }
+                    Err(error) => (
+                        "blocked",
+                        Some(format!(
+                            "The delivery agent reached its session token limit and System could not approve another window: {error}"
+                        )),
+                    ),
+                },
+                Some(Err(stopped)) => ("blocked", Some(stopped)),
+                None => {
+                    let delivered: i64 = sqlx::query_scalar(
+                        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+                    )
+                    .bind(thread)
+                    .fetch_one(&state.pool)
+                    .await?;
+                    (
+                        observed_lifecycle(
+                            &history,
+                            usize::try_from(delivered).unwrap_or(usize::MAX),
+                        ),
+                        None,
+                    )
+                }
+            }
         }
     };
     // A question or answer recorded during the history read wins over this observation.
-    sqlx::query("UPDATE team_work SET state=$2,updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
-        .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).execute(&state.pool).await?;
+    sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
+        .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&state.pool).await?;
     Ok(true)
+}
+
+/// Tokens one delivery session may use before it stops for good: ten of the windows the
+/// agent's harness grants per session (1M input, 100k output; apps/agent/src/execution.rs).
+/// A delivery runs unattended, so System approves each window up to this ceiling.
+const SESSION_INPUT_CEILING: u64 = 10_000_000;
+const SESSION_OUTPUT_CEILING: u64 = 1_000_000;
+
+/// The harness's pending per-session token-limit request, if the delivery agent's current
+/// session is parked on one: `Ok` to approve while that session is under its ceiling, else
+/// `Err` with the progress recorded when it stops. Requests left by an ended session are
+/// not pending, since the stored transcript spans every session of the conversation, and
+/// neither is one whose turn was cancelled (the harness drops its prompt unresolved) or
+/// whose session then failed or completed.
+fn parked_on_session_limit(history: &Value) -> Option<Result<Value, String>> {
+    let session = history["agentSessionId"].as_str()?;
+    let events = history["events"].as_array()?;
+    let since_cleared = events
+        .iter()
+        .rposition(|event| {
+            matches!(
+                event["type"].as_str(),
+                Some("turn.cancelled" | "session.failed" | "session.completed")
+            )
+        })
+        .map_or(&events[..], |cleared| &events[cleared + 1..]);
+    let (pending, _) = crate::intelligence::presentation::reduce_inputs(since_cleared).ok()?;
+    let prefix = format!("{session}:limit:");
+    let request = pending.into_values().find(|request| {
+        request["kind"] == "session-limit"
+            && request["requestId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(&prefix))
+    })?;
+    let input = &request["action"]["input"];
+    let used = input["usedTokens"].as_u64().unwrap_or(u64::MAX);
+    let kind = input["kind"].as_str().unwrap_or("unknown");
+    let ceiling = match kind {
+        "input" => SESSION_INPUT_CEILING,
+        "output" => SESSION_OUTPUT_CEILING,
+        _ => 0,
+    };
+    let canonical = crate::intelligence::presentation::canonical_session_limit(&request, session);
+    Some(if canonical && used < ceiling {
+        Ok(request)
+    } else {
+        Err(match input["usedTokens"].as_u64() {
+            Some(used) => format!(
+                "The delivery agent stopped at its session limit after {used} {kind} tokens. Its work so far is kept."
+            ),
+            None => "The delivery agent stopped at a session limit System does not approve. Its work so far is kept.".into(),
+        })
+    })
 }
 
 /// Whether a thread's workspace observation may replace `prior`: a newer generation,
@@ -1238,6 +1331,92 @@ mod tests {
         assert_eq!(observed_lifecycle(&recovered, 1), "ready");
         let retrying = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"}]});
         assert_eq!(observed_lifecycle(&retrying, 1), "running");
+    }
+    /// The harness's request when `session` reaches its token limit, as Adam mints it.
+    fn limit_of(session: &str, kind: &str, used: u64) -> Value {
+        let id = format!("{session}:limit:{kind}:{used}");
+        let window = if kind == "output" { 100_000 } else { 1_000_000 };
+        json!({"type":"input.requested","data":{"requests":[{"requestId":id,"kind":"session-limit",
+            "prompt":"This session has hit the token limit per session. Approve to keep going.",
+            "action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":id,
+                "input":{"kind":kind,"limit":window,"usedTokens":used}},
+            "display":"confirmation","allowFreeform":false,"options":[
+                {"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},
+                {"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]}]}})
+    }
+    fn limit(kind: &str, used: u64) -> Value {
+        limit_of("wrun_1", kind, used)
+    }
+    /// The delivery conversation's history while session `wrun_1` is current.
+    fn history(events: Value) -> Value {
+        json!({"agentSessionId":"wrun_1","events":events})
+    }
+    #[test]
+    fn a_delivery_parked_on_its_session_limit_continues_instead_of_waiting() {
+        let parked = history(json!([{"type":"message.received"},{"type":"turn.started"},
+            limit("input", 1_045_005),{"type":"turn.completed"},{"type":"session.waiting"}]));
+        assert_eq!(observed_lifecycle(&parked, 1), "ready");
+        let Some(Ok(request)) = parked_on_session_limit(&parked) else {
+            panic!("a parked delivery under its ceiling is continued");
+        };
+        assert_eq!(request["requestId"], "wrun_1:limit:input:1045005");
+        // A message re-parks on the same request without a model call: still continued,
+        // never reported as waiting for another message.
+        let reparked = history(json!([{"type":"message.received"},{"type":"turn.started"},
+            limit("input", 1_062_086),{"type":"turn.completed"},{"type":"session.waiting"},
+            {"type":"message.received"},{"type":"turn.completed"},{"type":"session.waiting"}]));
+        assert!(matches!(parked_on_session_limit(&reparked), Some(Ok(_))));
+        assert!(matches!(
+            parked_on_session_limit(&history(json!([limit("output", 120_000)]))),
+            Some(Ok(_))
+        ));
+    }
+    #[test]
+    fn a_delivery_stops_at_its_session_ceiling_and_a_resolved_limit_is_not_pending() {
+        let Some(Err(progress)) =
+            parked_on_session_limit(&history(json!([limit("input", SESSION_INPUT_CEILING)])))
+        else {
+            panic!("the ceiling stops the delivery");
+        };
+        assert!(progress.contains("10000000 input tokens"), "{progress}");
+        assert!(matches!(
+            parked_on_session_limit(&history(json!([limit("output", SESSION_OUTPUT_CEILING)]))),
+            Some(Err(_))
+        ));
+        let resolved = history(json!([limit("input", 1_045_005),
+            {"type":"input.resolved","data":{"resolutions":[{"requestId":"wrun_1:limit:input:1045005"}]}},
+            {"type":"turn.completed"},{"type":"session.waiting"}]));
+        assert!(parked_on_session_limit(&resolved).is_none());
+        assert!(parked_on_session_limit(&history(json!([{"type":"session.waiting"}]))).is_none());
+    }
+    #[test]
+    fn a_limit_left_by_an_ended_session_is_not_pending() {
+        // The stored transcript spans sessions; only the current session's request counts,
+        // even one past the ceiling.
+        let stale = history(json!([limit_of("wrun_0", "input", SESSION_INPUT_CEILING),
+            {"type":"turn.completed"},{"type":"session.waiting"}]));
+        assert!(parked_on_session_limit(&stale).is_none());
+        // A cancelled turn drops its prompt unresolved; only a later request is pending.
+        let cancelled = history(json!([limit("input", 1_045_005),
+            {"type":"turn.cancelled"},{"type":"session.waiting"}]));
+        assert!(parked_on_session_limit(&cancelled).is_none());
+        // A session that then failed or completed is reported as such, not continued.
+        let failed = history(json!([limit("input", 1_045_005), {"type":"session.failed"}]));
+        assert!(parked_on_session_limit(&failed).is_none());
+        assert_eq!(observed_lifecycle(&failed, 0), "failed");
+        let asked_again = history(json!([limit("input", 1_045_005),
+            {"type":"turn.cancelled"},{"type":"session.waiting"},limit("input", 1_046_000)]));
+        let Some(Ok(request)) = parked_on_session_limit(&asked_again) else {
+            panic!("the request after the cancel is pending");
+        };
+        assert_eq!(request["requestId"], "wrun_1:limit:input:1046000");
+        // A request that is not exactly the one Adam mints is never approved.
+        let mut altered = limit("input", 1_045_005);
+        altered["data"]["requests"][0]["allowFreeform"] = json!(true);
+        assert!(matches!(
+            parked_on_session_limit(&history(json!([altered]))),
+            Some(Err(_))
+        ));
     }
 }
 

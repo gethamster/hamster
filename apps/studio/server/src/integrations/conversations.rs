@@ -577,6 +577,50 @@ pub(crate) async fn send_team(
     )
     .await
 }
+/// Approves the harness's pending token-limit request on a delivery thread's own
+/// conversation, with the same authority that delivers its messages. Only an exact
+/// harness-minted request of the current session is answered.
+pub(crate) async fn continue_team_session(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    request: &Value,
+) -> AppResult<()> {
+    let conversation = load(state, actor, id, "comment").await?;
+    let session = conversation
+        .session
+        .as_deref()
+        .filter(|session| {
+            crate::intelligence::presentation::canonical_session_limit(request, session)
+        })
+        .ok_or(AppError::Forbidden)?;
+    let request_id = request["requestId"].as_str().unwrap_or_default();
+    // One delivery ID per request: a lost response is replayed, never granted twice.
+    let delivery = format!(
+        "team-limit:{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(request_id.as_bytes())
+    );
+    let receipt = json_response(
+        Clients::configured(conversation.org)?
+            .conversation_request(
+                reqwest::Method::POST,
+                &["eve", "v1", "session", session],
+                &conversation,
+                actor,
+                state.authz.external_grant_id(),
+            )?
+            .json(&json!({"deliveryId":delivery,"inputResponses":[{"requestId":request_id,"optionId":"continue"}]}))
+            .send()
+            .await,
+    )
+    .await?;
+    if receipt["sessionId"].as_str() != Some(session) {
+        return Err(AppError::Unavailable(
+            "The harness did not confirm the delivery session.".into(),
+        ));
+    }
+    Ok(())
+}
 enum MessageOrigin {
     Ordinary(&'static str),
     Team,

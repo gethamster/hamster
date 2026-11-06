@@ -219,6 +219,11 @@ validation runs, deliveries, open questions and respondents; `attention.waitingF
 says what the thread needs and whether a person must act. For proposals brought to the
 thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
+A delivery agent runs unattended, so it does not wait for a person at the harness's token
+limit per session (1M input or 100k output tokens). System approves each new window until the
+session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
+progress says where the agent stopped.
+
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
