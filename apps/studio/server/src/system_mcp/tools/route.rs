@@ -5,6 +5,9 @@ use super::*;
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
+/// The route a person's decision takes; `SystemMcp::path` runs it itself.
+pub const DECIDE_OPERATION: &str = "knowledge.decide";
+
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
     (
         Verb::Create,
@@ -163,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 32] = [
+pub(super) static ROUTES: [Route; 33] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -335,6 +338,17 @@ pub(super) static ROUTES: [Route; 32] = [
                 },
             ],
             "knowledge.get",
+        )
+    },
+    // The person's own decision on a document, asked for in chat. The server runs it under
+    // the member's approve authority, not through the agent catalogue.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("action"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
+            DECIDE_OPERATION,
         )
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
@@ -679,7 +693,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         let recovery = match (entity, verb) {
             ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. ", people_decide!(), "; give them the studioUrl.").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

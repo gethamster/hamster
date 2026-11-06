@@ -26,7 +26,6 @@ system-sandbox-recipe = { path = "extensions/sandbox-recipe" }
 adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
-adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed", default-features = false, features = ["channel-mcp"] }
 adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }

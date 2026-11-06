@@ -817,3 +817,82 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(cancels, 1, "the cancel reached chief.cancel once");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_person_decides_through_their_agent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_decide_on_request", decides_on_request).await
+}
+
+/// The journey from a plain host (like Grok): the model saves a scope with its lifecycle at
+/// the top level, then the person says "accept it" and the agent records it.
+async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let content = "---\ntype: scope\ntitle: Automatic dependency preparation\nstatus: proposed\napplies_to: [oss-system]\n---\n# Automatic dependency preparation\n\nPrepare dependencies before delivery.\n";
+    let created = call(
+        "create",
+        json!({"path":"knowledge/scope/dependency-preparation.md?key=save-1","body":content}),
+    )
+    .await?;
+    assert_eq!(created["isError"], false, "{created}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    assert_eq!(
+        read["structuredContent"]["document"]["standing"], "proposed",
+        "a top-level status still lands as proposed: {read}"
+    );
+
+    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1"),"body":"Accept\n\nAgreed in chat."});
+    let decided = call("update", decide.clone()).await?;
+    assert_eq!(decided["isError"], false, "{decided}");
+    assert_eq!(
+        decided["structuredContent"]["action"], "accept",
+        "{decided}"
+    );
+    assert!(decided["structuredContent"]["studioUrl"].is_string());
+    let replay = call("update", decide).await?;
+    assert_eq!(replay["structuredContent"]["replayed"], true, "{replay}");
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    assert_eq!(
+        read["structuredContent"]["document"]["standing"], "accepted",
+        "{read}"
+    );
+
+    // Asking again changes nothing, and rejecting accepted guidance retires it.
+    let again = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=accept-2"),"body":"accept"}),
+    )
+    .await?;
+    assert_eq!(again["structuredContent"]["unchanged"], true, "{again}");
+    let rejected = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(
+        rejected["structuredContent"]["action"], "retire",
+        "{rejected}"
+    );
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='mcp.decide'",
+    )
+    .bind(owner.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(audited, 4, "each decision call is audited");
+    Ok(())
+}

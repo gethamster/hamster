@@ -20,20 +20,13 @@ struct Delivery {
 }
 
 pub async fn flush() -> anyhow::Result<()> {
-    if let Ok(connection) = std::env::var("SYSTEM_SLACK_CONNECTION_ID") {
-        recover(&connection, "slack", None).await?;
-    }
     if let Some(config) = email_transport::EmailConfig::from_env()? {
-        recover(&config.connection_id.clone(), "email", Some(config)).await?;
+        recover(&config.connection_id, &config).await?;
     }
     Ok(())
 }
 
-async fn recover(
-    connection: &str,
-    provider: &str,
-    email: Option<email_transport::EmailConfig>,
-) -> anyhow::Result<()> {
+async fn recover(connection: &str, config: &email_transport::EmailConfig) -> anyhow::Result<()> {
     uuid::Uuid::parse_str(connection)?;
     let response = crate::client::StudioClient::broker_execute(
         "channel.deliveries",
@@ -50,7 +43,7 @@ async fn recover(
     for row in rows {
         uuid::Uuid::parse_str(&row.id)?;
         ensure!(
-            row.payload.get("provider").and_then(Value::as_str) == Some(provider),
+            row.payload.get("provider").and_then(Value::as_str) == Some("email"),
             "Delivery provider correlation mismatch"
         );
         let lease = OutboundLease {
@@ -67,65 +60,46 @@ async fn recover(
                 .await?;
             continue;
         }
-        if provider == "slack" {
-            let workspace = lease
-                .thread_key
-                .split(':')
-                .next()
-                .context("Slack workspace correlation unavailable")?;
-            let requester = adam_channel_slack::api::create_slack_requester(
-                None,
-                adam_channel_slack::api::SlackBotTokenContext::new(Some(workspace.into())),
-                Default::default(),
-            );
-            super::slack::deliver_lease(&lease, &requester, &row.payload).await?;
+        ensure!(
+            row.payload.get("messageDomain").and_then(Value::as_str)
+                == Some(&config.message_domain),
+            "Email correlation domain changed; operator reconciliation required"
+        );
+        if lease.reconcile_only {
+            let receipt = email_transport::reconcile(config.clone(), lease.id.clone()).await?;
+            lease
+                .complete(
+                    if receipt.is_some() {
+                        "complete"
+                    } else {
+                        "unknown"
+                    },
+                    json!({"messageId":receipt,"reconciled":true}),
+                )
+                .await?;
         } else {
-            let config = email
-                .as_ref()
-                .context("Email delivery configuration unavailable")?;
-            ensure!(
-                row.payload.get("messageDomain").and_then(Value::as_str)
-                    == Some(&config.message_domain),
-                "Email correlation domain changed; operator reconciliation required"
-            );
-            if lease.reconcile_only {
-                let receipt = email_transport::reconcile(config.clone(), lease.id.clone()).await?;
-                lease
-                    .complete(
-                        if receipt.is_some() {
-                            "complete"
-                        } else {
-                            "unknown"
-                        },
-                        json!({"messageId":receipt,"reconciled":true}),
-                    )
-                    .await?;
-            } else {
-                let recipient = row
-                    .payload
-                    .get("recipient")
-                    .and_then(Value::as_str)
-                    .context("Email recipient correlation missing")?;
-                let text = row
-                    .payload
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .context("Email body missing")?;
-                let subject = row
-                    .payload
-                    .get("subject")
-                    .and_then(Value::as_str)
-                    .unwrap_or("System");
-                let reply = row.payload.get("replyTo").and_then(Value::as_str);
-                match email_transport::send(config, recipient, subject, text, &lease.id, reply)
-                    .await
-                {
-                    Ok(id) => lease.complete("complete", json!({"messageId":id})).await?,
-                    Err(_) => {
-                        lease
-                            .complete("unknown", json!({"reason":"smtp-outcome-unproven"}))
-                            .await?
-                    }
+            let recipient = row
+                .payload
+                .get("recipient")
+                .and_then(Value::as_str)
+                .context("Email recipient correlation missing")?;
+            let text = row
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .context("Email body missing")?;
+            let subject = row
+                .payload
+                .get("subject")
+                .and_then(Value::as_str)
+                .unwrap_or("System");
+            let reply = row.payload.get("replyTo").and_then(Value::as_str);
+            match email_transport::send(config, recipient, subject, text, &lease.id, reply).await {
+                Ok(id) => lease.complete("complete", json!({"messageId":id})).await?,
+                Err(_) => {
+                    lease
+                        .complete("unknown", json!({"reason":"smtp-outcome-unproven"}))
+                        .await?
                 }
             }
         }

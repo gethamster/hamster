@@ -476,6 +476,5 @@ pub enum ConnectionProvider {
     Openai,
     Grok,
     Other,
-    Slack,
     Email,
 }
