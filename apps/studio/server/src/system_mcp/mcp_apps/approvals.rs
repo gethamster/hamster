@@ -22,13 +22,16 @@ pub const APPROVAL_META: &str = "supabuild/approval";
 /// How long a card's approval lasts. A card left open longer is refused once, re-reads, and
 /// offers the action again with a new one.
 const LIFETIME_SECS: f64 = 15.0 * 60.0;
+/// The refusal of an approval that only ran out of time, which the card words as such.
+pub const EXPIRED: &str = "This card's approval expired.";
 
 fn hash(approval: &str) -> Vec<u8> {
     Sha256::digest(approval.as_bytes()).to_vec()
 }
 
 /// A new approval for `action` on `change_id` at `head_sha`, for the grant's person in its
-/// project. Expired approvals are pruned as it's made.
+/// project. Approvals expired a day ago are pruned as it's made; until then, one still reads
+/// as expired rather than unknown.
 pub async fn mint(
     pool: &PgPool,
     grant: &Grant,
@@ -39,7 +42,7 @@ pub async fn mint(
     let mut value = [0_u8; 32];
     getrandom::fill(&mut value).map_err(|error| anyhow::anyhow!("approval randomness: {error}"))?;
     let approval = URL_SAFE_NO_PAD.encode(value);
-    sqlx::query("DELETE FROM mcp_card_approvals WHERE expires_at < now()")
+    sqlx::query("DELETE FROM mcp_card_approvals WHERE expires_at < now()-interval '1 day'")
         .execute(pool)
         .await?;
     sqlx::query("INSERT INTO mcp_card_approvals(approval_hash,actor_id,project_id,action,change_id,head_sha,expires_at) VALUES($1,$2,$3,$4,$5,$6,now()+make_interval(secs=>$7))")
@@ -57,7 +60,8 @@ pub async fn mint(
 
 /// Spends `approval` on `operation`: it must be the grant's person's, in its project, for this
 /// action, change and head, unexpired, and unspent or spent on this same operation. Otherwise
-/// the action is refused as a conflict, and the card re-reads, which mints a new one.
+/// the action is refused as a conflict, and the card re-reads, which mints a new one: as
+/// `EXPIRED` when the approval only ran out of time, so the card says so.
 pub async fn spend(
     pool: &PgPool,
     grant: &Grant,
@@ -67,23 +71,41 @@ pub async fn spend(
     operation: Uuid,
     approval: &str,
 ) -> AppResult<()> {
-    let spent = sqlx::query("UPDATE mcp_card_approvals SET operation_id=$7 WHERE approval_hash=$1 AND actor_id=$2 AND project_id=$3 AND action=$4 AND change_id=$5 AND head_sha=$6 AND expires_at>now() AND (operation_id IS NULL OR operation_id=$7)")
-        .bind(hash(approval))
-        .bind(grant.actor_id)
-        .bind(grant.project_id)
-        .bind(action.name())
-        .bind(change_id)
-        .bind(head_sha)
-        .bind(operation)
-        .execute(pool)
-        .await?;
-    if spent.rows_affected() == 0 {
-        return Err(AppError::Conflict(
-            "This card's approval is spent, expired or for another change. Review the change again."
-                .into(),
-        ));
+    let fits = "approval_hash=$1 AND actor_id=$2 AND project_id=$3 AND action=$4 AND change_id=$5 AND head_sha=$6 AND (operation_id IS NULL OR operation_id=$7)";
+    let spent = sqlx::query(&format!(
+        "UPDATE mcp_card_approvals SET operation_id=$7 WHERE {fits} AND expires_at>now()"
+    ))
+    .bind(hash(approval))
+    .bind(grant.actor_id)
+    .bind(grant.project_id)
+    .bind(action.name())
+    .bind(change_id)
+    .bind(head_sha)
+    .bind(operation)
+    .execute(pool)
+    .await?;
+    if spent.rows_affected() == 1 {
+        return Ok(());
     }
-    Ok(())
+    let expired: Option<i32> =
+        sqlx::query_scalar(&format!("SELECT 1 FROM mcp_card_approvals WHERE {fits}"))
+            .bind(hash(approval))
+            .bind(grant.actor_id)
+            .bind(grant.project_id)
+            .bind(action.name())
+            .bind(change_id)
+            .bind(head_sha)
+            .bind(operation)
+            .fetch_optional(pool)
+            .await?;
+    Err(AppError::Conflict(
+        if expired.is_some() {
+            EXPIRED
+        } else {
+            "This card's approval is spent or for another change. Review the change again."
+        }
+        .into(),
+    ))
 }
 
 /// A thread card's approval, added to its widget-only `_meta` under its tool's name: for the
@@ -149,8 +171,8 @@ mod tests {
             "a".repeat(40),
         );
         let approve = ChangeAction::Approve;
-        let refused =
-            |outcome: AppResult<()>| matches!(outcome, Err(crate::error::AppError::Conflict(_)));
+        let refused = |outcome: AppResult<()>| matches!(outcome, Err(crate::error::AppError::Conflict(message)) if message != EXPIRED);
+        let expired = |outcome: AppResult<()>| matches!(outcome, Err(crate::error::AppError::Conflict(message)) if message == EXPIRED);
         let approval = mint(&pool, &person, approve, change, &head).await?;
         let operation = Uuid::new_v4();
 
@@ -219,13 +241,19 @@ mod tests {
             .await
         ));
 
-        // Expired: refused, even unspent.
+        // Expired: refused as expired, even unspent, but only to its own person and binding.
         let stale = mint(&pool, &person, approve, change, &head).await?;
-        sqlx::query("UPDATE mcp_card_approvals SET expires_at=now()-interval '1 second' WHERE approval_hash=$1")
-            .bind(hash(&stale))
-            .execute(&pool)
-            .await?;
-        assert!(refused(
+        let age = |stale: &str, interval: &'static str| {
+            let (pool, stale) = (pool.clone(), hash(stale));
+            async move {
+                sqlx::query(&format!("UPDATE mcp_card_approvals SET expires_at=now()-interval '{interval}' WHERE approval_hash=$1"))
+                    .bind(stale)
+                    .execute(&pool)
+                    .await
+            }
+        };
+        age(&stale, "1 second").await?;
+        assert!(expired(
             spend(
                 &pool,
                 &person,
@@ -237,8 +265,20 @@ mod tests {
             )
             .await
         ));
+        assert!(refused(
+            spend(
+                &pool,
+                &grant(Uuid::new_v4(), project),
+                approve,
+                change,
+                &head,
+                Uuid::new_v4(),
+                &stale
+            )
+            .await
+        ));
 
-        // Only the hash is kept, and expired approvals are pruned as new ones are made.
+        // Only the hash is kept, and approvals expired a day ago are pruned as new ones are made.
         let kept: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM mcp_card_approvals WHERE approval_hash=$1 OR approval_hash=$2",
         )
@@ -247,13 +287,26 @@ mod tests {
         .fetch_one(&pool)
         .await?;
         assert_eq!(kept, 0);
-        mint(&pool, &person, approve, change, &head).await?;
-        let pruned: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM mcp_card_approvals WHERE approval_hash=$1")
-                .bind(hash(&stale))
+        let count = |stale: &str| {
+            let (pool, stale) = (pool.clone(), hash(stale));
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM mcp_card_approvals WHERE approval_hash=$1",
+                )
+                .bind(stale)
                 .fetch_one(&pool)
-                .await?;
-        assert_eq!(pruned, 0);
+                .await
+            }
+        };
+        mint(&pool, &person, approve, change, &head).await?;
+        assert_eq!(
+            count(&stale).await?,
+            1,
+            "recently expired: kept to read as expired"
+        );
+        age(&stale, "2 days").await?;
+        mint(&pool, &person, approve, change, &head).await?;
+        assert_eq!(count(&stale).await?, 0);
         Ok(())
     }
 }

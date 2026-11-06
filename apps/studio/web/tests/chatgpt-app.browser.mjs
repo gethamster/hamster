@@ -31,7 +31,7 @@ assert.ok(origin && email && password,
   'Set STUDIO_PUBLIC_ORIGIN and STUDIO_LOGIN_EMAIL/STUDIO_LOGIN_PASSWORD.');
 const seedOnly = process.argv.includes('--seed-only');
 // `--only=decision,thread` runs just those card variants of the grid; `accept` runs the card-action steps (decide, stale,
-// host refusal, outage and scroll-back re-read) and
+// host refusal, outage and scroll-back re-read), `change` (and `thread`) the thread card's Submit and Approve steps, and
 // `touch` the touch-target check. `--hosts=claude,desktop` runs the grid in just those host shapes.
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice(7).split(',');
 const hosts = process.argv.find(arg => arg.startsWith('--hosts='))?.slice(8).split(',') ?? ['chatgpt', 'claude', 'desktop'];
@@ -1000,6 +1000,48 @@ async function hostRejectsDecide(browser, token) {
   return id;
 }
 
+/** The thread card's own change actions, with the host answering them from fixtures: Submit for review sends the
+ * change's head with the card's one-time approval, and the card re-reads to Awaiting approval. Approve and merge is
+ * first refused as expired: the card says so calmly, re-reads and keeps the button, and the next click sends the
+ * pending change's approval and base and leaves it approved. Returns the tool calls the card made. */
+async function changeFromCard(browser) {
+  const read = async name => JSON.parse(await readFile(join(fixtures, `${name}.shaped.json`), 'utf8'));
+  const [available, pending] = [await read('thread-change-available'), await read('thread-change-pending')];
+  const [live, submitted] = [available.structuredContent.sourceChange, pending.structuredContent.sourceChange];
+  const result = structuredContent => ({ structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }], isError: false });
+  const receipt = state => result({ changeId: submitted.id, state, headSha: submitted.headSha, mergeSha: null, studioUrl: submitted.studioUrl });
+  const expired = result({ error: { code: 'conflict', status: 409, message: "This card's approval expired.", recovery: 'This card was open too long. Try again.', retryable: false } });
+  const replies = {
+    submit_change: [receipt('pending')],
+    approve_change: [expired, receipt('approved')],
+    show_thread: ['thread-change-pending.shaped', 'thread-change-pending.shaped', ...Array(30).fill('thread-change-merging.shaped')],
+  };
+  let calls = [];
+  await withPages(browser, 1, 'change-from-card', async page => {
+    const frame = await openView(page, new URLSearchParams({ tool: 'show_thread', args: JSON.stringify({ thread_id: available.structuredContent.threadId }), theme: 'light', mode: 'inline', mcp: 'seeded', result: 'thread-change-available.shaped', replies: JSON.stringify(replies) }));
+    const button = name => frame.locator('[data-actions]').getByRole('button', { name, exact: true });
+    await button('Submit for review').click({ timeout: 10_000 });
+    const approve = button('Approve and merge');
+    await approve.waitFor({ timeout: 30_000 });
+    await approve.click({ timeout: 10_000 });
+    await frame.getByRole('status').filter({ hasText: 'This card was open too long. Try again.' }).waitFor({ timeout: 30_000 });
+    assert.equal(await frame.getByRole('alert').count(), 0, 'An expired approval is a notice, not an error.');
+    assert.equal(await approve.getAttribute('aria-disabled'), null, 'Approve and merge stays usable after an expired approval.');
+    await approve.click({ timeout: 10_000 });
+    await frame.getByText('Merging into main', { exact: false }).first().waitFor({ timeout: 30_000 });
+    calls = JSON.parse(await page.locator('#host-calls').textContent());
+  });
+  const acts = calls.filter(call => call.name !== 'show_thread');
+  assert.deepEqual(acts.map(call => call.name), ['submit_change', 'approve_change', 'approve_change'], JSON.stringify(calls));
+  const [submit, refused, approved] = acts.map(call => call.arguments);
+  assert.deepEqual([submit.change_id, submit.head_sha, submit.approval], [live.id, live.headSha, available._meta['supabuild/approval'].submit_change]);
+  assert.deepEqual([approved.change_id, approved.head_sha, approved.base_sha, approved.approval],
+    [submitted.id, submitted.headSha, submitted.baseSha, pending._meta['supabuild/approval'].approve_change]);
+  assert.notEqual(refused.operation_id, approved.operation_id, 'After the re-read, approving is a new operation.');
+  assert.ok(calls.findIndex(call => call.name === 'show_thread') > calls.findIndex(call => call.name === 'submit_change'), 'The card re-reads after submitting.');
+  return calls.map(call => call.name);
+}
+
 /** A brief outage: the host rejects the decide call and the card's re-read too. The card says Studio couldn't be
  * reached, keeps Accept usable and links Studio; the retry replays the same operation and accepts. */
 async function outageThenRetry(browser, token) {
@@ -1462,6 +1504,9 @@ try {
       assert.equal(failed.length, 0, `${failed.length} of ${results.length} cells failed`);
       if (!only || only.includes('touch')) {
         console.log(JSON.stringify({ step: 'touch targets on a decidable card', ...await touchTargets(browser) }));
+      }
+      if (!only || only.includes('thread') || only.includes('change')) {
+        console.log(JSON.stringify({ step: 'submit and approve a change from its thread card', calls: await changeFromCard(browser) }));
       }
       if (!only || only.includes('accept')) {
         const accepted = await acceptFromCard(browser, scratchToken);

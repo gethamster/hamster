@@ -97,6 +97,9 @@
       "kind": "thread",
       "title": "Delivery thread"
     },
-    "supabuild/walkthrough": "{walkthrough}"
+    "supabuild/walkthrough": "{walkthrough}",
+    "supabuild/approval": {
+      "approve_change": "fixture-pending-approval"
+    }
   }
 }

@@ -530,9 +530,11 @@ impl ChangeAction {
             Ok(receipt) => return tools::result(receipt, false),
             Err(error) => error,
         };
+        let expired = matches!(&error, crate::error::AppError::Conflict(message) if message == approvals::EXPIRED);
         let (status, message) = tools::failure(error);
         let code = tools::code(status);
         let recovery = match (self, code) {
+            _ if expired => "This card was open too long. Try again.",
             (ChangeAction::Submit, "forbidden") => {
                 "You need write access to Git on this project to submit it."
             }

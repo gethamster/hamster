@@ -278,7 +278,9 @@ pub(super) async fn observe<K: Observed>(
         }
         let mut observed = K::of(&status);
         // A thread whose change couldn't be read this time keeps the change it last recorded:
-        // its change reads neither as gone nor, next time, as news, and the rest still moves.
+        // its change reads neither as gone nor, next time, as news, and the thread's own
+        // events still go out. The cursor moves on: a change that moves while it can't be
+        // read is shown on the card and in Studio, but not announced.
         if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
             tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
             let last = store::previous(&state.pool, &subscription.id, resource).await?;

@@ -680,6 +680,14 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Conflict("Moved.".into())),
             (json!(false), json!(conflict))
         );
+        // An approval that only ran out of time says so, not that the change moved.
+        assert_eq!(
+            recovery(AppError::Conflict(approvals::EXPIRED.into())),
+            (
+                json!(false),
+                json!("This card was open too long. Try again.")
+            )
+        );
         assert_eq!(
             recovery(AppError::NotFound),
             (
