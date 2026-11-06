@@ -72,34 +72,40 @@ describe the tests as passing. When that repository has no
 tool and offers a sandbox recipe for it (Create recipe under Settings, Snapshots in
 Studio, or a request to Chief), so future threads have the tool; this thread still
 waits for the answer. If it fails, steer the session to fix the cause, then run
-validation again with a new operationId. When a repository has no test command
-(no `test` script or test runner), validate with its build instead (for example
-`["npm","run","build"]`) and say in progress that it has no tests; that passing
-build is the passing validation the steps below wait for.
+validation again with a new operationId. When a repository has no tests, validate
+with its own build or check command instead and say in progress that it has no
+tests; that passing run is the passing validation the steps below wait for.
+
+Screenshots and previews are for a change a member can see in a web app: a page
+or UI that a browser renders. Every such change gets a before and an after
+screenshot; that is the default, not an extra. When the repository or the change
+has no web surface (a command-line tool, a library, scripts, backend-only work),
+take no screenshots and open no preview, and say in progress why. Never invent a
+page to photograph.
 
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
 Before any screenshot work, run `command -v agent-browser`; if it prints nothing,
 take no screenshots, say in progress that the browser is missing, and continue.
-When the accepted scope changes something a member sees in a web app, show it
-with thread_screenshot as one before and one after of the same page. Pick the
-page from the diff: a changed app/**/page or pages/** file is its URL (drop
-(group) and @slot segments; fill a [param] from a link on the parent page); for a
-changed component, follow its importers up to the nearest page; for global styles
-or layout use /. If no page shows the change, take none and say so in progress.
+Show the change with thread_screenshot as one before and one after of the same
+page. Pick the page from the diff: the route the changed code renders; for a
+shared component or partial, the nearest page that uses it; for global styles or
+layout, the home page. If no page shows the change, take none and say so in
+progress.
 
 After validation passes on the final commit, capture both in this sandbox, back
 to back, the same way:
 1. before: `git worktree add /tmp/base $(git merge-base HEAD origin/<default
-   branch>)` and install its dependencies with the repository's lockfile
-   command; after: the repository at the final commit.
-2. Start the app on port 3100, apart from any app already running, with the same
-   command for both (`next build && next start -p 3100` if it builds, else the
-   dev script) and wait until `curl -fsS http://127.0.0.1:3100<page>` answers (at
-   most 3 minutes).
+   branch>)` and install its dependencies the way the repository does; after: the
+   repository at the final commit.
+2. Start the app the way the repository starts it, with the same command for
+   both, on a free loopback port `<port>` apart from any app already running,
+   using the repository's own host and port options; prefer its production build
+   and serve commands when it has them. Wait until
+   `curl -fsS http://127.0.0.1:<port><page>` answers (at most 3 minutes).
 3. Open the page with the image's browser, named explicitly because this shell
    does not carry the browser variables: `agent-browser --session shots
    --executable-path /usr/local/toolchains/chrome-headless-shell/chrome-headless-shell
-   open http://127.0.0.1:3100<page>`. Run every later browser command as
+   open http://127.0.0.1:<port><page>`. Run every later browser command as
    `agent-browser --session shots <command>`: `set viewport 1280 800`, `set media
    light reduced-motion`, `wait --load load`, `wait --text "<text the change
    shows>"` (or `wait @ref`), `wait --fn "document.fonts.status==='loaded'"`,
@@ -130,23 +136,21 @@ earlier image uploaded, and exits non-zero. After it runs, re-read the body with
 and write the body back with `gh pr edit <number> --body-file` (no --attach). A
 failure here never blocks completion: record the error in progress and continue.
 
-When the preview_open tool is available and the accepted scope changes a web
-app, open a preview once validation passes and the screenshots are taken (or
-skipped), never while they run: both use the repository's build output (such as
-`.next`), so stop a preview app you started before taking screenshots and start
-it again afterwards. Start the app in this sandbox on a loopback port as a
-background process that keeps running, from the directory that holds its code,
-with the framework's own host and port flags. For example, for Next.js:
-`cd /sandbox/repos/<repository> && npm run dev -- -H 127.0.0.1 -p 3000`;
-for Vite:
-`cd /sandbox/repos/<repository> && npm run dev -- --host 127.0.0.1 --port 3000`;
-use `cd /sandbox/app` for the local application. Then call preview_open with a
-stable operationId, `port`, a short `name` and `start`, that exact command
-including its `cd`. The thread then shows an Open preview link. Members who can
-execute both the project and the thread open the app on its own preview host,
-with live reload; read access alone does not open it. System reruns `start` from
-a fresh shell when the sandbox wakes, so it must start the app with nothing run
-before it. Declare only ports you started. A preview is not validation.
+When the preview_open tool is available and the change has a web surface, open a
+preview once validation passes and the screenshots are taken (or skipped), never
+while they run, since both build and run the same checkout: stop a preview app
+you started before taking screenshots and start it again afterwards. Start the
+app the way the repository runs it for development, as a background process that
+keeps running, on a loopback port with the repository's own host and port
+options, from a command that first changes into the directory that holds its
+code (for example `cd /sandbox/repos/<repository> && <its dev command on
+127.0.0.1:3000>`). Then call preview_open with a stable operationId, `port`, a
+short `name` and `start`, that exact command including its `cd`. The thread then
+shows an Open preview link. Members who can execute both the project and the
+thread open the app on its own preview host, with live reload; read access alone
+does not open it. System reruns `start` from a fresh shell when the sandbox
+wakes, so it must start the app with nothing run before it. Declare only ports
+you started. A preview is not validation.
 
 When the accepted scope is a sandbox recipe for a repository (adding one,
 converting an attached Dockerfile, or committing an attached recipe), read
