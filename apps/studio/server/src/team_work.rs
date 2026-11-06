@@ -632,10 +632,6 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return code_checkpoint::save(state, binding, &args).await;
     }
-    if operation == "team.preview" {
-        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return preview::open(state, context, binding, &args).await;
-    }
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -668,6 +664,11 @@ pub(crate) async fn native(
             tx.commit().await?;
             return Ok(json!({"held": true}));
         }
+    } else if operation == "team.preview" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        let preview = preview::record(&mut tx, binding, &args).await?;
+        tx.commit().await?;
+        return Ok(preview);
     } else if operation == "team.validation" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         validation::record(&mut tx, binding, &args).await?;

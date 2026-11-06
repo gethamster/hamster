@@ -51,6 +51,23 @@ struct Shot<'a> {
 
 fn arguments(args: &Value) -> AppResult<Shot<'_>> {
     let operation = text(args, "operationId", 128)?;
+    // An agent from before walkthrough items sends `{label}` instead of an item: thread images
+    // roll out separately from Studio, so those agents still run. Its label becomes the item
+    // migration 0111 made of the same label: before at index 0, after at index 1.
+    if let Some(label) = args.get("label") {
+        let (index, caption, side) = match label.as_str() {
+            Some("before") => (0, "The base commit", "before"),
+            Some("after") => (1, "The final commit", "after"),
+            _ => return Err(AppError::Invalid("Set label to before or after.".into())),
+        };
+        return Ok(Shot {
+            index,
+            caption,
+            side: Some(side),
+            operation,
+            png: png(args)?,
+        });
+    }
     let index = args["index"]
         .as_u64()
         .filter(|index| *index < ITEMS)
@@ -81,6 +98,17 @@ fn arguments(args: &Value) -> AppResult<Shot<'_>> {
                 })?,
         ),
     };
+    Ok(Shot {
+        index,
+        caption,
+        side,
+        operation,
+        png: png(args)?,
+    })
+}
+
+/// The item's PNG: base64 `data` decoding to a PNG of at most [`MAX_BYTES`].
+fn png(args: &Value) -> AppResult<Vec<u8>> {
     let png = args["data"]
         .as_str()
         .filter(|data| data.len() <= MAX_BYTES.div_ceil(3) * 4)
@@ -90,13 +118,7 @@ fn arguments(args: &Value) -> AppResult<Shot<'_>> {
     if !png.starts_with(PNG) {
         return Err(AppError::Invalid("Send a PNG image.".into()));
     }
-    Ok(Shot {
-        index,
-        caption,
-        side,
-        operation,
-        png,
-    })
+    Ok(png)
 }
 
 /// The generation's item that `operation` recorded, if any.
@@ -421,8 +443,33 @@ mod tests {
             with("data", json!("not base64")),
             with("operationId", json!("")),
             json!({"operationId":"s","label":"before","data":""}),
+            json!({"operationId":"s","label":"during",
+                "data":base64::engine::general_purpose::STANDARD.encode(PNG)}),
         ] {
             assert!(arguments(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_agent_from_before_walkthrough_items_still_sends_its_label() {
+        // The shape of #804's `thread_screenshot`, which agents on older thread images send.
+        for (label, index, caption) in [
+            ("before", 0, "The base commit"),
+            ("after", 1, "The final commit"),
+        ] {
+            let args = json!({"operationId":"shot-1","label":label,
+                "data":base64::engine::general_purpose::STANDARD.encode(PNG)});
+            let shot = arguments(&args).unwrap();
+            assert_eq!(
+                (
+                    shot.index,
+                    shot.caption,
+                    shot.side,
+                    shot.operation,
+                    shot.png.as_slice()
+                ),
+                (index, caption, Some(label), "shot-1", PNG)
+            );
         }
     }
 
