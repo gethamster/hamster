@@ -183,8 +183,9 @@ impl SystemMcp {
     }
 
     /// A delivered thread's status, with its Before | After screenshots after the text as one
-    /// image the assistant can show. A thread without them, or whose images can't be read,
-    /// keeps its status alone.
+    /// image the assistant can show. A thread without them, whose images can't be read, or
+    /// whose status leaves no room for them under claude.ai's 150,000 characters of a tool
+    /// result keeps its status alone.
     async fn with_screenshots(
         &self,
         call: &tools::Call,
@@ -212,10 +213,13 @@ impl SystemMcp {
             Ok(Some(jpeg)) => {
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
-                if let Some(content) = result["content"].as_array_mut() {
-                    content.push(
-                        serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"}),
-                    );
+                let image = serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"});
+                let size = result.to_string().len() + 1 + image.to_string().len();
+                match result["content"].as_array_mut() {
+                    Some(content) if size < 150_000 => content.push(image),
+                    _ => {
+                        tracing::warn!(%thread, size, "A thread's screenshots don't fit its tool result")
+                    }
                 }
             }
             Ok(None) => {}

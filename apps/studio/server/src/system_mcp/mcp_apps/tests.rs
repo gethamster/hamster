@@ -1120,6 +1120,17 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(json!({"id":Uuid::new_v4(),"label":label,"generation":generation,"object":object}))
             .execute(&pool).await?;
     }
+    // The single thread's Before is gone from storage: its After still stands alone.
+    let mut lost = serde_json::to_value(
+        storage
+            .put(&format!("threads/{single}/screenshots/lost"), png(10)?)
+            .await?,
+    )?;
+    lost["key"] = json!(format!("threads/{single}/screenshots/missing"));
+    sqlx::query("INSERT INTO audit_events(org_id,resource_id,action,data) VALUES($1,$2,'thread.screenshot',$3)")
+        .bind(single_owner.org_id).bind(single)
+        .bind(json!({"id":Uuid::new_v4(),"label":"before","generation":1,"object":lost}))
+        .execute(&pool).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'acme','Organization')")
         .bind(owner.org_id).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,1,'acme/shop','main')")
@@ -1192,13 +1203,30 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         };
         assert!(ink(16) && ink(16 + 488 + 16), "each half is labelled");
     }
-    let [after] = images(&read(&single_owner, single).await?)
+    let shown = read(&single_owner, single).await?;
+    let [after] = images(&shown)
         .try_into()
         .unwrap_or_else(|_| panic!("one image"));
     assert_eq!(
         after.dimensions(),
         (16 + 488 + 16, 16 + 40 + 305 + 16),
         "one shot stands alone, labelled"
+    );
+    // A status that leaves too little room for the image keeps its text alone: grown so the
+    // text fits the cap and the text with the image would not. The status holds it twice.
+    let image = shown["content"][1]["data"].as_str().unwrap().len();
+    let text = shown.to_string().len() - image;
+    let grow = (150_000 - text - image / 2) / 2;
+    sqlx::query("UPDATE team_work SET progress=progress||$2 WHERE thread_id=$1")
+        .bind(single)
+        .bind("x".repeat(grow))
+        .execute(&pool)
+        .await?;
+    let long = read(&single_owner, single).await?;
+    let size = long.to_string().len();
+    assert!(
+        images(&long).is_empty() && size < 150_000,
+        "{size} characters"
     );
     let bare_status = read(&bare_owner, bare).await?;
     assert!(

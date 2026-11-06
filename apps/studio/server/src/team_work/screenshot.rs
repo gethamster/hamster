@@ -232,8 +232,8 @@ pub(super) async fn download(
 }
 
 /// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
-/// can read the thread; None when it took none, none of them can be decoded, or they are too
-/// busy to fit a tool result. Anyone else gets 404.
+/// can read the thread; None when it took none, none of them can be read and decoded, or they
+/// are too busy to fit a tool result. Anyone else gets 404.
 pub(crate) async fn collage(
     state: &AppState,
     actor: Uuid,
@@ -253,12 +253,19 @@ pub(crate) async fn collage(
     .bind(ACTION)
     .fetch_all(&state.pool)
     .await?;
+    let storage = Storage::configured()?;
     let mut images = Vec::new();
     for (label, shown) in LABELS.into_iter().zip(["Before", "After"]) {
         if let Some(shot) = shots.iter().find(|shot| shot["label"] == label) {
             let object: ObjectRef =
                 serde_json::from_value(shot["object"].clone()).map_err(anyhow::Error::from)?;
-            images.push((shown, Storage::configured()?.read(&object).await?));
+            // A screenshot that can't be read is left out, like one that can't be decoded.
+            match storage.read(&object).await {
+                Ok(png) => images.push((shown, png)),
+                Err(error) => {
+                    tracing::warn!(%thread, label, ?error, "A thread screenshot is left out of its image")
+                }
+            }
         }
     }
     if images.is_empty() {
