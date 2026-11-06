@@ -558,6 +558,22 @@ impl StudioClient {
         })
     }
 
+    /// A client for tests that never reach Studio.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self {
+            http: crate::client_transport::scoped().unwrap(),
+            base: "http://localhost/".parse().unwrap(),
+            organization: "org".into(),
+            conversation: "conversation".into(),
+            actor: "actor".into(),
+            session: "session".into(),
+            turn: None,
+            lineage: SessionLineage::derive("session", None).unwrap(),
+            external_grant: None,
+        }
+    }
+
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,

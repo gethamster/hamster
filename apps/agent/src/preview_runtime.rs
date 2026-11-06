@@ -63,20 +63,18 @@ pub fn start() {
 }
 
 /// Starts the idle suspension loop after the model's own suspension was held, unless
-/// this process already runs it.
-pub fn arm() {
+/// this process already runs it. The loop calls Studio with the client of that held
+/// call: a first generation boots without `session.json`, so the boot scope is not
+/// there to fall back on.
+pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::task::JoinHandle<()>> {
     if ARMED.swap(true, Ordering::SeqCst) {
-        return;
+        return None;
     }
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         ARMED.store(false, Ordering::SeqCst);
-        return;
+        return None;
     };
-    runtime.spawn(async {
-        if let Some((client, binding)) = studio() {
-            suspend_when_idle(client, binding).await;
-        }
-    });
+    Some(runtime.spawn(suspend_when_idle(client, binding)))
 }
 
 async fn run(path: PathBuf) {
@@ -237,8 +235,14 @@ where
             continue;
         }
         match suspend().await {
-            Ok(requested) if requested["held"] == true => sleep(POLL).await,
-            Ok(_) => return,
+            Ok(requested) if requested["held"] == true => {
+                tracing::info!("Idle suspension held while a preview is in use");
+                sleep(POLL).await;
+            }
+            Ok(_) => {
+                tracing::info!("Idle suspension requested");
+                return;
+            }
             Err(error) => {
                 tracing::warn!(failure = %format!("{error:#}"), "Idle suspension failed; retrying");
                 sleep(RETRY).await;
@@ -283,6 +287,33 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{cell::RefCell, collections::VecDeque};
+
+    #[tokio::test]
+    async fn a_held_suspension_runs_the_idle_loop_without_a_boot_session() {
+        // A first generation's boot has no `session.json`: the loop runs with the
+        // client of the call whose suspension was held.
+        assert!(crate::minion::session().unwrap().is_none());
+        static BINDING: std::sync::LazyLock<Binding> = std::sync::LazyLock::new(|| {
+            serde_json::from_value(json!({"bindingId":uuid::Uuid::new_v4(),"kind":"thread",
+                "threadId":uuid::Uuid::new_v4(),"workspaceId":uuid::Uuid::new_v4(),
+                "provider":"openshell","sandboxId":"tm-test","sandboxName":"tm-test","generation":1}))
+            .unwrap()
+        });
+        let binding = &*BINDING;
+        let running = arm(StudioClient::for_tests(), binding).expect("the loop starts");
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !running.is_finished(),
+            "the loop waits out its grace instead of giving up"
+        );
+        running.abort();
+        assert!(
+            arm(StudioClient::for_tests(), binding).is_none(),
+            "one loop per process"
+        );
+    }
 
     #[tokio::test]
     async fn suspension_waits_for_idle_and_retries_until_accepted() {
