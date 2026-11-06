@@ -4,9 +4,11 @@
 //! command that starts the app again after a wake. Studio adds the port to the
 //! generation's binding, which is what a preview authorization admits, and keeps one
 //! `thread.preview` audit event per generation and port for the thread to show, like
-//! `thread.start_image`. A new generation (stop, suspend, replace) ends every earlier
-//! preview; its owner restarts the previous generation's apps, whose agent declares
-//! them again. Members who can run the thread open `/sandbox-previews/open/<thread>/<port>`
+//! `thread.start_image`. While the thread sleeps its previews keep their link, which
+//! wakes it; the next generation's owner restarts the apps, whose agent declares them
+//! again, and that declaration ends the earlier generation's previews. A completed
+//! thread's previews have stopped.
+//! Members who can run the thread open `/sandbox-previews/open/<thread>/<port>`
 //! on the preview runtime, which resolves the thread here and authorizes the port
 //! through sandbox access. Studio serves no preview traffic.
 use super::*;
@@ -205,18 +207,21 @@ fn item(
     data
 }
 
-/// The generation whose agent can serve previews now, if any.
-async fn current_generation(state: &AppState, thread: Uuid) -> AppResult<Option<i64>> {
+/// The generation whose previews a member can open: the latest that declared any,
+/// like `resolve`, while the thread is not completed and its environment is not
+/// retired. A sleeping thread keeps it, since opening a preview wakes the sandbox;
+/// a later generation's declaration supersedes it.
+async fn open_generation(state: &AppState, thread: Uuid) -> AppResult<Option<i64>> {
     Ok(sqlx::query_scalar(
-        "SELECT e.generation FROM team_delivery_environments e JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.thread_id=$1 AND e.phase IN ('starting','active','suspend_requested','quiesced')",
+        "SELECT b.generation FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id JOIN team_work w ON w.thread_id=b.thread_id WHERE b.thread_id=$1 AND cardinality(b.preview_ports)>0 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'completed' ORDER BY b.generation DESC LIMIT 1",
     )
     .bind(thread)
     .fetch_optional(&state.pool)
     .await?)
 }
 
-/// The thread's previews, oldest first; only the current generation's are active,
-/// and only a member who can run the thread may open one.
+/// The thread's previews, oldest first; only the open generation's are active, and
+/// only a member who can run the thread may open one.
 pub(super) async fn list(
     state: &AppState,
     actor: Uuid,
@@ -234,7 +239,7 @@ pub(super) async fn list(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    let current = current_generation(state, thread).await?;
+    let current = open_generation(state, thread).await?;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
         .bind(thread)
         .fetch_one(&state.pool)

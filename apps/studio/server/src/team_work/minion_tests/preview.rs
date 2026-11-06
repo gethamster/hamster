@@ -36,11 +36,9 @@ async fn authorize(
     crate::integrations::sandbox_access::authorize_member(state, "contract", input).await
 }
 
-/// Declares, lists, authorizes, resolves and holds; returns the member who can run
-/// the thread without having started it.
-pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> anyhow::Result<Uuid> {
-    let (gen1, _) = active(state, t.binding).await?;
-    let delivery = crate::intelligence::ExecutionContext {
+/// The thread agent's own context, as its delivery calls run.
+fn delivery(t: &Thread) -> crate::intelligence::ExecutionContext {
+    crate::intelligence::ExecutionContext {
         organization_id: t.org,
         actor_id: t.actor,
         initiating_actor_id: t.actor,
@@ -51,7 +49,34 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         policy_revision: 0,
         external_grant_id: Some(t.grant),
         capabilities: vec![],
-    };
+    }
+}
+
+/// Each listed preview as `(generation, port, active, canOpen)`, oldest first.
+async fn cards(
+    state: &AppState,
+    t: &Thread,
+    member: Uuid,
+) -> anyhow::Result<Vec<(i64, i64, bool, bool)>> {
+    Ok(list(state, member, t.org, t.thread)
+        .await?
+        .iter()
+        .map(|p| {
+            (
+                p["generation"].as_i64().unwrap_or(0),
+                p["port"].as_i64().unwrap_or(0),
+                p["active"] == true,
+                p["canOpen"] == true,
+            )
+        })
+        .collect())
+}
+
+/// Declares, lists, authorizes, resolves and holds; returns the member who can run
+/// the thread without having started it.
+pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> anyhow::Result<Uuid> {
+    let (gen1, _) = active(state, t.binding).await?;
+    let delivery = delivery(t);
     let opened = open(state, &delivery, &gen1, &declare(3000, "p-1"))
         .await
         .map_err(|error| anyhow::anyhow!("the agent declares a preview: {error:?}"))?;
@@ -250,9 +275,44 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     .fetch_one(pool)
     .await?;
     assert!(used.is_some(), "an authorization with a port records use");
-    authorize(state, t, runner, None)
-        .await
-        .map_err(|error| anyhow::anyhow!("a runner's connection: {error:?}"))?;
+    // Sandbox access asks with the method's action and no port: the preview's
+    // provenance `GetSandbox` is a read and its `ForwardTcp` an execute. Those are
+    // the only actions a member who did not start the thread gets; creating or
+    // deleting the sandbox stays with its starter's conversation, which `team.start`
+    // makes private (`conversations::ensure_isolated`).
+    sqlx::query("UPDATE resources SET private=true WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
+    let ask = |member: Uuid, action: &str| {
+        crate::integrations::sandbox_access::authorize_member(
+            state,
+            "contract",
+            json!({"tenant_id":"contract","actor_id":member,"organization_id":t.org,
+                "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
+                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null}),
+        )
+    };
+    for (member, action, why) in [
+        (runner, "read", "a runner's GetSandbox"),
+        (runner, "execute", "a runner's ForwardTcp"),
+        (t.actor, "read", "the starter's GetSandbox"),
+        (t.actor, "execute", "the starter's connection"),
+    ] {
+        ask(member, action)
+            .await
+            .map_err(|error| anyhow::anyhow!("{why} is admitted without a port: {error:?}"))?;
+    }
+    for action in ["create", "delete"] {
+        assert!(
+            ask(runner, action).await.is_err(),
+            "a runner who did not start the thread is refused {action}"
+        );
+    }
+    sqlx::query("UPDATE resources SET private=false WHERE id=$1")
+        .bind(t.conversation)
+        .execute(pool)
+        .await?;
     authorize(state, t, t.actor, Some(3001))
         .await
         .map_err(|error| anyhow::anyhow!("the starter opens a declared port: {error:?}"))?;
@@ -411,13 +471,20 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     Ok(runner)
 }
 
-/// Opening a preview of a sleeping thread asks for one wake, like a delivery.
+/// A sleeping thread keeps its previews' links, and opening one asks for one wake,
+/// like a delivery. A completed thread's previews have stopped.
 pub(super) async fn woken(
     state: &AppState,
     pool: &PgPool,
     t: &Thread,
     runner: Uuid,
 ) -> anyhow::Result<()> {
+    let asleep = [3000, 3001, 3002, 3003].map(|port| (1, port, true, true));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        asleep,
+        "a suspended thread keeps its link"
+    );
     let resolved = resolve(state, runner, t.thread, 3000).await?;
     assert_eq!(resolved["ready"], false);
     assert_eq!(
@@ -428,11 +495,27 @@ pub(super) async fn woken(
         .bind(t.thread)
         .execute(pool)
         .await?;
+    let lifecycle: String = sqlx::query_scalar(
+        "UPDATE team_work w SET state='completed' FROM team_work o WHERE w.thread_id=$1 AND o.thread_id=w.thread_id RETURNING o.state",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        asleep.map(|(generation, port, ..)| (generation, port, false, false)),
+        "a completed thread's previews have stopped"
+    );
+    sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(lifecycle)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
-/// The owner restarts only the previews that recorded a start command; they end
-/// with their generation until its agent declares them again.
+/// The owner restarts only the previews that recorded a start command. Earlier
+/// previews stay open until the new generation's agent declares again.
 pub(super) async fn restored(
     state: &AppState,
     t: &Thread,
@@ -448,19 +531,31 @@ pub(super) async fn restored(
         json!({"organizationId":t.org,"actorId":t.actor,
         "externalGrantId":t.grant,"sessionId":"minion-session"})
     );
-    let previews = list(state, runner, t.org, t.thread).await?;
-    assert_eq!(previews.len(), 4);
-    assert!(
-        previews
-            .iter()
-            .all(|preview| preview["active"] == false && preview["canOpen"] == false),
-        "a new generation ends earlier previews: {previews:?}"
+    let gen1 = [3000, 3001, 3002, 3003].map(|port| (1, port, true, true));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        gen1,
+        "the waking generation has not declared yet"
     );
     let resolved = resolve(state, runner, t.thread, 3000).await?;
     assert_eq!(
         (&resolved["ready"], &resolved["sandbox_name"]),
         (&json!(false), &json!("tm-contract")),
         "a waking preview is starting, not refused"
+    );
+    let b2: Uuid = serde_json::from_value(activation["bindingId"].clone())?;
+    let (gen2, _) = active(state, b2).await?;
+    open(state, &delivery(t), &gen2, &declare(3000, "p-wake"))
+        .await
+        .map_err(|error| anyhow::anyhow!("the woken agent declares again: {error:?}"))?;
+    let mut superseded = gen1
+        .map(|(generation, port, ..)| (generation, port, false, false))
+        .to_vec();
+    superseded.push((gen2.generation, 3000, true, true));
+    assert_eq!(
+        cards(state, t, runner).await?,
+        superseded,
+        "a later declaration supersedes the earlier generation's previews"
     );
     Ok(())
 }

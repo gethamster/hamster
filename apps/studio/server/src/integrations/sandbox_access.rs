@@ -458,6 +458,9 @@ async fn authorize_request(
     // A thread's sandbox answers to the thread: any member who can run it, not
     // only the starter whose private conversation drives it. The project check
     // still applies, so a grant on the thread alone never reaches its sandbox.
+    // Only `read` and `execute` get here (`owner_reads::active`): a preview's
+    // `GetSandbox` and `ForwardTcp` through sandbox access, which sends neither
+    // method nor port, so other `execute` methods pass too.
     let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
     if input.port.is_some() && !thread {
         return Err(AppError::Forbidden);

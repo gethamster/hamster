@@ -103,13 +103,19 @@ sandbox loopback, with the command that starts it, for the current generation
 `/sandbox-previews/open/{thread}/{port}` on the preview runtime; a reader sees the
 preview without a link. The runtime resolves the thread through
 `POST /internal/sandbox/preview/resolve`, which also asks to wake a suspended
-sandbox, then authorizes the `tm-` sandbox with that `port`. Studio checks
-`execute` on the project and on the thread for any member, never the starter's
-private conversation, admits only a port the current generation declared, and records
-the use. While a preview was used in the last 10 minutes, a `team.suspend` is
-held (`{"held":true}`) for at most 60 minutes. A new generation ends earlier
-previews; its owner restarts the previous generation's apps, and the agent
-declares them again without a model turn. Studio serves no preview traffic.
+sandbox, then authorizes the `tm-` sandbox with that `port`. For a `tm-` sandbox's
+`read` and `execute` actions, Studio checks `execute` on the project and on the
+thread for any member, not the starter's private conversation; a request with a
+port admits only a port the current generation declared, and records the use.
+Sandbox access asks with no port (`GetSandbox` is `read`, `ForwardTcp` is
+`execute`) and does not send the method, so a member who can run the thread also
+passes for the other `execute` methods; `create` and `delete` still need the
+starter's conversation. While a preview was used in the last 10 minutes, a
+`team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
+again until it is accepted. A sleeping thread's previews keep their link, which
+wakes it. Its owner restarts the previous generation's apps, the agent declares
+them again without a model turn, and that declaration ends the earlier previews.
+A completed thread's previews have stopped. Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
