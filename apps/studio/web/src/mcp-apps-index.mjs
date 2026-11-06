@@ -226,13 +226,14 @@ export const SURFACES = [
 ];
 
 /** The journey across hosts: one column per step, one row per channel. A cell is the real card at that step (`card`:
- * surface/state, drawn in the page's host), the text that channel receives (`text`), a gap (`gap`), or null where
- * the row's label already says it. `source` names where the text or gap is read from. Reports are Pilot's
- * (local/reports in the 2026-11-02 session). */
-const OBSERVE = "server/src/system_mcp/events/observe.rs";
-const PINNED = "Card actions are app-only, for pinned hosts (mcp_apps.rs decides); Grok Bot over loopback and Codex are unpinned (mcp-journey-research.md §4.1)";
-const NO_CHANGE_ACTION = { gap: "No way to submit or approve: change actions are card-only", source: PINNED };
-const NOT_RELEASED = { gap: "Not built: notified when released", source: "mcp-journey-research.md §3.4" };
+ * surface/state, drawn in the page's host), the event a channel receives (`event`: its text is generated from the
+ * server's event summaries into mcp-apps/event-summaries.json), a gap (`gap`), or null where the row's note already
+ * says it. A gap or note names the server test that proves it (`test`: file and function), so closing a gap fails
+ * that test and the cell changes in the same change. One cell, Grok Bot's attachments, is host behaviour no test here
+ * can see, and says so (`observed`). */
+const NO_CARD_ACTION = "system_mcp/mcp_apps/tests.rs mcp_apps_surface_is_gated";
+const NOT_RELEASED = { gap: "Not built: notified when released", test: "system_mcp/events/observe.rs no_event_announces_a_release" };
+const NO_CHANGE_ACTION = { gap: "No way to submit or approve: change actions are card-only", test: NO_CARD_ACTION };
 export const JOURNEY = {
   steps: ["Capture", "Proposal", "Decision", "Running", "Needs input", "Delivered", "Review", "Approve and merge", "Merged", "Released"],
   rows: [
@@ -242,22 +243,17 @@ export const JOURNEY = {
       { card: "thread/merged" }, NOT_RELEASED,
     ] },
     { id: "dots", name: "dots", cells: [
-      { text: "discovery.updated · The Discovery agent is still working on your ask.", source: OBSERVE },
-      { text: "decision.requested · A proposal is waiting for you to accept or reject it.", source: OBSERVE },
-      { text: "decision.requested · The proposal was accepted.", source: OBSERVE },
-      { text: "thread.updated · A delivery thread started work.", source: OBSERVE },
-      { text: "thread.updated · A delivery thread asked you a question that needs your answer.", source: OBSERVE },
-      { gap: "Text only: walkthrough images and preview don’t arrive", source: "media-channels.md (Dots)" },
-      { gap: "No event until the change is submitted", source: OBSERVE },
-      { text: "thread.updated · A delivery thread’s change is awaiting your approval.", source: OBSERVE },
-      { text: "thread.updated · A delivery thread’s change was merged.", source: OBSERVE },
-      NOT_RELEASED,
+      { event: "discovery.updated progress" }, { event: "decision.requested requested" }, { event: "decision.requested accepted" },
+      { event: "thread.updated started" }, { event: "thread.updated question" }, { event: "thread.updated completed" },
+      { gap: "No event until the change is submitted", test: "system_mcp/events/observe.rs a_thread_change_is_news_once_submitted" },
+      { event: "thread.updated submitted" }, { event: "thread.updated merged" }, NOT_RELEASED,
     ] },
-    { id: "text", name: "Text agents (Grok Bot, Codex)", note: "Tool result as JSON text; the model writes its own reply", cells: [
-      null, null, { gap: "No card action; the path tool does it", source: PINNED }, null, null,
-      { text: "Grok Bot attaches the walkthrough images", source: "media-channels.md (Grok Bot)" },
-      NO_CHANGE_ACTION, NO_CHANGE_ACTION, null, NOT_RELEASED,
-    ] },
+    { id: "text", name: "Text agents (Grok Bot, Codex)", note: "Tool result as JSON text (a thread’s adds a next-step line); the model writes its own reply",
+      test: "system_mcp/mcp_apps/tests.rs every_card_result_carries_its_text_and_studio_url", cells: [
+        null, null, { gap: "No card action", test: NO_CARD_ACTION }, null, null,
+        { text: "Grok Bot attaches the walkthrough images", observed: "Grok Bot attaches a result’s image blocks itself" },
+        NO_CHANGE_ACTION, NO_CHANGE_ACTION, null, NOT_RELEASED,
+      ] },
   ],
 };
 

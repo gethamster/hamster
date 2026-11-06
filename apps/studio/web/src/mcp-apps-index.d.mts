@@ -37,8 +37,8 @@ export const TOKENS: { use: string; token: string }[];
 export const OPEN_DECISIONS: { id: string; question: string; today: string }[];
 export const SURFACES: Surface[];
 
-export type JourneyCell = { card: string } | { text: string; source: string } | { gap: string; source: string } | null;
-export const JOURNEY: { steps: string[]; rows: { id: "card" | "dots" | "text"; name: string; note?: string; cells: JourneyCell[] }[] };
+export type JourneyCell = { card: string } | { event: string } | { text: string; observed: string } | { gap: string; test: string } | null;
+export const JOURNEY: { steps: string[]; rows: { id: "card" | "dots" | "text"; name: string; note?: string; test?: string; cells: JourneyCell[] }[] };
 
 /** `surface` is "" when no surface is open. */
 export type IndexView = {

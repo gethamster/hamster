@@ -551,6 +551,33 @@ fn view_shell_matches_the_index_copy() {
     assert_eq!(committed.trim_end(), built, "the shell should be:\n{built}");
 }
 
+/// Every card result Studio's MCP Apps index shows (`web/src/mcp-apps/fixtures`) has the required fields of the card
+/// tool it names, so a fixture can't drift from what the server sends. Only refusals and the shared walkthrough name
+/// no card.
+#[test]
+fn index_fixtures_fit_their_card_schemas() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/src/mcp-apps/fixtures");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name == "walkthrough.json" || name.starts_with("refusal-") {
+            continue;
+        }
+        let result: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let title = result["_meta"][CARD_META]["title"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: names no card"));
+        let card = Card::ALL
+            .into_iter()
+            .find(|card| card.title() == title)
+            .unwrap_or_else(|| panic!("{}: no card titled {title}", path.display()));
+        conforms(card, &result).unwrap_or_else(|issues| panic!("{}: {issues}", path.display()));
+        checked += 1;
+    }
+    assert!(checked > 20, "{checked} fixtures checked");
+}
+
 #[test]
 fn decide_proposal_is_app_only() {
     let tool = serde_json::to_value(decide_definition()).unwrap();

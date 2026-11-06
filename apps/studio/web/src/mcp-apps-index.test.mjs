@@ -44,12 +44,22 @@ test("every state's fixtures and rules exist", () => {
   }
 });
 
-test("every journey row covers every step, and every card cell names a real state", () => {
+test("every journey cell resolves: a real card state, a generated event summary, or a server test that exists", () => {
+  const summaries = JSON.parse(readFileSync(new URL("./mcp-apps/event-summaries.json", import.meta.url), "utf8"));
+  const testExists = ref => {
+    const [file, name] = ref.split(" ");
+    return new RegExp(`#\\[(tokio::)?test[^\\]]*\\]\\s*(async\\s+)?fn ${name}\\(`).test(readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"));
+  };
   for (const row of JOURNEY.rows) {
     assert.equal(row.cells.length, JOURNEY.steps.length, row.name);
-    for (const cell of row.cells.filter(cell => cell && "card" in cell)) {
-      const [surface, state] = cell.card.split("/");
-      assert.ok(SURFACES.find(item => item.id === surface)?.states.some(item => item.id === state), `${row.name}: ${cell.card}`);
+    if (row.test) assert.ok(testExists(row.test), `${row.name}: ${row.test}`);
+    for (const cell of row.cells.filter(Boolean)) {
+      if ("card" in cell) {
+        const [surface, state] = cell.card.split("/");
+        assert.ok(SURFACES.find(item => item.id === surface)?.states.some(item => item.id === state), `${row.name}: ${cell.card}`);
+      }
+      if ("event" in cell) assert.ok(cell.event in summaries, `${row.name}: ${cell.event}`);
+      if ("gap" in cell) assert.ok(testExists(cell.test), `${row.name}: ${cell.test}`);
     }
   }
 });

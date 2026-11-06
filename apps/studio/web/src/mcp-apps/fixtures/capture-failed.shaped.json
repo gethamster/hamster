@@ -7,5 +7,6 @@
     "studioUrl": "{origin}/#knowledge&project={project}",
     "untrusted": ["error"]
   },
-  "isError": false
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "capture", "title": "Capture to Supabuild" } }
 }

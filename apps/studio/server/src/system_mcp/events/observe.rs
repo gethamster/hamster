@@ -1301,4 +1301,73 @@ mod tests {
             "knowledge?standing=proposed"
         );
     }
+
+    /// The event text the journey in Studio's MCP Apps index shows for each step, built by `describe`: a change
+    /// here fails until `web/src/mcp-apps/event-summaries.json` matches. Regenerate it with
+    /// `STUDIO_WRITE_JOURNEY=1 cargo test journey_event_summaries`.
+    #[test]
+    fn journey_event_summaries_match_the_web_copy() {
+        let actor = uuid::Uuid::new_v4();
+        let steps = [
+            (super::super::DISCOVERY_UPDATED, "progress", json!({})),
+            (super::super::DECISION_REQUESTED, "requested", json!({})),
+            (super::super::DECISION_REQUESTED, "accepted", json!({})),
+            (super::super::THREAD_UPDATED, "started", json!({})),
+            (
+                super::super::THREAD_UPDATED,
+                "question",
+                json!({"questions":[{"id":"q1","respondentId":actor}]}),
+            ),
+            (super::super::THREAD_UPDATED, "completed", json!({})),
+            (
+                super::super::THREAD_UPDATED,
+                "submitted",
+                json!({"sourceChange":{"canApprove":true}}),
+            ),
+            (super::super::THREAD_UPDATED, "merged", json!({})),
+        ];
+        let built: serde_json::Map<String, Value> = steps
+            .into_iter()
+            .map(|(event, change, mut data)| {
+                describe(event, change, &mut data, actor);
+                (format!("{event} {change}"), data["summary"].clone())
+            })
+            .collect();
+        let built = format!("{}\n", serde_json::to_string_pretty(&built).unwrap());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../web/src/mcp-apps/event-summaries.json");
+        if std::env::var_os("STUDIO_WRITE_JOURNEY").is_some() {
+            std::fs::write(&path, &built).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_or_default(),
+            built,
+            "regenerate with STUDIO_WRITE_JOURNEY=1"
+        );
+    }
+
+    /// Nothing tells a member their change was released: the journey's Released step is a gap until an event does.
+    #[test]
+    fn no_event_announces_a_release() {
+        let names = super::super::OFFERS.map(|offer| offer.name);
+        assert_eq!(
+            names,
+            [
+                super::super::DISCOVERY_UPDATED,
+                super::super::THREAD_UPDATED,
+                super::super::DECISION_REQUESTED
+            ]
+        );
+        let mut data = json!({});
+        describe(
+            super::super::THREAD_UPDATED,
+            "released",
+            &mut data,
+            uuid::Uuid::new_v4(),
+        );
+        assert_eq!(
+            data["summary"], "A delivery thread failed.",
+            "a thread change says nothing of a release"
+        );
+    }
 }

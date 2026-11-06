@@ -14,11 +14,14 @@ import {
   indexHash, parseIndexHash, type Axis, type IndexState, type IndexView, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
+import eventSummaries from "./mcp-apps/event-summaries.json?raw";
 
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
 const FULL_HEIGHT = 640;
 const ruleById = new Map(RULES.map(rule => [rule.id, rule]));
 const HOST_GLYPHS = { chatgpt: OpenAIGlyph, claude: ClaudeGlyph };
+/** What each event says, generated from the server's summaries (`observe::tests::journey_event_summaries_match_the_web_copy`). */
+const EVENT_SUMMARIES = JSON.parse(eventSummaries) as Record<string, string>;
 type SetView = (patch: Partial<IndexView>) => void;
 
 /** A fresh frame per host, display and theme, as a host would open the card; width only resizes it. */
@@ -54,8 +57,9 @@ function Journey({ view, set }: { view: IndexView; set: SetView }) {
         ...row.cells.map((cell, index) => {
           const key = `${row.name}:${index}`;
           if (!cell) return <span key={key} className="mcp-index-line" />;
-          if ("text" in cell) return <p key={key} className="mcp-index-bubble" title={cell.source}>{cell.text}</p>;
-          if ("gap" in cell) return <p key={key} className="mcp-index-gap" title={cell.source}>{cell.gap}</p>;
+          if ("event" in cell) return <p key={key} className="mcp-index-bubble" title={cell.event}>{cell.event.split(" ")[0]} · {EVENT_SUMMARIES[cell.event]}</p>;
+          if ("text" in cell) return <p key={key} className="mcp-index-bubble" title={cell.observed}>{cell.text}</p>;
+          if ("gap" in cell) return <p key={key} className="mcp-index-gap" title={cell.test}>{cell.gap}</p>;
           const [id, stateId] = cell.card.split("/");
           const surface = SURFACES.find(item => item.id === id)!;
           const state = surface.states.find(item => item.id === stateId)!;

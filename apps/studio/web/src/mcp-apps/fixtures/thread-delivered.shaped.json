@@ -49,5 +49,6 @@
       "mimeType": "image/jpeg"
     }
   ],
-  "isError": false
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "thread", "title": "Delivery thread" } }
 }
