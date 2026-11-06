@@ -1,7 +1,7 @@
-//! A completed thread's Before / After on its pull request. Studio adds it as the GitHub
-//! App, because GitHub's attachment upload (`gh --attach`) accepts no third-party App token:
-//! the PNGs go to `refs/system/screenshots/<thread>` in the repository, and one marked
-//! section of the pull request's description shows them from there.
+//! A completed thread's walkthrough on its pull request. Studio adds it as the GitHub App,
+//! because GitHub's attachment upload (`gh --attach`) accepts no third-party App token: the
+//! PNGs go to `refs/system/screenshots/<thread>` in the repository, and one marked section of
+//! the pull request's description shows them from there.
 use super::*;
 use crate::github::app::GitHubApp;
 
@@ -78,22 +78,15 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
             &token,
             &full_name,
             &format!("refs/system/screenshots/{thread}"),
-            &format!("Before / After screenshots of thread {thread}"),
+            &format!("Walkthrough of thread {thread}"),
             &files,
         )
         .await?;
-    let images: Vec<(&str, String)> = shots
-        .iter()
+    let images: Vec<(Value, String)> = shots
+        .into_iter()
         .map(|(item, _)| {
-            let shown = if item["side"] == "before" {
-                "Before"
-            } else {
-                "After"
-            };
-            (
-                shown,
-                app.file_url(&full_name, &commit, &format!("{}.png", item["index"])),
-            )
+            let url = app.file_url(&full_name, &commit, &format!("{}.png", item["index"]));
+            (item, url)
         })
         .collect();
     // The description as it is now, after the uploads, so an edit made meanwhile is kept.
@@ -123,19 +116,50 @@ fn pull_request_number(url: &str) -> Option<(String, u64)> {
     Some((name.to_owned(), number.parse().ok()?))
 }
 
-/// The marked Before / After section: a table of the images, in order.
-fn section(images: &[(&str, String)]) -> String {
-    let head: Vec<&str> = images.iter().map(|(shown, _)| *shown).collect();
-    let cells: Vec<String> = images
-        .iter()
-        .map(|(shown, url)| format!("![{shown}]({url})"))
-        .collect();
-    format!(
-        "{START}\n## Before / After\n\n| {} |\n|{}\n| {} |\n{END}",
-        head.join(" | "),
-        " --- |".repeat(images.len()),
-        cells.join(" | ")
-    )
+/// The marked Walkthrough section: each (item, image URL) in order under its caption, a
+/// Before / After pair as one two-column row.
+fn section(images: &[(Value, String)]) -> String {
+    let shown = |(item, url): &(Value, String)| {
+        let name = escaped(&super::shown(item));
+        (format!("![{name}]({url})"), name)
+    };
+    let mut blocks = Vec::with_capacity(images.len());
+    let mut rest = images;
+    while let [first, more @ ..] = rest {
+        rest = more;
+        if first.0["side"] == "before"
+            && let [second, more @ ..] = rest
+            && second.0["side"] == "after"
+        {
+            rest = more;
+            let ((before, before_name), (after, after_name)) = (shown(first), shown(second));
+            blocks.push(format!(
+                "| {before_name} | {after_name} |\n| --- | --- |\n| {before} | {after} |"
+            ));
+        } else {
+            let (image, name) = shown(first);
+            blocks.push(format!("{name}\n\n{image}"));
+        }
+    }
+    format!("{START}\n## Walkthrough\n\n{}\n{END}", blocks.join("\n\n"))
+}
+
+/// Agent text as Markdown that reads as itself: no markup, link, table cell or HTML comment.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            character if character.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(character);
+            }
+            character => out.push(character),
+        }
+    }
+    out
 }
 
 /// `body` with its marked section replaced by `section`, or with `section` appended.
@@ -158,22 +182,63 @@ fn with_section(body: &str, section: &str) -> String {
 mod tests {
     use super::*;
 
+    fn image(index: u64, caption: &str, side: Option<&str>) -> (Value, String) {
+        let mut item = json!({"index":index,"caption":caption});
+        if let Some(side) = side {
+            item["side"] = json!(side);
+        }
+        (
+            item,
+            format!("https://github.com/o/r/blob/c1/{index}.png?raw=true"),
+        )
+    }
+
+    #[test]
+    fn the_walkthrough_puts_a_pair_side_by_side_and_each_other_image_alone() {
+        let walkthrough = section(&[
+            image(0, "Gray button", Some("before")),
+            image(1, "Green button", Some("after")),
+            image(2, "On a phone", None),
+            image(3, "Only the after", Some("after")),
+        ]);
+        assert_eq!(
+            walkthrough,
+            "<!-- system:screenshots -->\n## Walkthrough\n\n\
+             | Before · Gray button | After · Green button |\n| --- | --- |\n\
+             | ![Before · Gray button](https://github.com/o/r/blob/c1/0.png?raw=true) | ![After · Green button](https://github.com/o/r/blob/c1/1.png?raw=true) |\n\n\
+             On a phone\n\n![On a phone](https://github.com/o/r/blob/c1/2.png?raw=true)\n\n\
+             After · Only the after\n\n![After · Only the after](https://github.com/o/r/blob/c1/3.png?raw=true)\n\
+             <!-- /system:screenshots -->"
+        );
+    }
+
+    #[test]
+    fn a_caption_is_text_never_markup() {
+        let walkthrough = section(&[image(
+            0,
+            "# <img src=x onerror=1> [a](https://evil.example) | *b* & `c` <!-- /system:screenshots -->",
+            None,
+        )]);
+        let caption = r"\# &lt;img src\=x onerror\=1&gt; \[a\]\(https\:\/\/evil\.example\) \| \*b\* &amp; \`c\` &lt;\!\-\- \/system\:screenshots \-\-&gt;";
+        assert_eq!(
+            walkthrough,
+            format!(
+                "<!-- system:screenshots -->\n## Walkthrough\n\n{caption}\n\n![{caption}](https://github.com/o/r/blob/c1/0.png?raw=true)\n<!-- /system:screenshots -->"
+            )
+        );
+        assert_eq!(
+            walkthrough.matches(END).count(),
+            1,
+            "a caption can't end the section"
+        );
+    }
+
     #[test]
     fn the_section_is_appended_once_then_replaced_in_place() {
         let first = section(&[
-            (
-                "Before",
-                "https://github.com/o/r/blob/c1/before.png?raw=true".into(),
-            ),
-            (
-                "After",
-                "https://github.com/o/r/blob/c1/after.png?raw=true".into(),
-            ),
+            image(0, "Gray button", Some("before")),
+            image(1, "Green button", Some("after")),
         ]);
-        assert_eq!(
-            first,
-            "<!-- system:screenshots -->\n## Before / After\n\n| Before | After |\n| --- | --- |\n| ![Before](https://github.com/o/r/blob/c1/before.png?raw=true) | ![After](https://github.com/o/r/blob/c1/after.png?raw=true) |\n<!-- /system:screenshots -->"
-        );
         let body = with_section("## What changed\n\nGreen button.\n", &first);
         assert_eq!(body, format!("## What changed\n\nGreen button.\n\n{first}"));
         assert_eq!(
@@ -181,10 +246,7 @@ mod tests {
             body,
             "the same images change nothing"
         );
-        let after = section(&[(
-            "After",
-            "https://github.com/o/r/blob/c2/after.png?raw=true".into(),
-        )]);
+        let after = section(&[image(0, "The new page", None)]);
         let edited = format!("{body}\n\n## Notes\n\nKept.");
         assert_eq!(
             with_section(&edited, &after),

@@ -204,6 +204,17 @@ pub(super) async fn save(
     Ok(json!({"screenshot": item(binding.thread, data, at)}))
 }
 
+/// An item's caption as the pull request and the assistant show it: a side first, as in
+/// "Before · …". The thread page does the same (`walkthrough-line.mjs`).
+fn shown(item: &Value) -> String {
+    let caption = item["caption"].as_str().unwrap_or_default();
+    match item["side"].as_str() {
+        Some("before") => format!("Before · {caption}"),
+        Some("after") => format!("After · {caption}"),
+        _ => caption.to_owned(),
+    }
+}
+
 /// What the thread shows: never the storage reference.
 fn item(thread: Uuid, mut data: Value, at: chrono::DateTime<chrono::Utc>) -> Value {
     if let Some(fields) = data.as_object_mut() {

@@ -159,11 +159,12 @@ Identical retries return the same publication. No separate Discovery prompt is
 needed to put the result in team knowledge. Human acceptance and release remain
 separate operations; the result records Delivery's summary and the recorded
 validation runs, not independent approval. A sandbox filesystem is not the team's knowledge store.
-After the completion commits, Studio adds the newest generation's screenshots to the
+After the completion commits, Studio adds the newest generation's walkthrough to the
 pull request the summary names, as the GitHub App with a token narrowed to that
 project repository's contents and pull requests: a parentless commit of the PNGs
 under `refs/system/screenshots/<thread>` (outside branches and tags) and one marked
-Before / After section in the description, linking them by commit. It does so only
+Walkthrough section in the description, linking them by commit under their escaped
+captions. It does so only
 for a pull request from the thread's own `system/<short thread id>` branch in that
 repository, and a failure never touches the completion. GitHub's attachment upload
 accepts no third-party App token, so the thread itself never uploads them.

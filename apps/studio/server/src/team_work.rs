@@ -795,7 +795,7 @@ pub(crate) async fn native(
     }
     tx.commit().await?;
     if operation == "team.complete" {
-        // The pull request's Before / After is GitHub work: it runs after the response.
+        // The pull request's walkthrough is GitHub work: it runs after the response.
         tokio::spawn(screenshot::publish(
             state.clone(),
             context.organization_id,
