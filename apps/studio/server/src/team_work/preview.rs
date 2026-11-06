@@ -213,8 +213,9 @@ fn item(
 /// sandbox, so a link wakes it, as Hamster Studio keeps a delivered sandbox until it
 /// has been idle 14 days. Completion counts as use, so the days run from the later of
 /// completion and the last open. Its sandbox cannot be created again, so a wake still
-/// pending after 15 minutes ends it too. `e` is the thread's environment.
-pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0))";
+/// pending after 15 minutes ends it too, and so does the end of its starter's grant.
+/// `e` is the thread's environment.
+pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now()))";
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
@@ -226,7 +227,8 @@ struct Openable {
 }
 
 impl Openable {
-    async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid) -> AppResult<Self> {
+    /// `starter` is whether the thread's starter can still run it (`starter_can_run`).
+    async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid, starter: bool) -> AppResult<Self> {
         let latest: Option<Option<i64>> = sqlx::query_scalar(&format!(
             "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
         ))
@@ -234,13 +236,42 @@ impl Openable {
         .fetch_optional(db)
         .await?;
         Ok(Self {
-            latest: latest.flatten(),
+            latest: latest.flatten().filter(|_| starter),
         })
     }
 
     /// Whether a preview of `generation` opens.
     fn opens(&self, generation: Option<i64>) -> bool {
         generation.is_some() && generation == self.latest
+    }
+}
+
+/// Whether the thread's starter can still run it on an active grant. A woken thread
+/// declares its previews and suspends again as its starter, so only then may a
+/// member's open wake it. Reads outside any transaction: authorization locks the
+/// organization row that `resolve` holds.
+async fn starter_can_run(state: &AppState, thread: Uuid) -> AppResult<bool> {
+    let grant: Uuid = sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?;
+    let grant = match agent_access::active_grant(state, grant).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let scoped = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(grant.org_id, grant.project_id, grant.id),
+        ),
+        ..state.clone()
+    };
+    match super::authorize(&scoped, &grant, thread, "execute").await {
+        Ok(()) => Ok(true),
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -263,7 +294,7 @@ pub(super) async fn list(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    let openable = Openable::of(&state.pool, thread).await?;
+    let openable = Openable::of(&state.pool, thread, starter_can_run(state, thread).await?).await?;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
         .bind(thread)
         .fetch_one(&state.pool)
@@ -335,8 +366,8 @@ async fn can_run(
 
 /// Resolves `port` of `thread` for a member who can run both the thread and its
 /// project, asking for a wake when the sandbox sleeps and recording the use. A thread
-/// the member cannot run, a preview that does not open (see `Openable`), and an ended
-/// thread are all not found.
+/// the member cannot run, a preview that does not open (see `Openable`), a thread its
+/// starter can no longer run, and an ended thread are all not found.
 pub(crate) async fn resolve(
     state: &AppState,
     actor: Uuid,
@@ -350,6 +381,7 @@ pub(crate) async fn resolve(
     .fetch_optional(&state.pool)
     .await?;
     let (org, project, conversation) = work.ok_or(AppError::NotFound)?;
+    let starter = starter_can_run(state, thread).await?;
     let mut tx = state.pool.begin().await?;
     can_run(state, &mut tx, actor, org, project, thread)
         .await
@@ -364,7 +396,7 @@ pub(crate) async fn resolve(
     .fetch_optional(&mut *tx)
     .await?;
     let (phase, generation, sandbox) = env.ok_or(AppError::NotFound)?;
-    let openable = Openable::of(&mut *tx, thread).await?;
+    let openable = Openable::of(&mut *tx, thread, starter).await?;
     let declared: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND (data->>'generation')::bigint=$4 AND (data->>'port')::bigint=$5)",
     )

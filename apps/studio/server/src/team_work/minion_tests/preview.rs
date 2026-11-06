@@ -610,6 +610,32 @@ pub(super) async fn woken(
         ),
         "a port no generation declared is not found"
     );
+    // A woken thread declares its previews and suspends again as its starter, so a
+    // starter without an active grant leaves nothing to open and nothing to wake.
+    let expires: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "UPDATE agent_connections n SET expires_at=now()-interval '1 minute' FROM agent_connections o WHERE n.id=$1 AND o.id=n.id RETURNING o.expires_at",
+    )
+    .bind(t.grant)
+    .fetch_one(pool)
+    .await?;
+    let ended = SLEEPING.map(|(generation, port, ..)| (generation, port, false, false));
+    assert_eq!(cards(state, t, runner).await?, ended);
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3000).await,
+            Err(AppError::NotFound)
+        ),
+        "a member's open does not wake a thread its starter can no longer run"
+    );
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("stop", "suspended")
+    );
+    sqlx::query("UPDATE agent_connections SET expires_at=$2 WHERE id=$1")
+        .bind(t.grant)
+        .bind(expires)
+        .execute(pool)
+        .await?;
     let resolved = resolve(state, runner, t.thread, 3000).await?;
     assert_eq!(resolved["ready"], false);
     assert_eq!(
@@ -631,6 +657,19 @@ pub(super) async fn woken(
         wants("stop", "suspended"),
         "a completed thread used within 14 days stays stopped, not retired"
     );
+    sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+        .bind(t.grant)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "retention ends with the starter's grant"
+    );
+    sqlx::query("UPDATE agent_connections SET revoked_at=NULL WHERE id=$1")
+        .bind(t.grant)
+        .execute(pool)
+        .await?;
     assert_eq!(
         cards(state, t, runner).await?,
         SLEEPING,
