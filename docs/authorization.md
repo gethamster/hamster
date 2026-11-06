@@ -103,15 +103,16 @@ sandbox loopback, with the command that starts it, for the current generation
 `/sandbox-previews/open/{thread}/{port}` on the preview runtime; a reader sees the
 preview without a link. The runtime resolves the thread through
 `POST /internal/sandbox/preview/resolve`, which also asks to wake a suspended
-sandbox, then authorizes the `tm-` sandbox with that `port`. For a `tm-` sandbox's
-`read` and `execute` actions, Studio checks `execute` on the project and on the
-thread; a request with a port admits only a port the current generation declared,
-and records the use. The starter's private conversation admits every `read` and
-`execute` method. Another member who can run the thread gets only the preview
-runtime's port request and, from sandbox access (which sends the method with no
-port), `GetSandbox` and `ForwardTcp`; exec, SSH, `UpdateConfig`, start, stop,
-`create` and `delete` stay with the starter. Without the method, that member is
-refused. While a preview was used in the last 10 minutes, a
+sandbox, then authorizes the `tm-` sandbox with that `port`. A request with a port
+admits only a port the current generation declared, and records the use. The
+thread's starter keeps the checks from before thread previews: their private
+conversation, the project and the thread, each for the requested action. Another
+member who can run the thread, and a starter whose conversation does not admit the
+action, get only the preview runtime's port request and, from sandbox access (which
+sends the method with no port), `GetSandbox` and `ForwardTcp`, each checked as
+`execute` on the project and on the thread; exec, SSH, `UpdateConfig`, start, stop,
+`create` and `delete` stay with the starter's own checks. Without the method, that
+member is refused. While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
 again until it is accepted. Every declaration names the command that starts the
 app, so a sleeping thread's latest previews keep their link, which wakes it. Its

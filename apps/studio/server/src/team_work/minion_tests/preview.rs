@@ -344,6 +344,33 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
             "a runner who did not start the thread is refused {action} {method:?}"
         );
     }
+    // The starter's decisions are main's: a read stays a read where they no longer
+    // run the project, and a member granted the starter's conversation still did not
+    // start the thread.
+    let no_run = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'No running',ARRAY['execute'])")
+        .bind(no_run).bind(t.org).execute(pool).await?;
+    let [denied, shared] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+        .bind(denied).bind(t.org).bind(t.project).bind(t.actor).bind(no_run).execute(pool).await?;
+    ask(t.actor, "read", Some("GetSandbox"))
+        .await
+        .map_err(|error| {
+            anyhow::anyhow!("a starter who no longer runs the project reads: {error:?}")
+        })?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Executor'")
+        .bind(shared).bind(t.org).bind(t.conversation).bind(runner).execute(pool).await?;
+    assert!(
+        ask(runner, "execute", Some("ExecSandbox")).await.is_err(),
+        "a runner granted the starter's conversation is refused ExecSandbox"
+    );
+    sqlx::query(
+        "WITH g AS (DELETE FROM authz_grants WHERE id=ANY($1)) DELETE FROM authz_roles WHERE id=$2",
+    )
+    .bind([denied, shared])
+    .bind(no_run)
+    .execute(pool)
+    .await?;
     authorize(state, t, runner, Some(3000))
         .await
         .map_err(|error| {

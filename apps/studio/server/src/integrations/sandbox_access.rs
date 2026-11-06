@@ -466,14 +466,22 @@ async fn authorize_request(
     // project check still applies, so a grant on the thread alone never reaches its
     // sandbox. Only `read` and `execute` get here (`owner_reads::active`). Such a
     // member gets the preview runtime's ask for a declared port, and sandbox
-    // access's `GetSandbox` and `ForwardTcp`; every other method (exec, SSH,
-    // `UpdateConfig`, start, stop) stays with the starter.
+    // access's `GetSandbox` and `ForwardTcp`, each checked as running the thread;
+    // every other method (exec, SSH, `UpdateConfig`, start, stop) stays with the
+    // starter, whose checks are the ones before thread previews.
     let thread = owner.is_some() && input.sandbox_ref.starts_with("tm-");
     if input.port.is_some() && !thread {
         return Err(AppError::Forbidden);
     }
+    let preview = thread
+        && (input.port.is_some()
+            || matches!(input.method.as_deref(), Some("GetSandbox" | "ForwardTcp")));
+    let member = owner.as_ref().is_some_and(|owner| !owner.starter);
+    if member && !preview {
+        return Err(AppError::Forbidden);
+    }
     // This shared lock serializes against membership/policy revocation.
-    match authz
+    let via_preview = match authz
         .check_in_tx(
             &mut tx,
             input.actor_id,
@@ -483,12 +491,11 @@ async fn authorize_request(
         )
         .await
     {
-        Err(AppError::Forbidden)
-            if thread
-                && (input.port.is_some()
-                    || matches!(input.method.as_deref(), Some("GetSandbox" | "ForwardTcp"))) => {}
-        checked => checked?,
-    }
+        Ok(()) => member,
+        Err(AppError::Forbidden) if preview => true,
+        Err(error) => return Err(error),
+    };
+    let action = if via_preview { "execute" } else { action };
     if let Some(project) = project {
         authz
             .check_in_tx(
@@ -496,18 +503,23 @@ async fn authorize_request(
                 input.actor_id,
                 input.organization_id,
                 project,
-                if thread { "execute" } else { action },
+                action,
             )
             .await?;
     }
-    if let Some((resource, owner)) = owner {
+    if let Some(owner_reads::Owner {
+        resource,
+        binding: owner,
+        ..
+    }) = owner
+    {
         authz
             .check_in_tx(
                 &mut tx,
                 input.actor_id,
                 input.organization_id,
                 resource,
-                if thread { "execute" } else { action },
+                action,
             )
             .await?;
         if input.port.is_some() {
