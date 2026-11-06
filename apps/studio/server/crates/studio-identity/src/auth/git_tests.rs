@@ -192,6 +192,8 @@ async fn verifier_with_repos(
         Config {
             auth_url: auth_url_checked(&format!("http://{address}/_auth/me")).unwrap(),
             services: HashSet::new(),
+            merge_services: HashSet::new(),
+            merge_authorization: None,
             organization: None,
         },
         task,
