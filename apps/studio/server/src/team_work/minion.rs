@@ -13,7 +13,9 @@ pub(crate) const BINDING_HEADER: &str = "x-system-minion-binding";
 const KEY_CONTEXT: &[u8] = b"system-thread-minion:v1:";
 /// What a generation's runtime calls outside any model turn: declaring the previews it
 /// restored after a wake, and the idle suspension with its code checkpoint. The agent's
-/// `StudioClient` limits its out-of-turn clients to the same three.
+/// `StudioClient` limits its out-of-turn clients to its own copy, `RUNTIME_CAPABILITIES`
+/// in `apps/agent/src/client.rs`; a test keeps the two the same, since one added here
+/// alone admits it without a session.
 pub(crate) const RUNTIME_CAPABILITIES: [&str; 3] =
     ["team.preview", "team.suspend", "team.code_checkpoint"];
 
@@ -168,6 +170,13 @@ pub(crate) async fn request_suspension(
 ) -> AppResult<bool> {
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
+    // The prefix marks Studio's own backstop suspension (`idle_one`), which a runtime's
+    // request then ends at; a runtime ID with it would pass a real conflict as done.
+    if op.starts_with(BACKSTOP) {
+        return Err(AppError::Invalid(format!(
+            "Operation IDs starting with {BACKSTOP} are Studio's."
+        )));
+    }
     if args["generation"].as_i64() != Some(binding.generation) {
         return Err(AppError::Conflict("Stale minion generation.".into()));
     }
@@ -199,7 +208,7 @@ pub(crate) async fn request_suspension(
         }
         return Ok(false);
     }
-    let held = sqlx::query(&format!("UPDATE team_delivery_environments SET preview_hold_started_at=COALESCE(preview_hold_started_at,now()) WHERE thread_id=$1 AND generation=$2 AND phase='active' AND last_preview_at>now()-interval '10 minutes' AND (preview_hold_started_at IS NULL OR preview_hold_started_at>now()-interval '{HOLD_CEILING}')"))
+    let held = sqlx::query(&format!("UPDATE team_delivery_environments SET preview_hold_started_at=COALESCE(preview_hold_started_at,now()) WHERE thread_id=$1 AND generation=$2 AND phase='active' AND last_preview_at>now()-interval '{USE_WINDOW}' AND (preview_hold_started_at IS NULL OR preview_hold_started_at>now()-interval '{HOLD_CEILING}')"))
         .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;
     if held.rows_affected() == 1 {
         return Ok(true);
@@ -368,13 +377,21 @@ const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
 /// NULL when there is neither.
 const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
 
+/// A preview used within this holds its thread's suspension.
+const USE_WINDOW: &str = "10 minutes";
 /// The longest preview use holds a thread's suspension, from when the hold started.
 const HOLD_CEILING: &str = "60 minutes";
+/// How long the backstop waits for a thread with no preview use: past any hold, which
+/// is `USE_WINDOW` of use held at most `HOLD_CEILING`. A SQL interval.
+fn backstop_period() -> String {
+    format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
+}
 /// Environment `e` of a completed thread its backstop may suspend: no preview used
-/// for 70 minutes, past any hold, or a hold that reached `HOLD_CEILING`.
+/// for a `backstop_period`, or a hold that reached `HOLD_CEILING`.
 fn past_hold() -> String {
     format!(
-        "(COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')"
+        "(COALESCE(e.last_preview_at,e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
+        backstop_period()
     )
 }
 
@@ -392,10 +409,10 @@ fn past_hold() -> String {
 /// up would keep a sandbox running with no bound. Quiescence still waits for any turn
 /// to end before the owner stops a suspended one.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    sqlx::query("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '10 minutes'")
+    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
         .execute(&state.pool)
         .await?;
-    let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1", past_hold()))
+    let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-{}) ORDER BY e.updated_at LIMIT 1", past_hold(), backstop_period()))
         .bind(BACKSTOP_SKIPPED)
         .fetch_optional(&state.pool)
         .await?;
@@ -1058,5 +1075,24 @@ mod tests {
         assert_eq!(requested_binding(&headers).unwrap(), Some(id));
         headers.append(BINDING_HEADER, id.to_string().parse().unwrap());
         assert!(requested_binding(&headers).is_err());
+    }
+    /// The agent's copy (`apps/agent/src/client.rs`) names the same capabilities, in any
+    /// order. The two apps share no crate, so this reads its source.
+    #[test]
+    fn the_agent_limits_its_runtime_to_the_same_capabilities() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../agent/src/client.rs"
+        ))
+        .unwrap();
+        let line = source
+            .lines()
+            .find(|line| line.starts_with("pub const RUNTIME_CAPABILITIES"))
+            .expect("the agent defines RUNTIME_CAPABILITIES on one line");
+        let mut agent: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        let mut studio = RUNTIME_CAPABILITIES.to_vec();
+        agent.sort_unstable();
+        studio.sort_unstable();
+        assert_eq!(agent, studio);
     }
 }

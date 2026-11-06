@@ -1812,6 +1812,19 @@ async fn backstopped(
             .fetch_one(pool)
             .await?;
     let (live, _) = active(state, binding).await?;
+    // A runtime can't claim the backstop's operation ID prefix, so a conflicting request
+    // is never read as the backstop's suspension.
+    let mut tx = pool.begin().await?;
+    assert!(matches!(
+        request_suspension(
+            &mut tx,
+            &live,
+            &json!({"operationId":"backstop:1","generation":1,"draftCheckpoint":"e".repeat(64)})
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    tx.rollback().await?;
     for _ in 0..2 {
         let mut tx = pool.begin().await?;
         assert!(
