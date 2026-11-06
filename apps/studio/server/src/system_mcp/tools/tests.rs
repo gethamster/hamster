@@ -136,7 +136,9 @@ enum Effect {
 /// Every operation a route may run, classified. A new operation fails here until it is.
 fn effect(operation: &str) -> Effect {
     match operation {
-        "threads.list"
+        "release.approvals"
+        | "release.review"
+        | "threads.list"
         | "team.get"
         | "chief.get"
         | "knowledge.list"
@@ -152,7 +154,7 @@ fn effect(operation: &str) -> Effect {
         | "help.get"
         | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
-        "team.answer" | "chief.update" => Effect::ResumesAgentWork,
+        "team.answer" | "chief.update" | "release.approve" => Effect::ResumesAgentWork,
         "chief.cancel" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
         "memory.remember" | "memory.forget" | "knowledge.create" | "webhook.save"
@@ -237,6 +239,7 @@ fn search_and_read_split_queries_from_lookups() {
     assert_eq!(
         routes(Verb::Update),
         [
+            "release.approve",
             "team.answer",
             "chief.update",
             "webhook.save",
@@ -420,6 +423,27 @@ fn the_ontology_and_the_routes_match_both_ways() {
 #[test]
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Read,
+            "releases/approvals".into(),
+            None,
+            "release.approvals",
+            json!({}),
+        ),
+        (
+            Verb::Read,
+            format!("releases/approvals/{T}"),
+            None,
+            "release.review",
+            json!({"submissionId":T}),
+        ),
+        (
+            Verb::Update,
+            format!("releases/approvals/{T}"),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            "release.approve",
+            json!({"submissionId":T,"headSha":"a".repeat(40)}),
+        ),
         (
             Verb::Read,
             "threads".into(),

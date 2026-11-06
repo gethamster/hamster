@@ -50,16 +50,55 @@ pub(crate) async fn perform(
     operation: &str,
     arguments: &Value,
 ) -> AppResult<Value> {
-    let state = scoped_state(state, grant);
     if !arguments.is_object() {
         return Err(AppError::Invalid(
             "Provide operation arguments as an object.".into(),
         ));
     }
-    let result = execute(&state, grant, operation, arguments).await;
-    agent_access::audit_operation(&state, grant, operation, arguments, result.is_ok()).await?;
+    let scoped = scoped_state(state, grant);
+    // Source approval is an organization-admin operation on the grant's exact project.
+    // Its owner checks manage_org and scopes every lookup to the supplied org and project.
+    let result = match operation {
+        "release.approvals" | "release.review" | "release.approve" => {
+            release_approval(state, grant, operation, arguments).await
+        }
+        _ => execute(&scoped, grant, operation, arguments).await,
+    };
+    agent_access::audit_operation(&scoped, grant, operation, arguments, result.is_ok()).await?;
     guard.commit().await?;
     result
+}
+
+async fn release_approval(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    use crate::source::submissions;
+    scoped(&scoped_state(state, grant), grant, grant.project_id).await?;
+    let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
+    if operation == "release.approvals" {
+        return submissions::pending(state, actor, org, project)
+            .await
+            .map(|rows| json!({ "approvals": rows }));
+    }
+    let submission = id(args, "submissionId")?;
+    if operation == "release.review" {
+        let mut review =
+            submissions::review_revision(state, actor, org, project, submission).await?;
+        review["untrusted"] = json!(["diff"]);
+        return Ok(review);
+    }
+    submissions::approve_revision(
+        state,
+        actor,
+        org,
+        project,
+        submission,
+        text(args, "headSha")?,
+    )
+    .await
 }
 
 /// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the

@@ -136,6 +136,14 @@ const DOCUMENT: Seg = Seg::Id {
     name: "documentId",
     arg: "id",
 };
+const RELEASE_APPROVAL: &[Seg] = &[
+    Seg::Lit("releases"),
+    Seg::Lit("approvals"),
+    Seg::Id {
+        name: "submissionId",
+        arg: "submissionId",
+    },
+];
 const TERM: Seg = Seg::Id {
     name: "termId",
     arg: "id",
@@ -163,7 +171,17 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 32] = [
+pub(super) static ROUTES: [Route; 35] = [
+    base(
+        &[Seg::Lit("releases"), Seg::Lit("approvals")],
+        "release.approvals",
+    ),
+    base(RELEASE_APPROVAL, "release.review"),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("headSha"),
+        ..base(RELEASE_APPROVAL, "release.approve")
+    },
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {

@@ -19,7 +19,7 @@ mod selection;
 mod snapshot_source;
 pub(crate) use snapshot_source::{RECIPE, SnapshotSource, dependency_bundle, project_sources};
 mod status;
-mod submissions;
+pub(crate) mod submissions;
 pub(crate) use bindings::thread_repositories;
 pub(crate) use providers::providers_in;
 

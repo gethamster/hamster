@@ -67,6 +67,25 @@ pub(super) async fn list(
     Ok(Json(json!({"submissions":rows,"threads":threads})))
 }
 
+pub(crate) async fn pending(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<Value>> {
+    state.authz.check(actor, org, org, "manage_org").await?;
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', s.id, 'headSha', s.head_sha, 'threadId', s.thread_id)
+         FROM source_submissions s JOIN projects p ON p.id = s.project_id
+         WHERE p.org_id = $1 AND p.id = $2 AND s.state = 'pending'
+         ORDER BY s.created_at DESC, s.id LIMIT 50",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
 pub(super) async fn submit(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -142,13 +161,26 @@ pub(super) async fn approve(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Json(input): Json<Approval>,
 ) -> AppResult<Json<Value>> {
+    approve_revision(&state, user.user_id, org, project, id, &input.head_sha)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn approve_revision(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    head_sha: &str,
+) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let row=sqlx::query("SELECT s.head_sha,s.state FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
-    if row.get::<String, _>("head_sha") != input.head_sha {
+    if row.get::<String, _>("head_sha") != head_sha {
         return Err(AppError::Conflict(
             "Approve the exact submitted commit.".into(),
         ));
@@ -158,18 +190,20 @@ pub(super) async fn approve(
             "Source changed. Reconcile the thread and submit again.".into(),
         ));
     }
-    sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(user.user_id).execute(&mut *tx).await?;
-    crate::authz::Authorization::bump_in_tx(
-        &mut tx,
-        org,
-        user.user_id,
-        project,
-        "source.approve",
-        json!({"submissionId":id,"headSha":input.head_sha}),
-    )
-    .await?;
+    let updated = sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;
+    if updated.rows_affected() != 0 {
+        crate::authz::Authorization::bump_in_tx(
+            &mut tx,
+            org,
+            actor,
+            project,
+            "source.approve",
+            json!({"submissionId":id,"headSha":head_sha}),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    Ok(Json(json!({"id":id})))
+    Ok(json!({"id":id}))
 }
 
 /// Read the frozen submission, so review never silently follows a moving branch.
@@ -178,14 +212,23 @@ pub(super) async fn detail(
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
-    let row=sqlx::query("SELECT s.thread_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    review_revision(&state, user.user_id, org, project, id)
+        .await
+        .map(Json)
+}
+
+pub(crate) async fn review_revision(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Value> {
+    state.authz.check(actor, org, org, "manage_org").await?;
+    let row=sqlx::query("SELECT s.thread_id,s.base_sha,s.head_sha,s.tree_sha,s.state FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let thread: Uuid = row.get("thread_id");
-    let binding = repository(&state, org, project, thread).await?;
+    let binding = repository(state, org, project, thread).await?;
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
@@ -201,7 +244,7 @@ pub(super) async fn detail(
             None,
         )
         .await?;
-    Ok(Json(
-        json!({"id":id,"headSha":head,"treeSha":row.get::<String,_>("tree_sha"),"diff":diff}),
-    ))
+    Ok(
+        json!({"id":id,"headSha":head,"state":row.get::<String,_>("state"),"treeSha":row.get::<String,_>("tree_sha"),"diff":diff}),
+    )
 }

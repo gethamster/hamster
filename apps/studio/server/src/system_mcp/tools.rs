@@ -311,6 +311,18 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["request"],
             ),
         ),
+        ("release.approvals", object(json!({}), &[])),
+        (
+            "release.review",
+            object(json!({"submissionId":uuid()}), &["submissionId"]),
+        ),
+        (
+            "release.approve",
+            object(
+                json!({"submissionId":uuid(),"headSha":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"}}),
+                &["submissionId", "headSha"],
+            ),
+        ),
         ("threads.list", object(json!({}), &[])),
         (
             "team.get",
