@@ -221,6 +221,7 @@ fn minion_permits(capability: &str) -> bool {
             | "team.validation"
             | "team.code_checkpoint"
             | "team.snapshot_trial"
+            | "team.screenshot"
             | "terminology.check"
     )
 }
@@ -237,6 +238,7 @@ fn minion_authority_excludes_chief_operations() {
         "knowledge.accepted",
         "team.get",
         "team.suspend",
+        "team.screenshot",
     ] {
         assert!(minion_permits(allowed), "{allowed}");
     }
@@ -531,6 +533,7 @@ fn capability_catalog() -> Vec<String> {
         "team.validation",
         "team.code_checkpoint",
         "team.snapshot_trial",
+        "team.screenshot",
         "terminology.check",
         "knowledge.draft",
         "team.delegate",

@@ -101,5 +101,25 @@ class StagePreviewTests(unittest.TestCase):
             release.stage_preview(tracks(), mac, release.manifest_pin(mac, "m.json", b"m"))
 
 
+class StagePlanTests(unittest.TestCase):
+    def test_mac_assets_are_published_with_the_immutable_release(self):
+        files = [Path("/w/system-update-local-darwin-arm64.json"), Path("/w/catalog.json"), Path("/w/a.tar.gz")]
+        linux = [Path("/w/linux.json")]
+        plan = release.stage_plan("v9", COMMIT, [("mac", OSS + "v9/", files),
+                                                 ("linux", "gs://bucket/releases/v9-linux/", linux)], "project")
+        self.assertEqual(len(plan), 2)
+        self.assertEqual(plan[0][:4], ["gh", "release", "create", "v9"])
+        self.assertEqual(plan[0][-3:], files)
+        self.assertFalse(any(command[:3] == ["gh", "release", "upload"] for command in plan))
+        self.assertEqual(plan[1], ["gcloud", "storage", "cp", "--no-clobber", *linux,
+                                   "gs://bucket/releases/v9-linux/", "--project=project"])
+
+    def test_assets_must_belong_to_the_release(self):
+        with self.assertRaisesRegex(ValueError, "this release tag"):
+            release.stage_plan("v9", COMMIT, [("mac", OSS + "v8/", [])], "project")
+        with self.assertRaisesRegex(ValueError, "private prefix"):
+            release.stage_plan("v9", COMMIT, [("linux", "gs://bucket/releases/v8-linux/", [])], "project")
+
+
 if __name__ == "__main__":
     unittest.main()

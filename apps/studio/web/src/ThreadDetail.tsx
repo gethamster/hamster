@@ -4,6 +4,8 @@ import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
 import { previewPlacements } from "./preview-line.mjs";
 import { PreviewLine } from "./PreviewLine";
+import { screenshotPairs } from "./screenshot-line.mjs";
+import { ScreenshotLine } from "./ScreenshotLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
 import { useActionFeedback } from "./components/ActionFeedback";
@@ -157,6 +159,12 @@ export function Detail({
     : [];
   const previewsAt = (index: number) => previews.filter(placed => placed.index === index)
     .map(placed => <PreviewLine key={`${placed.preview.generation ?? ""}:${placed.preview.port}`} line={placed.line} />);
+  // Each sandbox's Before | After screenshots sit at the newer shot's time, like the start images.
+  const screenshots = conversation.id === thread.id
+    ? screenshotPairs(thread.id, timed ? displayedConversation.messages : [], thread.teamWork?.screenshots)
+    : [];
+  const screenshotsAt = (index: number) => screenshots.filter(placed => placed.index === index)
+    .map(placed => <ScreenshotLine key={placed.pair.key} pair={placed.pair} />);
   const currentPrototype = thread.records.prototypes.find(
     (p: { revision: number }) => p.revision === thread.revision,
   );
@@ -397,6 +405,7 @@ export function Detail({
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {startImagesAt(index)}
                   {previewsAt(index)}
+                  {screenshotsAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText}</p>}
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
@@ -476,6 +485,7 @@ export function Detail({
               )}
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
+              {screenshotsAt(displayedConversation.messages.length)}
               <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>

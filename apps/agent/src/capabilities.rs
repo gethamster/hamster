@@ -156,6 +156,8 @@ where
                         .await
                     } else if name == "preview_open" {
                         crate::preview::open(client, serde_json::from_value(args)?).await
+                    } else if name == "thread_screenshot" {
+                        crate::screenshot::take(client, serde_json::from_value(args)?).await
                     } else if name == "snapshot_trial" {
                         crate::snapshot_trial::execute(client, serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
@@ -427,6 +429,11 @@ pub async fn native_tools(
             "team.preview",
             Collaboration,
             "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox and wait until it answers on 127.0.0.1; this tool refuses a port that does not answer GET / with a 2xx or 3xx status. Pass start, the one-line command that starts the app again from a fresh boot (for example `cd /sandbox/app && npm run dev -- --port 3000`). Name it briefly (for example web). Only the declared port is reachable, and only by members who can run this thread. The preview stops when this sandbox stops and comes back when it wakes. Use a stable operationId; calling again for the same port returns the same preview."
+            crate::screenshot::Take,
+            "thread_screenshot",
+            "team.screenshot",
+            Collaboration,
+            "Attach a screenshot of the app this thread changes to the thread: label before (the base commit) or after (the final commit), both of the same page. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. Members who can read the thread see the pair. One before and one after per sandbox; a retry with the same operationId returns the same screenshot. A screenshot is not validation or delivery."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

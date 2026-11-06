@@ -99,17 +99,21 @@ the thread's repositories at a commit the runtime resolved (committed, pushed an
 passing `system-agent recipe check`); it never changes the served snapshot.
 `preview_open` (`team.preview`) records one app port that answers HTTP on the
 sandbox loopback, with the command that starts it, for the current generation
-(at most 4). Only a member with `execute` on the thread opens it, at
+(at most 4). Only a member with `execute` on both the project and the thread opens it, at
 `/sandbox-previews/open/{thread}/{port}` on the preview runtime; a reader sees the
 preview without a link. The runtime resolves the thread through
 `POST /internal/sandbox/preview/resolve`, which also asks to wake a suspended
 sandbox, then authorizes the `tm-` sandbox with that `port`. Studio checks
-`execute` on the thread for any member, never the starter's private
-conversation, admits only a port the current generation declared, and records
+`execute` on the project and on the thread for any member, never the starter's
+private conversation, admits only a port the current generation declared, and records
 the use. While a preview was used in the last 10 minutes, a `team.suspend` is
 held (`{"held":true}`) for at most 60 minutes. A new generation ends earlier
 previews; its owner restarts the previous generation's apps, and the agent
-declares them again without a model turn. Studio serves no preview traffic. A
+declares them again without a model turn. Studio serves no preview traffic.
+`thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
+before or after, for the current generation; Studio stores it in object storage
+and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
+who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
 failed or missing-toolchain runs, and publishes
