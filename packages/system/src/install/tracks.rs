@@ -9,6 +9,9 @@ use std::{collections::BTreeMap, fs, io::Read, path::Path};
 const PUBLIC_KEY: &str = include_str!("../../../../distribution/native/release-public-key.pem");
 pub(super) const SNAPSHOT_DIRECTORY: &str = "release-track";
 const MAX_TARGET_BYTES: u64 = 4 * 1024 * 1024;
+/// The hosted per-tenant sandbox preview. A Kubernetes track may enroll it for
+/// hosted tenants; a cloud installation has no placement for it and does not run it.
+pub(crate) const TENANT_PREVIEW: &str = "sandbox-preview";
 
 pub struct Selection {
     pub track: Track,
@@ -18,11 +21,17 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub fn snapshot(&self) -> Result<Value> {
-        let target = &self.release.targets[&self.target];
-        let artifacts = target
+    /// The selected target's components this installation runs and records.
+    pub fn deployed(&self) -> impl Iterator<Item = &String> {
+        self.release.targets[&self.target]
             .components
             .iter()
+            .filter(|id| id.as_str() != TENANT_PREVIEW)
+    }
+
+    pub fn snapshot(&self) -> Result<Value> {
+        let artifacts = self
+            .deployed()
             .map(|id| {
                 (
                     id.clone(),
@@ -32,9 +41,8 @@ impl Selection {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let versions = target
-            .components
-            .iter()
+        let versions = self
+            .deployed()
             .map(|id| {
                 (
                     id.clone(),

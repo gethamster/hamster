@@ -6,17 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The hosted per-tenant sandbox preview. A Kubernetes track may enroll it for
-/// hosted tenants; a cloud install has no placement for it and does not run it.
-const TENANT_PREVIEW: &str = "sandbox-preview";
-
-fn deployed(selection: &Selection) -> impl Iterator<Item = &String> {
-    selection.release.targets[&selection.target]
-        .components
-        .iter()
-        .filter(|id| id.as_str() != TENANT_PREVIEW)
-}
-
 pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()> {
     ensure!(
         selection.manifest["schema_version"] == 1
@@ -28,7 +17,7 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
         .context("Kubernetes target components missing")?;
     let required = &selection.release.targets[&selection.target].components;
     ensure!(
-        pins.len() == required.len(),
+        pins.keys().collect::<BTreeSet<_>>() == required.iter().collect(),
         "Kubernetes image lock component set differs from track"
     );
     for (id, pin) in pins {
@@ -77,10 +66,10 @@ pub(super) fn configure(config: &mut Value, selection: &Selection) -> Result<()>
         }
     }
     ensure!(
-        configured == deployed(selection).cloned().collect(),
+        configured == selection.deployed().cloned().collect(),
         "track must select every configured Kubernetes image; partial component overrides are unsupported"
     );
-    for id in deployed(selection) {
+    for id in selection.deployed() {
         let component = &selection.release.components[id];
         let artifact = &component.artifacts[&selection.target];
         let (version, source_commit) = component.revision_for(&selection.target);
@@ -150,7 +139,7 @@ pub(super) fn verify_images(stack: &Value, selection: &Selection) -> Result<()> 
         .filter(|container| container["ready"] == true && container["state"]["running"].is_object())
         .filter_map(|container| container["imageID"].as_str())
         .collect();
-    for id in deployed(selection) {
+    for id in selection.deployed() {
         let image = selection.manifest["components"][id]["image"]
             .as_str()
             .context("component image missing")?;
@@ -296,7 +285,10 @@ fn projection_matches(stack: &Value, snapshot: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release_tracks::{Track, TrackRelease};
+    use crate::{
+        install::tracks::TENANT_PREVIEW,
+        release_tracks::{Track, TrackRelease},
+    };
 
     fn selection() -> Selection {
         let image = format!("ghcr.io/gethamster/studio@sha256:{}", "a".repeat(64));
@@ -453,6 +445,22 @@ mod tests {
         let mut configured = json!({"images":{"applications":{"studio":{"image":"old"}},
             "components":{TENANT_PREVIEW:{"image":"old"}}}});
         assert!(configure(&mut configured, &selected).is_err());
+        // The image lock still pins exactly the track's components, preview included.
+        let pins = selected.manifest["components"].as_object_mut().unwrap();
+        let pin = pins.remove(TENANT_PREVIEW).unwrap();
+        let mut projected = json!({"images":{"applications":{"studio":{"image":"old"}}}});
+        assert!(configure(&mut projected, &selected).is_err());
+        selected.manifest["components"]["other"] = pin.clone();
+        assert!(configure(&mut projected, &selected).is_err());
+        let pins = selected.manifest["components"].as_object_mut().unwrap();
+        pins.remove("other");
+        pins.insert(TENANT_PREVIEW.into(), pin);
+        // The installed snapshot records only what the cloud install runs, so a
+        // track may later drop the preview without refusing the cloud update.
+        let snapshot = selected.snapshot().unwrap();
+        assert!(snapshot["component_versions"].get(TENANT_PREVIEW).is_none());
+        assert!(snapshot["artifact_digests"].get(TENANT_PREVIEW).is_none());
+        assert!(snapshot["component_versions"].get("studio").is_some());
         let stack = json!({"cluster":{"gcp_project":"example","zone":"us-central1-a",
             "name":"cluster","namespace":"system","kube_context":"gke_example_us-central1-a_cluster"}});
         crate::cluster::COMMAND_HOOK.with(|hook| *hook.borrow_mut()=Some(Box::new(|_,_,_| {
