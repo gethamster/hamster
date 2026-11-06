@@ -1335,7 +1335,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("available", true, false)),
             format!(
-                "Delivered. The change is ready to submit for review — submit it on the card or in Studio: {review}{links}"
+                "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}{links}"
             ),
         ),
         (
@@ -1347,7 +1347,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("pending", true, true)),
             format!(
-                "Changes awaiting your approval — approve and merge on the card or in Studio: {review}{links}"
+                "Changes awaiting your approval — open it in Studio to approve and merge it: {review}{links}"
             ),
         ),
         (

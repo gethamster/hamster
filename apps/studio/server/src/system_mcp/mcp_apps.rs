@@ -44,8 +44,8 @@ pub const WALKTHROUGH_META: &str = "supabuild/walkthrough";
 /// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
 pub const DECIDE: &str = "decide_proposal";
-/// Prefixes a card decision's operation id in its receipt key, apart from Studio's own ids.
-pub const DECIDE_KEY_PREFIX: &str = "mcp-app:";
+/// Prefixes a card action's operation id in its receipt key, apart from Studio's own ids.
+pub const CARD_KEY_PREFIX: &str = "mcp-app:";
 /// The audit label of a card decision: an `agent.operation` audit row with this operation,
 /// outside the `external_agents` catalogue.
 pub const DECIDE_AUDIT: &str = "mcp_apps.decide";
@@ -105,8 +105,9 @@ pub fn routed(host: &agent_access::Host) -> bool {
 /// and the change actions) from its model, showing them only to the person on the card.
 /// Studio can't see who clicked: an agent on a host that ignored visibility could call them
 /// with the member's authority. `decide_proposal` matches what the person can already ask
-/// their agent for (`update knowledge/<documentId>/decision`); the change actions have no
-/// agent path.
+/// their agent for (`update knowledge/<documentId>/decision`). The change actions go further
+/// (merging, or a message Studio records as the person's own), so each also needs the card's
+/// one-time approval (`approvals`), which only the card sees.
 pub fn decides(host: &agent_access::Host) -> bool {
     routed(host)
 }
@@ -337,6 +338,7 @@ pub enum ChangeRequest {
         thread: Uuid,
         message: String,
         operation: Uuid,
+        approval: String,
     },
 }
 
@@ -356,6 +358,7 @@ struct AskInput {
     thread_id: Uuid,
     message: String,
     operation_id: Uuid,
+    approval: String,
 }
 
 impl ChangeAction {
@@ -438,9 +441,9 @@ impl ChangeAction {
                 json!({
                     "thread_id": uuid("The delivery thread's id"),
                     "message": {"type":"string","minLength":1,"maxLength":4000,"description":"The person's message, in their words"},
-                    "operation_id": operation,
+                    "operation_id": operation, "approval": approval,
                 }),
-                &["thread_id", "message", "operation_id"][..],
+                &["thread_id", "message", "operation_id", "approval"][..],
             ),
         };
         json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
@@ -518,6 +521,7 @@ impl ChangeAction {
                     thread: input.thread_id,
                     message: input.message,
                     operation: input.operation_id,
+                    approval: input.approval,
                 }
             }
         })

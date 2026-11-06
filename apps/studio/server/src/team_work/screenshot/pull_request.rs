@@ -39,7 +39,7 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
         .collect();
     let Some((full_name, number)) = super::super::completion::pull_request(&summary, &names)
         .as_deref()
-        .and_then(pull_request_number)
+        .and_then(crate::github::pull_request_number)
     else {
         return Ok(());
     };
@@ -106,14 +106,6 @@ fn thread_branch(branch: &str, thread: Uuid) -> bool {
         .strip_prefix("system/")
         .map(|rest| rest.split('-').next().unwrap_or_default())
         .is_some_and(|short| short.len() >= 7 && thread.simple().to_string().starts_with(short))
-}
-
-/// `https://github.com/<owner>/<repo>/pull/<n>` as (`owner/repo`, n).
-fn pull_request_number(url: &str) -> Option<(String, u64)> {
-    let (name, number) = url
-        .strip_prefix("https://github.com/")?
-        .split_once("/pull/")?;
-    Some((name.to_owned(), number.parse().ok()?))
 }
 
 /// The marked Walkthrough section: each (item, image URL) in order under its caption, a
@@ -258,6 +250,7 @@ mod tests {
 
     #[test]
     fn only_a_github_pull_request_url_names_one() {
+        use crate::github::pull_request_number;
         assert_eq!(
             pull_request_number("https://github.com/acme/app/pull/92"),
             Some(("acme/app".into(), 92))

@@ -11,7 +11,6 @@ export type ReleaseChange = {
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
 };
-export { changeLabels } from './change-labels.mjs';
 
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes`;

@@ -747,13 +747,13 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
         );
     }
     assert!(matches!(
-        ChangeAction::AskForChanges.request(&json!({"thread_id": id, "message": "Make it blue.", "operation_id": op})),
+        ChangeAction::AskForChanges.request(&json!({"thread_id": id, "message": "Make it blue.", "operation_id": op, "approval": "a"})),
         Ok(ChangeRequest::Ask { thread, .. }) if thread == id
     ));
     for message in [String::new(), "x".repeat(4001)] {
         assert!(
             ChangeAction::AskForChanges
-                .request(&json!({"thread_id": id, "message": message, "operation_id": op}))
+                .request(&json!({"thread_id": id, "message": message, "operation_id": op, "approval": "a"}))
                 .is_err()
         );
     }
@@ -1793,7 +1793,7 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'=$1 AND data->>'operationId'=$2",
     )
     .bind(DECIDE_AUDIT)
-    .bind(format!("{DECIDE_KEY_PREFIX}{operation}"))
+    .bind(format!("{CARD_KEY_PREFIX}{operation}"))
     .fetch_one(&pool)
     .await?;
     assert_eq!(audited, 2, "each call is audited");

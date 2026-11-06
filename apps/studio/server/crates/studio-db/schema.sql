@@ -1632,8 +1632,7 @@ CREATE TABLE public.mcp_card_approvals (
     change_id text NOT NULL,
     head_sha text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    operation_id uuid,
-    CONSTRAINT mcp_card_approvals_action_check CHECK ((action = ANY (ARRAY['submit_change'::text, 'approve_change'::text])))
+    operation_id uuid
 );
 
 --
@@ -3821,6 +3820,13 @@ ALTER TABLE ONLY public.local_credentials
 
 ALTER TABLE ONLY public.local_credentials
     ADD CONSTRAINT local_credentials_username_key UNIQUE (username);
+
+--
+-- Name: mcp_card_approvals mcp_card_approvals_action_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.mcp_card_approvals
+    ADD CONSTRAINT mcp_card_approvals_action_check CHECK ((action = ANY (ARRAY['submit_change'::text, 'approve_change'::text, 'ask_for_changes'::text]))) NOT VALID;
 
 --
 -- Name: mcp_card_approvals mcp_card_approvals_pkey; Type: CONSTRAINT; Schema: public; Owner: -

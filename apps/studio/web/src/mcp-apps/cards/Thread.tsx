@@ -5,7 +5,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
 import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Chip, Empty, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
+import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 
 function deliveryLabel(delivery: ThreadDelivery) {
   return DELIVERY_LABELS[delivery.state] ?? "Pending";
@@ -161,9 +161,9 @@ function Changes({ card }: { card: ThreadCard }) {
 }
 
 /** Fullscreen's composer, as Studio's thread composer routes it: an open thread's agent takes the message as its next
- * instruction (`message threads/<id>`); a finished thread's message goes to its Chief (`ask_for_changes`), which
- * starts a follow-up thread. A blocked or failed thread, or one waiting on an answer, says so instead. A retry of the
- * same words sends the same key. */
+ * instruction (`message threads/<id>`); a finished thread's message goes to its Chief (`ask_for_changes`, with the
+ * card's one-time approval), which starts a follow-up thread. A blocked or failed thread, or one waiting on an answer,
+ * says so instead. A retry of the same words sends the same key; a refused ask re-reads the card for a new approval. */
 function Composer({ card }: { card: ThreadCard }) {
   const { mode, note } = threadComposer(card);
   const [text, setText] = useState("");
@@ -176,15 +176,15 @@ function Composer({ card }: { card: ThreadCard }) {
     const operation = operationFor(pending.current, message, () => crypto.randomUUID());
     pending.current = operation;
     const result = mode === "ask"
-      ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id })
+      ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id, approval: card.approvals.ask })
       : await bridge.callTool("message", { path: `threads/${card.threadId}?key=${operation.id}`, body: message });
     const outcome = decideOutcome(result, card.studioUrl, { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
     if (outcome.done) {
       setText("");
       setSent(mode === "ask" ? THREAD_WORDS.asked : THREAD_WORDS.sent);
       void bridge.updateModelContext(`The person ${mode === "ask" ? "asked for changes to" : "messaged"} ${fence(card.title)} from its card: ${fence(message)}`);
-      await refresh(card.threadId);
     }
+    if (outcome.done || (mode === "ask" && outcome.refresh)) await refresh(card.threadId);
     // A host refusal may have reached Studio: keep its key, so sending again replays rather than sending twice.
     pending.current = outcome.retry || outcome.host ? operation : null;
     return outcome;
@@ -202,15 +202,9 @@ function Composer({ card }: { card: ThreadCard }) {
   </Section>;
 }
 
-/** The decision the thread delivers, as a quiet chip: linked to it when its project is known. */
-function Provenance({ card }: { card: ThreadCard }) {
-  if (!card.provenance) return null;
-  return <div className="mcp-apps-chips"><Chip label={THREAD_WORDS.scope} title={card.provenance.title} href={card.provenance.studioUrl || undefined} /></div>;
-}
-
-/** The thread's full page: title and pill, the meta line and what it delivers; the walkthrough, the change, the
- * agent's progress, questions and any delivery that hasn't landed; then, below the scrolling page, the composer and
- * the change's actions. */
+/** The thread's full page: title and pill, and the meta line; the walkthrough, the change, the agent's progress,
+ * questions and any delivery that hasn't landed; then, below the scrolling page, the composer and the change's
+ * actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card);
   const line = threadMeta(card);
@@ -221,7 +215,6 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
         <Heading title={card.title} pill={card.change?.label ?? card.state} />
         {line && <p className="mcp-apps-muted">{line}</p>}
       </div>
-      <Provenance card={card} />
       {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
       <Gallery card={card} />
       <Changes card={card} />

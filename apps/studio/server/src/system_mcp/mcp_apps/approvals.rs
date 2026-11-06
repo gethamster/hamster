@@ -1,8 +1,10 @@
 //! A thread card's one-time approvals. `submit_change` and `approve_change` act with the
-//! person's own Git access, and only their card may call them: hosts hide card tools from the
-//! model, and a host that leaked one would let the model merge. So `show_thread` mints an
+//! person's own Git access, and `ask_for_changes` sends a message Studio records as theirs;
+//! only their card may call them: hosts hide card tools from the model, and a host that
+//! leaked one would let the model merge, or speak for the person. So `show_thread` mints an
 //! approval for each change action its person may take, bound to them, the project, the
-//! change and its head, and hands it to the card alone, in widget-only `_meta`
+//! change and its head (a finished thread, for asking), and hands it to the card alone, in
+//! widget-only `_meta`
 //! (`APPROVAL_META`). The action needs it: it expires after `LIFETIME`, and its first
 //! operation spends it, so only a replay of that operation passes again.
 use super::ChangeAction;
@@ -108,38 +110,65 @@ pub async fn spend(
     ))
 }
 
-/// A thread card's approval, added to its widget-only `_meta` under its tool's name: for the
-/// step the card offers its person, as the card picks it (`changeStep`): submitting an
-/// available change they may review, or approving a pending one they may approve. None for
-/// any other card, or when one can't be made: the card then offers the step, which is
-/// refused, and its re-read tries again.
+/// The approval binding of a finished thread's `ask_for_changes`: the thread itself, at no
+/// commit, since asking moves no Git.
+pub fn ask_binding(thread: &str) -> String {
+    format!("thread:{thread}")
+}
+
+/// A thread card's approvals, added to its widget-only `_meta` under each tool's name: for
+/// the change's step the card offers its person, as the card picks it (`changeStep`):
+/// submitting an available change they may review, or approving a pending one they may
+/// approve; and for a finished thread, asking it for changes (`ask_for_changes`). None for any
+/// other card, or when one can't be made: the card then offers the step, which is refused,
+/// and its re-read tries again.
 pub async fn for_card(pool: &PgPool, grant: &Grant, result: &mut Value) {
-    let change = &result["structuredContent"]["sourceChange"];
-    let action = match (
+    if !result["_meta"].is_object() {
+        return;
+    }
+    let status = &result["structuredContent"];
+    let change = &status["sourceChange"];
+    let step = match (
         change["state"].as_str(),
         change["canReview"] == true,
         change["canApprove"] == true,
     ) {
-        (Some("available"), true, _) => ChangeAction::Submit,
-        (Some("pending"), _, true) => ChangeAction::Approve,
-        _ => return,
+        (Some("available"), true, _) => Some(ChangeAction::Submit),
+        (Some("pending"), _, true) => Some(ChangeAction::Approve),
+        _ => None,
     };
-    let (Some(change_id), Some(head_sha), true) = (
-        change["id"].as_str(),
-        change["headSha"].as_str(),
-        result["_meta"].is_object(),
-    ) else {
-        return;
-    };
-    match mint(pool, grant, action, change_id, head_sha).await {
-        Ok(approval) => result["_meta"][APPROVAL_META] = json!({action.name(): approval}),
-        Err(error) => {
-            tracing::warn!(
-                ?error,
-                change_id,
-                "System MCP could not mint a card approval"
-            );
+    let mut wanted: Vec<(ChangeAction, String, String)> = Vec::new();
+    if let (Some(action), Some(change_id), Some(head_sha)) =
+        (step, change["id"].as_str(), change["headSha"].as_str())
+    {
+        wanted.push((action, change_id.to_owned(), head_sha.to_owned()));
+    }
+    if status["state"] == "completed"
+        && let Some(thread) = status["threadId"].as_str()
+    {
+        wanted.push((
+            ChangeAction::AskForChanges,
+            ask_binding(thread),
+            String::new(),
+        ));
+    }
+    let mut approvals = serde_json::Map::new();
+    for (action, change_id, head_sha) in wanted {
+        match mint(pool, grant, action, &change_id, &head_sha).await {
+            Ok(approval) => {
+                approvals.insert(action.name().into(), approval.into());
+            }
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    change_id,
+                    "System MCP could not mint a card approval"
+                );
+            }
         }
+    }
+    if !approvals.is_empty() {
+        result["_meta"][APPROVAL_META] = Value::Object(approvals);
     }
 }
 
