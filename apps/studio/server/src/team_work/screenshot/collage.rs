@@ -19,19 +19,27 @@ const PAPER: Rgb<u8> = Rgb([255, 255, 255]);
 /// result to the thread's status.
 const BUDGET: usize = 64 * 1024;
 
-/// `shots` (label, PNG), at least one, left to right in one JPEG within the budget, or None
-/// when even the lowest quality is over it. A screenshot is never enlarged.
+/// `shots` (label, PNG) left to right in one JPEG within the budget. A screenshot that can't
+/// be decoded within the limits is left out; None when none is left or even the smallest
+/// JPEG is over the budget. A screenshot is never enlarged.
 pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec<u8>>> {
     let mut panels = Vec::with_capacity(shots.len());
     for (label, png) in shots {
-        // A small PNG can hold a huge blank image: bound what decoding may allocate.
+        // A small PNG can hold a huge blank image: bound what decoding may allocate. 192 MiB
+        // holds a 2880 px wide retina page 16,384 px tall.
         let mut reader = ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
         let mut limits = Limits::default();
         limits.max_image_width = Some(4096);
         limits.max_image_height = Some(16384);
-        limits.max_alloc = Some(64 * 1024 * 1024);
+        limits.max_alloc = Some(192 * 1024 * 1024);
         reader.limits(limits);
-        let shot = reader.decode()?;
+        let shot = match reader.decode() {
+            Ok(shot) => shot,
+            Err(error) => {
+                tracing::warn!(label, %error, "A thread screenshot is left out of its image");
+                continue;
+            }
+        };
         let width = shot.width().min(SHARE);
         let height = (u64::from(shot.height()) * u64::from(width) / u64::from(shot.width()))
             .clamp(1, MAX_HEIGHT.into()) as u32;
@@ -44,6 +52,9 @@ pub(super) fn stitch(shots: &[(&str, Vec<u8>)]) -> image::ImageResult<Option<Vec
             *label,
             imageops::resize(&top, width, height, imageops::FilterType::Triangle),
         ));
+    }
+    if panels.is_empty() {
+        return Ok(None);
     }
     let tallest = panels
         .iter()
@@ -199,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn a_small_screenshot_is_not_enlarged_and_a_broken_or_huge_one_is_refused() {
+    fn a_small_screenshot_is_not_enlarged_and_a_broken_or_huge_one_is_left_out() {
         let image = decoded(
             &stitch(&[
                 ("Before", png(320, 200, false)),
@@ -209,10 +220,19 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(image.dimensions(), (1024, PAD + BAND + 200 + PAD));
-        assert!(stitch(&[("Before", b"\x89PNG\r\n\x1a\nbroken".to_vec())]).is_err());
-        assert!(
-            stitch(&[("Before", png(4097, 8, false))]).is_err(),
-            "too wide to decode"
+        let broken = b"\x89PNG\r\n\x1a\nbroken".to_vec();
+        let kept = stitch(&[("Before", broken.clone()), ("After", png(320, 200, false))])
+            .unwrap()
+            .expect("the After alone");
+        assert_eq!(
+            decoded(&kept).dimensions(),
+            (PAD + 488 + PAD, PAD + BAND + 200 + PAD)
+        );
+        assert_eq!(stitch(&[("Before", broken)]).unwrap(), None);
+        assert_eq!(
+            stitch(&[("Before", png(4097, 8, false))]).unwrap(),
+            None,
+            "too wide"
         );
     }
 }
