@@ -469,6 +469,11 @@ impl Call {
     pub fn operation(&self) -> &'static str {
         self.route.operation
     }
+
+    /// Whether this reads a whole delivery thread (`threads/<threadId>`).
+    pub fn is_thread(&self) -> bool {
+        self.route.operation == "team.get" && self.route.project.is_none()
+    }
 }
 
 pub enum Resolved {
@@ -636,10 +641,11 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 6] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 7] = [
     "title",
     "results",
     "progress",
+    "pullRequest",
     "questions",
     "validationRuns",
     "recovery",

@@ -251,7 +251,7 @@ pub(super) async fn observe<K: Observed>(
     };
     let mut complete = true;
     for (resource, at, read) in changed {
-        let status = match read {
+        let mut status = match read {
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
             None => {
@@ -267,6 +267,15 @@ pub(super) async fn observe<K: Observed>(
                 }
             }
         };
+        // A thread's payload carries the screenshot and preview links its read tool gives.
+        if offer.name == THREAD_UPDATED {
+            links::annotate(
+                offer.operation,
+                &mut status,
+                state.config.origin(),
+                grant.project_id,
+            );
+        }
         let observed = K::of(&status);
         if progress_held(state, subscription, resource, &observed, now).await? {
             continue;
