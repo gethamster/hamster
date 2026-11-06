@@ -686,6 +686,11 @@ async fn explicit_revoke_and_limits_cannot_be_bypassed_with_new_operations() {
     let _second = issue(&f).await;
     let response=control_router(f.app.clone()).oneshot(control_request(&f,"/sandbox-previews/launch",json!({"conversation_id":f.conversation,"sandbox_name":"system-work","port":8080,"operation_id":Uuid::new_v4()}))).await.expect("HTTP");
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    // The open page stops waiting on exactly this text (`sessionsFull` in web/main.tsx).
+    assert_eq!(
+        value(response).await["error"],
+        "Too many previews are open. Try again later."
+    );
     let response = control_router(f.app.clone())
         .oneshot(control_request(
             &f,
