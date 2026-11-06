@@ -238,7 +238,7 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
     pins = {}
     for name, artifact in catalog_artifacts.items():
         override = overrides.get(name, {})
-        require(isinstance(override, dict) and set(override).issubset({'kind', 'version', 'release'}), 'invalid artifact override fields')
+        require(isinstance(override, dict) and set(override).issubset({'kind', 'version', 'release', 'uri'}), 'invalid artifact override fields')
         require(native_baseline is None or 'release' not in override, 'Archive locations derive from the signed baseline')
         old = {} if native_baseline is None else native_baseline['artifacts'].get(name, {})
         if old and all(old.get(field) == value for field, value in
@@ -261,8 +261,17 @@ def build_payload(catalog, *, scope, release_id, generation, system_version,
             path = Path(artifacts) / artifact['archive']
             require(not path.is_symlink() and path.is_file() and stat.S_ISREG(path.stat().st_mode), 'artifact must be a regular file')
             require(path.stat().st_size == artifact['bytes'] and digest(path) == artifact['sha256'], 'native archive checksum or length differs from catalog')
+        uri = override.get('uri')
+        if uri is not None:
+            require(platform == 'linux-x86_64' and scope == 'local'
+                    and uri == ('https://dl.tryhamster.dev/releases/components/' + name
+                                + '/local-linux-x86_64/' + artifact['sourceCommit'] + '/'
+                                + artifact['sha256'] + '/' + artifact['archive']),
+                    'direct component URI must bind the exact Linux archive')
+        else:
+            uri = prefix + (release_id if native_baseline is not None else tag) + '/' + artifact['archive']
         pins[name] = {'kind': kind, 'version': version,
-                      'uri': prefix + (release_id if native_baseline is not None else tag) + '/' + artifact['archive'],
+                      'uri': uri,
                       'sha256': artifact['sha256'], 'bytes': artifact['bytes'],
                       'source_commit': artifact['sourceCommit']}
     owner = catalog.get('applications', {}).get('manifest', {}).get('applications', {}).get('agent', {}).get(scope, {}).get('sourceRevision')
