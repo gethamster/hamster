@@ -128,9 +128,9 @@ function ProjectChanges({ orgId, projectId, selected, file }: { orgId: string; p
       {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
       {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>}
       <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
-      {(detail.canApprove || detail.canReview) && <div className="flex flex-wrap gap-2">
+      {(detail.canApprove || (detail.provider === 'our_git' && detail.state === 'available' && detail.canReview)) && <div className="flex flex-wrap gap-2">
         {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Merging…' : 'Approve and merge'}</Button>
-          : detail.canReview && <Button disabled={busy} onClick={() => void act('review')}>{busy ? 'Preparing review…' : 'Review this revision'}</Button>}
+          : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}>{busy ? 'Preparing review…' : 'Review this revision'}</Button>}
       </div>}
     </div> : !error && <p role="status" className="text-sm text-muted-foreground">Loading review…</p>
       : <>
