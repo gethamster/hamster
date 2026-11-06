@@ -53,7 +53,7 @@ async fn receive_request(
     } else {
         None
     };
-    if let Some(actor) = actor {
+    if let Some(actor) = actor.filter(|_| !prelude.updates.is_empty()) {
         audit_attempt(
             state,
             config,
@@ -186,9 +186,6 @@ impl Commands {
                 let length =
                     usize::from_str_radix(header, 16).map_err(|_| StatusCode::BAD_REQUEST)?;
                 if length == 0 {
-                    if self.refs.is_empty() {
-                        return Err(StatusCode::BAD_REQUEST);
-                    }
                     return Ok(Some(chunk));
                 }
                 if !(4..=65520).contains(&length) {
@@ -261,6 +258,18 @@ async fn read_commands(body: Body) -> Result<Prelude, StatusCode> {
     while let Some(chunk) = input.next().await {
         let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
         if let Some(carry) = commands.feed(chunk)? {
+            // Git probes chunked RPC authentication with exactly one flush packet.
+            // It carries no ref updates and must never borrow merge authority.
+            if commands.refs.is_empty() {
+                if !carry.is_empty() {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                while let Some(extra) = input.next().await {
+                    if !extra.map_err(|_| StatusCode::BAD_REQUEST)?.is_empty() {
+                        return Err(StatusCode::BAD_REQUEST);
+                    }
+                }
+            }
             return Ok(Prelude {
                 bytes: commands.bytes.freeze(),
                 carry,
