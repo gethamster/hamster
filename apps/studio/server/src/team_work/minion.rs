@@ -282,24 +282,15 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     };
     let thread: Uuid = row.get("thread_id");
     let generation: i64 = row.get("generation");
-    let grant = agent_access::active_grant(state, row.get("grant_id")).await?;
-    let scoped = AppState {
-        authz: Arc::new(
-            state
-                .authz
-                .within_project(grant.org_id, grant.project_id, grant.id),
-        ),
-        ..state.clone()
+    let quiet = match quiescence(state, &row).await {
+        Ok(quiet) => quiet,
+        Err(error) => {
+            // Behind the others, so one thread that cannot be observed stalls none.
+            sqlx::query("UPDATE team_delivery_environments SET updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
+                .bind(thread).bind(generation).execute(&state.pool).await?;
+            return Err(error);
+        }
     };
-    let history =
-        conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id")).await?;
-    let delivered: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
-    )
-    .bind(thread)
-    .fetch_one(&state.pool)
-    .await?;
-    let quiet = observed_lifecycle(&history, usize::try_from(delivered).unwrap_or(usize::MAX));
     let next = if quiet == "running" {
         "suspend_requested"
     } else {
@@ -320,6 +311,37 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     }
     tx.commit().await?;
     Ok(true)
+}
+
+/// The thread's observed lifecycle. An ended grant ends its turns, as in
+/// `team_work::reconcile_one`: it is blocked, and nothing is left to wait for.
+async fn quiescence(state: &AppState, row: &sqlx::postgres::PgRow) -> AppResult<&'static str> {
+    let grant = match agent_access::active_grant(state, row.get("grant_id")).await {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+            return Ok("blocked");
+        }
+        other => other?,
+    };
+    let scoped = AppState {
+        authz: Arc::new(
+            state
+                .authz
+                .within_project(grant.org_id, grant.project_id, grant.id),
+        ),
+        ..state.clone()
+    };
+    let history =
+        conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id")).await?;
+    let delivered: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+    )
+    .bind(row.get::<Uuid, _>("thread_id"))
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(observed_lifecycle(
+        &history,
+        usize::try_from(delivered).unwrap_or(usize::MAX),
+    ))
 }
 
 pub fn router() -> axum::Router<AppState> {

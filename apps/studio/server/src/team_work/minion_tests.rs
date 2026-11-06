@@ -1635,5 +1635,66 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             && continued.contains("within the agreed 120s bound"),
         "{continued}"
     );
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { unstalled(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    Ok(())
+}
+
+/// One suspension that cannot be observed never stalls the others: a thread whose
+/// grant ended has no turn left to wait for, and any other failure moves its thread
+/// behind the rest.
+async fn unstalled(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let ended = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Ended',$5,now()-interval '1 minute')")
+        .bind(ended).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(pool).await?;
+    // Oldest first: an ended grant, then a live one whose history cannot be read
+    // (it has no route), then a live one waiting behind both.
+    let mut threads = Vec::new();
+    for (age, grant) in [(3, ended), (2, grant), (1, grant)] {
+        let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Stalled','Contract')").bind(thread).execute(pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,$2,'tm-stalled',now()-make_interval(days=>$3))")
+            .bind(thread).bind(thread.to_string()).bind(age).execute(pool).await?;
+        threads.push(thread);
+    }
+    let row = |thread: Uuid| {
+        sqlx::query_as::<_, (String, String, bool)>("SELECT e.phase,w.state,e.updated_at>now()-interval '1 minute' FROM team_delivery_environments e JOIN team_work w USING(thread_id) WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    assert!(reconcile_one(state).await?);
+    assert_eq!(
+        row(threads[0]).await?,
+        ("quiesced".into(), "blocked".into(), true),
+        "an ended grant leaves nothing running: the owner may stop it"
+    );
+    assert!(reconcile_one(state).await.is_err());
+    assert_eq!(
+        row(threads[1]).await?,
+        ("suspend_requested".into(), "running".into(), true),
+        "an unreadable history waits behind the rest"
+    );
+    let _ = reconcile_one(state).await;
+    assert_eq!(
+        row(threads[2]).await?.2,
+        true,
+        "the next thread is still observed"
+    );
     Ok(())
 }
