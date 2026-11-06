@@ -414,7 +414,8 @@ async fn lease(app: &App, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
-/// The lease: while the preview is in use, check access every 20 seconds and close
+/// The lease: while the preview is in use, check access once the last check is 20
+/// seconds old, and close
 /// every stream when it fails. Use is a request since the last lease or an open
 /// stream, so a tab holding a live-reload socket counts as looking. An idle
 /// session is not checked; its next request checks first.

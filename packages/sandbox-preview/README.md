@@ -238,7 +238,7 @@ its next request checks first when the last check is 20 seconds old. Requests
 inside one lease ask Studio nothing, so a page of hundreds of files costs no
 authorize calls. Revocation, logout, authority outage, expiry or sandbox
 replacement closes access within one lease plus the 5 second check interval
-and one Studio round trip (about 30 seconds at most), including stalled headers,
+and one Studio round trip (about 35 seconds at worst), including stalled headers,
 backpressured bodies, idle SSE and WebSockets. A process restart invalidates all
 tickets and previews. There is no session credential backup or automatic replay.
 

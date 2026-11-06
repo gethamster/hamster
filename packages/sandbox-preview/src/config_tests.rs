@@ -975,7 +975,12 @@ fn load_logged(source: &TenantSource) -> (anyhow::Result<Config>, String) {
         .with_writer(move || LogWriter(writer.clone()))
         .with_ansi(false)
         .finish();
-    let result = tracing::subscriber::with_default(subscriber, || source.load());
+    // Other tests reach the same warning with no logger; rebuild the callsite
+    // interest so this logger is not skipped.
+    let result = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        source.load()
+    });
     let text = String::from_utf8(logs.lock().expect("log lock").clone()).expect("UTF-8 log");
     (result, text)
 }

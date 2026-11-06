@@ -39,8 +39,8 @@ session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by
 their paths under /sandbox/knowledge (the session reads them there; do not
 paste or paraphrase their content) and asks the session to run the
-repository's own tests (`node --test` for /sandbox/app; when it has none, the
-build or check command that validation below uses).
+repository's own tests (`node --test` for /sandbox/app), or, when it has none, its
+own build or check command, named in the task.
 For a repository, the task also asks the session to work on a new branch named
 `system/<short thread id>-<short slug>` from the default branch, commit with a
 clear message, `git push -u origin` that branch and open a pull request with

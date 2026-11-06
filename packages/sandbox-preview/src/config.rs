@@ -345,8 +345,8 @@ impl Config {
     /// on the separate preview domain `tryhamster.io`. The tenant origin is the
     /// runtime identity's issuer, `https://<host label>.tryhamster.dev`.
     ///
-    /// A tenant without a `thread-minion` owner workload still starts; its
-    /// thread previews are refused at launch.
+    /// A tenant with neither a `thread-minion` owner workload nor a snapshot
+    /// registry still starts; its thread previews are refused at launch.
     ///
     /// # Errors
     /// Rejects missing inputs, a release-cohort-shaped tenant id, an issuer on

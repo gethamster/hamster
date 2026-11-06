@@ -22,7 +22,7 @@ use uuid::Uuid;
 /// How long a session lives after its last successful access check.
 pub(crate) const SESSION_LIFETIME: Duration = Duration::from_secs(3600);
 pub(crate) const TICKET_LIFETIME: Duration = Duration::from_secs(60);
-/// How often an active session asks Studio again; also the revocation bound.
+/// How old the last access check may get before an active session asks Studio again.
 pub(crate) const LEASE: Duration = Duration::from_secs(20);
 /// Concurrent streams per preview, HTTP responses and WebSockets together.
 pub(crate) const STREAMS: usize = 8;
