@@ -176,7 +176,7 @@ impl Store {
                 >= 8
             || count(&next) >= 2
         {
-            return Err(Error::limited());
+            return Err(Error::sessions_full());
         }
         let host = format!(
             "{}-{}.{}",

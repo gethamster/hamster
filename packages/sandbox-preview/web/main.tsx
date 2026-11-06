@@ -13,6 +13,8 @@ type Session={user:Named;csrfToken:string;organizations:Named[];previewHostPrefi
 type Launch={url:string;ticket:string};
 const base='/sandbox-previews';
 const unavailable='Preview access is unavailable.';
+// Error::sessions_full in src/lib.rs: the session cap, unlike a busy call window.
+const sessionsFull='Too many previews are open. Try again later.';
 const POLL_MS=5_000;
 const WAKE_MS=180_000;
 
@@ -88,9 +90,9 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
           return;
         }
       }catch(cause){
-        // A busy Studio or a sandbox that is not ready yet is part of waking. A launch's
-        // 429 is the preview session limit, which waiting out the wake does not lift.
-        if(!(cause instanceof Refused&&(cause.status===503||(cause.status===429&&!launching))))throw cause;
+        // A busy Studio or preview service, or a sandbox that is not ready yet, is part of
+        // waking. The session cap is not: waiting out the wake does not lift it.
+        if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)&&!(launching&&cause.message===sessionsFull)))throw cause;
       }
       if(!live)return;
       if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}

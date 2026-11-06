@@ -40,6 +40,14 @@ impl Error {
             "Preview limit reached. Try again later.",
         )
     }
+    /// The cap on open preview sessions, which waiting out a sandbox's wake does not lift.
+    /// The open page matches this message (`sessionsFull` in web/main.tsx).
+    fn sessions_full() -> Self {
+        Self(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many previews are open. Try again later.",
+        )
+    }
     fn threads_unavailable() -> Self {
         Self(
             StatusCode::FORBIDDEN,
