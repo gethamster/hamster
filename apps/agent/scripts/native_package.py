@@ -157,7 +157,10 @@ def clean_environment():
     # In particular: no dotenv, provider credentials, Studio config, RUSTFLAGS or
     # CARGO_ENCODED_RUSTFLAGS from the running candidate enters a build/compile.
     names = ("PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME", "TMPDIR", "SDKROOT",
-             "MACOSX_DEPLOYMENT_TARGET", "SYSTEMROOT", "TEMP", "TMP", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE")
+             "MACOSX_DEPLOYMENT_TARGET", "SYSTEMROOT", "TEMP", "TMP", "SCCACHE_DIR", "SCCACHE_CACHE_SIZE",
+             "CARGO_BUILD_JOBS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+             "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR",
+             "CARGO_HTTP_PROXY", "CARGO_HTTP_CAINFO")
     return {name: os.environ[name] for name in names if name in os.environ}
 
 

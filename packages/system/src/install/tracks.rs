@@ -35,7 +35,15 @@ impl Selection {
         let versions = target
             .components
             .iter()
-            .map(|id| (id.clone(), self.release.components[id].version.clone()))
+            .map(|id| {
+                (
+                    id.clone(),
+                    self.release.components[id]
+                        .revision_for(&self.target)
+                        .0
+                        .to_owned(),
+                )
+            })
             .collect::<BTreeMap<_, _>>();
         Ok(
             json!({"track":self.track,"release_id":self.release.release_id,
