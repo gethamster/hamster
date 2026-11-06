@@ -196,9 +196,10 @@ pub(crate) async fn verify_native(
 
 /// Thread-scoped delivery authority (ADR 0006): no knowledge publication or
 /// other Chief operations, independent of the broader conversation catalog.
-fn minion_permits(capability: &str) -> bool {
+/// `previews` is whether this installation offers `team.preview` (`preview::offered`).
+fn minion_permits(capability: &str, previews: bool) -> bool {
     if capability == "team.preview" {
-        return crate::team_work::preview::offered();
+        return previews;
     }
     matches!(
         capability,
@@ -240,7 +241,7 @@ fn minion_authority_excludes_chief_operations() {
         "team.suspend",
         "team.screenshot",
     ] {
-        assert!(minion_permits(allowed), "{allowed}");
+        assert!(minion_permits(allowed, false), "{allowed}");
     }
     for denied in [
         "knowledge.publish",
@@ -249,30 +250,24 @@ fn minion_authority_excludes_chief_operations() {
         "outreach.prepare",
         "memory.remember",
     ] {
-        assert!(!minion_permits(denied), "{denied}");
+        assert!(!minion_permits(denied, true), "{denied}");
     }
 }
 
 #[cfg(test)]
 #[test]
 fn previews_are_offered_only_where_a_preview_runtime_serves_them() {
-    let offered = || {
+    // Passed in, not read from the environment: tests run in parallel threads.
+    let offered = |previews| {
         (
-            minion_permits("team.preview"),
-            capability_catalog().iter().any(|c| c == "team.preview"),
+            minion_permits("team.preview", previews),
+            capability_catalog(previews)
+                .iter()
+                .any(|c| c == "team.preview"),
         )
     };
-    // SAFETY: no other test reads STUDIO_SANDBOX_PREVIEW_URL.
-    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
-    assert_eq!(offered(), (false, false));
-    unsafe {
-        std::env::set_var(
-            "STUDIO_SANDBOX_PREVIEW_URL",
-            "http://sandbox-preview.team.svc.cluster.local:8082",
-        )
-    };
-    assert_eq!(offered(), (true, true));
-    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
+    assert_eq!(offered(false), (false, false));
+    assert_eq!(offered(true), (true, true));
 }
 
 fn native_assertion(
@@ -521,13 +516,14 @@ pub async fn browser_context(
         resource_id: resource,
         policy_revision: revision,
         external_grant_id: None,
-        capabilities: capability_catalog(),
+        capabilities: capability_catalog(crate::team_work::preview::offered()),
     };
     workspace_action_descriptors(&mut context, None);
     Ok(context)
 }
 
-fn capability_catalog() -> Vec<String> {
+/// `previews` is whether this installation offers `team.preview` (`preview::offered`).
+fn capability_catalog(previews: bool) -> Vec<String> {
     let mut catalog: Vec<String> = [
         "team.progress",
         "team.complete",
@@ -607,7 +603,7 @@ fn capability_catalog() -> Vec<String> {
     .map(String::from)
     .collect();
     // A tenant without a preview runtime offers no preview, so no card links nowhere.
-    if crate::team_work::preview::offered() {
+    if previews {
         catalog.push("team.preview".into());
     }
     catalog
@@ -637,7 +633,8 @@ async fn native_operation(
     Json(input): Json<Operation>,
 ) -> AppResult<Json<Value>> {
     let (claims, minion) = native_claims(&state, &headers, id).await?;
-    if minion.is_some() && !minion_permits(&input.capability) {
+    if minion.is_some() && !minion_permits(&input.capability, crate::team_work::preview::offered())
+    {
         return Err(AppError::Forbidden);
     }
     let guard = match claims.external_grant_id {
