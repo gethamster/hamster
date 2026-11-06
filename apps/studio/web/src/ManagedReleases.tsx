@@ -25,16 +25,16 @@ export function ManagedReleases(props: ProjectSettingsProps) {
   return <section aria-label="Releases" className="release-workspace">
     <PageHeader title="Releases" />
     <PageTabs variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null })}
-      items={[{ value: 'changes', label: 'Changes' }, { value: 'builds', label: 'Builds' }, { value: 'tracks', label: 'Tracks' }]}>
-      {location.view === 'tracks' ? <SystemReleaseTracks selected={location.track} onSelect={track => navigateReleases(project?.id ?? null, { track })} />
-        : project && allowed ? location.view === 'builds' ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} />
-        : <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} />
+      items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}>
+      {location.view === 'tracks' && session.canManageInstance ? <SystemReleaseTracks selected={location.track} onSelect={track => navigateReleases(project?.id ?? null, { track })} />
+        : project && (allowed || project.canReadGit) ? location.view === 'builds' ? allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} /> : <EmptyList message="You don’t have access to this project’s builds." />
+        : <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} />
         : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />}
     </PageTabs>
   </section>;
 }
 
-function ProjectChanges({ orgId, projectId, selected, file, imported }: { orgId: string; projectId: string; selected: string | null; file: string | null; imported: boolean }) {
+function ProjectChanges({ orgId, projectId, selected, file, imported, canManageReleases }: { orgId: string; projectId: string; selected: string | null; file: string | null; imported: boolean; canManageReleases: boolean }) {
   const [changes, setChanges] = useState<ReleaseChange[]>([]);
   const [detail, setDetail] = useState<ReleaseChange | null>(null);
   const [loading, setLoading] = useState(true);
@@ -121,7 +121,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported }: { orgId:
           <div className="flex flex-wrap items-center gap-3">
             {detail.threadId && <Button variant="outline" size="sm" render={<a href={`#thread=${encodeURIComponent(detail.threadId)}`} />} nativeButton={false}>Open thread</Button>}
             {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
-            {detail.mergeSha && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null })}>View builds</Button>}
+            {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null })}>View builds</Button>}
           </div>
         </div>}
         <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
