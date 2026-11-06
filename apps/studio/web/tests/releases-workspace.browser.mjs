@@ -97,6 +97,11 @@ try {
  await page.getByRole('button',{name:'Refresh',exact:true}).click();
  await page.getByText('Removed since General release',{exact:true}).waitFor();
  await page.screenshot({path:'/tmp/release-workspace-tracks.png',fullPage:true,animations:'disabled'});
+ await page.emulateMedia({colorScheme:'dark'});
+ await page.waitForFunction(()=>document.documentElement.classList.contains('dark'));
+ await page.screenshot({path:'/tmp/release-workspace-dark.png',fullPage:true,animations:'disabled'});
+ await page.emulateMedia({colorScheme:'light'});
+ await page.waitForFunction(()=>!document.documentElement.classList.contains('dark'));
  await page.setViewportSize({width:390,height:844});
  await page.waitForFunction(()=>document.querySelector('.page-shell').getBoundingClientRect().left<20&&document.documentElement.scrollWidth<=window.innerWidth);
  assert.equal(await page.locator('.page-shell').count(),1,'responsive layout has one application shell');
