@@ -5,7 +5,7 @@
 //! member is using a preview, so the runtime asks again until it is accepted.
 use crate::{
     client::StudioClient,
-    knowledge_files::request_suspension,
+    knowledge_files::{request_suspension, saved_checkpoint},
     minion::Binding,
     preview::{Open, Restorable, answers, declare},
 };
@@ -35,10 +35,6 @@ const RETRY: Duration = Duration::from_secs(60);
 /// loop begins, so a boot whose restore could not reach Studio leaves it to [`arm`].
 static ARMED: AtomicBool = AtomicBool::new(false);
 
-/// The knowledge copy the model's latest held suspension saved. The loop asks with it,
-/// so Studio records that draft checkpoint; empty until a suspension is held.
-static HELD_DRAFT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
 /// Called by `serve` before the runtime starts. On a boot that carries `previews.json`,
 /// restores the previews and then runs the idle suspension loop on a thread of its own.
 pub fn start() {
@@ -67,18 +63,10 @@ pub fn start() {
 }
 
 /// Starts the idle suspension loop after the model's own suspension was held, unless
-/// this process already runs it, and records the draft that call saved for the loop
-/// to ask with. The loop calls Studio with the client of that held call, limited to
-/// the runtime's capabilities: a boot that restored no previews never read its boot
-/// scope.
-pub fn arm(
-    client: StudioClient,
-    binding: &'static Binding,
-    draft: &[u8],
-) -> Option<tokio::task::JoinHandle<()>> {
-    if let Ok(mut held) = HELD_DRAFT.lock() {
-        *held = draft.to_vec();
-    }
+/// this process already runs it. The loop calls Studio with the client of that held
+/// call, limited to the runtime's capabilities: a boot that restored no previews never
+/// read its boot scope.
+pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::task::JoinHandle<()>> {
     if ARMED.swap(true, Ordering::SeqCst) {
         return None;
     }
@@ -226,22 +214,15 @@ async fn suspend_when_idle(client: StudioClient, binding: &'static Binding) {
                 .and_then(|supervisor| supervisor.any_running())
                 .is_ok_and(|running| !running)
     };
-    // The model's suspension saves the knowledge copy before asking; Studio answers
-    // `held` before recording anything, so the loop asks with that saved copy. A woken
-    // generation that has not been asked to suspend saved none, and sends the empty one.
+    // Studio answers `held` before recording anything, so each ask names the knowledge
+    // copy this process last saved: the held suspension's, or a later turn's edit. A
+    // woken generation that saved none sends the empty draft.
     let suspend = || {
-        let draft = held_draft();
+        let draft = saved_checkpoint();
         let client = &client;
         async move { request_suspension(client, binding, &draft).await }
     };
     retry_suspension(idle, suspend, tokio::time::sleep).await;
-}
-
-fn held_draft() -> Vec<u8> {
-    HELD_DRAFT
-        .lock()
-        .map(|held| held.clone())
-        .unwrap_or_default()
 }
 
 /// After the idle grace, asks for suspension whenever no turn or coding session runs,
@@ -326,13 +307,7 @@ mod tests {
             .unwrap()
         });
         let binding = &*BINDING;
-        let running =
-            arm(StudioClient::for_tests(), binding, b"first state").expect("the loop starts");
-        assert_eq!(
-            held_draft(),
-            b"first state",
-            "the loop asks with the held draft"
-        );
+        let running = arm(StudioClient::for_tests(), binding).expect("the loop starts");
         for _ in 0..16 {
             tokio::task::yield_now().await;
         }
@@ -342,13 +317,8 @@ mod tests {
         );
         running.abort();
         assert!(
-            arm(StudioClient::for_tests(), binding, b"later state").is_none(),
+            arm(StudioClient::for_tests(), binding).is_none(),
             "one loop per process"
-        );
-        assert_eq!(
-            held_draft(),
-            b"later state",
-            "a later held suspension's draft replaces the earlier one"
         );
     }
 

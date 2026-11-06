@@ -166,10 +166,38 @@ fn sandbox_id(sandbox: &dyn RuntimeSandboxSession) -> String {
     }
 }
 async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Result<()> {
+    let state = serde_json::to_string(copy)?;
+    let saved = draft_checkpoint(state.as_bytes());
     sandbox
-        .write_text_file(STATE, serde_json::to_string(copy)?)
+        .write_text_file(STATE, state)
         .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    record_saved(saved);
+    Ok(())
+}
+
+/// The draft checkpoint of the knowledge copy this process last saved, for a
+/// suspension asked outside a turn.
+static SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn draft_checkpoint(draft: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(draft))
+}
+
+fn record_saved(checkpoint: String) {
+    if let Ok(mut saved) = SAVED.lock() {
+        *saved = Some(checkpoint);
+    }
+}
+
+/// The checkpoint of the knowledge copy this process last saved, or of the empty
+/// draft when it saved none.
+pub fn saved_checkpoint() -> String {
+    SAVED
+        .lock()
+        .ok()
+        .and_then(|saved| saved.clone())
+        .unwrap_or_else(|| draft_checkpoint(b""))
 }
 /// Mirror the exact published revision to disk, plus a map of where things are.
 /// Unchanged revisions are left as they are; the published tree is not a draft.
@@ -622,9 +650,9 @@ pub async fn execute(
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
-            let requested = request_suspension(&client, binding, &saved).await?;
+            let requested = request_suspension(&client, binding, &draft_checkpoint(&saved)).await?;
             if requested["held"] == true {
-                crate::preview_runtime::arm(client.clone(), binding, &saved);
+                crate::preview_runtime::arm(client.clone(), binding);
                 return Ok(
                     json!({"held":true,"draftPublished":false,"receipt":requested["receipt"],
                     "sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"],
@@ -943,7 +971,7 @@ pub async fn execute(
 pub async fn request_suspension(
     client: &StudioClient,
     binding: &crate::minion::Binding,
-    draft: &[u8],
+    draft_checkpoint: &str,
 ) -> anyhow::Result<Value> {
     // Active coding work must finish or be cancelled before idling.
     ensure!(
@@ -960,7 +988,7 @@ pub async fn request_suspension(
             "team.suspend",
             json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
                 "generation":binding.generation,
-                "draftCheckpoint":format!("{:x}",Sha256::digest(draft))}),
+                "draftCheckpoint":draft_checkpoint}),
         )
         .await?;
     Ok(json!({"held":receipt["held"] == true,"receipt":receipt,"codeCheckpoint":code}))
@@ -1142,6 +1170,19 @@ pub struct Status {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
+        // No copy saved yet: a woken generation asks with the empty draft.
+        assert_eq!(saved_checkpoint(), format!("{:x}", Sha256::digest(b"")));
+        for state in [r#"{"files":[]}"#, r#"{"files":[{"id":"a"}]}"#] {
+            record_saved(draft_checkpoint(state.as_bytes()));
+            assert_eq!(
+                saved_checkpoint(),
+                format!("{:x}", Sha256::digest(state.as_bytes())),
+                "the latest saved copy, not the one a held suspension saw"
+            );
+        }
+    }
     #[test]
     fn frontmatter_reads_identity_and_extension_fields_for_the_map() {
         let meta = frontmatter(
