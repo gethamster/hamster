@@ -260,8 +260,9 @@ from the stored conversation, checks current Casbin permission under the
 organization revision lock, and reserves a durable sandbox-name binding on
 creation. Callers cannot substitute another conversation or unbound sandbox.
 Delegated agent grants are checked for expiry and revocation. Each request names
-the OpenShell `method` as well as its action: on a thread sandbox, Studio admits
-a member who did not start the thread only for `GetSandbox` and `ForwardTcp`.
+the OpenShell `method` as well as its action, and a TCP `ForwardTcp` names its
+`forward_port`: on a thread sandbox, Studio admits a member who did not start the
+thread only for `GetSandbox` and a `ForwardTcp` to a port the thread declared.
 
 The proxy uses only the enrolled tenant certificate to verify its private
 Studio connection. An independent per-call watchdog checks enrollment and

@@ -542,6 +542,7 @@ async fn authorization_carries_the_project_template_and_returns_its_record() {
         update_profile: None,
         providers: Vec::new(),
         workload_template: Some(template.clone()),
+        forward_port: None,
     };
     let record = json!({"project":PROJECT,"image":format!("{}@sha256:{}", own_repository(), hex('1')),"base_image":format!("sha256:{}", hex('c'))});
     *fixture.state.studio_reply.lock().expect("studio") =

@@ -324,6 +324,7 @@ impl Policy {
             update_profile: None,
             providers: Vec::new(),
             workload_template: None,
+            forward_port: None,
         };
         self.operation = Some(operation.clone());
         Ok(Some(operation))

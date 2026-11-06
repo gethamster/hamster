@@ -47,6 +47,10 @@ struct AuthorizationRequest {
     /// refused.
     #[serde(default)]
     method: Option<String>,
+    /// The loopback port a `ForwardTcp` opens, from sandbox access. A member who did
+    /// not start a thread forwards only to a port its current generation declared.
+    #[serde(default)]
+    forward_port: Option<u16>,
 }
 
 /// The preview runtime's question before it opens a thread's app for a member.
@@ -473,9 +477,14 @@ async fn authorize_request(
     if input.port.is_some() && !thread {
         return Err(AppError::Forbidden);
     }
+    // A preview's forward opens only a port the thread's current generation declared.
     let preview = thread
         && (input.port.is_some()
-            || matches!(input.method.as_deref(), Some("GetSandbox" | "ForwardTcp")));
+            || match input.method.as_deref() {
+                Some("GetSandbox") => true,
+                Some("ForwardTcp") => owner.as_ref().is_some_and(|owner| owner.forward_declared),
+                _ => false,
+            });
     let member = owner.as_ref().is_some_and(|owner| !owner.starter);
     if member && !preview {
         return Err(AppError::Forbidden);

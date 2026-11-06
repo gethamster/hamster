@@ -109,10 +109,11 @@ thread's starter keeps the checks from before thread previews: their private
 conversation, the project and the thread, each for the requested action. Another
 member who can run the thread, and a starter whose conversation does not admit the
 action, get only the preview runtime's port request and, from sandbox access (which
-sends the method with no port), `GetSandbox` and `ForwardTcp`, each checked as
-`execute` on the project and on the thread; exec, SSH, `UpdateConfig`, start, stop,
-`create` and `delete` stay with the starter's own checks. Without the method, that
-member is refused. While a preview was used in the last 10 minutes, a
+sends the method, and for `ForwardTcp` the port it opens), `GetSandbox` and a
+`ForwardTcp` to a declared port, each checked as `execute` on the project and on
+the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay with
+the starter's own checks. Without the method or the port, that member is refused.
+While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
 again until it is accepted. Every declaration names the command that starts the
 app, so a sleeping thread's latest previews keep their link, which wakes it. Its

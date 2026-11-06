@@ -291,13 +291,23 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         .grant_owner_in_tx(&mut tx, t.org, t.conversation, t.actor)
         .await?;
     tx.commit().await?;
-    let ask = |member: Uuid, action: &str, method: Option<&str>| {
+    // Sandbox access names the port a `ForwardTcp` opens; these open the declared 3000.
+    let forward = |member: Uuid, action: &str, method: Option<&str>, port: Option<u16>| {
         crate::integrations::sandbox_access::authorize_member(
             state,
             "contract",
             json!({"tenant_id":"contract","actor_id":member,"organization_id":t.org,
                 "conversation_id":t.conversation,"operation_id":Uuid::new_v4(),"backend_project":null,
-                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null,"method":method}),
+                "action":action,"sandbox_ref":"tm-contract","external_grant_id":null,"method":method,
+                "forward_port":port}),
+        )
+    };
+    let ask = |member: Uuid, action: &str, method: Option<&str>| {
+        forward(
+            member,
+            action,
+            method,
+            (method == Some("ForwardTcp")).then_some(3000),
         )
     };
     let mut admitted = vec![
@@ -342,6 +352,16 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         assert!(
             ask(runner, action, method).await.is_err(),
             "a runner who did not start the thread is refused {action} {method:?}"
+        );
+    }
+    // A forward from a member who did not start the thread reaches only a declared
+    // port: never the agent's own, another listener, or a target without a port.
+    for port in [Some(18785), Some(4000), None] {
+        assert!(
+            forward(runner, "execute", Some("ForwardTcp"), port)
+                .await
+                .is_err(),
+            "a runner who did not start the thread is refused a forward to {port:?}"
         );
     }
     // The starter's decisions are main's: a read stays a read where they no longer
