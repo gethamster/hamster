@@ -684,6 +684,19 @@ pub(super) async fn woken(
         .bind(t.grant)
         .execute(pool)
         .await?;
+    sqlx::query("UPDATE users SET active=false WHERE id=$1")
+        .bind(t.actor)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("retire", "suspended"),
+        "and with its starter's account"
+    );
+    sqlx::query("UPDATE users SET active=true WHERE id=$1")
+        .bind(t.actor)
+        .execute(pool)
+        .await?;
     assert_eq!(
         cards(state, t, runner).await?,
         SLEEPING,

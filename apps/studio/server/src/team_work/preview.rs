@@ -215,7 +215,7 @@ fn item(
 /// completion and the last open. Its sandbox cannot be created again, so a wake still
 /// pending after 15 minutes ends it too, and so does the end of its starter's grant.
 /// `e` is the thread's environment.
-pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now()))";
+pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active))";
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
