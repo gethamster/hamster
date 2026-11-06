@@ -253,6 +253,9 @@ pub(crate) async fn collage(
     .bind(ACTION)
     .fetch_all(&state.pool)
     .await?;
+    if shots.is_empty() {
+        return Ok(None);
+    }
     let storage = Storage::configured()?;
     let mut images = Vec::new();
     for (label, shown) in LABELS.into_iter().zip(["Before", "After"]) {
