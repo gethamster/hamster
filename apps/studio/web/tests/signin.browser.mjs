@@ -66,8 +66,23 @@ try {
     const email = page.getByLabel('Email', { exact: true });
     assert.equal(await email.getAttribute('autocomplete'), 'username webauthn');
     assert.equal(await page.getByText('Sign in to your workspace.', { exact: true }).count(), 0);
+    assert.equal(await email.getAttribute('type'), 'email');
+    assert.equal(await email.getAttribute('inputmode'), 'email');
     await email.fill('owner@example.test');
-    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    const password = page.getByLabel('Password', { exact: true });
+    assert.equal(await password.getAttribute('autocomplete'), 'current-password');
+    assert.equal(await password.getAttribute('name'), 'password');
+    // The toggle reveals and re-masks the password without leaving the form or ending the autofill ceremony.
+    await page.getByRole('button', { name: 'Show password', exact: true }).click();
+    assert.equal(await password.getAttribute('type'), 'text');
+    await page.getByRole('button', { name: 'Hide password', exact: true }).click();
+    assert.equal(await password.getAttribute('type'), 'password');
+    assert.equal(await page.evaluate(() => window.abortedCeremonies), 0);
+    // Tab moves from the email to the password; "Forgot password?" sits on the label row but follows the field.
+    await email.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await password.evaluate(element => element === document.activeElement), true);
+    await password.fill('fixture-password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('heading', { name: 'Verify your sign-in', exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.abortedCeremonies), 1);
@@ -97,6 +112,23 @@ try {
     assert.equal(requests.filter(request => request.path === '/auth/passkeys/finish').length, 0);
     await context.close();
   }
+  {
+    const { context, page } = await fixture();
+    // A password revealed on sign-in is masked again once the screen changes.
+    await page.getByRole('button', { name: 'Show password', exact: true }).click();
+    await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+    await page.getByRole('heading', { name: 'Create your account', exact: true }).waitFor();
+    assert.equal(await page.getByLabel('Email', { exact: true }).getAttribute('autocomplete'), 'username');
+    const password = page.getByLabel('Password', { exact: true });
+    assert.equal(await password.getAttribute('type'), 'password');
+    assert.equal(await password.getAttribute('autocomplete'), 'new-password');
+    assert.equal(await password.getAttribute('name'), 'new-password');
+    // The password requirements (or their load error) describe the field.
+    const hint = await password.getAttribute('aria-describedby');
+    assert.ok(hint && await page.locator(`[id="${hint}"]`).count() === 1);
+    assert.equal(await page.getByRole('button', { name: 'Forgot password?', exact: true }).count(), 0);
+    await context.close();
+  }
   assert.deepEqual(errors, []);
-  console.log('PASS: explicit and autofill each use one server challenge/assertion; password interrupts autofill; MFA, cancellation, and narrow layout remain usable. Provider responses mocked.');
+  console.log('PASS: explicit and autofill each use one server challenge/assertion; password interrupts autofill; field attributes and the show/hide toggle hold; MFA, cancellation, and narrow layout remain usable. Provider responses mocked.');
 } finally { await browser.close(); }
