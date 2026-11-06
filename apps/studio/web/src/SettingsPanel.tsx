@@ -14,6 +14,7 @@ import "./settings-panel.css";
 import { Providers } from "./Providers";
 import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
+import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
 import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
 import { SourceSettings } from "./SourceSettings";
@@ -140,14 +141,21 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "snapshots");
   const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
-  const activeProjectId = settingsProjectId || projects[0]?.id || "";
-  const isProjectPage = projectPages.some(item => item.id === selected);
-  const page: SettingsPage = visible.includes(selected) && (!isProjectPage || projects.some(project => project.id === activeProjectId)) ? selected : "appearance";
-  const destination = projectPages.some(item => item.id === page) ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
+  // A link can name a project this session cannot see: it opens Appearance, and the next project page opens the first project.
+  const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
+  const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
+  const selectedProjectPage = projectPages.some(item => item.id === selected);
+  const page: SettingsPage = visible.includes(selected) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
+  const onProjectPage = projectPages.some(item => item.id === page);
+  const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
   useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem, scopedProjectId?: string) => <Button key={id} variant="ghost" className="nav-row"
-    aria-current={page === id && (!scopedProjectId || scopedProjectId === activeProjectId) ? "page" : undefined}
-    onClick={() => { if (scopedProjectId) setSettingsProjectId(scopedProjectId); setPage(id); }}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
+  const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(id); };
+  // Choosing a project from another page opens that project's first page.
+  const chooseProject = (id: string) => { setSettingsProjectId(id); if (!onProjectPage) setPage(projPages[0].id); };
+  const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
+    aria-current={page === id ? "page" : undefined}
+    onClick={() => openPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
 
   // Esc that a control inside already handled (an inline edit, an open row panel) does not close Settings.
   return <Dialog.Root open={open} onOpenChange={(next, details) => {
@@ -170,26 +178,24 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               <h3>Instance</h3>
               {instPages.map(item => navItem(item))}
             </section>}
-            {projPages.length > 0 && projects.map(project => <section key={project.id} aria-label={`Project: ${project.name}`} className="settings-navigation-group">
-              <h3 className="truncate" title={project.name}>{project.name}</h3>
-              {projPages.map(item => navItem(item, project.id))}
-            </section>)}
+            {projPages.length > 0 && <section aria-labelledby="project-settings-label" className="settings-navigation-group">
+              <h3 id="project-settings-label">Project</h3>
+              {projectPicker()}
+              {projPages.map(item => navItem(item))}
+            </section>}
             {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
               <h3 id="organization-settings-label">Organization</h3>
               {orgPages.map(item => navItem(item))}
             </section>}
           </nav>
           <div className="settings-mobile-pages">
-            <PillPicker variant="field" ariaLabel="Settings page" value={destination} onChange={value=>{
-              const selectedProject = settingsProjectFromHash(`#settings/${value}`);
-              if (selectedProject) setSettingsProjectId(selectedProject);
-              setPage(settingsPageFromHash(`#settings/${value}`) || 'appearance');
-            }} options={[
-              ...personalPages.map(item=>({value:item.id,label:item.label})),
-              ...instPages.map(item=>({value:item.id,label:item.label})),
-              ...projects.flatMap(project=>projPages.map(item=>({value:`projects/${encodeURIComponent(project.id)}/${item.id}`,label:`${project.name} · ${item.label}`}))),
-              ...orgPages.map(item=>({value:item.id,label:item.label})),
-            ]}/>
+            <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
+              ...[...personalPages, ...instPages].map(item => ({ value: item.id, label: item.label })),
+              // Without section headings, "Project" tells the project Source from the personal one.
+              ...projPages.map(item => ({ value: item.id, label: `Project · ${item.label}` })),
+              ...orgPages.map(item => ({ value: item.id, label: item.label })),
+            ]} />
+            {onProjectPage && projectPicker("field")}
           </div>
         </aside>
         <div className="settings-content" key={`${orgId}:${page}`}>
@@ -205,7 +211,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "github" && <GitHubAccount />}
             {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
-            {open && page === "snapshots" && orgId && <ProjectSnapshots key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "snapshots" && orgId && <ProjectSnapshots orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />

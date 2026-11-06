@@ -117,11 +117,6 @@
 }
 .nav-brand-compact { display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .desktop-navigation > :is(.nav-brand, .nav-brand-compact) { transform: translateY(calc(var(--space-2) + 2px)); }
-.nav-project { display: grid; gap: var(--space-1); margin-bottom: var(--space-4); min-width: 0; }
-.nav-project .pill-picker-trigger { width: 100%; min-width: 0; justify-content: space-between; }
-.nav-project .pill-picker-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-project-compact { margin: 0; }
-.nav-project-compact .pill-picker-trigger { width: var(--height-control); padding: 0; justify-content: center; }
 .workspace-nav .nav-resize-handle {
   position: absolute;
   top: 50%;
