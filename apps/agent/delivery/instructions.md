@@ -39,7 +39,8 @@ session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by
 their paths under /sandbox/knowledge (the session reads them there; do not
 paste or paraphrase their content) and asks the session to run the
-repository's own tests (`node --test` for /sandbox/app).
+repository's own tests (`node --test` for /sandbox/app), or its build when it has
+no tests.
 For a repository, the task also asks the session to work on a new branch named
 `system/<short thread id>-<short slug>` from the default branch, commit with a
 clear message, `git push -u origin` that branch and open a pull request with
@@ -130,14 +131,16 @@ and write the body back with `gh pr edit <number> --body-file` (no --attach). A
 failure here never blocks completion: record the error in progress and continue.
 
 When the preview_open tool is available and the accepted scope changes a web
-app, open a preview after the screenshots, never while they run: both use the
-repository's build output (such as `.next`), so stop a preview app you started
-before taking screenshots and start it again afterwards. Start the app in this
-sandbox on a loopback port as a background process that keeps running, from the
-directory that holds its code, with the framework's own host and port flags (for
-example `cd /sandbox/repos/<repository> && npm run dev -- -H 127.0.0.1 -p 3000`
-for Next.js, or `npm run dev -- --host 127.0.0.1 --port 3000` for Vite; use
-`cd /sandbox/app` for the local application). Then call preview_open with a
+app, open a preview once validation passes and the screenshots are taken (or
+skipped), never while they run: both use the repository's build output (such as
+`.next`), so stop a preview app you started before taking screenshots and start
+it again afterwards. Start the app in this sandbox on a loopback port as a
+background process that keeps running, from the directory that holds its code,
+with the framework's own host and port flags. For example, for Next.js:
+`cd /sandbox/repos/<repository> && npm run dev -- -H 127.0.0.1 -p 3000`;
+for Vite:
+`cd /sandbox/repos/<repository> && npm run dev -- --host 127.0.0.1 --port 3000`;
+use `cd /sandbox/app` for the local application. Then call preview_open with a
 stable operationId, `port`, a short `name` and `start`, that exact command
 including its `cd`. The thread then shows an Open preview link. Members who can
 execute both the project and the thread open the app on its own preview host,
