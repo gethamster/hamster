@@ -211,8 +211,8 @@ fn item(
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
-/// generation declares. A completed thread's open while its sandbox still runs, and a
-/// retired thread opens none.
+/// generation declares. A completed thread's open while its sandbox still runs the
+/// generation that declared them, and a retired thread opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,

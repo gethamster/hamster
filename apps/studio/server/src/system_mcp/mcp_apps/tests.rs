@@ -1236,10 +1236,10 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let stale = call(&owner, "show_thread", json!({"thread_id": thread})).await?;
-    assert!(
-        stale["structuredContent"]["previews"][0]
-            .get("url")
-            .is_none(),
+    let stale = &stale["structuredContent"]["previews"][0];
+    assert_eq!(
+        (&stale["port"], &stale["active"], stale.get("url")),
+        (&json!(3000), &json!(false), None),
         "{stale}"
     );
     sqlx::query("UPDATE team_delivery_environments SET generation=1 WHERE thread_id=$1")
