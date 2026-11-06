@@ -182,6 +182,27 @@ async fn dispatch_as(
             }
             state.authz.check(actor, org, context, "comment").await?;
         }
+        // A member's message to a thread whose delivery agent can take one steers that
+        // agent; a replay stays where its first send went. Discussions, documents, an open
+        // question and blocked or finished deliveries stay with Chief.
+        if context.is_none() && origin == AnswerOrigin::BrowserHuman {
+            let delivering: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3) OR (EXISTS(SELECT 1 FROM team_work w WHERE w.thread_id=$1 AND w.state IN ('queued','running','ready') AND NOT EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id=$1 AND q.answer IS NULL)) AND NOT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$4 AND actor_id=$2 AND operation_id=$3 AND action='agent_message'))")
+                .bind(id).bind(actor).bind(operation_id).bind(org).fetch_one(&state.pool).await?;
+            if delivering {
+                if !attachments::payload_ids(payload)?.is_empty() {
+                    return Err(AppError::Invalid(
+                        "The delivery agent takes text only. Remove the files and describe them in the message.".into(),
+                    ));
+                }
+                let text = payload["text"]
+                    .as_str()
+                    .or_else(|| payload["body"].as_str())
+                    .unwrap_or_default();
+                crate::team_work::browser_message(state, actor, org, id, text, operation_id)
+                    .await?;
+                return Ok(json!({}));
+            }
+        }
         let conversation = conversations::ensure(
             state,
             actor,

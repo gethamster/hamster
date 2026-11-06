@@ -231,6 +231,14 @@ answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, w
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active.
 
+In Studio, the thread's composer steers the delivery agent the same way while the agent
+can take a message: the delivery is queued, running or waiting for a message, and no
+question is open. The message goes to the agent as text. Only a member who may execute
+the thread can send it, and that authority is checked again when the message is
+delivered. Messages in the thread's discussions and documents go to Chief, and so do
+messages sent while a question is open or after the delivery is blocked, completed or
+failed.
+
 ## MCP Events
 
 Instead of polling, a client can be told when something changes. System implements

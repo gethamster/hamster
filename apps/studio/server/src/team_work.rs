@@ -234,34 +234,18 @@ pub(crate) async fn external(
             minion::place_in_tx(&mut tx, thread).await?;
         }
     } else if operation == "team.message" {
-        state
-            .authz
-            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
-            .await?;
         let message = text(args, "message", 16000)?;
-        let owner_id: Uuid =
-            sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
-                .bind(thread)
-                .fetch_one(&mut *tx)
-                .await?;
-        let owner = agent_access::active_grant(state, owner_id).await?;
-        authorize(state, &owner, thread, "execute").await?;
-        if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
-            .bind(thread).bind(grant.actor_id).bind(op).fetch_optional(&mut *tx).await? {
-            if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != Some(grant.id) { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
-        } else {
-            // Lifecycle guard rides on the write: completion can commit after this
-            // transaction's earlier reads because it locks team_work, not the resource.
-            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed','blocked')")
-                .bind(thread).execute(&mut *tx).await?;
-            if queued.rows_affected() != 1 {
-                return Err(AppError::Conflict("Reconcile the existing session before sending follow-up work.".into()));
-            }
-            let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)").bind(thread).fetch_one(&mut *tx).await?;
-            if pending { return Err(AppError::Conflict("Answer the recorded question before steering this work.".into())); }
-            sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
-                .bind(Uuid::new_v4()).bind(thread).bind(message).bind(grant.actor_id).bind(grant.id).bind(op).execute(&mut *tx).await?;
-        }
+        queue_follow_up(
+            state,
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            Some(grant.id),
+            thread,
+            op,
+            message,
+        )
+        .await?;
     } else if operation == "team.retry" {
         state
             .authz
@@ -395,6 +379,96 @@ pub(crate) async fn external(
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
+}
+
+/// A member's message from Studio's thread composer, queued for the thread's
+/// delivery agent as `team.message` queues a connected client's. The member's own
+/// `execute` authority stands in for a client grant and is checked again at delivery.
+pub(crate) async fn browser_message(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    message: &str,
+    op: &str,
+) -> AppResult<Value> {
+    let args = json!({ "message": message });
+    let message = text(&args, "message", 16000)?;
+    crate::integrations::operations::validate_operation(op)?;
+    let mut tx = state.pool.begin().await?;
+    // The organization's authorization lock comes before the thread's, as for a client.
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "execute")
+        .await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    // The owner's lapsed client grant is the thread's state, not this member's sign-in.
+    queue_follow_up(state, &mut tx, actor, org, None, thread, op, message)
+        .await
+        .map_err(|error| match error {
+            AppError::Unauthorized => AppError::Conflict(
+                "The client that started this delivery is no longer connected. Its owner must reconnect it before the delivery can take messages.".into(),
+            ),
+            error => error,
+        })?;
+    tx.commit().await?;
+    status(state, actor, org, thread).await
+}
+
+/// Queues follow-up work from `actor`, through their client grant when they have
+/// one, once the thread's owner may still execute it.
+#[allow(clippy::too_many_arguments)]
+async fn queue_follow_up(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    origin_grant: Option<Uuid>,
+    thread: Uuid,
+    op: &str,
+    message: &str,
+) -> AppResult<()> {
+    state
+        .authz
+        .check_in_tx(tx, actor, org, thread, "execute")
+        .await?;
+    let owner_id: Uuid = sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    let owner = agent_access::active_grant(state, owner_id).await?;
+    authorize(state, &owner, thread, "execute").await?;
+    if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
+        .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
+        if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
+        return Ok(());
+    }
+    // Lifecycle guard rides on the write: completion can commit after this
+    // transaction's earlier reads because it locks team_work, not the resource.
+    let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed','blocked')")
+        .bind(thread).execute(&mut **tx).await?;
+    if queued.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "Reconcile the existing session before sending follow-up work.".into(),
+        ));
+    }
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
+    )
+    .bind(thread)
+    .fetch_one(&mut **tx)
+    .await?;
+    if pending {
+        return Err(AppError::Conflict(
+            "Answer the recorded question before steering this work.".into(),
+        ));
+    }
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(Uuid::new_v4()).bind(thread).bind(message).bind(actor).bind(origin_grant).bind(op).execute(&mut **tx).await?;
+    Ok(())
 }
 /// Narrow dedicated shared-work sessions to project files and explicit shared progress.
 pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> AppResult<()> {
@@ -1049,6 +1123,14 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             authorize(state, &submitter, thread, action).await?;
             Some(origin_guard)
         } else {
+            // A member's Studio message has no client grant: their own authority is
+            // checked again here, so one revoked since it was queued is not delivered.
+            if let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id") {
+                state
+                    .authz
+                    .check(origin, row.get("org_id"), thread, "execute")
+                    .await?;
+            }
             None
         };
         let result = conversations::send_team(
@@ -1420,6 +1502,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod browser_message_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
