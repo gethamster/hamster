@@ -21,6 +21,8 @@ impl ModelCredentialSource for GatewaySource {
             if abort.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Aborted);
             }
+            // The credential trait returns the upstream structured provider error.
+            #[allow(clippy::result_large_err)]
             let read = |key| {
                 crate::provider_environment::var(key)
                     .map_err(|_| {
@@ -51,6 +53,8 @@ impl ModelCredentialSource for GatewaySource {
     }
 }
 
+// Preserve the upstream structured ModelError at the provider boundary.
+#[allow(clippy::result_large_err)]
 pub(super) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedModel> {
     if instance.provider != "codex"
         || instance.api != Some(ModelApi::Responses)

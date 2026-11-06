@@ -206,7 +206,7 @@ async fn main() -> anyhow::Result<()> {
     studio::github::require()?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: project snapshot rebuild triggers.
-    tokio::spawn(studio::project_snapshots::run(state.clone()));
+    tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;

@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Installation boundary checks for dependency preparation."""
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+
+def load(name):
+    path = Path(__file__).with_name(name + '.py')
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Installation(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.launch = load('local-dependency-preparation')
+        self.launch.__file__ = str(self.root / 'launch.py')
+        self.state = self.root / 'state'
+        (self.state / 'config/sandbox').mkdir(parents=True)
+        self.image = 'sha256:' + 'a' * 64
+        (self.state / 'config/sandbox/prepared.json').write_text(json.dumps({'thread_image': self.image}))
+        self.images = self.root / 'images'
+        self.images.mkdir()
+        (self.images / 'base.tar').write_bytes(b'image-fixture')
+        (self.images / 'images.json').write_text(json.dumps({'thread-minion': {'id': self.image, 'file': 'base.tar'}}))
+        (self.root / 'module.tar').write_bytes(b'implementation-fixture')
+        worker = b'worker-fixture'
+        with tarfile.open(self.root / 'worker.tar', 'w') as archive:
+            entry = tarfile.TarInfo('bin/releases'); entry.size = len(worker)
+            archive.addfile(entry, io.BytesIO(worker))
+        import hashlib
+        runtime = {'platform': 'linux/arm64', 'engine_image': 'engine@sha256:' + 'b' * 64,
+                   'worker_archive': 'worker.tar', 'worker_archive_sha256': self.launch.digest(self.root / 'worker.tar'),
+                   'worker_sha256': hashlib.sha256(worker).hexdigest(), 'preparation_module': 'module.tar',
+                   'preparation_sha256': self.launch.digest(self.root / 'module.tar')}
+        (self.root / 'installation.json').write_text(json.dumps({'runtime': runtime, 'controller': 'controller/local_service.py'}))
+        self.args = SimpleNamespace(state=self.state, images=self.images, releases=self.root / 'releases', studio_url='http://127.0.0.1:8080', port=17424)
+
+    def initialize(self):
+        with patch.object(self.launch.subprocess, 'check_output', side_effect=['orbstack\n', 'linux/arm64\n']):
+            self.launch.initialize(self.args)
+
+    def test_restart_preserves_token_and_binds_actual_image(self):
+        self.initialize()
+        directory = self.state / 'config/dependency-preparation'
+        before = (directory / 'tokens.json').read_bytes()
+        self.initialize()
+        self.assertEqual(before, (directory / 'tokens.json').read_bytes())
+        env = json.loads((directory / 'studio-env.json').read_text())
+        self.assertEqual(json.loads(env['STUDIO_DEPENDENCY_RUNTIMES_JSON'])[0]['base_image'], self.image)
+        self.assertEqual((directory / 'studio-env.json').stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('STUDIO_MANAGED_RELEASES_TOKEN', env)
+
+    def test_foreign_base_identity_is_rejected(self):
+        (self.state / 'config/sandbox/prepared.json').write_text(json.dumps({'thread_image': 'sha256:' + 'f' * 64}))
+        with self.assertRaisesRegex(ValueError, 'active standard thread image'): self.initialize()
+
+    def test_corrupt_worker_never_becomes_executable(self):
+        (self.root / 'worker.tar').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'archive differs'): self.initialize()
+        self.assertEqual(list((self.state / 'config/dependency-preparation').glob('worker-*')), [])
+
+    def test_catalog_refreshes_image_and_starts_before_studio(self):
+        package = load('dependency-preparation-package')
+        catalog = {'profile': {'artifacts': {'sandbox-images': {}}, 'services': {'studio': {'environment': {}}}},
+                   'order': ['openshell-gateway', 'studio'], 'readiness': {},
+                   'initialise': [{'arguments': ['sandbox', 'prepare'], 'unlessExists': 'config/sandbox/prepared.json'}]}
+        package.configure_catalog(catalog)
+        package.configure_catalog(catalog)
+        self.assertEqual(catalog['order'], ['openshell-gateway', 'dependency-preparation', 'studio'])
+        self.assertEqual(len(catalog['initialise']), 2)
+        self.assertEqual(catalog['initialise'][0]['unlessExists'], 'config/sandbox/refresh-on-start')
+
+
+if __name__ == '__main__': unittest.main()

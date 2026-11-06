@@ -55,6 +55,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     .bind(org)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(initial_project).bind(org).bind(actor).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'example','Organization')").bind(org).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,base_branch) VALUES($1,$2,42,43,'example/component','main','release')").bind(initial_project).bind(org).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO project_variables(project_id,environment,name,kind,value,consumers) VALUES($1,'qa','GREETING','variable','build-bound',ARRAY['build']),($1,'qa','DELIVERY_ONLY','variable','excluded',ARRAY['delivery'])")
@@ -108,6 +109,14 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":org,"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
         std::env::remove_var("STUDIO_HARNESS_SERVICE_SECRET");
     }
+    crate::dependency_preparations::exercise_permissions(
+        state,
+        org,
+        actor,
+        stranger,
+        initial_project,
+    )
+    .await?;
     let request = || {
         serde_json::from_value::<source_credentials::Request>(json!({
             "repository_id":"1","remote":"https://github.com/example/repository.git","branch":"main"

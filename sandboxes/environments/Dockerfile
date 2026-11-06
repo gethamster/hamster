@@ -19,6 +19,7 @@ COPY --from=override adam-override.toml adam-override.toml
 COPY --from=adam . adam
 COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
+COPY packages/dependency-preparation system/packages/dependency-preparation
 COPY apps/studio/server/examples/thread-minion/entry.sh system/apps/studio/server/examples/thread-minion/entry.sh
 COPY apps/studio/server/examples/thread-minion/app system/apps/studio/server/examples/thread-minion/app
 
@@ -73,6 +74,9 @@ RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/ex
 
 # Pinned coding harnesses and a Node runtime for the native architecture.
 # Archive digests pin the registry and official upstream artifacts.
+FROM base AS compiler-cache
+RUN cargo install sccache --version '=0.19.0' --locked --no-default-features --root /sccache
+
 FROM base AS tools
 ARG TARGETARCH
 RUN set -eu; mkdir -p /tools /x; cd /x; \
@@ -243,6 +247,9 @@ CMD ["/bin/sleep", "infinity"]
 COPY --from=builder --chown=1000:1000 /out/discovery/.adam/ /sandbox/.adam/
 
 FROM os AS thread-minion
+COPY --from=compiler-cache /sccache/bin/sccache /usr/bin/sccache
+COPY --from=source /src/system/packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
+
 # git clones and pushes the project's GitHub repositories; gh opens pull requests.
 # Both reach GitHub only with credential placeholders the gateway substitutes. gh
 # sits at /usr/bin/gh, the path the thread policy names.
@@ -288,8 +295,7 @@ nvm "$@"
 NVM
 COPY --from=tools /tools/gh /usr/bin/gh
 # The Docker CLI and its BuildKit client (docker:28.5.2-cli, buildx 0.29.1). The
-# snapshot-builder placement runs this image and builds a project's snapshot recipe
-# with the runtime's Docker daemon; the image itself has no daemon.
+# Docker-capable Delivery work uses the runtime's daemon; this image has no daemon.
 COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d \
      /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d \

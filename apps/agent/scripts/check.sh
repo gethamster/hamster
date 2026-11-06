@@ -4,11 +4,9 @@ cd "$(dirname "$0")/.."
 python3 -B scripts/native_package_test.py
 python3 -B scripts/dependency_security_test.py
 cargo fmt --all --check
-rustfmt --check --edition 2024 extensions/sandbox-network-profile/src/lib.rs extensions/sandbox-recipe/src/lib.rs
+rustfmt --check --edition 2024 extensions/sandbox-network-profile/src/lib.rs
 cargo test --manifest-path Cargo.toml --package system-sandbox-network-profile --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path Cargo.toml --package system-sandbox-network-profile --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
-cargo test --manifest-path Cargo.toml --package system-sandbox-recipe --target-dir "${CARGO_TARGET_DIR:-target}" --locked
-cargo clippy --manifest-path Cargo.toml --package system-sandbox-recipe --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --locked

@@ -35,9 +35,6 @@ fn run() -> Result<()> {
     if args.first().map(String::as_str) == Some("dev") {
         return system_setup::dev::run(&args[1..]);
     }
-    if args.first().map(String::as_str) == Some("snapshot") {
-        return system_setup::snapshot::run(&args[1..]);
-    }
     if args.first().map(String::as_str) == Some("tracks") {
         println!(
             "{}",

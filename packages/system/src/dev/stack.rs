@@ -27,7 +27,7 @@ pub(super) const MODEL: &str = "gemini-4-argon";
 
 /// A child environment holding only what the process needs, never the
 /// developer's credentials (such as ANTHROPIC_API_KEY or cloud tokens).
-fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
     for key in [
@@ -319,11 +319,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
-    // Snapshot rebuild triggers poll default branches every 30 seconds locally.
-    studio.env(
-        "STUDIO_SNAPSHOT_POLL_SECONDS",
-        env::var("STUDIO_SNAPSHOT_POLL_SECONDS").unwrap_or_else(|_| "30".into()),
-    );
     // An optional Our Git host (for example a local Git server) for project source.
     for key in [
         "STUDIO_OUR_GIT_URL",
@@ -365,12 +360,6 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg(layout.path("policies/thread-minion.yaml"))
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
-        .arg("--snapshot-builder-policy")
-        .arg(layout.path("policies/snapshot-builder.yaml"))
-        .args([
-            "--snapshot-builder-docker-host",
-            &super::snapshots::docker_host(),
-        ])
         .args(["--model-provider", "vertex-local"])
         .args([
             "--workspace-image-revision",
@@ -459,6 +448,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     services::require_docker()?;
     super::orphans::sweep(slot());
     leftovers::stop(layout);
+    super::preparation::retire_legacy(layout)?;
     check_ports()?;
     layout.load_dotenv()?;
     let integrations = super::integrations::environment(layout)?;
@@ -468,13 +458,19 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = std::thread::spawn(access::provisioner_token);
     let artifacts = build::all(layout)?;
-    // Snapshots are built on the thread image; place none on an old one.
-    crate::snapshot::rebuild_stale(&layout.path("snapshots.json"), &artifacts.minion_image)?;
+    let preparation = match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+        Ok(preparation) => preparation,
+        Err(error) => {
+            eprintln!(
+                "[dev] Dependency preparation unavailable ({error}); threads install normally"
+            );
+            None
+        }
+    };
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
-    eprintln!("==> Start the snapshot registry and build daemon");
-    let minion_image = super::snapshots::ensure(&artifacts.minion_image)?;
+    let minion_image = &artifacts.minion_image;
     identity::ensure(layout)?;
     gateway::ensure_pki(layout)?;
     gateway::write_config(layout)?;
@@ -493,7 +489,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     wait_for(&mut supervisor, "gateway", || {
         gateway::cli(layout, &["workspace", "list"]).is_ok()
     })?;
-    access::write_config(layout, &minion_image, &artifacts.workspace_image)?;
+    access::write_config(layout, minion_image, &artifacts.workspace_image)?;
     let mut access_process = command(&artifacts.sandbox_access);
     access_process.env("SANDBOX_ACCESS_CONFIG", layout.path("access.json"));
     supervisor.spawn("access", &mut access_process)?;
@@ -508,9 +504,32 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    let mut preparation_ready = false;
+    if let Some(preparation) = &preparation {
+        preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);
+        let started = supervisor
+            .spawn("preparation-api", &mut preparation.api(layout, &secrets))
+            .and_then(|()| {
+                wait_for(&mut supervisor, "preparation-api", || {
+                    listening(ports().preparation)
+                })
+            });
+        match started {
+            Ok(()) => preparation_ready = true,
+            Err(error) => eprintln!(
+                "[dev] Dependency preparation unavailable ({error}); threads install normally"
+            ),
+        }
+    }
     supervisor.spawn("studio", &mut studio)?;
     wait_for(&mut supervisor, "studio", || listening(ports().studio))
         .map_err(|error| explain_studio_exit(layout, error))?;
+    if preparation_ready && let Some(preparation) = &preparation {
+        supervisor.spawn(
+            "preparation-worker",
+            &mut preparation.controller(layout, &secrets),
+        )?;
+    }
     let mut chief_process = chief(layout, &secrets, &artifacts)?;
     chief_process
         .env("ADAM_FROZEN_ARTIFACTS", "1")
@@ -534,7 +553,6 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     }
     let outcome = supervisor.wait()?;
     supervisor.shutdown();
-    super::snapshots::stop();
     match outcome {
         Some((name, status)) => bail!(
             "{name} exited ({status}); stopped the stack. Its log is in {}",

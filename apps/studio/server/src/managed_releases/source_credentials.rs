@@ -19,7 +19,8 @@ pub(super) async fn lease(
     headers: HeaderMap,
     Json(input): Json<Request>,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
-    let (project, org) = authorize_service(&state, &tenant, &backend, &headers).await?;
+    let (project, org) =
+        authorize_source_service(&state, &tenant, &backend, &headers, true).await?;
     if let Some(source) = selected_source(&state, org, project).await?
         && source["provider"] == "our_git"
     {
@@ -74,18 +75,32 @@ pub(super) async fn authorize_service(
     backend: &str,
     headers: &HeaderMap,
 ) -> AppResult<(Uuid, Uuid)> {
+    authorize_source_service(state, tenant, backend, headers, false).await
+}
+
+async fn authorize_source_service(
+    state: &AppState,
+    tenant: &str,
+    backend: &str,
+    headers: &HeaderMap,
+    preparation: bool,
+) -> AppResult<(Uuid, Uuid)> {
     let rows:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT id,org_id FROM projects WHERE (backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL) LIMIT 2")
         .bind(tenant).bind(backend).fetch_all(&state.pool).await?;
     let [(project, org)] = rows.as_slice() else {
         return Err(AppError::Unauthorized);
     };
-    let expected = client::token_for(*org, tenant, backend)?.ok_or(AppError::Unauthorized)?;
+    let expected = client::token_for(*org, tenant, backend)?;
     let supplied = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
-    if !bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
+    let equal = |expected: &str| {
+        bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
+    };
+    if !expected.as_deref().is_some_and(equal)
+        && !(preparation && client::preparation_token().as_deref().is_some_and(equal))
     {
         return Err(AppError::Unauthorized);
     }

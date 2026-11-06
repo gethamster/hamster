@@ -439,18 +439,7 @@ impl Policy {
             .pool
             .get_message_by_name("openshell.sandbox.v1.SandboxPolicy")
             .context("missing native policy descriptor")?;
-        // A project template without a configured snapshot pins the thread policy.
-        let pinned_as = if self
-            .owner
-            .policies
-            .iter()
-            .any(|(name, _)| name == &template)
-            || !crate::config::is_snapshot_template(&template)
-        {
-            template.as_str()
-        } else {
-            crate::config::THREAD_TEMPLATE
-        };
+        let pinned_as = template.as_str();
         let pinned = self.owner.policies.iter().any(|(pinned_template, bytes)| {
             pinned_template == pinned_as
                 && DynamicMessage::decode(descriptor.clone(), bytes.as_slice())
@@ -850,6 +839,9 @@ mod tests {
             placement("thread-minion", &wider, &[]),
             placement("thread-minion", PINNED, &["github"]),
             placement("thread-minion", PINNED, &["claude-sub-XYZ"]),
+            placement("snap-0123456789abcd", PINNED, &[]),
+            placement("sv-0123456789abcd", PINNED, &[]),
+            placement("snapshot-builder", PINNED, &[]),
         ] {
             assert!(
                 owner("CreateSandbox")
@@ -865,39 +857,6 @@ mod tests {
             "ListSandboxes",
         ] {
             assert!(owner(method).is_err(), "{method}");
-        }
-    }
-    #[test]
-    fn project_templates_are_placed_only_with_the_thread_minion_policy() {
-        let project = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
-        let mut rules = owner_rules();
-        let thread = rules.policies[0].1.clone();
-        rules.policies.push((project.clone(), thread));
-        let project_owner = |method| {
-            Policy::for_caller(method, "mine", Caller::Owner, None, rules.clone())
-                .expect("test fixture succeeds")
-        };
-        let operation = project_owner("CreateSandbox")
-            .accept(&placement(&project, PINNED, &["vertex"]))
-            .expect("project template with the thread-minion policy");
-        assert_eq!(
-            operation.workload_template.as_deref(),
-            Some(project.as_str())
-        );
-        // A project without a configured snapshot names its template too; it pins
-        // the thread-minion policy.
-        let unconfigured = crate::config::ProjectPlacement::template_for(uuid::Uuid::new_v4());
-        project_owner("CreateSandbox")
-            .accept(&placement(&unconfigured, PINNED, &[]))
-            .expect("unconfigured project template with the thread-minion policy");
-        let wider = PINNED.replace("api.anthropic.com", "example.com");
-        for request in [
-            placement(&project, &wider, &[]),
-            placement(&unconfigured, &wider, &[]),
-            placement("snap-NOTHEX00000000", PINNED, &[]),
-            placement("project-x", PINNED, &[]),
-        ] {
-            assert!(project_owner("CreateSandbox").accept(&request).is_err());
         }
     }
     #[test]

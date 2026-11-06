@@ -45,6 +45,7 @@ def assemble(scripts, inputs, sources, selection, output):
     managed = module(scripts, 'managed-component')
     native = module(scripts, 'native-local-darwin')
     portable = module(scripts, 'portable-native-release')
+    preparation = module(scripts, 'dependency-preparation-package')
     require = native.require
     require(set(selection) == {'baseline', 'release_id', 'version'} and not output.exists(), 'Exact native catalog selection and new output required')
     package = inputs / 'components'
@@ -101,6 +102,22 @@ def assemble(scripts, inputs, sources, selection, output):
             if name == 'agent':
                 subprocess.run(['git', '-C', str(repository), 'checkout', '--quiet', '--detach', expected], check=True)
             assembly_inputs[name] = {'payload': str(payloads / name), 'receipt': str(payloads / (name + '.provenance.json')), 'repository': str(repository)}
+        # Frozen cross-platform worker input is independent of the Mac host binary.
+        if 'studio' in plan['components'] and not (inputs / 'preparation-worker').is_dir():
+            raise ValueError('Candidate Studio requires its pinned preparation-worker artifact input')
+        if (inputs / 'preparation-worker').is_dir():
+            require('studio' in plan['components'] and 'releases' in plan['components'],
+                    'Preparation assembly requires candidate Studio and Releases components')
+            payload = payloads / 'studio'
+            receipt_path = payloads / 'studio.provenance.json'
+            receipt = native.load(receipt_path)
+            require(receipt['files'] == native.files(payload), 'Studio payload changed before preparation assembly')
+            receipt['inputs'].extend(preparation.stage(scripts, inputs, sources, repositories['source'],
+                payload / 'studio/lib/dependency-preparation', 'linux/arm64',
+                plan['components']['releases']['sourceCommit'], managed))
+            receipt['files'] = native.files(payload)
+            receipt_path.write_text(json.dumps(receipt, sort_keys=True) + '\n')
+            preparation.configure_catalog(catalog)
         application = catalog['applications']['manifest']
         application.update(version=selection['version'], sourceCommit=plan['systemCommit'], sourceTree=subprocess.check_output(['git', '-C', str(repositories['source']), 'rev-parse', plan['systemCommit'] + '^{tree}'], text=True).strip())
         native.assemble(tracks, 'developer-preview', catalog, native.load(reference), assembly_inputs, output)

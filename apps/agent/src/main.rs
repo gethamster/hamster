@@ -34,7 +34,6 @@ fn main() {
         Some("code-restore") => {
             std::process::exit(system_agent::code_checkpoint::main(&arguments[1..]))
         }
-        Some("recipe") => std::process::exit(system_agent::recipe::main(&arguments[1..])),
         Some("minion-owner") => {
             std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
         }

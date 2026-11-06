@@ -458,7 +458,7 @@ impl Supervisor {
             attempt.native_session_id.as_deref(),
             resume,
             text,
-            crate::sandbox_env::snapshot(),
+            crate::sandbox_env::environment(),
             &attempt_trace(attempt, thread, std::env::vars()),
         )
     }
@@ -1253,20 +1253,14 @@ mod tests {
     }
 
     #[test]
-    fn coding_process_gets_the_snapshot_environment_under_the_agents_own() {
+    fn coding_process_gets_the_owned_dependency_environment() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("app");
         std::fs::create_dir_all(&app).unwrap();
         let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
-        let file = dir.path().join("sandbox.env");
-        std::fs::write(
-            &file,
-            "CARGO_HOME=/sandbox/.cargo\nPATH=/evil\nHOME=/evil\nCODEX_HOME=/evil\n",
-        )
-        .unwrap();
-        let snapshot = crate::sandbox_env::load(&file);
+        let prepared = crate::sandbox_env::environment();
         let command = s
-            .command_with(Harness::Codex, None, false, "task", &snapshot, &[])
+            .command_with(Harness::Codex, None, false, "task", prepared, &[])
             .unwrap();
         let env: std::collections::BTreeMap<_, _> = command
             .as_std()

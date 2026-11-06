@@ -148,7 +148,7 @@ pub trait Placement: Send + Sync {
     /// Creates a new environment and waits until it serves; never adopts a name.
     async fn create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Sandbox>;
     /// [`Placement::create`], with the image the provider reports the new
-    /// environment started from, when its template is a project's. The report
+    /// thread environment started from. The report
     /// is the provider's decision, never inferred by the owner.
     async fn create_with_start_image(
         &self,
@@ -181,22 +181,6 @@ pub trait Placement: Send + Sync {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()>;
-    /// Runs a command for up to `timeout`, appending its stdout (at most
-    /// `limit` bytes) to `stdout`. Unlike [`Placement::exec`], a nonzero exit is
-    /// an outcome, not an error.
-    #[allow(clippy::too_many_arguments)]
-    async fn run(
-        &self,
-        _authority: &Authority,
-        _name: &str,
-        _id: &str,
-        _command: Vec<String>,
-        _timeout: std::time::Duration,
-        _stdout: &mut (dyn std::io::Write + Send),
-        _limit: u64,
-    ) -> Result<Run> {
-        anyhow::bail!("placement does not support long commands")
-    }
     /// Opens one TCP connection to a port inside the environment.
     async fn forward(
         &self,

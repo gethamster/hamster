@@ -15,7 +15,7 @@ use uuid::Uuid;
 mod action_secrets;
 mod artifacts;
 mod build_secrets;
-mod client;
+pub(crate) mod client;
 mod mutations;
 mod source_credentials;
 #[cfg(test)]

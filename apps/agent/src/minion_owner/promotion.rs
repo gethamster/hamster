@@ -1,7 +1,7 @@
 //! Durable replacement of a normal environment after a Docker capability request.
-use super::placement::{Authority, WORKSPACE_TEMPLATE};
+use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
 use super::state::Promotion;
-use super::{Create, ENTRY, Owner, Record, compact, text, thread_template, workspace_key};
+use super::{Create, ENTRY, Owner, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -130,7 +130,7 @@ impl Owner {
         let template = if workspace {
             WORKSPACE_TEMPLATE.to_owned()
         } else {
-            thread_template(self.config.project_templates, work)
+            THREAD_TEMPLATE.to_owned()
         };
         let digest = Sha256::digest(format!("{source_id}/{}", intent.target_name).as_bytes());
         let mut operation = [0u8; 16];

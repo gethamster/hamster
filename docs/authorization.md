@@ -94,9 +94,11 @@ System returns results through the same bounded path. Delivery validates with
 `validation_run`: the runtime in the thread environment executes the
 command and records its argv, exit code, git revisions, toolchain and output tail
 through `team.validation`; a missing toolchain is recorded without running.
-`snapshot_trial` (`team.snapshot_trial`) asks for a trial build of one of
-the thread's repositories at a commit the runtime resolved (committed, pushed and
-passing `system-agent recipe check`); it never changes the served snapshot.
+Dependency preparation is requested only by the trusted installation service,
+using current project source authority. Coding threads may restore matching
+successful artifacts through their lifecycle owner; they cannot publish shared
+cache entries. Project members can read preparation status, and project approval
+authority controls manual retries.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled
 before or after, for the current generation; Studio stores it in object storage
 and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members

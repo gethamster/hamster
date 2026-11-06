@@ -179,3 +179,27 @@ A named Cloudflare tunnel gives a stable hostname that survives restarts.
 From the repository root, run `cargo run --locked --bin system -- --help`. Installed commands retain their existing behavior. `system resources export DIRECTORY` exports the embedded Compose, Helm, and example resources without needing a checkout. Private installation state must remain outside the entire source checkout.
 
 Install the complete published product with `system install`. Use `system status`, `system stop`, and `system start` for its recorded lifecycle. See [the installation guide](../../docs/install.md) for credentials, supported platforms, and offline installation.
+
+### Dependency preparation services
+
+New thread environments use the standard image. Repository dependencies are
+prepared independently as reusable cache artifacts; there is no project image
+recipe or `snapshot` command. A missing or failed preparation service leaves
+ordinary installation available.
+
+Native catalog assembly retains the Linux Releases worker as the verified
+`preparation-worker` artifact input and the controller as the frozen `sre` source
+input. The Studio package carries these resources with System's owned module.
+Its initializer binds the actual installed standard-image ID and archive hash,
+generates private service authority, and starts the preparation API/controller
+outside thread environments. Image bindings refresh at startup, while project
+and thread identities remain unchanged.
+
+`cargo dev` uses the same controller contract. Its installation binding is
+`distribution/dependency-preparation/local.json` (or the installation-level
+`SUPABUILD_PREPARATION_INSTALLATION` override). This binding names the retained
+host `releases_binary`, `controller` script and the pinned Linux `runtime` fields
+from the SRE local service. It contains no repository settings or credentials;
+the local stack writes private authority and image bindings into its own state.
+When the installation resources are absent, startup reports that preparation is
+unavailable and threads install normally.

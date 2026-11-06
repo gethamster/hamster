@@ -2050,6 +2050,25 @@ CREATE TABLE public.our_git_repositories (
 );
 
 --
+-- Name: project_dependency_preparations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_dependency_preparations (
+    project_id uuid NOT NULL,
+    repository_id text NOT NULL,
+    platform text NOT NULL,
+    workspace text NOT NULL,
+    ecosystem text NOT NULL,
+    fingerprint text NOT NULL,
+    source_commit text NOT NULL,
+    request jsonb NOT NULL,
+    build_id text NOT NULL,
+    status jsonb DEFAULT '{}'::jsonb NOT NULL,
+    retry_requested boolean DEFAULT false NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_repositories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4046,6 +4065,13 @@ ALTER TABLE ONLY public.our_git_repositories
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: project_dependency_preparations project_dependency_preparations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_dependency_preparations
+    ADD CONSTRAINT project_dependency_preparations_pkey PRIMARY KEY (project_id, repository_id, platform, workspace, ecosystem);
 
 --
 -- Name: project_repositories project_repositories_base_branch_length; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -6426,6 +6452,13 @@ ALTER TABLE ONLY public.our_git_repositories
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+--
+-- Name: project_dependency_preparations project_dependency_preparations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_dependency_preparations
+    ADD CONSTRAINT project_dependency_preparations_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: project_repositories project_repositories_added_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -55,8 +55,9 @@ mod tests {
     #[tokio::test]
     async fn reuses_connections_without_reusing_request_identity_or_following_redirects() {
         let seen = Arc::new(Mutex::new(Vec::new()));
+        type SeenRequests = Arc<Mutex<Vec<(SocketAddr, String)>>>;
         async fn receive(
-            State(seen): State<Arc<Mutex<Vec<(SocketAddr, String)>>>>,
+            State(seen): State<SeenRequests>,
             ConnectInfo(peer): ConnectInfo<SocketAddr>,
             headers: HeaderMap,
         ) -> &'static str {

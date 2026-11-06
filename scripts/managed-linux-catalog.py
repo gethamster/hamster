@@ -27,6 +27,7 @@ def assemble(scripts, inputs, sources, selection, output):
     managed = module(scripts, 'managed-component')
     native = module(scripts, 'native-host-amd64')
     builder = module(scripts, 'native-host-amd64-build')
+    preparation = module(scripts, 'dependency-preparation-package')
     portable = module(scripts, 'portable-native-release')
     native.require(set(selection) == {'baseline', 'release_id', 'version'} and not output.exists(),
                    'Exact Linux catalog selection and new output required')
@@ -82,6 +83,23 @@ def assemble(scripts, inputs, sources, selection, output):
                                             if key.startswith('lib/')}
             (components / (name + '.provenance.json')).unlink()
             native.put(components / (name + '.provenance.json'), receipt)
+        if 'studio' in plan['components'] and not (inputs / 'preparation-worker').is_dir():
+            raise ValueError('Candidate Studio requires its pinned preparation-worker artifact input')
+        if (inputs / 'preparation-worker').is_dir():
+            native.require('studio' in plan['components'] and 'releases' in plan['components'],
+                           'Preparation assembly requires candidate Studio and Releases components')
+            system_source = scripts.parent
+            payload = components / 'studio'
+            receipt_path = components / 'studio.provenance.json'
+            receipt = native.load(receipt_path)
+            receipt['inputs'].extend(preparation.stage(scripts, inputs, sources, system_source,
+                payload / 'studio/lib/dependency-preparation', 'linux/amd64',
+                plan['components']['releases']['sourceCommit'], managed))
+            receipt['files'] = native.inventory(payload)
+            receipt['executables'] = native.platform_files(payload)
+            receipt_path.unlink()
+            native.put(receipt_path, receipt)
+            preparation.configure_catalog(catalog)
         native.assemble(catalog, complete, components, output, selection['version'])
         for filename in ('system-helper.source.tar.gz', 'system-helper.cli-evidence.json'):
             if (components / filename).exists():

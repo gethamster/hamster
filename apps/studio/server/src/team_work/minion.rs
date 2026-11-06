@@ -624,6 +624,17 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             }
             sqlx::query("UPDATE team_delivery_environments SET phase='active',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
+            if let Some(preparation) = input.get("dependencyPreparation") {
+                super::start_image::record_preparation(
+                    &mut tx,
+                    env.get("org_id"),
+                    thread,
+                    generation,
+                    prior_sandbox.as_deref().unwrap_or_default(),
+                    preparation,
+                )
+                .await?;
+            }
             json!({"ready":true,"threadId":thread,"generation":generation})
         }
         "acknowledge" => {

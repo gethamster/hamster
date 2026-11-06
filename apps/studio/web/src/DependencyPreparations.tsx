@@ -1,0 +1,65 @@
+import { useEffect, useState } from "react";
+import { post, request } from "./api";
+import { Button } from "./components/ui/button";
+import { PanelContentHeader } from "./components/PanelContentHeader";
+
+type Preparation = {
+  repositoryId: string;
+  workspace: string;
+  ecosystem: string;
+  platform: string;
+  buildId: string;
+  status: { build?: { state?: string }; result?: { outcome?: { status?: string; reason?: string; code?: string } } };
+};
+type Listing = { preparations: Preparation[]; available: boolean; permissions: { retry: boolean } };
+
+export function DependencyPreparations({ orgId, projectId }: { orgId: string; projectId: string }) {
+  const [listing, setListing] = useState<Listing | null>(null);
+  const [error, setError] = useState("");
+  const [retrying, setRetrying] = useState(false);
+  const [notice, setNotice] = useState("");
+  const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const next = await request<Listing>(base, { signal: controller.signal });
+        if (!controller.signal.aborted) { setListing(next); setError(""); }
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Couldn’t load preparation status.");
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
+      }
+    };
+    void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [base]);
+  async function retry() {
+    setRetrying(true);
+    setError("");
+    try { await post(`${base}/retry`, {}); setNotice("Preparation requested."); }
+    catch (failure) { setError(failure instanceof Error ? failure.message : "Couldn’t retry preparation."); }
+    finally { setRetrying(false); }
+  }
+  return <section className="grid gap-5" aria-label="Dependencies">
+    <PanelContentHeader title="Dependencies" />
+    <p className="text-sm text-muted-foreground">Dependencies are prepared automatically for new threads. Threads can install normally while preparation runs.</p>
+    {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {!listing && !error && <p role="status">Loading…</p>}
+    {listing && !listing.available && <p>Preparation is unavailable. Threads install dependencies normally.</p>}
+    {listing?.available && listing.preparations.length === 0 && <p>Waiting for a linked repository with supported dependency files.</p>}
+    {listing?.preparations.map(item => {
+      const outcome = item.status.result?.outcome;
+      const label = outcome?.status === "succeeded" ? "Ready for new threads" : outcome?.status === "failed" ? "Preparation failed — installing normally" : outcome?.status === "unsupported" ? "Installing normally" : "Preparing…";
+      return <div key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} className="grid gap-1 border-b pb-3">
+        <p>{item.workspace === "." ? "Repository root" : item.workspace} · {item.ecosystem} · {item.platform}</p>
+        <p className="text-sm text-muted-foreground">{label}</p>
+        {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
+        {outcome?.code && <p className="text-sm">Build stopped: {outcome.code.replaceAll("_", " ")}. Check the dependency inputs and retry preparation.</p>}
+      </div>;
+    })}
+    {listing?.permissions.retry && listing.preparations.length > 0 && <Button disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>}
+  </section>;
+}
