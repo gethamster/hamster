@@ -60,7 +60,8 @@ impl Input {
                 .platform
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || b"/_-".contains(&byte))
-            || (self.required_checks.is_empty() && !matches!(self.mode, Mode::Publish))
+            || (self.required_checks.is_empty()
+                && !matches!(self.mode, Mode::Publish | Mode::Disabled))
             || self.required_checks.len() > 64
             || self.required_checks.iter().collect::<BTreeSet<_>>().len()
                 != self.required_checks.len()
