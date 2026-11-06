@@ -1,0 +1,5 @@
+interface:
+  display_name: "Live Eval"
+  short_description: "Try a change against a running cargo dev stack through the real System MCP"
+policy:
+  allow_implicit_invocation: true
