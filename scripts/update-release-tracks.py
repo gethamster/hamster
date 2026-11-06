@@ -89,46 +89,11 @@ def fetch_event(uri, destination):
     return destination / asset
 
 
-def propose_point(manifest, event, contracts):
-    fields = {'schema_version', 'component', 'target', 'expected_point_sha256',
-              'expected_manifest_sha256', 'revision', 'artifact', 'descriptor'}
-    if set(event) != fields:
-        raise ValueError('invalid component point event fields')
-    name, target = event['component'], event['target']
-    preview = manifest['tracks']['developer-preview']
-    component = preview['components'].get(name)
-    descriptor = preview['targets'].get(target)
-    if not component or not descriptor or target not in component['artifacts'] or name not in descriptor['components']:
-        raise ValueError('component point is not enrolled in the target')
-    revision = component.get('target_revisions', {}).get(target, component)
-    prior = dict(version=revision['version'], source_commit=revision['source_commit'])
-    if (prior == event['revision'] and component['artifacts'][target] == event['artifact']
-            and descriptor == event['descriptor']):
-        return copy.deepcopy(manifest)
-    if (contracts.digest({'revision': prior, 'artifact': component['artifacts'][target]})
-            != event['expected_point_sha256']
-            or descriptor['manifest']['sha256'] != event['expected_manifest_sha256']):
-        raise ValueError('component point or target descriptor changed; regenerate the event')
-    if event['descriptor']['components'] != descriptor['components']:
-        raise ValueError('component point cannot change target membership')
-    if track_catalog.is_standalone_target(target) and target != 'standalone-linux-x86_64':
-        raise ValueError('configured instance target is read-only')
-    result = copy.deepcopy(manifest)
-    next_preview = result['tracks']['developer-preview']
-    selected = next_preview['components'][name]
-    selected['artifacts'][target] = event['artifact']
-    selected.setdefault('target_revisions', {})[target] = event['revision']
-    next_preview['targets'][target] = event['descriptor']
-    next_preview['generation'] = max(entry['generation'] for entry in manifest['tracks'].values()) + 1
-    next_preview['release_id'] = 'system-' + contracts.digest(next_preview)[:24]
-    contracts.validate(result)
-    return result
-
-
 def propose(manifest, event, contracts):
     contracts.validate(manifest)
     if type(event.get('schema_version')) is int and event['schema_version'] == 2:
-        return propose_point(manifest, event, contracts)
+        from component_events import propose_point
+        return propose_point(manifest, event)
     if set(event) != {'schema_version', 'component', 'expected_component_sha256', 'release', 'targets'} or type(event['schema_version']) is not int or event['schema_version'] != 1:
         raise ValueError('unsupported component publication event')
     name = event['component']
