@@ -36,7 +36,6 @@
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",
-    "apps/agent/extensions/sandbox-recipe",
     "apps/cli",
     "contracts",
     "dagger.json",
@@ -45,11 +44,15 @@
     "distribution",
     "examples",
     "foundations",
+    "packages/dependency-preparation",
     "packages/identity",
     "packages/system",
     "releases",
     "sandboxes",
+    "scripts/dev-dependency-preparation.py",
+    "scripts/local-dependency-preparation.py",
     "scripts/package-helper.py",
+    "scripts/preparation-python.py",
     "signals"
   ]
 }
