@@ -32,6 +32,7 @@ import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
 import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
+import { navigateReleases } from "./release-changes";
 import { isSignalsHash } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
@@ -254,7 +255,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") window.location.hash = `releases?project=${encodeURIComponent(id)}`; }}
+        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -278,7 +279,7 @@ function WorkspaceApp() {
         creating={creating}
         onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
         signalsActive={section === "Signals"}
-        onReleases={session.organizations.find(org => org.id === orgId)?.canManageOrganization ? () => { window.location.hash = "releases"; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization ? () => { window.location.hash = "releases"; } : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
