@@ -4,7 +4,7 @@
 !sdk.bundle
 # cargo dev builds: the working tree.
 !packages/identity
-!packages/dependency-preparation
+!packages/dependency-preparation/preparation.py
 !apps/agent
 !apps/studio/server/examples/thread-minion/entry.sh
 !apps/studio/server/examples/thread-minion/app

@@ -22,10 +22,14 @@ def main():
     producer.require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Use the native macOS ARM64 worker')
     identity = json.loads(os.environ['RELEASE_SOURCE_IDENTITY'])
     inputs = Path(os.environ['RELEASE_SOURCE_INPUTS']).resolve()
+    artifacts = Path(os.environ['RELEASE_ARTIFACT_INPUTS']).resolve()
+    preparation_receipt = json.loads((artifacts / 'preparation-worker/receipt.json').read_bytes())
+    controller_identity = json.loads((inputs / 'sre.json').read_bytes())
     cache = Path(os.environ['CARGO_TARGET_DIR']).resolve()
     tools = {name: subprocess.check_output(command, text=True).strip() for name, command in {
         'rustc': ['rustc', '-vV'], 'node': ['node', '--version'], 'npm': ['npm', '--version']}.items()}
-    key = {'source': identity, 'tools': tools, 'platform': 'darwin/arm64'}
+    key = {'source': identity, 'tools': tools, 'platform': 'darwin/arm64',
+           'preparation_worker': preparation_receipt, 'preparation_controller': controller_identity}
     identifier = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
     root = cache / 'managed-studio' / identifier
     root.mkdir(parents=True, exist_ok=True)
@@ -37,6 +41,7 @@ def main():
                 attempt = Path(temporary).resolve()
                 source = attempt / 'source'
                 subprocess.run(['git', 'clone', '--quiet', str(inputs / 'source.bundle'), str(source)], check=True)
+                subprocess.run(['git', '-C', str(source), 'checkout', '--quiet', '--detach', identity['commit_sha']], check=True)
                 producer.require(producer.source_identity(source, identity['commit_sha']) == identity['tree_sha'], 'Source bundle identity differs')
                 version = identity['commit_sha']
                 def execute(command, cwd, env, log):
@@ -48,7 +53,8 @@ def main():
                                 shutil.copyfileobj(stream, sys.stdout)
                             sys.stdout.flush()
                 producer.build('studio', source, identity['commit_sha'], version, attempt / 'work',
-                               cache / 'studio-target', attempt / 'package', jobs=2, runner=execute)
+                               cache / 'studio-target', attempt / 'package', jobs=2, runner=execute,
+                               preparation_inputs=artifacts, preparation_sources=inputs)
                 package = attempt / 'package'
                 # The controller retains the downloadable archive, not another copy of its expanded payload.
                 files = ['studio-darwin-arm64.tar.gz']

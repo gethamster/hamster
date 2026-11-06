@@ -102,8 +102,10 @@ def qualify(phase, target):
             proof = {'compiler_invocations': compilers}
         results[ecosystem] = {'tests_passed': True, 'elapsed_ms': round((time.monotonic() - started) * 1000, 3),
                               'disk_bytes': disk_bytes([ROOT / ecosystem, *CACHE_ROOTS[ecosystem]]), **proof}
+    binding = json.loads(Path('/sandbox/.system-minion/current/binding.json').read_text())
     return {'schema_version': 1, 'phase': phase, 'platform': target, 'ecosystems': results,
-            'preparation_receipts': receipts}
+            'sandbox_id': binding['sandboxId'], 'generation': binding['generation'],
+            'thread_id': binding['threadId'], 'preparation_receipts': receipts}
 
 
 if __name__ == '__main__':
@@ -111,4 +113,6 @@ if __name__ == '__main__':
     parser.add_argument('--phase', required=True, choices=('cold', 'warm'))
     parser.add_argument('--platform', required=True, choices=('linux/arm64', 'linux/amd64'))
     options = parser.parse_args()
-    print('DEPENDENCY_PREPARATION_PROOF=' + json.dumps(qualify(options.phase, options.platform), separators=(',', ':')))
+    # validation_run preserves stdout followed by stderr, then bounds the tail.
+    # Emit the compact proof last on stderr so verbose compiler output cannot hide it.
+    print('DEPENDENCY_PREPARATION_PROOF=' + json.dumps(qualify(options.phase, options.platform), separators=(',', ':')), file=sys.stderr)

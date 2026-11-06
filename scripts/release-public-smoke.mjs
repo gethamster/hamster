@@ -507,7 +507,10 @@ export function dependencyRunProof(thread, fixture, phase, platform) {
       assert.ok(Number.isFinite(value.disk_bytes) && value.disk_bytes >= 0);
     }
     const starts = thread.teamWork.startImages ?? [];
-    const start = starts.find(value => value.generation === run.generation);
+    assert.equal(proof.generation, run.generation);
+    assert.equal(proof.thread_id, thread.id ?? thread.threadId);
+    assert.ok(typeof proof.sandbox_id === 'string' && proof.sandbox_id.length > 0);
+    const start = starts.find(value => value.sandboxId === proof.sandbox_id && value.generation <= run.generation);
     assert.ok(start && start.source === 'thread-image', 'Fixture did not use the standard image.');
     assert.equal(start.dependencyPreparation?.status, phase === 'warm' ? 'reused' : 'installing_normally');
     const receipts = start.dependencyPreparation.preparations ?? [];

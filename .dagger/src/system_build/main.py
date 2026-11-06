@@ -136,14 +136,16 @@ class SystemBuild:
 
     @function
     async def test_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> str:
+                          source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                          artifact_inputs: dagger.Directory | None = None) -> str:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
         return await services.test_tenant_image(source, platform, '{"COMPONENT":"studio"}')
 
     @function
     def build_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,
-                     source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}') -> dagger.Directory:
+                     source: Annotated[dagger.Directory, DefaultPath('/')], variables: str = '{}',
+                     artifact_inputs: dagger.Directory | None = None) -> dagger.Directory:
         if json.loads(variables):
             raise ValueError('Studio has no build-variable overrides')
         return services.tenant_image_output(source, platform, '{"COMPONENT":"studio"}')

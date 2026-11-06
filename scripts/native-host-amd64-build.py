@@ -348,7 +348,7 @@ def output_identity(paths):
     return {str(path):{"sha256":producer.sha(path),"bytes":path.stat().st_size} for path in paths}
 
 
-def build_component(plan, name, sources, work, cache, output, *, package_only=False, tool_inputs=(),agent_package_sha256=None):
+def build_component(plan, name, sources, work, cache, output, *, package_only=False, tool_inputs=(),agent_package_sha256=None, preparation_inputs=None, preparation_sources=None):
     producer.require(platform.system() == "Linux" and platform.machine() in ("x86_64", "amd64"), "Use a native Linux AMD64 Studio builder")
     producer.require(producer.NAME.fullmatch(name) and name in plan["components"], "Invalid component selection")
     component = plan["components"][name]
@@ -365,6 +365,9 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
     else:
         work.mkdir(parents=True, exist_ok=False)
         source, source_input = source_tree(sources / repository, component["sourceCommit"], work)
+    if name == 'studio' and (source / 'packages/dependency-preparation').exists():
+        producer.require(preparation_inputs is not None and preparation_sources is not None,
+                         'Studio requires verified preparation worker and controller inputs')
     target = cache / (repository + "-" + component["sourceCommit"][:12])
     target.mkdir(parents=True, exist_ok=True)
     packages = work / "packages"
@@ -418,6 +421,11 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
         tool_inputs=[*tool_inputs,{"path":str(adapter),"sha256":producer.sha(adapter),"bytes":adapter.stat().st_size,
             "sourceCommit":capture(["git","rev-parse","HEAD"],adapter_source),
             "sourceTree":capture(["git","rev-parse","HEAD^{tree}"],adapter_source),"sourcePath":adapter_path}]
+    if name == 'studio' and (source / 'packages/dependency-preparation').exists():
+        spec = importlib.util.spec_from_file_location('native_preparation_package', source / 'scripts/dependency-preparation-package.py')
+        preparation = importlib.util.module_from_spec(spec); spec.loader.exec_module(preparation)
+        tool_inputs = [*tool_inputs, *preparation.stage_inputs(source, preparation_inputs, preparation_sources,
+            root / 'studio/lib/dependency-preparation', 'linux/amd64')]
     bundle_libraries(root)
     producer.record_payload(plan, name, root, output / (name + ".provenance.json"), [source_input,*identities,*tool_inputs])
 
@@ -430,6 +438,8 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--cache", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--preparation-inputs", type=Path, help="Verified retained worker artifact inputs")
+    parser.add_argument("--preparation-sources", type=Path, help="Verified frozen SRE source bundle inputs")
     parser.add_argument("--package-only", action="store_true", help="Reuse retained compiled outputs; stage a fresh output directory")
     parser.add_argument("--tool-inputs", help="JSON acquisition receipts for verified Git, Git LFS and coreutils packages")
     parser.add_argument("--agent-package-sha256",help="Original owning archive SHA for Agent recovery without a generic build-output receipt")
@@ -439,7 +449,8 @@ def main():
     for name in args.component:
         build_component(plan, name, paths["sources"], paths["work"] / name, paths["cache"], paths["output"],
                         package_only=args.package_only, tool_inputs=producer.load(args.tool_inputs) if args.tool_inputs else (),
-                        agent_package_sha256=args.agent_package_sha256)
+                        agent_package_sha256=args.agent_package_sha256, preparation_inputs=args.preparation_inputs,
+                        preparation_sources=args.preparation_sources)
 
 
 if __name__ == "__main__":

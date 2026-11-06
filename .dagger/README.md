@@ -39,3 +39,118 @@ signature and native-image validator, plus the nonsecret `SYSTEM_PROJECT_ID` and
 `SYSTEM_ARTIFACT_BUCKET` build variables required by that validator. The pinned Linux assembly environment resolves runtime shared
 libraries without modifying the retained executables. Library hashes are included
 in component provenance. No compiler runs during this assembly step.
+
+## Dependency preparation candidate inputs
+
+Current SRE publishes individual components with `scripts/release-system-components.py`.
+For that path, build Studio with `scripts/native-local-darwin-build.py` or
+`scripts/native-host-amd64-build.py`, adding `--preparation-inputs` (the verified
+artifact-input directory described below) and `--preparation-sources` (the frozen
+source-input directory). The owning builder packages preparation resources before
+writing its archive, payload inventory, and provenance. Missing inputs fail before
+the Studio build starts. Existing Studio components predating preparation remain
+readable for historical/baseline use.
+
+Pass the resulting Mac `build.json` to the existing SRE command
+`release-system-components.py darwin --work WORK --darwin-build BUILD_JSON
+--system-tools SYSTEM_CHECKOUT --system-version VERSION`. Its preceding `prepare`
+and `linux` stages retain the canonical accepted source and publish the individual
+runtime artifact to R2. The Mac stage consumes the owning payload unchanged;
+`native-local-darwin-release.py` requires the packaged resources and adds the
+preparation service to the candidate catalog before signing. Linux target
+publication uses the owning Linux build output with the existing `--linux-build`
+argument. These commands queue developer-preview component points through the
+current release-track workflow; they do not publish a replacement combined
+cross-component release. Promote the matching native Releases component into the candidate baseline before
+Studio adds its preparation service, so the installed host API supports the same
+preparation contract. The hosted Studio image already contains the scanner;
+its worker and API service are bound separately by the cohort described below.
+
+The retained managed catalog recipe remains supported for installations using
+that existing pipeline. Its input wiring is described here; it is not a substitute
+for the current individual-component publisher.
+
+The catalog producer packages the installation-owned implementation and controller
+inside Studio resources. Its extra `preparation-worker` input is an ordinary
+successful Releases application build, not a dependency-preparation job. Build
+`oss-releases` with its existing `release.json`, `required_checks: ["test"]`, and
+`platform: "linux/arm64"` for the Mac catalog or `"linux/amd64"` for the Linux
+catalog. Preserve the enrolled project's source identity and normal source
+approval rules. The output selected by the catalog is the `releases` executable;
+`managed-component.py` verifies its receipt, tests, bytes, and executable architecture.
+The host Releases component in the preceding component assembly must use the
+same source commit as this Linux worker.
+
+Qualification of PR-head local tools does not create accepted release receipts.
+After the coordinated component changes are accepted through the normal source
+workflow, update `distribution/dependency-preparation/sources.json` to those exact
+canonical Releases and SRE commits. Then build the worker through the existing
+managed application pipeline. Reconcile its enrolled project with
+`POST /v1/managed/{tenant}/{worker-project}/reconcile`; wait for its successful
+build detail from `GET .../{worker-project}/builds/{build-id}`. Retain that JSON
+as `worker-detail.json`. Use the SRE project's accepted `MergedRevision`
+(`schema_version`, `tenant_id`, `project_id`, `repository_id`, `branch_ref`,
+`commit_sha`, `tree_sha`) as `sre-revision.json`. Do not construct a successful
+receipt from a locally compiled binary or use preparation authority to bypass
+application source approval.
+
+For managed Mac Studio production, use the same helper with its existing
+`.dagger/studio.json` project configuration before building Studio: the native
+adapter passes the verified directories to `managed-studio.py`, whose retained
+build key includes both frozen preparation receipts. For the retained catalog
+path, fetch the existing catalog project's configuration through
+`GET /v1/managed/{tenant}/{catalog-project}/configuration`, then freeze its added
+inputs without changing the project, component input, baseline, or release ID:
+
+```sh
+python3 scripts/preparation-catalog-inputs.py \
+  --configuration catalog-current.json \
+  --worker-detail worker-detail.json \
+  --sre-revision sre-revision.json \
+  --output catalog-candidate.json
+```
+
+Submit that file to the same configuration endpoint with `PUT`, using the existing
+installation application-release service authority, and reconcile that project.
+The helper increments its configuration revision and disables input following for
+this qualification candidate. It rejects a foreign-tenant worker, dependency job,
+wrong architecture, missing check evidence, or commit that differs from the
+installation pins. The Releases API then independently verifies the source and
+artifact authorization. Preserve these frozen inputs throughout qualification;
+restore any operational following policy only through a later configuration change.
+
+The existing controller downloads `preparation-worker/receipt.json` and
+`preparation-worker/artifacts/releases` through its authenticated artifact path.
+It downloads the exact `sre.bundle` and writes its frozen identity as `sre.json`
+through the source-input mechanism. No operator-created bundle, customer Dagger
+recipe, or new project identity is required. `.dagger/native-catalog.json` passes
+both input directories to the existing Mac/Linux catalog scripts; its native
+worker adapter uses the same files via `RELEASE_ARTIFACT_INPUTS` and
+`RELEASE_SOURCE_INPUTS`. Candidate Studio assembly fails closed if the worker is
+missing. Catalog assembly retains source/receipt provenance for the worker,
+controller, implementation, and packaged Python runtime before existing signing,
+developer-preview, early-release, and cleanup steps.
+
+For the hosted API, use the existing `oss-releases` `release-image` command from
+its canonical clean checkout (see that repository's “Publish the Releases image
+explicitly”). It accepts the selected canonical commit, immutable version,
+Artifact Registry repository, Cloud Build bucket, and explicit builder/submitter
+service accounts, then returns `image_ref` and the build receipt. This is separate
+from the retained Linux worker executable: do not infer an API image digest from
+the executable hash. The tenant recipe overrides the image command to
+`/usr/local/bin/releases` and supplies `managed-serve` arguments, because the
+image's default entrypoint serves the ordinary promotion API.
+
+Pass that verified image digest through SRE's existing
+`preparation_build.api_image` cohort field and Dashboard's dedicated
+`dependency_preparation_image` binding; it is not an extra entry in `system_images`.
+The complete cohort `preparation_build` binds `system_revision`,
+`releases_revision`, `sre_revision`, `worker_sha256`, `implementation_sha256`,
+`base_image_sha256`, `engine_image`, and `api_image`. The first three are accepted
+canonical commits; worker SHA is the selected executable's artifact SHA256;
+implementation SHA is `module.tar` from the catalog package; base SHA is the
+exact standard-image tar exported by the owning Access installation. Supply the
+same implementation/base archive and hashes to the SRE dispatch runtime. Existing
+cohort service verification compares the observed tenant API image, its own
+Studio broker and secret, and Studio's runtime pins before recording readiness.
+Cache-reuse smoke evidence remains a separate required acceptance step.

@@ -23,10 +23,13 @@
     "packages/provider-library",
     "scripts/dependency-preparation-package.py",
     "scripts/local-dependency-preparation.py",
+    "scripts/managed-component.py",
     "scripts/managed-studio.py",
     "scripts/native-host-amd64.py",
     "scripts/native-local-darwin-build.py",
     "scripts/native-local-darwin.py",
+    "scripts/native_catalog.py",
     "scripts/preparation-python.py"
-  ]
+  ],
+  "artifact_inputs_argument": "artifact-inputs"
 }
