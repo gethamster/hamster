@@ -265,10 +265,11 @@ request past them waits up to 30 seconds for one), 128 active operations
 globally, 32 KiB/100 headers, 32 MiB request body and 64 MiB response body, and
 for a WebSocket 32 MiB toward the guest and 64 MiB from it over its lifetime,
 after which it closes and the dev server reconnects. Control calls and the
-ticket handoff are limited to 120 per validated identity per minute; the open
-link's sign-in check and the page's wake polls spend a separate window of the
-same size, so waiting members cannot block launches. A request without a session
-cookie spends no window. Guest
+ticket handoff are limited to 120 per tenant per minute, shared by its members;
+the open link's sign-in check and the page's wake polls spend a separate window of
+the same size, so waiting members cannot block launches. A request without a
+well-formed session cookie spends no window; a well-formed one spends it before
+Studio validates the session. Guest
 traffic has no request window, because a cap on request count blocks a normal
 page load. Each guest request opens one `ForwardTcp`, which Access counts in the
 tenant's runtime window (600 a minute). That window is the preview's own: the

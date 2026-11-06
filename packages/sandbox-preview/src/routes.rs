@@ -85,8 +85,8 @@ async fn authenticated(
         Window::Control => tenant.id.clone(),
         Window::Open => format!("{}:open", tenant.id),
     };
-    // A visitor without a session cookie spends no window, so the public open
-    // link cannot be used to exhaust it.
+    // A request without a well-formed session cookie spends no window. A well-formed
+    // one spends it before Studio validates the session.
     let cookie = policy::session_cookie(headers, &tenant.origin).map_err(|_| Error::denied())?;
     let permit = app.limits.admit(&key).await.map_err(|_| Error::limited())?;
     let user = tokio::time::timeout(
