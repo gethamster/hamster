@@ -1,12 +1,11 @@
-import type { ReactNode } from "react";
 import { MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit } from "./shared";
+import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit, type Action } from "./shared";
 
-const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed" };
+const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed", withdrawn: "Withdrawn" };
 
 function deliveryLabel(delivery: ThreadDelivery) {
   return DELIVERY_LABELS[delivery.state] ?? "Pending";
@@ -21,17 +20,33 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
     trailing={thread.state ? <StatusPill>{thread.state}</StatusPill> : undefined} onClick={() => void bridge.open(thread.studioUrl)} />)}</Rows>;
 }
 
-/** The thread's name, then where it stands: the state pill and the attention line. */
-function ThreadHeading({ card, trailing }: { card: ThreadCard; trailing?: ReactNode }) {
-  return <div className="mcp-apps-stack-tight">
-    <Heading title={card.title} trailing={trailing} />
-    <p className="mcp-apps-status"><StatusPill>{card.state}</StatusPill>{card.stage && <span>{card.stage}</span>}</p>
-  </div>;
+/** Where the delivered work lives outside Studio, its pull request first: the first is the card's one primary action. */
+function deliveredActions(card: ThreadCard): Action[] {
+  return ([[card.pullRequestUrl, "Open pull request"], [card.previewUrl, "Open preview"]] as const)
+    .filter(([url]) => url)
+    .map(([url, label], index) => ({ label, primary: index === 0, onClick: () => void bridge.open(url) }));
 }
 
+/** The muted meta line: the stage when it says more than the pill, open questions, and a delivery that hasn't landed. */
+function meta(card: ThreadCard) {
+  const questions = card.openQuestions.length;
+  const delivery = card.latestDelivery && card.latestDelivery.state !== "delivered" ? card.latestDelivery : null;
+  return [
+    card.stage,
+    questions > 0 && `${questions} open ${questions === 1 ? "question" : "questions"}`,
+    delivery && `${deliveryTitle(delivery)}: ${deliveryLabel(delivery).toLowerCase()}`,
+  ].filter(Boolean).join(" · ");
+}
+
+/** The thread card, the decision card's anatomy: title and status pill on one row, a muted meta line, then at most two
+ * actions. A delivered thread's actions are its pull request and preview, and its title opens Studio; otherwise Open
+ * in Studio. The walkthrough's images go to the assistant, not into the card. */
 export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
+  const delivered = deliveredActions(card);
+  const line = meta(card);
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
-    <ThreadHeading card={card} />
+    <Heading title={card.title} pill={card.state} />
+    {line && <p className="mcp-apps-muted">{line}</p>}
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
     <Section label="Questions">
@@ -45,19 +60,15 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
         subtitle={delivery.problem || undefined} trailing={<StatusPill>{deliveryLabel(delivery)}</StatusPill>} />)}</Rows>
         : <p className="mcp-apps-muted">No deliveries yet.</p>}
     </Section>
+    <Actions actions={delivered} />
   </CardFrame>;
   const [first] = card.openQuestions;
   return <CardFrame full={false}>
-    <ThreadHeading card={card} trailing={<ExpandButton />} />
+    <Heading title={card.title} pill={card.state} href={delivered.length ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
     {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
-    {(card.openQuestions.length > 0 || card.latestDelivery) && <p className="mcp-apps-muted">
-      {[
-        card.openQuestions.length > 0 && `${card.openQuestions.length} open ${card.openQuestions.length === 1 ? "question" : "questions"}`,
-        card.latestDelivery && `${deliveryTitle(card.latestDelivery)}: ${deliveryLabel(card.latestDelivery).toLowerCase()}`,
-      ].filter(Boolean).join(" · ")}
-    </p>}
-    <Actions actions={[studioAction(card.studioUrl)]} />
+    {line && <p className="mcp-apps-muted">{line}</p>}
+    <Actions actions={delivered.length ? delivered : [studioAction(card.studioUrl)]} />
   </CardFrame>;
 }
 

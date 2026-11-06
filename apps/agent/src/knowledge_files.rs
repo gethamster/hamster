@@ -166,10 +166,34 @@ fn sandbox_id(sandbox: &dyn RuntimeSandboxSession) -> String {
     }
 }
 async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Result<()> {
+    let state = serde_json::to_string(copy)?;
+    let saved = draft_checkpoint(state.as_bytes());
     sandbox
-        .write_text_file(STATE, serde_json::to_string(copy)?)
+        .write_text_file(STATE, state)
         .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    record_saved(saved);
+    Ok(())
+}
+
+/// The draft checkpoint of the knowledge copy this process last saved, for a
+/// suspension asked outside a turn.
+static SAVED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn draft_checkpoint(draft: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(draft))
+}
+
+fn record_saved(checkpoint: String) {
+    if let Ok(mut saved) = SAVED.lock() {
+        *saved = Some(checkpoint);
+    }
+}
+
+/// The checkpoint of the knowledge copy this process last saved; none when it saved
+/// none (a woken generation runs no turn), and Studio records the one the thread holds.
+pub fn saved_checkpoint() -> Option<String> {
+    SAVED.lock().ok().and_then(|saved| saved.clone())
 }
 /// Mirror the exact published revision to disk, plus a map of where things are.
 /// Unchanged revisions are left as they are; the published tree is not a draft.
@@ -617,33 +641,23 @@ pub async fn execute(
                 binding.kind == "thread",
                 "The team workspace is managed by its owner; save a draft checkpoint instead"
             );
-            // Active coding work must finish or be cancelled before idling.
-            ensure!(
-                !crate::coding::Supervisor::in_sandbox()?.any_running()?,
-                "A coding session is still running; inspect or cancel it before suspension"
-            );
-            // A minion cannot stop its own compute. It records the checkpoint and
-            // requests suspension; the external owner stops it after acknowledgement.
             let saved = sandbox
                 .read_binary_file(STATE)
                 .await
                 .map_err(|e| anyhow::anyhow!(e.to_string()))?
                 .context("Draft checkpoint missing; suspension refused")?;
-            // The stopped sandbox keeps its files; the checkpoint covers it being
-            // deleted while asleep. Suspension is not refused when it fails.
-            let code = crate::code_checkpoint::save(&client, true)
-                .await
-                .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-            let receipt = client
-                .execute(
-                    "team.suspend",
-                    json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
-                        "generation":binding.generation,
-                        "draftCheckpoint":format!("{:x}",Sha256::digest(&saved))}),
-                )
-                .await?;
+            let requested =
+                request_suspension(&client, binding, Some(&draft_checkpoint(&saved))).await?;
+            if requested["held"] == true {
+                crate::preview_runtime::arm(client.clone(), binding);
+                return Ok(
+                    json!({"held":true,"draftPublished":false,"receipt":requested["receipt"],
+                    "sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"],
+                    "note":"Suspension is held while a member views this thread's preview. Nothing else to do: the runtime suspends this thread once the preview is idle."}),
+                );
+            }
             return Ok(
-                json!({"suspensionRequested":true,"draftPublished":false,"receipt":receipt,"sandboxId":binding.sandbox_id,"codeCheckpoint":code}),
+                json!({"suspensionRequested":true,"draftPublished":false,"receipt":requested["receipt"],"sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"]}),
             );
         }
         drop(ownership);
@@ -947,6 +961,35 @@ pub async fn execute(
     result
 }
 
+/// Ask the owner to stop this thread generation. A minion cannot stop its own compute:
+/// it saves the code and requests suspension; the owner stops it after acknowledgement.
+/// `draft_checkpoint` is the digest of the private working copy, or none when this
+/// process saved none. Studio answers `{"held":true}` instead while a member is using
+/// one of the thread's previews.
+pub async fn request_suspension(
+    client: &StudioClient,
+    binding: &crate::minion::Binding,
+    draft_checkpoint: Option<&str>,
+) -> anyhow::Result<Value> {
+    // Active coding work must finish or be cancelled before idling.
+    ensure!(
+        !crate::coding::Supervisor::in_sandbox()?.any_running()?,
+        "A coding session is still running; inspect or cancel it before suspension"
+    );
+    // The stopped sandbox keeps its files; the checkpoint covers it being
+    // deleted while asleep. Suspension is not refused when it fails.
+    let code = crate::code_checkpoint::save(client, true)
+        .await
+        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+    let mut args = json!({"operationId":format!("minion-suspend:{}",binding.binding_id),
+        "generation":binding.generation});
+    if let Some(draft) = draft_checkpoint {
+        args["draftCheckpoint"] = json!(draft);
+    }
+    let receipt = client.execute("team.suspend", args).await?;
+    Ok(json!({"held":receipt["held"] == true,"receipt":receipt,"codeCheckpoint":code}))
+}
+
 async fn observe(
     client: &StudioClient,
     sandbox: &dyn RuntimeSandboxSession,
@@ -1123,6 +1166,20 @@ pub struct Status {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
+        // No copy saved yet: a woken generation names none, and Studio records the
+        // one its thread holds.
+        assert_eq!(saved_checkpoint(), None);
+        for state in [r#"{"files":[]}"#, r#"{"files":[{"id":"a"}]}"#] {
+            record_saved(draft_checkpoint(state.as_bytes()));
+            assert_eq!(
+                saved_checkpoint(),
+                Some(format!("{:x}", Sha256::digest(state.as_bytes()))),
+                "the latest saved copy, not the one a held suspension saw"
+            );
+        }
+    }
     #[test]
     fn frontmatter_reads_identity_and_extension_fields_for_the_map() {
         let meta = frontmatter(

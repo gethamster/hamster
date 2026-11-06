@@ -219,12 +219,27 @@ validation runs, deliveries, open questions and respondents; `attention.waitingF
 says what the thread needs and whether a person must act. For proposals brought to the
 thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
 
+A delivery agent runs unattended, so it does not wait for a person at the harness's token
+limit per session (1M input or 100k output tokens). System approves each new window until the
+session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
+progress says where the agent stopped.
+
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active.
+
+In Studio, the thread's composer steers the delivery agent the same way while the agent
+can take a message: the delivery is queued, running or waiting for a message, and no
+question is open. The message goes to the agent as text. Only a member who may comment
+on and execute the thread can send it, and their `execute` authority is checked again
+when the message is delivered: a message whose sender lost it is withdrawn, not
+delivered, and the messages after it are delivered as usual. Messages in the thread's
+discussions and documents, and messages forwarded from them, go to Chief, and so do
+messages sent while a question is open or after the delivery is blocked, completed or
+failed.
 
 ## MCP Events
 

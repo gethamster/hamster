@@ -27,6 +27,7 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 pub(super) struct Server {
@@ -81,7 +82,7 @@ impl Server {
                     let stream = tokio::select! {_=stop.cancelled()=>return,result=tls.accept(socket)=>match result {Ok(stream)=>stream,Err(_)=>return}};
                     let builder =
                         hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-                    tokio::select! {_=stop.cancelled()=>{},_=builder.serve_connection(TokioIo::new(stream),service)=>{}}
+                    tokio::select! {_=stop.cancelled()=>{},_=builder.serve_connection_with_upgrades(TokioIo::new(stream),service)=>{}}
                 });
             }
         });
@@ -103,6 +104,27 @@ struct Wire {
     seen: Arc<Mutex<Vec<String>>>,
     image: String,
     token: String,
+    /// A thread preview: Studio resolves this thread and binds its owner sandbox.
+    thread: Option<(Uuid, Uuid)>,
+    authorizes: Arc<Mutex<Vec<Value>>>,
+}
+impl Wire {
+    fn new(fixture: &crate::tests::Fixture, token: &str) -> Self {
+        Self {
+            token: token.into(),
+            actor: fixture.actor,
+            org: fixture.org,
+            conversation: fixture.conversation,
+            id: fixture.sandbox,
+            active: Arc::new(AtomicBool::new(true)),
+            seen: Default::default(),
+            image: fixture.app.config.tenants["https://tenant-a.tryhamster.dev"]
+                .image
+                .clone(),
+            thread: None,
+            authorizes: Default::default(),
+        }
+    }
 }
 fn packed<T: Message>(message: T) -> Bytes {
     let bytes = message.encode_to_vec();
@@ -131,8 +153,32 @@ async fn studio(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
         assert_eq!(value["organization_id"], w.org.to_string());
         assert_eq!(value["conversation_id"], w.conversation.to_string());
         assert_eq!(value["action"], "execute");
+        w.authorizes.lock().expect("fixture lock").push(value);
+        let owner = w.thread.map(|(thread, project)| {
+            json!({"binding_id":thread,"generation":1,
+            "sandbox_id":w.id,"workload_template":"thread-minion","project_id":project})
+        });
         return axum::Json(
-            json!({"authorized":w.active.load(Ordering::SeqCst),"resource_id":Uuid::new_v4()}),
+            json!({"authorized":w.active.load(Ordering::SeqCst),"resource_id":Uuid::new_v4(),"owner_binding":owner}),
+        )
+        .into_response();
+    }
+    if path == "/internal/sandbox/preview/resolve" {
+        assert_eq!(
+            request.headers()["authorization"],
+            format!("Bearer {}", w.token)
+        );
+        let value: Value =
+            serde_json::from_slice(&to_bytes(request.into_body(), 16384).await.expect("body"))
+                .expect("JSON");
+        let (thread, _) = w.thread.expect("thread fixture");
+        assert_eq!(
+            value,
+            json!({"tenant_id":"tenant-a","actor_id":w.actor,"thread_id":thread,"port":8080})
+        );
+        return axum::Json(
+            json!({"organization_id":w.org,"conversation_id":w.conversation,
+            "sandbox_name":"system-work","ready":true}),
         )
         .into_response();
     }
@@ -187,6 +233,16 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
         let raw = to_bytes(request.into_body(), 4096).await.expect("body");
         let get = GetSandboxRequest::decode(&raw[5..]).expect("request");
         assert_eq!(get.name, "system-work");
+        let (image, template) = match w.thread {
+            Some((_, project)) => (
+                format!(
+                    "registry.test/snapshots/tenant-a/{project}@sha256:{}",
+                    "c".repeat(64)
+                ),
+                format!("snap-{}", &project.simple().to_string()[..14]),
+            ),
+            None => (w.image, "system-agent".into()),
+        };
         let value = SandboxResponse {
             sandbox: Some(Sandbox {
                 metadata: Some(ObjectMeta {
@@ -202,7 +258,7 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
                 }),
                 spec: Some(SandboxSpec {
                     template: Some(SandboxTemplate {
-                        image: w.image,
+                        image,
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -212,7 +268,7 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
                     ..Default::default()
                 }),
                 created_from_workload_template: Some(SandboxWorkloadTemplateProvenance {
-                    name: "system-agent".into(),
+                    name: template,
                     resource_version: "1".into(),
                 }),
                 ..Default::default()
@@ -257,18 +313,7 @@ async fn access(State(w): State<Wire>, request: Request<Body>) -> Response<Body>
 async fn current_identity_session_and_fragmented_forward_preserve_final_guest_bytes() {
     let identity = system_identity::test_util::IdentityFixture::start().await;
     let fixture = crate::tests::fixture();
-    let w = Wire {
-        token: identity.token.clone(),
-        actor: fixture.actor,
-        org: fixture.org,
-        conversation: fixture.conversation,
-        id: fixture.sandbox,
-        active: Arc::new(AtomicBool::new(true)),
-        seen: Default::default(),
-        image: fixture.app.config.tenants["https://tenant-a.tryhamster.dev"]
-            .image
-            .clone(),
-    };
+    let w = Wire::new(&fixture, &identity.token);
     let studio = Server::new(Router::new().fallback(studio).with_state(w.clone())).await;
     let access = Server::new(Router::new().fallback(access).with_state(w.clone())).await;
     let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
@@ -325,6 +370,7 @@ async fn current_identity_session_and_fragmented_forward_preserve_final_guest_by
         conversation: fixture.conversation,
         sandbox: "system-work".into(),
         port: 8080,
+        thread: None,
         owner_binding: None,
     };
     backend
@@ -416,4 +462,228 @@ async fn native_loopback_tls_requires_the_enrolled_ca_and_matching_ip_san() {
             .is_err(),
         "a trusted certificate cannot bypass SAN verification"
     );
+}
+
+#[tokio::test]
+async fn a_thread_preview_sends_its_port_at_launch_and_in_the_lease_and_page_loads_add_no_authorize()
+ {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let fixture = crate::tests::fixture();
+    let thread = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let w = Wire {
+        thread: Some((thread, project)),
+        ..Wire::new(&fixture, &identity.token)
+    };
+    let studio = Server::new(Router::new().fallback(studio).with_state(w.clone())).await;
+    let access = Server::new(Router::new().fallback(access).with_state(w.clone())).await;
+    let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
+    let tenant = Tenant {
+        studio_origin: studio.origin.clone(),
+        http: crate::config::client(&studio.pem).expect("pinned client"),
+        id: enrolled.id.clone(),
+        origin: enrolled.origin.clone(),
+        identity: system_identity::ServiceClient::load(&identity.path).expect("fixture identity"),
+        workspace: enrolled.workspace.clone(),
+        image: enrolled.image.clone(),
+        template: enrolled.template.clone(),
+        version: 1,
+        docker: None,
+        owner_workloads: vec![],
+        snapshot_prefixes: vec!["registry.test/snapshots".into()],
+    };
+    let config = crate::config::Config {
+        deployment_profile: Default::default(),
+        preview_domain: "tryhamster.io".into(),
+        preview_host_prefix: "pv-tenant-a".into(),
+        access_origin: access.origin.clone(),
+        access_ca: access.pem.clone(),
+        tenants: std::collections::HashMap::from([(tenant.origin.clone(), Arc::new(tenant))]),
+    };
+    let app = crate::App {
+        backend: Arc::new(LiveBackend::new(&config)),
+        config: Arc::new(config),
+        store: Default::default(),
+        limits: Default::default(),
+        web: "/missing".into(),
+    };
+    let control = |path: &str, body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("host", "tenant-a.tryhamster.dev")
+            .header("origin", "https://tenant-a.tryhamster.dev")
+            .header("cookie", &fixture.cookie)
+            .header("x-studio-csrf", "c".repeat(43))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("control request")
+    };
+    let response = crate::control_router(app.clone())
+        .oneshot(control(
+            "/sandbox-previews/launch",
+            json!({"thread_id":thread,"port":8080,"operation_id":Uuid::new_v4()}),
+        ))
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK);
+    let launch: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.expect("body"))
+            .expect("JSON");
+    let url = url::Url::parse(launch["url"].as_str().expect("URL")).expect("URL");
+    let host = url.host_str().expect("host").to_owned();
+    assert!(
+        crate::policy::preview_host(&host, "tryhamster.io", "pv-tenant-a"),
+        "{host}"
+    );
+    let response = crate::public_router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/__preview/launch")
+                .header("host", &host)
+                .header("origin", "https://tenant-a.tryhamster.dev")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "ticket={}",
+                    launch["ticket"].as_str().expect("ticket")
+                )))
+                .expect("form"),
+        )
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookie = response.headers()["set-cookie"]
+        .to_str()
+        .expect("cookie")
+        .split(';')
+        .next()
+        .expect("pair")
+        .to_owned();
+    let launched = w.authorizes.lock().expect("fixture lock").len();
+    assert_eq!(launched, 2, "launch, then the handoff's check");
+    for index in 0..200 {
+        let response = crate::public_router(app.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/assets/{index}.js"))
+                    .header("host", &host)
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .expect("guest"),
+            )
+            .await
+            .expect("HTTP");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), 100).await.expect("body"),
+            "preview-ok"
+        );
+    }
+    assert_eq!(w.seen.lock().expect("fixture lock").len(), 200);
+    assert_eq!(
+        w.authorizes.lock().expect("fixture lock").len(),
+        launched,
+        "page loads inside one lease ask Studio nothing"
+    );
+    let grant = app
+        .store
+        .lookup(&host, cookie.split_once('=').expect("cookie").1)
+        .expect("grant");
+    crate::routes::check(&app, &grant)
+        .await
+        .expect("lease renews");
+    let authorizes = w.authorizes.lock().expect("fixture lock");
+    assert_eq!(authorizes.len(), launched + 1);
+    assert!(
+        authorizes.iter().all(|body| body["port"] == 8080),
+        "{authorizes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_preview_sends_no_port() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let fixture = crate::tests::fixture();
+    let w = Wire::new(&fixture, &identity.token);
+    let studio = Server::new(Router::new().fallback(studio).with_state(w.clone())).await;
+    let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
+    let tenant = Tenant {
+        studio_origin: studio.origin.clone(),
+        http: crate::config::client(&studio.pem).expect("pinned client"),
+        id: enrolled.id.clone(),
+        origin: enrolled.origin.clone(),
+        identity: system_identity::ServiceClient::load(&identity.path).expect("fixture identity"),
+        workspace: enrolled.workspace.clone(),
+        image: enrolled.image.clone(),
+        template: enrolled.template.clone(),
+        version: 1,
+        docker: None,
+        owner_workloads: vec![],
+        snapshot_prefixes: vec![],
+    };
+    let backend = LiveBackend {
+        access: "https://access.invalid".into(),
+        ca: String::new(),
+    };
+    let target = Target {
+        actor: fixture.actor,
+        organization: fixture.org,
+        conversation: fixture.conversation,
+        sandbox: "system-work".into(),
+        port: 8080,
+        thread: None,
+        owner_binding: None,
+    };
+    backend
+        .authorize(&tenant, &target)
+        .await
+        .expect("authorized");
+    let authorizes = w.authorizes.lock().expect("fixture lock");
+    assert_eq!(authorizes.len(), 1);
+    assert!(authorizes[0].get("port").is_none());
+}
+
+#[tokio::test]
+async fn a_busy_or_slow_studio_is_unavailable_not_a_denial() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let fixture = crate::tests::fixture();
+    let enrolled = &fixture.app.config.tenants["https://tenant-a.tryhamster.dev"];
+    for (status, expected) in [
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (StatusCode::REQUEST_TIMEOUT, StatusCode::SERVICE_UNAVAILABLE),
+        (StatusCode::BAD_GATEWAY, StatusCode::SERVICE_UNAVAILABLE),
+        (StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN),
+        (StatusCode::NOT_FOUND, StatusCode::FORBIDDEN),
+    ] {
+        let studio = Server::new(Router::new().fallback(move || async move { status })).await;
+        let tenant = Tenant {
+            studio_origin: studio.origin.clone(),
+            http: crate::config::client(&studio.pem).expect("pinned client"),
+            id: enrolled.id.clone(),
+            origin: enrolled.origin.clone(),
+            identity: system_identity::ServiceClient::load(&identity.path)
+                .expect("fixture identity"),
+            workspace: enrolled.workspace.clone(),
+            image: enrolled.image.clone(),
+            template: enrolled.template.clone(),
+            version: 1,
+            docker: None,
+            owner_workloads: vec![],
+            snapshot_prefixes: vec![],
+        };
+        let backend = LiveBackend {
+            access: "https://access.invalid".into(),
+            ca: String::new(),
+        };
+        let error = backend
+            .session(&tenant, &fixture.cookie)
+            .await
+            .err()
+            .expect("Studio refused");
+        assert_eq!(error.0, expected, "Studio {status}");
+    }
 }

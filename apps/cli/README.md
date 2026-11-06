@@ -98,6 +98,10 @@ Choose **Just me** for private threads or **Entire instance** for shared access
 and owns subscription refresh. `cargo dev help`
 lists the other commands (`login`, `status`, `reset`).
 
+`STUDIO_SANDBOX_PREVIEW_URL` set in your shell or `.env` offers thread agents
+`team.preview` (`preview_open`), so a thread can declare the app it runs. The
+local stack runs no preview runtime, so a thread's preview link does not open.
+
 Threads work on code in their own sandbox. Without any setup, each thread gets
 the example application as a local git repository at `/sandbox/app` and delivers
 on a branch there. To work on real repositories, give the stack a GitHub App:

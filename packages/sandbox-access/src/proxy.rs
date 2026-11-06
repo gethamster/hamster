@@ -601,6 +601,13 @@ fn authorize_body(
     let mut body = context.value();
     let object = body.as_object_mut().context("invalid context")?;
     object.insert("action".into(), json!(operation.action));
+    // Studio admits a member who did not start a thread to its sandbox only for a
+    // preview's `GetSandbox` and a `ForwardTcp` to a declared port, so it needs the
+    // method and the port itself.
+    object.insert("method".into(), json!(operation.method));
+    if let Some(port) = operation.forward_port {
+        object.insert("forward_port".into(), json!(port));
+    }
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
     if !operation.providers.is_empty() {
         object.insert("providers".into(), json!(operation.providers));
@@ -659,19 +666,25 @@ pub async fn authorize(
         ),
     }
     let client = client.build()?;
-    let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
-    // A Studio older than project snapshots rejects the snapshot fields as unknown
-    // (axum's 422 for `deny_unknown_fields`). Ask again in its own protocol: Studio
-    // still decides the authorization, and the thread falls back to thread-minion.
-    let (status, bytes, snapshot_runtime) = if rejected_snapshot_fields(status, &bytes) {
+    let (mut status, mut bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    let mut snapshot_runtime = snapshot_runtime;
+    // An older Studio rejects fields it does not know (axum's 422 for
+    // `deny_unknown_fields`): the method and forward port before thread previews, the
+    // snapshot fields before project snapshots. Ask again in its own protocol: Studio
+    // still decides the authorization, and a thread falls back to thread-minion.
+    for _ in 0..2 {
+        let Some(fields) = rejected_fields(status, &bytes) else {
+            break;
+        };
         let object = body.as_object_mut().context("invalid context")?;
-        object.remove("workload_template");
-        object.remove("runtime");
-        let (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
-        (status, bytes, None)
-    } else {
-        (status, bytes, snapshot_runtime)
-    };
+        for field in fields {
+            object.remove(*field);
+        }
+        if fields.contains(&"runtime") {
+            snapshot_runtime = None;
+        }
+        (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    }
     ensure!(status.is_success(), "authorization denied");
     let result: serde_json::Value = serde_json::from_slice(&bytes)?;
     ensure!(
@@ -705,14 +718,21 @@ async fn post_authorization(
     Ok((status, bytes))
 }
 
-/// Whether Studio refused the request body only because it does not know the
-/// project snapshot fields.
-fn rejected_snapshot_fields(status: reqwest::StatusCode, body: &[u8]) -> bool {
+/// The fields an older Studio refused the request body for, when it refused it only
+/// for not knowing them: the preview fields, or the project snapshot fields.
+fn rejected_fields(status: reqwest::StatusCode, body: &[u8]) -> Option<&'static [&'static str]> {
+    if status != reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+        return None;
+    }
     let text = String::from_utf8_lossy(body);
-    status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
-        && ["`workload_template`", "`runtime`"]
-            .iter()
-            .any(|field| text.contains(&format!("unknown field {field}")))
+    let unknown = |field: &str| text.contains(&format!("unknown field `{field}`"));
+    if unknown("method") || unknown("forward_port") {
+        Some(&["method", "forward_port"])
+    } else if unknown("workload_template") || unknown("runtime") {
+        Some(&["workload_template", "runtime"])
+    } else {
+        None
+    }
 }
 
 struct Framed {
@@ -899,6 +919,7 @@ mod authorize_body_tests {
             update_profile: None,
             providers: Vec::new(),
             workload_template: template.map(str::to_owned),
+            forward_port: None,
         };
         let body = authorize_body(
             &config,
@@ -910,6 +931,7 @@ mod authorize_body_tests {
         .expect("authorization body");
         assert_eq!(body["template_project"], project.hyphenated().to_string());
         assert_eq!(body["backend_project"], "backend-label");
+        assert_eq!(body["method"], "CreateSandbox");
         for (action, template) in [
             ("create", Some("thread-minion")),
             ("create", Some("team-workspace")),
@@ -931,6 +953,51 @@ mod authorize_body_tests {
             );
             assert_eq!(body["action"], action);
         }
+        // A forward names the port it opens, so Studio can hold a member who did not
+        // start the thread to the ports its agent declared.
+        let mut forward = operation("execute", None);
+        forward.method = "ForwardTcp".into();
+        forward.forward_port = Some(3000);
+        let body = authorize_body(&config, &binding, &context, &forward, None)
+            .expect("authorization body");
+        assert_eq!(body["forward_port"], 3000);
+        assert!(
+            authorize_body(
+                &config,
+                &binding,
+                &context,
+                &operation("execute", None),
+                None
+            )
+            .expect("authorization body")
+            .get("forward_port")
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn an_older_studio_is_asked_again_without_the_preview_fields() {
+        let refused = |field: &str| {
+            rejected_fields(
+                reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "Failed to deserialize the JSON body: unknown field `{field}`, expected one of"
+                )
+                .as_bytes(),
+            )
+        };
+        for field in ["method", "forward_port"] {
+            assert_eq!(
+                refused(field),
+                Some(&["method", "forward_port"][..]),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            refused("runtime"),
+            Some(&["workload_template", "runtime"][..])
+        );
+        assert_eq!(refused("tenant_id"), None);
     }
 }
 
@@ -954,6 +1021,7 @@ mod runtime_tests {
             update_profile: None,
             providers: Vec::new(),
             workload_template: None,
+            forward_port: None,
         };
         // The first create pinned its intent and the gateway refused it.
         select_runtime(&app, &binding, &create(first), None, first).expect("first intent");
@@ -1011,6 +1079,7 @@ mod runtime_tests {
             update_profile: None,
             providers: Vec::new(),
             workload_template: None,
+            forward_port: None,
         };
         assert_eq!(
             select_runtime(&app, &binding, &operation, None, id)

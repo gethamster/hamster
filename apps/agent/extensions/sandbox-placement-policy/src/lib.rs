@@ -81,6 +81,9 @@ pub struct NetworkEndpoint {
     pub allowed_ips: Vec<String>,
     #[prost(uint32, repeated, tag = "9")]
     pub ports: Vec<u32>,
+    /// Keep `%2F` in request paths instead of rejecting it (npm scoped packages).
+    #[prost(bool, tag = "11")]
+    pub allow_encoded_slash: bool,
 }
 #[derive(Clone, PartialEq, Message)]
 pub struct NetworkBinary {
@@ -155,6 +158,8 @@ struct FileEndpoint {
     access: Option<String>,
     #[serde(default)]
     allowed_ips: Vec<String>,
+    #[serde(default)]
+    allow_encoded_slash: bool,
 }
 
 fn named(value: Option<&str>, names: &[(&str, i32)], what: &str) -> Result<i32> {
@@ -200,6 +205,7 @@ impl SandboxPolicy {
                     )?,
                     allowed_ips: endpoint.allowed_ips,
                     ports: endpoint.ports,
+                    allow_encoded_slash: endpoint.allow_encoded_slash,
                 });
             }
             network_policies.insert(
@@ -306,5 +312,23 @@ network_policies:
         ] {
             assert!(SandboxPolicy::parse(text).is_err(), "{text}");
         }
+    }
+
+    /// npm and Yarn request a scoped package's metadata as `/@scope%2fname`;
+    /// OpenShell's L7 proxy rejects `%2F` unless the endpoint allows it.
+    #[test]
+    fn shipped_thread_policy_keeps_encoded_slash_only_for_npm_registries() {
+        let policy = SandboxPolicy::parse(include_str!(
+            "../../../../studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .unwrap();
+        let allowed: Vec<_> = policy
+            .network_policies
+            .values()
+            .flat_map(|rule| &rule.endpoints)
+            .filter(|endpoint| endpoint.allow_encoded_slash)
+            .map(|endpoint| endpoint.host.as_str())
+            .collect();
+        assert_eq!(allowed, ["registry.npmjs.org", "registry.yarnpkg.com"]);
     }
 }

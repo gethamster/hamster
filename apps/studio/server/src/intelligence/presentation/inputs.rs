@@ -166,7 +166,8 @@ fn native_request_event<'a>(events: &'a [Value], request_id: &str) -> AppResult<
         .ok_or(AppError::NotFound)
 }
 
-fn reduce_inputs(events: &[Value]) -> AppResult<(BTreeMap<String, Value>, Vec<String>)> {
+/// Pending native input requests by ID, and the IDs resolved, from a conversation's events.
+pub(crate) fn reduce_inputs(events: &[Value]) -> AppResult<(BTreeMap<String, Value>, Vec<String>)> {
     let mut pending = BTreeMap::new();
     let mut resolved = vec![];
     for event in events {

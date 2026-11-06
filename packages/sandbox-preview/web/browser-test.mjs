@@ -6,6 +6,7 @@ const require=createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.
 const {chromium}=require('playwright');
 const fixture=JSON.parse(process.env.PREVIEW_BROWSER_FIXTURE);
 assert.match(fixture.preview_host_prefix,/^(?:pv|pv-r[0-9a-f]{12})$/);
+assert.equal(fixture.preview_domain,'tryhamster.dev');
 const previewHost=new RegExp(`^${fixture.preview_host_prefix}-[a-f0-9]{32}\\.tryhamster\\.dev$`);
 const previewUrl=new RegExp(`^https://`+previewHost.source.slice(1,-1)+`/$`);
 const browser=await chromium.launch({headless:true,proxy:{server:fixture.proxy},args:['--disable-background-networking']});

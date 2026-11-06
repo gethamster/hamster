@@ -41,11 +41,6 @@ endpoints:
     protocol: rest
     access: read-write
     enforcement: enforce
-  - host: uploads.github.com
-    port: 443
-    protocol: rest
-    access: read-write
-    enforcement: enforce
 binaries:
   - /usr/bin/git
   - /usr/bin/gh

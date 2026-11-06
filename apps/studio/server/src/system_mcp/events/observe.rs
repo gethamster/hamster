@@ -249,7 +249,7 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|d| d["state"] != "delivered")
+        .filter(|d| d["state"] != "delivered" && d["state"] != "withdrawn")
         .cloned()
         .collect();
     let mut data = json!({
@@ -264,15 +264,24 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
     if status["pullRequest"].is_string() {
         data["pullRequest"] = status["pullRequest"].clone();
     }
-    // The links `links::annotate` gave the read: each screenshot, and each preview the
+    // The links `links::annotate` gave the read: each walkthrough item, and each preview the
     // member can open.
-    for (field, key) in [("screenshots", "label"), ("previews", "name")] {
+    for (field, keys) in [
+        ("screenshots", &["index", "caption", "side"][..]),
+        ("previews", &["name"][..]),
+    ] {
         let linked: Vec<Value> = status[field]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|item| item["url"].is_string())
-            .map(|item| json!({key: item[key], "url": item["url"]}))
+            .map(|item| {
+                let mut linked = json!({"url": item["url"]});
+                for key in keys.iter().filter(|key| !item[**key].is_null()) {
+                    linked[*key] = item[*key].clone();
+                }
+                linked
+            })
             .collect();
         if !linked.is_empty() {
             data[field] = json!(linked);
@@ -566,7 +575,7 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                 }),
         ),
         "completed" => (
-            "A delivery thread completed. readWith returns its pull request and, when it took them, its Before | After screenshots as an image.",
+            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough: each image after its caption.",
             read,
             None,
         ),
@@ -897,23 +906,30 @@ mod tests {
     fn a_delivered_thread_payload_links_its_pull_request_screenshots_and_preview() {
         let mut status = thread("completed", json!([]), 1);
         status["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
-        status["screenshots"] = json!([{"id":"b","label":"before","url":"https://studio.example/b"},{"id":"a","label":"after","url":"https://studio.example/a"}]);
+        status["screenshots"] = json!([
+            {"id":"b","index":0,"caption":"Gray button","side":"before","generation":1,"url":"https://studio.example/b"},
+            {"id":"a","index":1,"caption":"Green button","side":"after","url":"https://studio.example/a"},
+            {"id":"m","index":2,"caption":"On a phone","url":"https://studio.example/m"}
+        ]);
         status["previews"] = json!([{"name":"web","port":5173,"url":"https://studio.example/p"},{"name":"api","port":3000}]);
         let data = thread_payload("completed", &status);
         assert_eq!(data["pullRequest"], "https://github.com/acme/shop/pull/42");
         assert_eq!(
             data["screenshots"],
-            json!([{"label":"before","url":"https://studio.example/b"},{"label":"after","url":"https://studio.example/a"}])
+            json!([
+                {"index":0,"caption":"Gray button","side":"before","url":"https://studio.example/b"},
+                {"index":1,"caption":"Green button","side":"after","url":"https://studio.example/a"},
+                {"index":2,"caption":"On a phone","url":"https://studio.example/m"}
+            ])
         );
         assert_eq!(
             data["previews"],
             json!([{"name":"web","url":"https://studio.example/p"}])
         );
+        let untrusted = data["untrusted"].as_array().unwrap();
         assert!(
-            data["untrusted"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("pullRequest"))
+            untrusted.contains(&json!("pullRequest")) && untrusted.contains(&json!("screenshots")),
+            "captions are the agent's text"
         );
         let quiet = thread_payload("completed", &thread("completed", json!([]), 1));
         for field in ["pullRequest", "screenshots", "previews"] {

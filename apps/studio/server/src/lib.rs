@@ -106,6 +106,7 @@ pub fn router(state: AppState) -> Router {
         .merge(knowledge_files::router())
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
+        .merge(team_work::preview::router())
         .merge(team_work::screenshot::router())
         .merge(team_work::oauth_vault::router())
         .merge(integrations::router())

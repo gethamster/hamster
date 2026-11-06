@@ -196,14 +196,6 @@ html:has(.mcp-apps-card) {
 .mcp-apps-full .mcp-apps-title {
   font: var(--font-section-heading);
 }
-.mcp-apps-status {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-2);
-  margin: 0;
-  color: var(--text-secondary);
-}
 .mcp-apps-section {
   grid-template-columns: minmax(0, 1fr);
   display: grid;

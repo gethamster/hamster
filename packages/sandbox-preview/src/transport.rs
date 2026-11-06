@@ -1,4 +1,4 @@
-//! One HTTP request per UUID-pinned, authenticated ForwardTcp stream; no retries.
+//! One HTTP request or WebSocket per UUID-pinned, authenticated ForwardTcp stream; no retries.
 use crate::proto::openshell::v1::{
     TcpForwardFrame, TcpForwardInit, TcpRelayTarget, open_shell_client::OpenShellClient,
     tcp_forward_frame, tcp_forward_init,
@@ -11,16 +11,71 @@ use crate::{
 };
 use axum::{
     body::Body,
-    http::{Request, Response, Version},
+    http::{Request, Response, StatusCode, Version},
 };
-use futures::StreamExt;
+use futures::{StreamExt, future::BoxFuture};
 use http_body_util::{BodyExt, Limited};
 use hyper_util::rt::TokioIo;
-use std::{io, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Channel;
 use uuid::Uuid;
+
+pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+/// The guest's upgraded connection once its 101 answer completes.
+pub(crate) type Opening = BoxFuture<'static, io::Result<Box<dyn Io>>>;
+
+/// The guest's side of an accepted WebSocket handshake, carried on the 101
+/// response and taken once by the guest route.
+#[derive(Clone)]
+pub(crate) struct Tunnel(Arc<Mutex<Option<Opening>>>);
+impl Tunnel {
+    pub fn new(opening: Opening) -> Self {
+        Self(Arc::new(Mutex::new(Some(opening))))
+    }
+    pub fn take(&self) -> Option<Opening> {
+        self.0.lock().ok()?.take()
+    }
+}
+
+/// Relays an upgraded browser connection and the guest until either side ends,
+/// a direction passes its byte cap, or access ends.
+pub(crate) async fn bridge(browser: impl Io, guest: Box<dyn Io>, cancel: CancellationToken) {
+    let (mut browser_read, mut browser_write) = tokio::io::split(browser);
+    let (mut guest_read, mut guest_write) = tokio::io::split(guest);
+    tokio::select! { biased;
+        _=cancel.cancelled()=>{},
+        _=relay(&mut browser_read,&mut guest_write,policy::MAX_REQUEST)=>{},
+        _=relay(&mut guest_read,&mut browser_write,policy::MAX_RESPONSE)=>{},
+    }
+}
+
+async fn relay(
+    read: &mut (impl AsyncRead + Unpin),
+    write: &mut (impl AsyncWrite + Unpin),
+    limit: u64,
+) -> io::Result<()> {
+    let mut buffer = vec![0; 32_768];
+    let mut total = 0u64;
+    loop {
+        let count = read.read(&mut buffer).await?;
+        if count == 0 {
+            return write.shutdown().await;
+        }
+        total += count as u64;
+        if total > limit {
+            return Err(io::Error::other("preview stream limit"));
+        }
+        write.write_all(&buffer[..count]).await?;
+    }
+}
 
 pub(crate) async fn forward(
     channel: Channel,
@@ -122,13 +177,23 @@ async fn forward_http(
     let host = policy::single(&parts.headers, "host")
         .map_err(|_| Error::bad_request())?
         .to_owned();
+    let websocket = parts.extensions.get::<policy::WebSocket>().is_some();
     parts.headers = policy::guest_headers(&parts.headers).map_err(|_| Error::bad_request())?;
     parts
         .headers
         .insert("host", host.parse().map_err(|_| Error::bad_request())?);
-    parts
-        .headers
-        .insert("connection", "close".parse().expect("fixed header"));
+    if websocket {
+        parts
+            .headers
+            .insert("connection", "upgrade".parse().expect("fixed header"));
+        parts
+            .headers
+            .insert("upgrade", "websocket".parse().expect("fixed header"));
+    } else {
+        parts
+            .headers
+            .insert("connection", "close".parse().expect("fixed header"));
+    }
     parts.version = Version::HTTP_11;
     let request = Request::from_parts(
         parts,
@@ -141,13 +206,30 @@ async fn forward_http(
         .map_err(|_| Error::unavailable())?;
     let connection_cancel = cancel.clone();
     tokio::spawn(async move {
-        tokio::select! { biased;_=connection_cancel.cancelled()=>{},_=connection=>{}}
+        tokio::select! { biased;_=connection_cancel.cancelled()=>{},_=connection.with_upgrades()=>{}}
     });
-    let response = tokio::select! { biased;
+    let mut response = tokio::select! { biased;
         _=cancel.cancelled()=>return Err(Error::denied()),
         response=tokio::time::timeout(Duration::from_secs(30),sender.send_request(request))=>
             response.map_err(|_| Error::unavailable())?.map_err(|_| Error::unavailable())?
     };
+    if websocket && response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let headers =
+            policy::websocket_response(response.headers()).map_err(|_| Error::unavailable())?;
+        let upgraded = hyper::upgrade::on(&mut response);
+        let mut accepted = Response::new(Body::empty());
+        *accepted.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+        *accepted.headers_mut() = headers;
+        accepted
+            .extensions_mut()
+            .insert(Tunnel::new(Box::pin(async move {
+                upgraded
+                    .await
+                    .map(|io| Box::new(TokioIo::new(io)) as Box<dyn Io>)
+                    .map_err(io::Error::other)
+            })));
+        return Ok(accepted);
+    }
     if response.status().is_informational() {
         return Err(Error::bad_request());
     }

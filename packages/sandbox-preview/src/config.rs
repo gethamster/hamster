@@ -25,6 +25,10 @@ struct Input {
     domain: String,
     #[serde(default = "default_preview_host_prefix")]
     preview_host_prefix: String,
+    /// Set only by the tenant-env source, whose previews live on
+    /// `TENANT_PREVIEW_DOMAIN`; a file config previews on `domain`.
+    #[serde(skip)]
+    tenant_previews: bool,
     access_origin: String,
     access_ca_pem: String,
     #[serde(default)]
@@ -65,12 +69,19 @@ struct OwnerWorkloadInput {
 /// Validated platform destinations with independently enrolled tenant credentials.
 pub struct Config {
     pub(crate) deployment_profile: DeploymentProfile,
-    pub(crate) domain: String,
+    /// The domain of the per-preview `<prefix>-<32 hex>` hosts that serve app
+    /// traffic. Tenant origins, which serve the control API and open page, stay
+    /// on the enrolled tenant domain.
+    pub(crate) preview_domain: String,
     pub(crate) preview_host_prefix: String,
     pub(crate) access_origin: String,
     pub(crate) access_ca: String,
     pub(crate) tenants: HashMap<String, Arc<Tenant>>,
 }
+
+/// Hosted tenant previews live on their own site, so app code never shares a
+/// site with a tenant origin.
+const TENANT_PREVIEW_DOMAIN: &str = "tryhamster.io";
 
 fn default_preview_host_prefix() -> String {
     "pv".into()
@@ -112,6 +123,15 @@ impl Tenant {
                     && owner.template == template
                     && owner.version.to_string() == version
             })
+    }
+
+    /// Whether any thread sandbox image can pass `project_image_matches`.
+    pub(crate) fn runs_threads(&self) -> bool {
+        !self.snapshot_prefixes.is_empty()
+            || self
+                .owner_workloads
+                .iter()
+                .any(|owner| owner.template == "thread-minion")
     }
 
     /// A thread sandbox placed from a project template runs either an enrolled
@@ -322,11 +342,16 @@ impl Config {
     }
 
     /// Build the one-tenant configuration from the tenant namespace's own
-    /// runtime env and mounted identity, with preview prefix `pv-<tenant id>`.
+    /// runtime env and mounted identity, with preview prefix `pv-<tenant id>`
+    /// on the separate preview domain `tryhamster.io`. The tenant origin is the
+    /// runtime identity's issuer, `https://<host label>.tryhamster.dev`.
+    ///
+    /// A tenant with neither a `thread-minion` owner workload nor a snapshot
+    /// registry still starts; its thread previews are refused at launch.
     ///
     /// # Errors
-    /// Rejects missing inputs, a release-cohort-shaped tenant id, a tenant
-    /// without a `thread-minion` owner workload, and everything `load` rejects.
+    /// Rejects missing inputs, a release-cohort-shaped tenant id, an issuer on
+    /// the preview domain, and everything `load` rejects.
     pub fn from_env(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         let optional = |key: &str| env(key).filter(|value| !value.is_empty());
         let required = |key: &str| optional(key).with_context(|| format!("{key} is required"));
@@ -352,18 +377,13 @@ impl Config {
                 .transpose()
                 .map_err(|_| anyhow::anyhow!("invalid owner workloads"))?
                 .unwrap_or_default();
-        ensure!(
-            owner_workloads
-                .iter()
-                .any(|owner| owner.workload_template == "thread-minion"),
-            "tenant source requires a thread-minion owner workload"
-        );
-        Self::build(Input {
+        let config = Self::build(Input {
             schema_version: 1,
             deployment_profile: DeploymentProfile::Hosted,
             instance_id: None,
             domain: "tryhamster.dev".into(),
             preview_host_prefix,
+            tenant_previews: true,
             access_origin: required("SYSTEM_AGENT_OPENSHELL_ENDPOINT")?,
             access_ca_pem: public_file(&required("SYSTEM_AGENT_OPENSHELL_CA_FILE")?)?,
             snapshot_registry: optional("SANDBOX_PREVIEW_SNAPSHOT_REGISTRY"),
@@ -391,7 +411,13 @@ impl Config {
                 ),
                 owner_workloads,
             }],
-        })
+        })?;
+        if !config.tenants.values().any(|tenant| tenant.runs_threads()) {
+            tracing::warn!(
+                "no thread-minion owner workload or snapshot registry is enrolled; thread previews will be refused"
+            );
+        }
+        Ok(config)
     }
 
     fn build(input: Input) -> anyhow::Result<Self> {
@@ -434,6 +460,11 @@ impl Config {
             !standalone || input.tenants.len() == 1,
             "one standalone tenant required"
         );
+        let preview_domain = if input.tenant_previews {
+            TENANT_PREVIEW_DOMAIN.to_owned()
+        } else {
+            input.domain.clone()
+        };
         if crate::policy::cohort_suffix(&input.preview_host_prefix).is_none()
             && let Some(owner) = input.preview_host_prefix.strip_prefix("pv-")
         {
@@ -456,12 +487,22 @@ impl Config {
                         || Some(value.tenant_id.as_str()) == input.instance_id.as_deref()),
                 "invalid tenant placement"
             );
-            let public_origin = if standalone {
-                format!("https://{}", input.domain)
+            let host = value.origin.strip_prefix("https://").unwrap_or_default();
+            ensure!(
+                preview_domain == input.domain
+                    || (host != preview_domain && !host.ends_with(&format!(".{preview_domain}"))),
+                "a tenant origin cannot sit on the preview domain"
+            );
+            let placed = if standalone {
+                value.origin == format!("https://{}", input.domain)
             } else {
-                format!("https://{}.{}", value.tenant_id, input.domain)
+                // The origin's host label is the team's public slug, not its tenant id.
+                host.strip_suffix(&format!(".{}", input.domain))
+                    .is_some_and(|label| {
+                        crate::policy::sandbox_name(label) && !crate::policy::preview_prefix(label)
+                    })
             };
-            ensure!(value.origin == public_origin, "invalid tenant origin");
+            ensure!(placed, "invalid tenant origin");
             origin(&value.origin)?;
             let studio = origin(&value.studio_origin)?;
             let namespace = namespace(&value.tenant_id);
@@ -581,7 +622,7 @@ impl Config {
         }
         Ok(Self {
             deployment_profile: input.deployment_profile,
-            domain: input.domain,
+            preview_domain,
             preview_host_prefix: input.preview_host_prefix,
             access_origin: input.access_origin,
             access_ca: input.access_ca_pem,

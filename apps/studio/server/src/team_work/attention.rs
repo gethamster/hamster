@@ -37,12 +37,12 @@ const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
- (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id ORDER BY sequence DESC LIMIT 1) AS last_delivery_id \
+ (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
- LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'delivered' ORDER BY sequence LIMIT 1) d ON true \
+ LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
  WHERE w.thread_id=$1";
 
 async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {

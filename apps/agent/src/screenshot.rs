@@ -1,13 +1,13 @@
-//! Thread screenshots: a Delivery agent sends a PNG it took of the app in this
-//! sandbox, labelled before or after its change, and the thread shows it.
+//! The thread's walkthrough: a Delivery agent sends the images it took of the app in this
+//! sandbox, each with a caption that says what it shows, and the thread shows them in order.
 //!
 //! The agent takes the PNG itself with the sandbox's browser CLI; this module only
 //! reads that file and sends it once, base64, like a code checkpoint part.
 //!
 //! Wire contract (capability `team.screenshot`):
 //! ```json
-//! {"operationId":"…","label":"before","data":"<base64 PNG>"}
-//! → {"screenshot":{"id":"…","label":"before","path":"/api/v1/threads/<id>/screenshots/<id>", …}}
+//! {"operationId":"…","index":0,"kind":"image","caption":"…","side":"before","data":"<base64 PNG>"}
+//! → {"screenshot":{"id":"…","index":0,"caption":"…","path":"/api/v1/threads/<id>/screenshots/<id>", …}}
 //! ```
 use crate::client::StudioClient;
 use anyhow::{Context, ensure};
@@ -23,23 +23,39 @@ pub const CAPABILITY: &str = "team.screenshot";
 pub const MAX_BYTES: u64 = 1024 * 1024;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// Which commit the screenshot shows.
+/// What the item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum Label {
+pub enum Kind {
+    Image,
+}
+
+/// Which side of a Before / After pair the item is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
     /// The base commit (merge-base with the default branch).
     Before,
     /// The final commit, after validation passes.
     After,
 }
 
-/// Attach a before or after screenshot of the app to the thread.
+/// Add one captioned image to the thread's walkthrough.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Take {
-    /// Stable ID; a retry with the same ID returns the same screenshot.
+    /// Stable ID; a retry with the same ID returns the same item.
     pub operation_id: String,
-    pub label: Label,
+    /// The item's place in the walkthrough, 0 to 7. Sending an index again replaces its item.
+    #[schemars(range(max = 7))]
+    pub index: u8,
+    pub kind: Kind,
+    /// What the image shows, in plain text on one line.
+    #[schemars(length(min = 1, max = 200))]
+    pub caption: String,
+    /// Set on both images of a Before / After pair, before at the lower index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
     /// Absolute path of the PNG in this sandbox, at most 1 MiB.
     pub path: String,
 }
@@ -60,23 +76,22 @@ async fn png(path: &str) -> anyhow::Result<Vec<u8>> {
         .with_context(|| format!("read {path}"))?;
     ensure!(
         bytes.len() as u64 <= MAX_BYTES,
-        "{path} is larger than 1 MiB. Take a smaller screenshot (for example a 1280x800 \
-         viewport rather than the full page) and call thread_screenshot again."
+        "{path} is larger than 1 MiB. Capture only the element or region that changed \
+         and call thread_screenshot again."
     );
     ensure!(bytes.starts_with(PNG), "{path} is not a PNG image");
     Ok(bytes)
 }
 
-/// `thread_screenshot`: sends one PNG to Studio for the thread.
+/// `thread_screenshot`: sends one walkthrough image to Studio for the thread.
 pub async fn take(client: StudioClient, input: Take) -> anyhow::Result<Value> {
     let bytes = png(&input.path).await?;
-    let result = client
-        .execute(
-            CAPABILITY,
-            json!({"operationId":input.operation_id,"label":input.label,
-                "data":base64::engine::general_purpose::STANDARD.encode(bytes)}),
-        )
-        .await?;
+    let mut args = json!({"operationId":input.operation_id,"index":input.index,"kind":input.kind,
+        "caption":input.caption,"data":base64::engine::general_purpose::STANDARD.encode(bytes)});
+    if let Some(side) = input.side {
+        args["side"] = json!(side);
+    }
+    let result = client.execute(CAPABILITY, args).await?;
     Ok(json!({"screenshot": result.get("screenshot").cloned().unwrap_or(Value::Null)}))
 }
 
@@ -85,18 +100,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_contract_names_a_label_and_path() {
-        let input: Take = serde_json::from_value(
-            json!({"operationId":"shot-1","label":"after","path":"/tmp/after.png"}),
-        )
+    fn tool_contract_names_an_index_caption_and_path() {
+        let input: Take = serde_json::from_value(json!({"operationId":"shot-1","index":1,
+            "kind":"image","caption":"After: the green button","side":"after","path":"/tmp/after.png"}))
         .unwrap();
-        assert_eq!(input.label, Label::After);
+        assert_eq!(
+            (input.index, input.side, input.caption.as_str()),
+            (1, Some(Side::After), "After: the green button")
+        );
+        let single: Take = serde_json::from_value(json!({"operationId":"s","index":0,
+            "kind":"image","caption":"The settings page","path":"/tmp/a.png"}))
+        .unwrap();
+        assert_eq!(single.side, None);
         for bad in [
-            json!({"operationId":"s","label":"during","path":"/tmp/a.png"}),
-            json!({"operationId":"s","label":"before","path":"/tmp/a.png","data":"x"}),
-            json!({"operationId":"s","label":"before","path":"/tmp/a.png","route":"/"}),
-            json!({"operationId":"s","label":"before"}),
-            json!({"label":"before","path":"/tmp/a.png"}),
+            json!({"operationId":"s","label":"before","path":"/tmp/a.png"}),
+            json!({"operationId":"s","index":0,"kind":"video","caption":"c","path":"/tmp/a.png"}),
+            json!({"operationId":"s","index":0,"kind":"image","caption":"c","side":"during","path":"/tmp/a.png"}),
+            json!({"operationId":"s","index":-1,"kind":"image","caption":"c","path":"/tmp/a.png"}),
+            json!({"operationId":"s","index":0,"kind":"image","path":"/tmp/a.png"}),
+            json!({"operationId":"s","index":0,"kind":"image","caption":"c","path":"/tmp/a.png","data":"x"}),
+            json!({"operationId":"s","index":0,"kind":"image","caption":"c"}),
+            json!({"index":0,"kind":"image","caption":"c","path":"/tmp/a.png"}),
         ] {
             assert!(
                 serde_json::from_value::<Take>(bad.clone()).is_err(),

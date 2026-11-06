@@ -195,7 +195,26 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&state.pool)
         .await?;
+    // The agent declared a preview in this generation.
+    sqlx::query("UPDATE team_delivery_bindings SET preview_ports='{3000}' WHERE id=$1")
+        .bind(binding)
+        .execute(&state.pool)
+        .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
+    // Completion counts as preview use, so the suspension right after it is held and
+    // the delivered link still opens.
+    let (live, _) = super::super::minion::active(state, binding).await?;
+    let mut held = state.pool.begin().await?;
+    assert!(
+        super::super::minion::request_suspension(
+            &mut held,
+            &live,
+            &json!({"operationId":"after-completion","generation":2,"draftCheckpoint":"a".repeat(64)})
+        )
+        .await?,
+        "a suspension after completion is held"
+    );
+    held.rollback().await?;
     let reconciled: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 AND generation=2",
     )

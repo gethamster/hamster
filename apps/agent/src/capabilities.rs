@@ -154,6 +154,8 @@ where
                             .await
                         })
                         .await
+                    } else if name == "preview_open" {
+                        crate::preview::open(client, serde_json::from_value(args)?).await
                     } else if name == "thread_screenshot" {
                         crate::screenshot::take(client, serde_json::from_value(args)?).await
                     } else if name == "snapshot_trial" {
@@ -422,11 +424,18 @@ pub async fn native_tools(
             "Trial-build one repository's sandbox recipe (.system/sandbox.Dockerfile) at its pushed HEAD: System builds it and runs its offline sandbox.verify without changing the snapshot threads use. The runtime resolves the commit; it must be committed, pushed and pass `system-agent recipe check`. Start with a stable operationId, then inspect with the returned trial id until it passed or failed. A recipe delivery completes only after a passing trial of its final commit."
         );
         tool!(
+            crate::preview::Open,
+            "preview_open",
+            "team.preview",
+            Collaboration,
+            "Show the app this thread runs as a Preview link in the thread, so permitted members can open it in their browser. Start the app first in the background inside this sandbox and wait until it answers on 127.0.0.1; this tool refuses a port that does not answer GET / with a 2xx or 3xx status. Pass start (required), the one-line command that starts the app again from a fresh boot (for example `cd /sandbox/app && npm run dev -- --port 3000`); after this sandbox sleeps, the next one runs it to bring the app back. Name it briefly (for example web). Only the declared port is reachable, and only by members who can run both this thread and its project. The preview stops when this sandbox stops and comes back when it wakes. Use a stable operationId; calling again for the same port returns the same preview."
+        );
+        tool!(
             crate::screenshot::Take,
             "thread_screenshot",
             "team.screenshot",
             Collaboration,
-            "Attach a screenshot of the app this thread changes to the thread: label before (the base commit) or after (the final commit), both of the same page. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. Members who can read the thread see the pair. One before and one after per sandbox; a retry with the same operationId returns the same screenshot. A screenshot is not validation or delivery."
+            "Add one image to the thread's walkthrough: the screenshots you choose to show what this change does, in order. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

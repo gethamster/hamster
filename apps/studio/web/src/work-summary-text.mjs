@@ -11,3 +11,16 @@ export function workSummaryText(work) {
     detail: failed ? waiting.message : null,
   };
 }
+
+/**
+ * The workspace's state. The runtime reports suspending when it asks to pause;
+ * Studio holds that pause while a member uses the thread's preview (previewHeld),
+ * so the sandbox stays up until the preview goes idle.
+ */
+export function workspaceLine(workspace) {
+  if (!workspace) return null;
+  if (workspace.previewHeld) return 'Preview open · pausing once it is idle';
+  if (workspace.phase === 'suspended') return 'Workspace paused · private draft saved';
+  if (workspace.phase === 'suspending') return 'Saving draft and pausing workspace…';
+  return 'Workspace available';
+}

@@ -348,6 +348,7 @@ const DELIVERY_PROBLEMS = {
   transport_unavailable: "Couldn't reach the delivery workspace",
   authority_or_session: "Needs a fresh session",
   legacy_order_unverified: "Message order couldn't be verified",
+  origin_revoked: "Its sender can no longer run this thread",
 };
 
 // Stages that only restate the state beside them; the card then shows the state alone.
@@ -357,6 +358,9 @@ const RESTATED_STAGES = { Working: /^(execution )?in progress$/i, Done: /^(execu
 export function distinctStage(state, stage) {
   return RESTATED_STAGES[state]?.test(stage) ? "" : stage;
 }
+
+// A pull request link as Studio writes it.
+const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
 export function threadCard(data) {
   const source = object(data);
@@ -369,6 +373,13 @@ export function threadCard(data) {
     state: text(item.state) || "queued",
     problem: DELIVERY_PROBLEMS[text(item.failureCode)] ?? (text(item.failureCode) ? "Delivery needs attention" : ""),
   }));
+  const studioUrl = text(source.studioUrl);
+  let studioOrigin = "";
+  try {
+    studioOrigin = new URL(studioUrl).origin;
+  } catch {
+    // No Studio link: no preview is offered either.
+  }
   return {
     kind: "thread",
     threadId: text(source.threadId),
@@ -382,7 +393,10 @@ export function threadCard(data) {
     openQuestions: questions.filter(item => !item.answer),
     deliveries,
     latestDelivery: deliveries.reduce((latest, item) => !latest || (item.sequence ?? 0) >= (latest.sequence ?? 0) ? item : latest, null),
-    studioUrl: text(source.studioUrl),
+    studioUrl,
+    pullRequestUrl: PULL_REQUEST.test(text(source.pullRequest)) ? text(source.pullRequest) : "",
+    // Studio adds a preview's `url` only while it opens; it must be Studio's own.
+    previewUrl: list(source.previews).map(object).map(item => text(item.url)).find(url => studioOrigin && isStudioUrl(url, studioOrigin)) ?? "",
   };
 }
 
