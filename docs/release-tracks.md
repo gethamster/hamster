@@ -442,16 +442,14 @@ probing the service does not manufacture application traffic.
 ## Publication and promotion
 
 Publish the finished service artifact directly to R2, starting with Linux x86_64.
-Each runtime then queues a signed point identifying the service, target, exact
-artifact, and the target descriptor it replaces. The Release tracks workflow
-applies one point to developer preview. The other service selections, runtime
+The trusted Foundry publisher applies a signed point identifying the service,
+target, exact artifact, and target descriptor it replaces. The other service selections, runtime
 pins, and tracks keep their current values. A stale descriptor must be rebuilt
 against the current target using the already uploaded artifact.
 
-The workflow advances the signed public channel before running the target
-and runtime qualification checks. On installations that still use the private
-channel as authority, the point path writes only the public catalog and its
-signature. Publish compatible readers before introducing a catalog that has
+The publisher advances the signed public channel before target and runtime
+qualification. The existing qualification evidence contract is separate from
+publication. Publish compatible readers before introducing a catalog that has
 per-runtime revisions.
 
 The SRE `publish-tracks.py` tool signs only the accepted System manifest or an
