@@ -235,8 +235,10 @@ seconds, with a five-second total deadline, and each success renews the session.
 An open live-reload socket counts as use. One check runs at a time per preview.
 An idle session is not checked, so Studio records use only while someone looks;
 its next request checks first when the last check is 20 seconds old. Requests
-inside one lease ask Studio nothing, so a page of hundreds of files costs no
-authorize calls. Revocation, logout, authority outage, expiry or sandbox
+inside one lease make no session or authorize call from this service, so its own
+cost for a page of hundreds of files is the lease alone. Sandbox access still
+authorizes each forwarded call with Studio, so every guest request is one Studio
+authorize there. Revocation, logout, authority outage, expiry or sandbox
 replacement closes access within one lease plus the 5 second check interval
 and one Studio round trip (about 35 seconds at worst), including stalled headers,
 backpressured bodies, idle SSE and WebSockets. A process restart invalidates all
@@ -286,7 +288,7 @@ cargo audit --file packages/sandbox-preview/Cargo.lock
 The component builds its own control bundle from the existing shared UI source.
 The check includes unit, authorization/HTTP flow, actual pinned-TLS HTTP/2 gRPC
 (a thread preview sends its port at launch and in the lease, and 200 requests
-add no authorize call), and headless Chromium tests: the control page's form,
+add no authorize call from this service), and headless Chromium tests: the control page's form,
 cookie and revocation on one site, and the open page's sign-in redirect,
 "Starting the app", cross-site `.io` handoff with a Strict cookie, and a WebSocket
 echo that closes on revoke. Set `PREVIEW_PROOF_DIR` to save the open page's
