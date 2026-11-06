@@ -16,13 +16,18 @@ const ready={id:'github:42:8',provider:'github',title:'Bring release review into
 const blocked={...ready,id:'github:42:9',title:'Publish signed release artifacts',branch:'signed-artifacts',canApprove:false,state:'held',blockers:['The required signing check failed.'],checks:[{name:'Sign artifacts',state:'failed'}]};
 const ongoing={...ready,id:'github:42:10',title:'Add deployment observations',branch:'deployment-observations',state:'draft',canApprove:false,blockers:['This pull request is a draft.'],checks:[{name:'Browser checks',state:'pending'}]};
 let changes=[ready,blocked,ongoing];
-let changesFailure=false, tracksMode='ready', approveMode='stale';
+let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github';
+const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
 const component=(id,version,sha)=>({id,version,sourceCommit:sha.repeat(40),artifacts:[{target:'standalone-linux-x86_64',sha256:sha.repeat(64)}]});
 const tracks=['developer-preview','early-release','general-release'].map((id,i)=>({id,digest:String(i+1).repeat(64),releaseId:`system-0.1.${52-i}`,generation:52-i,components:[component('studio',`0.1.${52-i}`,String(i+1)),component('releases','0.1.24','4'),component('agent','0.1.18','5')],targets:['standalone-linux-x86_64','local-darwin-arm64'],featureFlags:{'studio.release-details':true}}));
 await page.route('**/api/**',route=>reply(route,[]));
 await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',canManageInstance:true,organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'},{id:'project-2',orgId:'org-1',name:'Empty project'}]}));
-await page.route('**/projects/*/source',route=>reply(route,{provider:'github'}));
+await page.route('**/projects/*/source',route=>reply(route,{provider:sourceProvider}));
+await page.route('**/source/our-git/imports**',route=>{
+ if(route.request().method()==='POST'){importedApprovals.push(route.request().postDataJSON());return reply(route,{})}
+ return reply(route,{repositoryId:'42',baseSha:'d'.repeat(40),commitSha:initial,treeSha:'e'.repeat(40),diff:patch});
+});
 await page.route('**/projects/*/releases**',route=>{
  const path=decodeURIComponent(new URL(route.request().url()).pathname);
  if(path.includes('/project-2/'))return reply(route,path.endsWith('/changes')?{changes:[]}:{available:false,configuration:null,builds:[]});
@@ -30,6 +35,9 @@ await page.route('**/projects/*/releases**',route=>{
  if(path.includes('/changes/')) {
   const id=path.split('/changes/')[1].replace(/\/(approve|review)$/,'');
   const change=changes.find(item=>item.id===id);
+  if(path.endsWith('/review')) {
+   preparedHead=route.request().postDataJSON().headSha;const value={...change,id:'submission:prepared',state:'pending',canApprove:true};changes=[value,...changes.filter(item=>item.id!==id)];return reply(route,value);
+  }
   if(path.endsWith('/approve')) {
    const input=route.request().postDataJSON();approvals.push(input);
    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
@@ -48,11 +56,34 @@ try {
  await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
  await page.getByRole('button',{name:/Bring release review/}).waitFor();
  assert.equal(await page.getByRole('tab',{name:'Changes',exact:true}).getAttribute('aria-selected'),'true');
+ assert.equal(await page.getByRole('button',{name:'Refresh',exact:true}).count(),0);
+ assert.equal(await page.getByRole('region',{name:'Builds',exact:true}).count(),0);
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('signed');
+ assert.equal(await page.getByRole('button',{name:/Bring release review/}).count(),0);
+ await page.getByRole('button',{name:'Clear search',exact:true}).click();
+ await page.getByRole('combobox',{name:'Filter change status',exact:true}).click();
+ await page.getByRole('option',{name:'Needs attention',exact:true}).click();
+ await page.keyboard.press('Escape');
+ assert.equal(await page.getByRole('button',{name:/Bring release review/}).count(),0);
+ await page.getByRole('combobox',{name:'Filter change status',exact:true}).click();
+ await page.getByRole('option',{name:'All statuses',exact:true}).click();
+ await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'Display',exact:true}).click();
+ await page.getByRole('button',{name:'Kanban',exact:true}).click();
+ await page.keyboard.press('Escape');
+ await page.getByRole('region',{name:'Awaiting approval',exact:true}).getByRole('button',{name:/Bring release review/}).waitFor();
+ await page.screenshot({path:'/tmp/release-workspace-kanban.png',fullPage:true,animations:'disabled'});
+ await page.reload();
+ await page.getByRole('region',{name:'Awaiting approval',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Display',exact:true}).click();
+ await page.getByRole('button',{name:'Table',exact:true}).click();
+ await page.keyboard.press('Escape');
+ await page.getByRole('table',{name:'Changes',exact:true}).waitFor();
  await page.screenshot({path:'/tmp/release-workspace-changes.png',fullPage:true,animations:'disabled'});
  await page.getByRole('button',{name:/Publish signed release artifacts/}).click();
  await page.getByText('The required signing check failed.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0);
- await page.getByRole('button',{name:'All changes',exact:true}).click();
+ await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.getByRole('button',{name:/Bring release review/}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
  await page.getByRole('button',{name:/src\/release-state.ts/}).click();
@@ -66,7 +97,7 @@ try {
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await refreshedQueue;
  await page.getByRole('heading',{name:ready.title,exact:true}).waitFor();
- assert.equal(await page.locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
+ assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  await page.getByText('The pull request head changed. Review the current revision.',{exact:true}).waitFor();
  assert.equal(approvals[0].headSha,initial,'approve binds to the viewed revision, not the newer list revision');
@@ -79,11 +110,12 @@ try {
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
  assert.deepEqual(approvals[1],approvals[2],'reload preserves the uncertain merge operation ID');
- await page.getByText('Build details',{exact:true}).click();
+ await page.getByRole('tab',{name:'Builds',exact:true}).click();
+ await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).click();
  await page.getByText('Publication failed · destination unavailable',{exact:true}).waitFor();
  await page.getByText('Deployment queued · attempt 1',{exact:true}).waitFor();
  await page.getByRole('tab',{name:'Changes',exact:true}).focus();
- await page.keyboard.press('ArrowRight');
+ await page.keyboard.press('End');
  await page.getByText('Automatic promotion',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Developer preview system/}).count(),1);
  assert.equal(await page.getByRole('button',{name:/Early release system/}).count(),1);
@@ -93,8 +125,12 @@ try {
  await page.getByRole('button',{name:/Early release system/}).click();
  assert.match(page.url(),/track=early-release/);
  await page.getByRole('region',{name:'Early release contents',exact:true}).waitFor();
+ await page.getByRole('button',{name:'View studio artifacts',exact:true}).click();
+ await page.getByRole('table',{name:'Artifact digests',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Close artifacts',exact:true}).click();
+ assert.equal(await page.locator('details').count(),0);
  tracks[2].components.push(component('retired-service','0.1.0','8'));
- await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Removed since General release',{exact:true}).waitFor();
  await page.screenshot({path:'/tmp/release-workspace-tracks.png',fullPage:true,animations:'disabled'});
  await page.emulateMedia({colorScheme:'dark'});
@@ -110,10 +146,29 @@ try {
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
  changesFailure=true;
- await page.getByRole('button',{name:'Refresh',exact:true}).first().click();
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Source is temporarily unavailable.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Publish signed release artifacts/}).count(),1,'a failed refresh retains the last good queue');
  changesFailure=false;
+ sourceProvider='our_git';
+ const available={...ready,id:'thread:available',provider:'our_git',state:'available',title:'Prepare a source revision',canApprove:false,headSha:advanced};
+ changes=[available];
+ await page.reload();
+ await page.getByRole('button',{name:'Review imported source',exact:true}).click();
+ await page.getByRole('heading',{name:'Review imported source',exact:true}).waitFor();
+ assert.equal(await page.getByRole('textbox',{name:'Search changes',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
+ await page.getByRole('button',{name:'Approve imported revision',exact:true}).click();
+ await page.getByText('Imported revision approved: '+initial,{exact:true}).waitFor();
+ assert.equal(importedApprovals[0].commitSha,initial);
+ await page.getByRole('button',{name:'Close imported source review',exact:true}).click();
+ await page.getByRole('button',{name:/Prepare a source revision/}).click();
+ await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).waitFor();
+ assert.equal(preparedHead,advanced);
+ assert.match(page.url(),/change=submission%3Aprepared/);
+ await page.getByRole('button',{name:'Close review',exact:true}).click();
+
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
  await page.getByRole('combobox',{name:'Project',exact:true}).click();
  await page.getByRole('option',{name:'Empty project',exact:true}).click();
@@ -121,10 +176,10 @@ try {
  await page.getByText('No source changes to review.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:/Newer queue title/}).count(),0);
  tracksMode='denied';
- await page.getByRole('tab',{name:'System tracks',exact:true}).click();
+ await page.getByRole('tab',{name:'Tracks',exact:true}).click();
  await page.getByText('Installation administrator access is required.',{exact:true}).waitFor();
  tracksMode='empty';
- await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByRole('button',{name:'Try again',exact:true}).click();
  await page.getByText('System tracks aren’t connected to this installation.',{exact:true}).waitFor();
  assert.deepEqual(errors,[]);
  console.log('Release queue, exact-head review, stale and uncertain merges, separate release stages, automatic tracks, project isolation and narrow layout passed.');

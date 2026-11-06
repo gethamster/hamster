@@ -10,6 +10,11 @@ export type ReleaseChange = {
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
 };
+export const changeLabels: Record<ReleaseChange['state'], string> = {
+  available: 'Changes available', pending: 'Awaiting approval', approved: 'Approved', merging: 'Merging',
+  merged: 'Merged', held: 'Needs attention', closed: 'Closed', draft: 'Draft',
+};
+
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes`;
 export const loadChanges = (org: string, project: string, signal?: AbortSignal) => request<ChangeOverview>(path(org, project), { signal });
@@ -37,16 +42,17 @@ export async function changeAction(org: string, project: string, change: Release
   }
 }
 
-export type ReleaseLocation = { view: 'changes' | 'tracks'; change: string | null; track: string | null; file: string | null };
+export type ReleaseLocation = { view: 'changes' | 'builds' | 'tracks'; change: string | null; track: string | null; file: string | null; imported: boolean; build: string | null };
 export function releaseLocation(): ReleaseLocation {
   const query = new URLSearchParams(window.location.hash.split('?')[1] ?? '');
-  return { view: query.get('view') === 'tracks' ? 'tracks' : 'changes', change: query.get('change'), track: query.get('track'), file: query.get('file') };
+  return { view: query.get('view') === 'tracks' ? 'tracks' : query.get('view') === 'builds' ? 'builds' : 'changes', change: query.get('change'), track: query.get('track'), file: query.get('file'), imported: query.get('review') === 'imported', build: query.get('build') };
 }
 export function navigateReleases(project: string | null, patch: Partial<ReleaseLocation>) {
   const next = { ...releaseLocation(), ...patch };
   const query = new URLSearchParams();
   if (project) query.set('project', project);
   if (next.view === 'tracks') { query.set('view', 'tracks'); if (next.track) query.set('track', next.track); }
-  else { if (next.change) query.set('change', next.change); if (next.file) query.set('file', next.file); }
+  else if (next.view === 'builds') { query.set('view', 'builds'); if (next.build) query.set('build', next.build); }
+  else { if (next.imported) query.set('review', 'imported'); if (next.change) query.set('change', next.change); if (next.file) query.set('file', next.file); }
   window.location.hash = `releases${query.size ? `?${query}` : ''}`;
 }
