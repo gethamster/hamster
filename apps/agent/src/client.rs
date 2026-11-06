@@ -356,23 +356,11 @@ impl StudioClient {
                 "channel.admit"
                     | "channel.email.stage"
                     | "channel.email.ready"
-                    | "channel.dispatching"
-                    | "channel.ingress"
-                    | "channel.reconcile"
                     | "channel.context"
                     | "channel.bind"
                     | "channel.cursor"
                     | "channel.reject"
                     | "channel.deliveries"
-                    | "channel.authorize"
-                    | "channel.reply"
-                    | "channel.pending"
-                    | "notification.bind"
-                    | "notification.claim"
-                    | "notification.authorize"
-                    | "notification.complete"
-                    | "notification.lookup"
-                    | "notification.reply"
                     | "budget.policy"
                     | "budget.reserve"
                     | "budget.settle"
@@ -763,7 +751,7 @@ mod runtime_affinity_tests {
                 .is_err()
         );
         assert!(
-            new.require_broker_result("channel.reply", &accepted)
+            new.require_broker_result("channel.bind", &accepted)
                 .is_err()
         );
         assert!(
