@@ -1,6 +1,6 @@
 //! Acquire a signed native installation before any application process is started.
 use super::{
-    model::{MAX_MANIFEST_BYTES, ReleaseManifest, github_asset, identifier},
+    model::{MAX_MANIFEST_BYTES, ReleaseManifest, identifier, release_asset},
     plan::validate_catalog,
     portable_source::GithubStorage,
     source::Storage,
@@ -141,22 +141,6 @@ pub(super) fn verified(
         "signed catalog scope or release identity differs from the installation"
     );
     Ok(release)
-}
-
-fn release_asset(uri: &str) -> Result<(&str, &str)> {
-    if let Ok(key) = super::model::public_object(uri) {
-        let (release, filename) = key
-            .strip_prefix("releases/")
-            .and_then(|path| path.split_once('/'))
-            .context("native installation requires an immutable release asset")?;
-        ensure!(
-            identifier(release) && identifier(filename),
-            "invalid native release asset identity"
-        );
-        Ok((release, filename))
-    } else {
-        github_asset(uri)
-    }
 }
 
 fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {

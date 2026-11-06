@@ -204,6 +204,26 @@ pub fn github_asset(uri: &str) -> Result<(&str, &str)> {
     Ok((tag, asset))
 }
 
+/// Resolve an immutable release asset, including signed historical object names.
+pub fn release_asset(uri: &str) -> Result<(&str, &str)> {
+    let key = if uri.starts_with("gs://") {
+        object_uri(uri)?.1
+    } else if let Ok(key) = public_object(uri) {
+        key
+    } else {
+        return github_asset(uri);
+    };
+    let (release, filename) = key
+        .strip_prefix("releases/")
+        .and_then(|path| path.split_once('/'))
+        .ok_or_else(|| anyhow::anyhow!("expected an immutable release asset"))?;
+    ensure!(
+        identifier(release) && identifier(filename),
+        "invalid immutable release asset identity"
+    );
+    Ok((release, filename))
+}
+
 /// The supported native distribution platform and its catalog spelling.
 pub fn platform_parts(platform: &str) -> Result<(&str, &str)> {
     match platform {
