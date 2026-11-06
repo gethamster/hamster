@@ -42,7 +42,7 @@ const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
- LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'delivered' ORDER BY sequence LIMIT 1) d ON true \
+ LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
  WHERE w.thread_id=$1";
 
 async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {

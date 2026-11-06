@@ -158,7 +158,22 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
 
-    // Authority removed after the message was queued is checked again at delivery.
+    // A message forwarded from a discussion carries its provenance and goes to Chief too,
+    // even from a member who may only comment.
+    let forwarded = send(
+        commenter,
+        json!({"text":"Which palette reads better?","provenance":{"sourceId":discussion,"destinationId":thread,"deliveryId":"forward-1"}}),
+        "forward-1",
+    )
+    .await;
+    assert!(
+        matches!(&forwarded, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+        "{forwarded:?}"
+    );
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
+    // Authority removed after the message was queued is checked again at delivery: the
+    // message is withdrawn, and neither the queue nor the thread is blocked by it.
     sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Executor'")
         .bind(org).bind(executor).execute(pool).await?;
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
@@ -166,11 +181,19 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
     let taken = dispatch_one(&state).await;
-    assert!(matches!(taken, Err(AppError::Forbidden)), "{taken:?}");
-    let (_, _, delivered) = &deliveries(pool, thread).await?[0];
+    assert!(matches!(taken, Ok(true)), "{taken:?}");
+    let (_, _, withdrawn) = &deliveries(pool, thread).await?[0];
     assert_eq!(
-        delivered, "blocked",
+        withdrawn, "withdrawn",
         "a revoked member's message is not delivered"
+    );
+    let lifecycle: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(
+        lifecycle, "running",
+        "reconciliation reads where the thread stands"
     );
 
     // The owner's lapsed client grant is reported as the thread's state, never as the

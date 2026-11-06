@@ -6,7 +6,7 @@ import { type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mc
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useRowLimit, type Action } from "./shared";
 
-const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed" };
+const DELIVERY_LABELS: Record<string, string> = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed", withdrawn: "Withdrawn" };
 
 function deliveryLabel(delivery: ThreadDelivery) {
   return DELIVERY_LABELS[delivery.state] ?? "Pending";

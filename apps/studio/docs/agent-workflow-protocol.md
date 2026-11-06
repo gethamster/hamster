@@ -233,9 +233,11 @@ owner grant must be active.
 
 In Studio, the thread's composer steers the delivery agent the same way while the agent
 can take a message: the delivery is queued, running or waiting for a message, and no
-question is open. The message goes to the agent as text. Only a member who may execute
-the thread can send it, and that authority is checked again when the message is
-delivered. Messages in the thread's discussions and documents go to Chief, and so do
+question is open. The message goes to the agent as text. Only a member who may comment
+on and execute the thread can send it, and their `execute` authority is checked again
+when the message is delivered: a message whose sender lost it is withdrawn, not
+delivered, and the messages after it are delivered as usual. Messages in the thread's
+discussions and documents, and messages forwarded from them, go to Chief, and so do
 messages sent while a question is open or after the delivery is blocked, completed or
 failed.
 

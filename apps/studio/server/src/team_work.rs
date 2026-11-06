@@ -20,11 +20,12 @@ pub(crate) mod screenshot;
 mod start_image;
 mod validation;
 
-// A locked, delayed, blocked or exhausted predecessor remains an ordering barrier.
+// A locked, delayed, blocked or exhausted predecessor remains an ordering barrier; a
+// delivered or withdrawn one is settled.
 // SKIP LOCKED can select another thread, never a later message of the same thread.
 /// Why `team.retry` ended a thread's failed session.
 const SESSION_FAILED: &str = "session_failed";
-const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state<>'delivered') ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -1096,6 +1097,34 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         tx.commit().await?;
         return Ok(false);
     }
+    // A member's Studio message has no client grant: their own authority is checked
+    // again here. One revoked since it was queued is withdrawn, never delivered, and
+    // the messages after it and the thread carry on, since no retry could send it.
+    if row.get::<Option<Uuid>, _>("origin_grant_id").is_none()
+        && let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id")
+    {
+        match state
+            .authz
+            .check(origin, row.get("org_id"), thread, "execute")
+            .await
+        {
+            Ok(_) => {}
+            Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => {
+                sqlx::query("UPDATE team_deliveries SET state='withdrawn',attempts=attempts+1,failure_code='origin_revoked' WHERE id=$1")
+                    .bind(delivery)
+                    .execute(&mut *tx)
+                    .await?;
+                // Queued only for this message: reconciliation reads where it stands.
+                sqlx::query("UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1 AND state='queued' AND NOT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='queued')")
+                    .bind(thread)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let result = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
@@ -1131,14 +1160,6 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             authorize(state, &submitter, thread, action).await?;
             Some(origin_guard)
         } else {
-            // A member's Studio message has no client grant: their own authority is
-            // checked again here, so one revoked since it was queued is not delivered.
-            if let Some(origin) = row.get::<Option<Uuid>, _>("origin_actor_id") {
-                state
-                    .authz
-                    .check(origin, row.get("org_id"), thread, "execute")
-                    .await?;
-            }
             None
         };
         let result = conversations::send_team(
