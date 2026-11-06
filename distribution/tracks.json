@@ -1244,27 +1244,27 @@
           "artifacts": {
             "kubernetes-linux-x86_64": {
               "bytes": 1371,
-              "sha256": "2b60797d19410f8bb965bff0b73d3aadaf923e54fa89f1d40346a2017423ce35",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:2b60797d19410f8bb965bff0b73d3aadaf923e54fa89f1d40346a2017423ce35"
+              "sha256": "b99a0f661a60d3259424c2abf3aa982032459a35ad0ee254b442b3bece1fb131",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:b99a0f661a60d3259424c2abf3aa982032459a35ad0ee254b442b3bece1fb131"
             },
             "local-darwin-arm64": {
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-native-local-darwin-arm64-studio-6134349718d65e6d.tar.gz",
-              "sha256": "6134349718d65e6d1120e88606bc04a5fa770982714066e2523068bdb73c6b25",
-              "bytes": 26206398
+              "bytes": 25948642,
+              "sha256": "d1bc68a63fa24e8341f7d8c53dee9f0a00eae3eb022c9e065d297d7372fa8d4b",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-native-local-darwin-arm64-studio-d1bc68a63fa24e83.tar.gz"
             },
             "local-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.42-source.2-linux/system-native-local-linux-x86_64-studio-1ec30495cfd4a5c3.tar.gz",
-              "sha256": "1ec30495cfd4a5c34059be0ebfb597cacf6d55ed003f253a7d94078ba9fcfd4c",
-              "bytes": 29671712
+              "bytes": 29116477,
+              "sha256": "c82a93f650f1cca89b0c8e4826173f2106e28132d3f9c62c8d907a8efcc50644",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.46-studio.1-linux/system-native-local-linux-x86_64-studio-c82a93f650f1cca8.tar.gz"
             },
             "standalone-linux-x86_64": {
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.52/studio-13ff6db5b46d1122.tar.gz",
-              "sha256": "13ff6db5b46d1122fe26e103d40b9b57909dbc58355aeb53462ec32555ead7dc",
-              "bytes": 29672343
+              "bytes": 29091830,
+              "sha256": "4ddbf9705c312e85b2492e42cad8d8ce97a7fe905b9fdec79052c1ef14d9d8ef",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.57/studio-4ddbf9705c312e85.tar.gz"
             }
           },
-          "source_commit": "dc8eeae60cc750a41c0f26fc4380e595d34e577d",
-          "version": "dc8eeae60cc750a41c0f26fc4380e595d34e577d"
+          "source_commit": "fd73ce5a768de15808ff3ea61ea71be1b95821d5",
+          "version": "fd73ce5a768de15808ff3ea61ea71be1b95821d5"
         },
         "system-helper": {
           "version": "0.1.13",
@@ -1350,8 +1350,8 @@
       "feature_flags": {
         "studio.release-details": true
       },
-      "generation": 56,
-      "release_id": "system-5c9b8397c256c5dbe4d1643d",
+      "generation": 59,
+      "release_id": "system-a7fdf272e82f211c358419f2",
       "targets": {
         "kubernetes-linux-x86_64": {
           "components": [
@@ -1362,9 +1362,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-kubernetes-linux-x86_64.json",
-            "sha256": "c4c69a91bee29eff3779e64b2691a658ece9aeeecb838596f874956a3bd974dc",
-            "bytes": 1435
+            "bytes": 1435,
+            "sha256": "f831265cf48916fe303377da81c7962c0a34544751d6b707c6834f6339712e56",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-kubernetes-linux-x86_64.json"
           }
         },
         "local-darwin-arm64": {
@@ -1388,9 +1388,9 @@
             "zitadel"
           ],
           "manifest": {
-            "bytes": 9207,
-            "sha256": "9a0c3a130744905bc492991445bb92a737c75d88865a60b758837b694c0fce2b",
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.45-openshell.2/system-update-local-darwin-arm64.json"
+            "bytes": 9199,
+            "sha256": "0dc2f0b50c0356d089557ffb5109f98122465715361ca158dd0ff4b32c0ddcf9",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-update-local-darwin-arm64.json"
           }
         },
         "local-linux-x86_64": {
@@ -1414,9 +1414,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.44-update-poll.1-linux/system-update-local-linux-x86_64.json",
-            "sha256": "ff9510832ca457f71371b3f1b0ae98f3d997827fee1912f5cf632449c68debbc",
-            "bytes": 9159
+            "bytes": 9143,
+            "sha256": "f295c85383def7f3288306ef13c194295ed6e75e2d46d1ba53236296f2867dbf",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/v0.1.46-studio.1-linux/system-update-local-linux-x86_64.json"
           }
         },
         "standalone-linux-x86_64": {
@@ -1432,8 +1432,8 @@
           ],
           "manifest": {
             "bytes": 9127,
-            "sha256": "9169fb8e19bd9d613c08a3ac28620e392cc154035a7b8d0002a292f78531da95",
-            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/f8af5e76c13da0bc3ad633c55646dfd942f62466ef2436683bc4431e17160229/manifest.json"
+            "sha256": "4aeab69a89ea1c24e6f1376cf160723379b26aa8b2b397b7264ae006435e12c6",
+            "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/component-targets/471b987421a82c5e137500af31afa39096a31d94653b41806d3f990934048adf/manifest.json"
           }
         }
       }

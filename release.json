@@ -1,1 +1,31 @@
-{"schema_version":1,"module":".","build":"build","checks":{"test":"test"},"variables_argument":"variables"}
+{
+  "schema_version": 1,
+  "module": ".",
+  "build": "build",
+  "checks": {
+    "test": "test"
+  },
+  "variables_argument": "variables",
+  "source_paths": [
+    ".cargo",
+    ".dagger",
+    "Cargo.lock",
+    "Cargo.toml",
+    "LICENSE",
+    "apps/agent/extensions/sandbox-recipe",
+    "apps/cli",
+    "contracts",
+    "dagger.json",
+    "delivery",
+    "discovery",
+    "distribution",
+    "examples",
+    "foundations",
+    "packages/identity",
+    "packages/system",
+    "releases",
+    "sandboxes",
+    "scripts/package-helper.py",
+    "signals"
+  ]
+}
