@@ -3,7 +3,8 @@
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
 `cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
 (`../McpAppsIndex.tsx`, `../mcp-apps-index.mjs`). Server paths below are relative to
-`apps/studio/server/src/system_mcp/`.
+`apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
+`source/`.
 
 ## What the work is
 
@@ -28,9 +29,12 @@ pins), then its configured provider, then its registered name (`registered_kind`
   `applyHostContext` in [`bridge.ts`](bridge.ts) maps onto Studio's tokens (`HOST_TOKENS`). Host fonts are observed
   not to reproduce outside the host, so a card only looks final inside a real host. Only the widget domain
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
-- **dots (OpenAI's always-on agents in ChatGPT, including Work chat): MCP Events as text.** Studio delivers
-  `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs` `definitions`), each
-  with one plain-language summary Studio writes (`events/observe.rs` `describe`). No card, no images.
+- **dots (OpenAI's always-on agents in ChatGPT, including Work chat): MCP Events as text, a card when offered.**
+  Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
+  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). On a
+  connection with cards, a thread that delivered or whose change moved also names its card call (`showWith`,
+  `events/observe.rs` `with_card`), and a decision's card opens only when the person asks (`events/settings.rs`
+  `WATCH_INSTRUCTIONS`). An event itself carries no images.
 - **Grok Bot and Codex: tool text.** The model reads the tool result (JSON text, plus a plain next-step line for a
   thread, `server.rs` `with_walkthrough`) and writes its own reply. Codex registers by name and is never pinned
   (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too. Unpinned hosts
@@ -49,9 +53,10 @@ pins), then its configured provider, then its registered name (`registered_kind`
   `a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images`).
 - **A person's actions are card-only.** `decide_proposal` and the change actions (`ChangeAction`: submit, approve,
   ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
-  who clicked, so submit and approve also spend a one-time approval that `show_thread` mints for the change's open
-  step only, bound to the person, change and head, and hands only to the card in widget-only `_meta`
-  (`mcp_apps/approvals.rs` `APPROVAL_META`). Never give the model a path to these.
+  who clicked, so each also spends a one-time approval that `show_thread` mints and hands only to the card in
+  widget-only `_meta`: submit and approve for the change's open step only, bound to the person, change and head; ask
+  for changes for a completed thread (`mcp_apps/approvals.rs` `for_card`, `APPROVAL_META`). Never give the model a path
+  to these.
 - **One card anatomy, at most two actions, one vocabulary.** `Actions` in [`cards/shared.tsx`](cards/shared.tsx)
   shows two by default (`max = 2`), primary first; Capture's question options allow three (`MAX_OPTION_BUTTONS`),
   a known exception. All card copy comes from `CARD_WORDS` and `THREAD_WORDS` in
@@ -72,7 +77,13 @@ Each is real today; say so in the journey rather than hiding it.
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
 - **Revising after delivery needs a new thread:** a follow-up to a completed thread is refused for the delivery
   agent (`team_work.rs` `queue_follow_up`); Ask for changes after delivery reaches Chief instead
-  (`server.rs` `ChangeAction::AskForChanges` sends a member message, `integrations/delivery.rs` routes it).
+  (`server.rs` `change_now`, `ChangeRequest::Ask` sends a member message, `integrations/delivery.rs` routes it). Chief
+  may still refuse to start the follow-up: delegation is refused (409) while the member has several active
+  connected clients in the project (`team_work.rs` `delegate_in`), so the card says only "Chief has your request."
+  (`../mcp-apps-cards.mjs` `THREAD_WORDS.asked`).
+- **A pull request merged on github.com isn't announced:** only Studio's own approve marks the threads that link it
+  as changed (`source/changes.rs`, `team_work.rs` `touch_linking`); the events sweep reads only threads and Our Git
+  submissions that moved (`events/store.rs` `changed_threads`).
 - **Approve hidden until GitHub checks are readable:** an unreadable check read clears `can_approve` and adds a
   blocker (`source/changes/github.rs`, "GitHub checks could not be verified"), and the card shows the blocker
   instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
