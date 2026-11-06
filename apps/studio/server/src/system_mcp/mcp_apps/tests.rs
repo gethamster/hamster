@@ -1175,6 +1175,9 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             urls.iter().all(|url| url.starts_with(&shots_of)),
             "{urls:?}"
         );
+        // claude.ai keeps about 150,000 characters of a tool result.
+        let size = delivered.to_string().len();
+        assert!(size < 150_000, "{size} characters");
         let [collage] = images(&delivered)
             .try_into()
             .unwrap_or_else(|_| panic!("one image: {delivered}"));
