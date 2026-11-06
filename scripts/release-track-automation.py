@@ -403,6 +403,26 @@ def publish_public_mirror(envelope, key, tools):
         '--public-key', str(key), '--install-script', 'distribution/install.sh', '--tools-dir', str(tools))
 
 
+def public_preview_visible(expected, key):
+    """Read the signed public channel through the same origin as an installation."""
+    r2 = importlib.import_module('r2_release')
+    rollout = importlib.import_module('track_rollout')
+    uri = r2.ORIGIN + '/channels/tracks.json'
+    current = r2.read_public(uri)
+    if not current:
+        return False
+    data = current[0]
+    value = json.loads(data)
+    if 'tracks' in value:
+        signature = r2.read_public(uri + '.sig', limit=128)
+        if not signature:
+            return False
+        data = json.dumps({'schema_version': 1, 'key_id': 'system-releases-v1',
+                           'payload': base64.b64encode(data).decode(),
+                           'signature': base64.b64encode(signature[0]).decode()}).encode()
+    return rollout.verify(data, key)['tracks']['developer-preview'] == expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=['component', 'reconcile', 'preflight', 'baseline'])
@@ -500,6 +520,9 @@ def main():
                 if published and not public_published:
                     if operator_config.release_prefix() != 'https://dl.tryhamster.dev':
                         publish_public_mirror(envelope, key, tools)
+                    if not public_preview_visible(accepted_source['tracks']['developer-preview'], key):
+                        print(json.dumps({'status': 'waiting-for-public-preview', 'published': True}))
+                        return
                     public_published = True
                     pending = pending_component(root, tools)
                     if pending:
