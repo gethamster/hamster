@@ -80,6 +80,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .bind(org)
     .execute(&pool)
     .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+    let git_role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git contributor fixture',ARRAY['git_read','git_write','git_merge'])")
+        .bind(git_role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
     let repository = Uuid::new_v4();
     let key = repository.simple().to_string();
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'source-import-test','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")

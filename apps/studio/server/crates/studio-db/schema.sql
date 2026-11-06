@@ -609,8 +609,7 @@ CREATE TABLE public.authz_roles (
     org_id uuid NOT NULL,
     name text NOT NULL,
     actions text[] NOT NULL,
-    builtin boolean DEFAULT false NOT NULL,
-    CONSTRAINT authz_roles_actions_check CHECK (((cardinality(actions) > 0) AND (actions <@ ARRAY['read'::text, 'create'::text, 'comment'::text, 'edit'::text, 'review'::text, 'approve'::text, 'execute'::text, 'release'::text, 'manage_access'::text, 'manage_org'::text, 'delegate'::text])))
+    builtin boolean DEFAULT false NOT NULL
 );
 
 --
@@ -3162,6 +3161,13 @@ ALTER TABLE ONLY public.authz_groups
 
 ALTER TABLE ONLY public.authz_invalidation_outbox
     ADD CONSTRAINT authz_invalidation_outbox_pkey PRIMARY KEY (id);
+
+--
+-- Name: authz_roles authz_roles_actions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.authz_roles
+    ADD CONSTRAINT authz_roles_actions_check CHECK (((cardinality(actions) > 0) AND (actions <@ ARRAY['read'::text, 'create'::text, 'comment'::text, 'edit'::text, 'review'::text, 'approve'::text, 'execute'::text, 'release'::text, 'git_read'::text, 'git_write'::text, 'git_merge'::text, 'manage_access'::text, 'manage_org'::text, 'delegate'::text]))) NOT VALID;
 
 --
 -- Name: authz_roles authz_roles_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -

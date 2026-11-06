@@ -2,7 +2,7 @@
 
 Managed Releases is optional and off until a project administrator enables it.
 Select one GitHub or Our Git repository and base branch in **Source**, then open **Releases**
-and use **Build settings** to save the source-controlled recipe path, platform, and required checks. The
+and open **Builds → Build settings** to save the source-controlled recipe path, platform, and required checks. The
 first save creates Releases configuration from that selected source. Existing
 configured projects retain their source binding and optimistic revision checks.
 **Build and publish** uses either an installation-configured artifact destination
@@ -16,7 +16,17 @@ publication, and deployment results, and retains imported-source review. Source
 settings only connects and selects repositories. Source review remains available
 when managed builds are disabled.
 
-The **System tracks** view shows the installation-wide published Developer
+Changes offers table and kanban views with search and status/source filters. Open
+a change to review its pinned diff and use **Approve and merge** in the review
+header. An available Our Git revision first uses **Prepare approval** to freeze
+the exact source identity. **Review imported source** opens a separate review
+that approves existing history for builds without merging or moving a branch.
+
+The **Builds** view lists build results separately from source review. Open a
+build to inspect checks, artifacts, publication, and deployment results. Build
+settings have their own view; background updates preserve unsaved edits.
+
+The **Tracks** view shows the installation-wide published Developer
 preview, Early release, and General release entries and automatic promotion
 progress. It is independent of the selected project. The installed release is
 reported separately: a published track entry does not prove that this installation

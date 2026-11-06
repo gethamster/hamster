@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Circle, GitBranch, GitMerge, GitPullRequest, RefreshCw } from 'lucide-react';
+import { Check, Circle, GitMerge, X } from 'lucide-react';
 import { request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
@@ -7,24 +7,14 @@ import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { PageHeader } from './components/PageHeader';
 import { PageTabs } from './components/PageTabs';
-import { ListRow } from './components/ListRow';
+import { ChangeCollection } from './ChangeCollection';
 import { EmptyList } from './components/EmptyList';
 import { ImportedSourceReview } from './ImportedSourceReview';
 import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
-import { changeAction, loadChange, loadChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { changeLabels, changeAction, loadChange, loadChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import './releases.css';
-
-export const changeLabels: Record<ReleaseChange['state'], string> = {
-  available: 'Changes available', pending: 'Awaiting approval', approved: 'Approved', merging: 'Merging',
-  merged: 'Merged', held: 'Needs attention', closed: 'Closed', draft: 'Draft',
-};
-const groups = [
-  { title: 'Needs attention', states: ['pending', 'held'] },
-  { title: 'In progress', states: ['available', 'draft', 'approved', 'merging'] },
-  { title: 'Completed', states: ['merged', 'closed'] },
-];
 
 export function ManagedReleases(props: ProjectSettingsProps) {
   const { session } = useAuth();
@@ -34,28 +24,27 @@ export function ManagedReleases(props: ProjectSettingsProps) {
   const allowed = session.organizations.find(value => value.id === props.orgId)?.canManageOrganization;
   return <section aria-label="Releases" className="release-workspace">
     <PageHeader title="Releases" />
-    <PageTabs variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view })}
-      items={[{ value: 'changes', label: 'Changes' }, { value: 'tracks', label: 'System tracks' }]}>
+    <PageTabs variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null })}
+      items={[{ value: 'changes', label: 'Changes' }, { value: 'builds', label: 'Builds' }, { value: 'tracks', label: 'Tracks' }]}>
       {location.view === 'tracks' ? <SystemReleaseTracks selected={location.track} onSelect={track => navigateReleases(project?.id ?? null, { track })} />
-        : project && allowed ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} />
+        : project && allowed ? location.view === 'builds' ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} />
+        : <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} />
         : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />}
     </PageTabs>
   </section>;
 }
 
-function ProjectChanges({ orgId, projectId, selected, file }: { orgId: string; projectId: string; selected: string | null; file: string | null }) {
+function ProjectChanges({ orgId, projectId, selected, file, imported }: { orgId: string; projectId: string; selected: string | null; file: string | null; imported: boolean }) {
   const [changes, setChanges] = useState<ReleaseChange[]>([]);
   const [detail, setDetail] = useState<ReleaseChange | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
   const [detailCycle, setDetailCycle] = useState(0);
   const [sourceProvider, setSourceProvider] = useState<string | null>(null);
   const pending = useRef(false);
   const generation = useRef(0);
-  const selection = useRef(selected); selection.current = selected;
   const frozen = useRef<ReleaseChange | null>(null);
   const alive = useRef(true);
   async function refresh(signal?: AbortSignal) {
@@ -107,44 +96,40 @@ function ProjectChanges({ orgId, projectId, selected, file }: { orgId: string; p
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { if (alive.current) setBusy(false); }
   }
+  const close = () => navigateReleases(projectId, { change: null, file: null, imported: false });
+  const updated = detail && changes.find(item => item.id === detail.id);
+  const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
   return <div className="release-workspace" aria-busy={busy}>
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      {selected ? <Button variant="ghost" size="sm" onClick={() => navigateReleases(projectId, { change: null, file: null })}><ArrowLeft /> All changes</Button>
-        : <div className="text-sm font-medium">Project changes</div>}
-      <div className="flex gap-2">
-        {sourceProvider === 'our_git' && !selected && <Button variant="ghost" size="sm" aria-expanded={importOpen} onClick={() => setImportOpen(value => !value)}>Review imported source</Button>}
-        <Button variant="ghost" size="sm" disabled={busy || loading} onClick={() => { if (selected) setDetailCycle(value => value + 1); void refresh(); }}><RefreshCw /> Refresh</Button>
-      </div>
-    </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {error && <div role="alert" className="release-notice"><span>{error}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}</div>}
     {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
-    {selected ? detail ? <div className="release-detail" aria-label="Change review">
-      <div className="release-detail-header"><div><h2>{detail.title}</h2><div className="release-metadata"><span>{detail.repository}</span><span>{detail.branch} → {detail.baseBranch}</span>{detail.author && <span>{detail.author}</span>}{detail.threadId && <a className="underline underline-offset-4" href={`#thread=${encodeURIComponent(detail.threadId)}`}>Open thread</a>}<code title={detail.headSha}>{detail.headSha.slice(0, 12)}</code></div></div><Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge></div>
-      <div className="release-stages" aria-label="Source progress">
-        <span className="release-stage">{['approved', 'merging', 'merged'].includes(detail.state) ? <Check size={14} /> : <Circle size={14} />} Review</span><ArrowRight size={12} />
-        <span className="release-stage">{detail.state === 'merged' ? <Check size={14} /> : <Circle size={14} />} Merge</span>
-        {detail.url && <a href={detail.url} target="_blank" rel="noreferrer" className="underline underline-offset-4 ml-auto">Open pull request</a>}
-      </div>
-      {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
-      {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>}
-      <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
-      {(detail.canApprove || (detail.provider === 'our_git' && detail.state === 'available' && detail.canReview)) && <div className="flex flex-wrap gap-2">
-        {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Merging…' : 'Approve and merge'}</Button>
-          : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}>{busy ? 'Preparing review…' : 'Review this revision'}</Button>}
-      </div>}
-    </div> : !error && <p role="status" className="text-sm text-muted-foreground">Loading review…</p>
-      : <>
-        {importOpen && <ImportedSourceReview org={orgId} project={projectId} />}
-        {loading ? <p role="status" className="text-sm text-muted-foreground">Loading changes…</p>
-          : changes.length === 0 && !error ? <EmptyList message="No source changes to review." />
-          : <div className="release-change-groups">{groups.map(group => {
-            const rows = changes.filter(change => group.states.includes(change.state));
-            return rows.length > 0 && <section className="release-change-group" key={group.title} aria-label={group.title}><h2>{group.title}</h2><div>{rows.map(change => <ListRow key={change.id} icon={change.provider === 'github' ? <GitPullRequest size={16} /> : <GitBranch size={16} />}
-              title={change.title} subtitle={[change.repository, `${change.branch} → ${change.baseBranch}`, change.author].filter(Boolean).join(' · ')}
-              trailing={<Badge variant={change.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[change.state]}</Badge>}
-              onClick={() => navigateReleases(projectId, { change: change.id, file: null })} />)}</div></section>;
-          })}</div>}
-      </>}
-    <ReleaseBuilds orgId={orgId} projectId={projectId} change={selected ? detail : null} />
+    {imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
+      : selected ? detail ? <section className="release-detail" aria-label="Change review">
+        <header className="release-detail-header">
+          <div className="min-w-0"><h2>{detail.title}</h2><div className="release-metadata"><span>{detail.repository}</span><span>{detail.branch} → {detail.baseBranch}</span>{detail.author && <span>{detail.author}</span>}<code title={detail.headSha}>{detail.headSha.slice(0, 12)}</code></div></div>
+          <div className="release-detail-actions">
+            <Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge>
+            {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Approving…' : 'Approve and merge'}</Button>
+              : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}>{busy ? 'Preparing…' : 'Prepare approval'}</Button>}
+            <Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button>
+          </div>
+        </header>
+        {newerRevision && <div className="release-notice" role="status"><span>A newer revision is available.</span><Button variant="outline" size="sm" disabled={busy} onClick={() => setDetailCycle(value => value + 1)}>Review latest revision</Button></div>}
+        {detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <p className="text-sm text-muted-foreground">Prepare approval to pin this revision before merging.</p>}
+        {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
+        {(detail.checks.length > 0 || detail.url || detail.threadId || detail.mergeSha) && <div className="release-review-context">
+          <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>
+          <div className="flex flex-wrap items-center gap-3">
+            {detail.threadId && <Button variant="outline" size="sm" render={<a href={`#thread=${encodeURIComponent(detail.threadId)}`} />} nativeButton={false}>Open thread</Button>}
+            {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
+            {detail.mergeSha && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null })}>View builds</Button>}
+          </div>
+        </div>}
+        <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
+      </section> : <div className="flex items-center justify-between"><p role="status" className="text-sm text-muted-foreground">{error ? 'Review unavailable.' : 'Loading review…'}</p><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
+      : null}
+    <div hidden={!!selected || imported}>
+      <ChangeCollection changes={changes} loading={loading} error={!!error} projectId={projectId} orgId={orgId}
+        actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
+    </div>
   </div>;
 }

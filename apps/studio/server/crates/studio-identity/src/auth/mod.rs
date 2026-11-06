@@ -2,6 +2,7 @@
 //! Google credentials and opaque browser sessions never reach the harness.
 pub mod agents;
 pub mod federation;
+mod git;
 mod google;
 pub mod identity;
 pub mod identity_admin;
@@ -198,6 +199,7 @@ async fn authenticated(
 }
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(git::router())
         .merge(federation::router())
         .merge(local::router())
         .merge(identity::router())

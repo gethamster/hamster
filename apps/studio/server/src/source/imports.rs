@@ -34,7 +34,7 @@ async fn selected(
 ) -> AppResult<RepositoryBinding> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_read")
         .await?;
     let mut tx = state.pool.begin().await?;
     let repositories = bindings::project_selection(&mut tx, project, org).await?;
@@ -129,6 +129,10 @@ pub(super) async fn approve(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Approval>,
 ) -> AppResult<Json<Value>> {
+    state
+        .authz
+        .check(user.user_id, org, project, "git_merge")
+        .await?;
     if ![&input.base_sha, &input.commit_sha, &input.tree_sha]
         .into_iter()
         .all(|v| oid(v))
@@ -180,7 +184,7 @@ pub(super) async fn approve(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 AND org_id=$2 FOR UPDATE")

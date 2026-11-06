@@ -10,12 +10,18 @@ use studio_db::test_util::TestSchema;
 async fn before_and_after_screenshots_become_walkthrough_items() -> anyhow::Result<()> {
     let schema = TestSchema::empty("studio_db_walkthrough", 2).await?;
     let pool = schema.pool();
+    // Every migration before this one, found by name so a renumbering can't skew it.
+    let walkthrough = studio_db::MIGRATOR
+        .iter()
+        .find(|m| m.description == "thread walkthrough items")
+        .expect("the walkthrough migration")
+        .version;
     let result = async {
         Migrator {
             migrations: Cow::Owned(
                 studio_db::MIGRATOR
                     .iter()
-                    .filter(|m| m.version < 110)
+                    .filter(|m| m.version < walkthrough)
                     .cloned()
                     .collect(),
             ),

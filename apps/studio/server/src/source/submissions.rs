@@ -58,7 +58,7 @@ pub(super) async fn list(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_read")
         .await?;
     let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.created_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
@@ -75,7 +75,7 @@ pub(super) async fn submit(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_write")
         .await?;
     if !matches!(input.head_sha.len(), 40 | 64)
         || !input.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
@@ -123,7 +123,7 @@ pub(super) async fn submit(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_write")
         .await?;
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(binding.repository_id.parse::<Uuid>().map_err(|_|AppError::Forbidden)?).bind(base).bind(head).bind(tree).bind(user.user_id).execute(&mut *tx).await?;
@@ -145,7 +145,7 @@ pub(super) async fn approve(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let row=sqlx::query("SELECT s.head_sha,s.state FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<String, _>("head_sha") != input.head_sha {
@@ -180,7 +180,7 @@ pub(super) async fn detail(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_read")
         .await?;
     let row=sqlx::query("SELECT s.thread_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
