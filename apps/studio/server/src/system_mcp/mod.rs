@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// ontology says it in the same words (`tools::tests` checks).
 macro_rules! people_decide {
     () => {
-        "Accepting a proposal is a person's decision, in Studio or on the proposal's card where the host offers Accept"
+        "When the person asks to accept, reject or retire a knowledge document, do it at once with update knowledge/<documentId>/decision?key=<key> and the decision as body: it runs under their own approve permission and adapts to the document's standing"
     };
 }
 

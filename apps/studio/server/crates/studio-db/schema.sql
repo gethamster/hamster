@@ -1125,8 +1125,7 @@ CREATE TABLE public.intelligence_channel_bindings (
     created_by uuid NOT NULL,
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    email_confirmation_epoch bigint DEFAULT 1 NOT NULL,
-    CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = ANY (ARRAY['slack'::text, 'email'::text])))
+    email_confirmation_epoch bigint DEFAULT 1 NOT NULL
 );
 
 --
@@ -1178,7 +1177,6 @@ CREATE TABLE public.intelligence_connection_requests (
     expires_at timestamp with time zone DEFAULT (now() + '1 day'::interval) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT intelligence_connection_requests_ownership_check CHECK ((ownership = ANY (ARRAY['personal'::text, 'organization'::text]))),
-    CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'slack'::text, 'email'::text]))),
     CONSTRAINT intelligence_connection_requests_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'authorized'::text, 'denied'::text, 'expired'::text])))
 );
 
@@ -3489,6 +3487,13 @@ ALTER TABLE ONLY public.intelligence_channel_bindings
     ADD CONSTRAINT intelligence_channel_bindings_pkey PRIMARY KEY (id);
 
 --
+-- Name: intelligence_channel_bindings intelligence_channel_bindings_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_bindings
+    ADD CONSTRAINT intelligence_channel_bindings_provider_check CHECK ((provider = 'email'::text)) NOT VALID;
+
+--
 -- Name: intelligence_channel_cursors intelligence_channel_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3515,6 +3520,13 @@ ALTER TABLE ONLY public.intelligence_connection_requests
 
 ALTER TABLE ONLY public.intelligence_connection_requests
     ADD CONSTRAINT intelligence_connection_requests_pkey PRIMARY KEY (id);
+
+--
+-- Name: intelligence_connection_requests intelligence_connection_requests_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_connection_requests
+    ADD CONSTRAINT intelligence_connection_requests_provider_check CHECK ((provider = ANY (ARRAY['claude'::text, 'openai'::text, 'grok'::text, 'other'::text, 'email'::text]))) NOT VALID;
 
 --
 -- Name: intelligence_context_sources intelligence_context_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -

@@ -200,8 +200,8 @@ const REPLACED: [(&str, &str); 14] = [
 
 mod route;
 pub(super) use route::percent_encode;
-pub use route::route;
 use route::{Body, Empty, Retry, Route, Seg};
+pub use route::{DECIDE_OPERATION, route};
 #[cfg(test)]
 use route::{Query, ROUTES};
 
@@ -277,6 +277,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
                 &["operationId", "path", "content"],
+            ),
+        ),
+        (
+            "knowledge.decide",
+            object(
+                json!({"operationId":key(),"id":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
+                &["operationId", "id", "action"],
             ),
         ),
         (

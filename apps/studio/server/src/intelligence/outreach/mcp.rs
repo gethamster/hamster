@@ -22,7 +22,7 @@ pub(super) struct McpRoute {
 }
 
 /// The private Chief conversation `ctx` runs in, created by `ctx`'s actor: its session and
-/// project. `None` for thread conversations, which keep the Slack route.
+/// project. `None` for thread conversations, which have no teammate route.
 pub(super) async fn private_chief(
     conn: &mut PgConnection,
     ctx: &ExecutionContext,

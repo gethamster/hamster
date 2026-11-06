@@ -11,9 +11,6 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 pub mod email_confirmations;
-pub(super) mod ingress_recovery;
-mod slack;
-pub use slack::{authorize as authorize_slack, reply as reply_slack};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -41,7 +38,7 @@ pub fn configured(id: Uuid) -> AppResult<Connection> {
         return Err(AppError::Forbidden);
     }
     let item = matches.into_iter().next().ok_or(AppError::Forbidden)?;
-    if !["slack", "email"].contains(&item.provider.as_str())
+    if item.provider != "email"
         || item.provider_workspace.is_empty()
         || item.provider_workspace.len() > 300
         || item.quiet_seconds > 86400
@@ -116,10 +113,6 @@ fn evidence(input: &Inbound, connection: &Connection) -> AppResult<()> {
     }
     let e = &input.authentication_evidence;
     let valid = match input.provider.as_str() {
-        "slack" => {
-            e["verifiedSlackSignature"] == true
-                && e["workspaceId"].as_str() == Some(connection.provider_workspace.as_str())
-        }
         "email" => {
             e["dmarcAlignedPass"] == true
                 && connection
@@ -206,22 +199,6 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
     } else {
         None
     };
-    if input.provider == "slack" {
-        if !input.authentication_evidence["audienceProof"]["members"]
-            .as_array()
-            .is_some_and(|members| members.iter().any(|m| m == &input.external_member_id))
-        {
-            return Err(AppError::Forbidden);
-        }
-        slack::audience_in_tx(
-            state,
-            &mut tx,
-            &connection,
-            &input.thread_key,
-            &input.authentication_evidence["audienceProof"],
-        )
-        .await?;
-    }
     let admitted = events::admit_channel_in_tx(
         state,
         &mut tx,
@@ -245,17 +222,6 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         }
         other => other?,
     };
-
-    if input.provider == "slack" {
-        let evidence = &input.authentication_evidence;
-        let starting = evidence["explicitMention"] == true || evidence["isDirectMessage"] == true;
-        if !starting {
-            let existing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads WHERE org_id=$1 AND connection_id=$2 AND provider_workspace=$3 AND thread_key=$4 AND conversation_id IS NOT NULL)").bind(connection.organization_id).bind(input.connection_id).bind(&input.provider_workspace).bind(&input.thread_key).fetch_one(&mut *tx).await?;
-            if evidence["isThreadReply"] != true || !existing {
-                return Err(AppError::Forbidden);
-            }
-        }
-    }
     let actor = c::id(&admitted, "actorId")?;
     if confirmed_actor.is_some_and(|(expected, _, _)| expected != actor) {
         return Err(AppError::Forbidden);

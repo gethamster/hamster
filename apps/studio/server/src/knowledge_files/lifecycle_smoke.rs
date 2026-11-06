@@ -1541,6 +1541,7 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
     let again = w
         .decide("learn-02-retire-again", revised, w.head().await?, "retire")
         .await;
-    assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
+    // Retiring what is already retired changes nothing instead of refusing.
+    assert_eq!(again?["unchanged"], true);
     Ok(())
 }

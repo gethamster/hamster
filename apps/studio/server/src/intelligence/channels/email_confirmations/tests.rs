@@ -264,6 +264,14 @@ pub(in crate::intelligence) async fn exercise(
     );
     let admitted = super::super::admit(state, envelope["input"].clone()).await?;
     assert_eq!(admitted["accepted"], true);
+    let binding = json!({"id":admitted["eventId"],"leaseId":admitted["leaseId"],"conversationId":admitted["conversationId"],"connectionId":connection,"threadKey":envelope["input"]["threadKey"],"sessionId":"email-native-session"});
+    let completion = json!({"id":admitted["eventId"],"leaseId":admitted["leaseId"],"state":"complete","receipt":{"sessionId":"email-native-session","conversationId":admitted["conversationId"]}});
+    crate::intelligence::runtime_affinity::smoke::refuse_foreign_ingress(
+        state,
+        &binding,
+        &completion,
+    )
+    .await?;
     let stored: Uuid = sqlx::query_scalar("SELECT event_id FROM email_confirmations WHERE id=$1")
         .bind(id)
         .fetch_one(&state.pool)
@@ -647,7 +655,6 @@ async fn postgres_email_confirmation_upgrade_suppresses_legacy_work() -> anyhow:
             ("outbox", "system-agent", "email", "leased"),
             ("outbox", "system-agent", "email", "unknown"),
             ("outbox", "system-agent", "email", "complete"),
-            ("inbox", "system-agent:channel:slack", "slack", "queued"),
         ] {
             sqlx::query("INSERT INTO intelligence_events(id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,receipt) VALUES($1,$2,$3,$4,$5,$6,'channel.message','fixture',$7,$8,$9)")
                 .bind(Uuid::new_v4()).bind(org).bind(resource).bind(producer)
@@ -668,8 +675,7 @@ async fn postgres_email_confirmation_upgrade_suppresses_legacy_work() -> anyhow:
                 assert_eq!(receipt["deliveryConfirmed"], false);
                 assert_eq!(receipt["suppressedReason"], "email-confirmation-required");
             } else {
-                let payload: Value = row.get("payload");
-                assert!(status == "complete" || payload["provider"] == "slack");
+                assert_eq!(status, "complete");
                 assert!(receipt.get("suppressedReason").is_none());
             }
         }

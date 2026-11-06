@@ -44,6 +44,10 @@ pub(super) async fn execute(
             authorize(state, &authority, "edit").await?;
             let input: Save = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid draft checkpoint."))?;
+            let input = Save {
+                files: input.files.into_iter().map(normalize::file).collect(),
+                ..input
+            };
             crate::integrations::operations::validate_operation(&input.operation_id)?;
             if !input.files.is_empty() {
                 validate(&input.files)?;
