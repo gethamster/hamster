@@ -29,6 +29,17 @@ assembler=module("identity_assemble","assemble-native.py")
 
 
 class IdentityInstaller(unittest.TestCase):
+    def test_native_postgres_uses_its_own_bundled_client_library(self):
+        args = argparse.Namespace(native_binary=True,
+                                  postgres_admin_service_file=Path('/private/postgres.service'),
+                                  psql=Path('/payload/postgres/bin/psql'))
+        result = subprocess.CompletedProcess([], 0, stdout=b'1\n', stderr=b'')
+        with patch.object(boot, 'private_file'), patch.object(boot.subprocess, 'run', return_value=result) as run, \
+                patch.dict(boot.os.environ, {'LD_LIBRARY_PATH': '/payload/identity/lib'}):
+            self.assertEqual(boot.postgres(args, 'SELECT 1'), '1')
+        self.assertEqual(run.call_args.kwargs['env']['LD_LIBRARY_PATH'],
+                         '/payload/postgres/lib:/payload/identity/lib')
+
     def test_password_policy_reconciles_and_is_idempotent(self):
         with patch.object(boot, "json_request", return_value={"policy": {"minLength": 8, "hasUppercase": True, "hasLowercase": True, "hasNumber": True, "hasSymbol": True}}) as request:
             boot.reconcile_password_policy("http://localhost", "token")
