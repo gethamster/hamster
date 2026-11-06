@@ -9,6 +9,7 @@ import { ListRow } from './components/ListRow';
 import { SearchInput } from './components/SearchInput';
 import { EmptyList } from './components/EmptyList';
 import { useListLayout } from './components/useListLayout';
+import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
 
@@ -43,7 +44,7 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
         options: Object.entries(sourceLabels).map(([value, label]) => ({ value, label })) },
     ]} actions={<>{actions}<ListDisplay view={layout === 'grid' ? 'grid' : 'table'} onView={value => setLayout(value === 'grid' ? 'grid' : 'table')}
       viewLabel="Change view" views={[{ value: 'table', label: 'Table', icon: Table2 }, { value: 'grid', label: 'Kanban', icon: Columns3 }]} /></>} />
-    {loading ? <p role="status" className="text-sm text-muted-foreground">Loading changes…</p>
+    {loading ? <LoadingPulse label="Loading changes…" />
       : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
       : layout === 'grid' ? <div className="release-board" aria-label="Changes by status">{stages.filter(stage => !statuses.length || stage.states.some(state => statuses.includes(state))).map(stage => <section className="release-board-column" key={stage.title} aria-label={stage.title}>
         <h2>{stage.title}</h2>

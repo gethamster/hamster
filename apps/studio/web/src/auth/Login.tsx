@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, CircleAlert, CircleCheck, KeyRound, Lock, Mail, Ticket } from 'lucide-react';
 import { HamsterLogo } from '../components/HamsterLogo';
+import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
 import { Separator } from '../components/ui/separator';
 import { AuthField, AuthMessage } from './AuthField';
@@ -202,7 +203,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     {(error || sessionError) && <AuthMessage tone="error" icon={CircleAlert}>{error || sessionError}</AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
-    {loading && <p role="status" className="text-sm text-muted-foreground">Loading sign-in options…</p>}
+    {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>
       {!config.configured && <p role="status" className="text-sm text-muted-foreground">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}

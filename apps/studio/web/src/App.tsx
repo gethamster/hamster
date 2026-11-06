@@ -25,6 +25,7 @@ import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { filterThreads } from "./threads.mjs";
 import { request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
@@ -378,7 +379,7 @@ function WorkspaceApp() {
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
-              {loading && <p role="status">Loading threads…</p>}
+              {loading && <LoadingPulse label="Loading threads…" />}
               {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
               {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
