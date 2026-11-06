@@ -26,10 +26,16 @@ fn random() -> AppResult<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-async fn body(response: Response) -> Value {
+pub(crate) async fn body(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
 }
-fn request(method: &str, path: &str, data: Value, cookie: &str, csrf: &str) -> Request<Body> {
+pub(crate) fn request(
+    method: &str,
+    path: &str,
+    data: Value,
+    cookie: &str,
+    csrf: &str,
+) -> Request<Body> {
     Request::builder()
         .method(method)
         .uri(path)

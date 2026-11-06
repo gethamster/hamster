@@ -123,6 +123,8 @@ pub fn router(state: AppState) -> Router {
 }
 
 #[cfg(test)]
+mod agent_access_capacity_smoke;
+#[cfg(test)]
 mod agent_access_smoke;
 #[cfg(test)]
 mod identity_fixture;
