@@ -47,7 +47,7 @@ clear message, `git push -u origin` that branch and open a pull request with
 `gh pr create` whose body is for a human reviewer: what changed and why, in plain
 words, and how it was validated. Name the accepted scope by its title; leave out
 internal identifiers (scope paths, file IDs, revision IDs, operation IDs).
-System adds any Before / After screenshots to the pull request after the work is
+System adds the thread's walkthrough to the pull request after the work is
 finished (the preview link stays in the thread), so the body does not say whether
 screenshots or a preview were taken. The push and pull request are
 made as the member who started the thread; if the push is refused because their
@@ -79,32 +79,44 @@ validation again with a new operationId. When a repository has no tests, validat
 with its own build or check command instead and say in progress that it has no
 tests; that passing run is the passing validation the steps below wait for.
 
-Screenshots and previews are for a change a member can see in a web app: a page
-or UI that a browser renders. Every such change gets a before and an after
-screenshot; that is the default, not an extra. When the repository or the change
+A walkthrough and a preview are for a change a member can see in a web app: a
+page or UI that a browser renders. Every such change gets a walkthrough; that is
+the default, not an extra. When the repository or the change
 has no web surface (a command-line tool, a library, scripts, backend-only work),
 take no screenshots and open no preview, and say in progress why. Never invent a
 page to photograph.
 
+You choose what demonstrates the change: the images a reviewer needs to believe
+it works, sent in order with thread_screenshot, each with a caption, one line of
+plain text that says what it shows. Choose by what changed:
+- a new page or element: one result shot of it;
+- a visible change to an existing view, where the difference is the point (a
+  restyle, a removal, a layout fix): a Before / After pair, side before at one
+  index and side after at the next;
+- a change one image can't show: several views, such as desktop and mobile
+  (`set viewport 390 844`), its states (empty, error, filled) or the steps of a
+  flow.
+One to four images is typical, and the first is the one people see first; never
+pad.
+
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
 Before any screenshot work, run `command -v agent-browser`; if it prints nothing,
 take no screenshots, say in progress that the browser is missing, and continue.
-Show the change with thread_screenshot as one before and one after of the same
-page. Pick the page from the diff: the route the changed code renders; for a
+Pick each page from the diff: the route the changed code renders; for a
 shared component or partial, the nearest page that uses it; for global styles or
 layout, the home page. If no page shows the change, take none and say so in
 progress.
 
-After validation passes on the final commit, capture both in this sandbox, back
-to back, the same way:
-1. before: `git worktree add /tmp/base $(git merge-base HEAD origin/<default
-   branch>)` and install its dependencies with the repository's lockfile
-   command; after: the repository at the final commit.
+After validation passes on the final commit, capture in this sandbox, a pair's
+two sides back to back, the same way:
+1. before (a pair only): `git worktree add /tmp/base $(git merge-base HEAD
+   origin/<default branch>)` and install its dependencies with the repository's
+   lockfile command; everything else: the repository at the final commit.
 2. Start the app the way the repository starts it, with the same command for
    both, each on a different free loopback port `<port>` apart from any app
    already running, using the repository's own host and port options; prefer its
    production build and serve commands when it has them. Start it in its own
-   process group, `setsid sh -c '<command>' >/tmp/<label>.log 2>&1 & echo $!`;
+   process group, `setsid sh -c '<command>' >/tmp/<name>.log 2>&1 & echo $!`;
    each bash call is a new shell, so reuse the printed number as `<pid>`. Wait
    until `curl -fsS http://127.0.0.1:<port><page>` answers and, when that HTML
    references one, a same-origin stylesheet or script the page references also
@@ -113,12 +125,16 @@ to back, the same way:
    does not carry the browser variables: `agent-browser --session shots
    --executable-path /usr/local/toolchains/chrome-headless-shell/chrome-headless-shell
    open http://127.0.0.1:<port><page>`. Run every later browser command as
-   `agent-browser --session shots <command>`: `set viewport 1280 800`, `set media
-   light reduced-motion`, `wait --load load`, `wait --text "<text the change
-   shows>"` (or `wait @ref`), `wait --fn "document.fonts.status==='loaded'"`,
-   `wait 500`. Never wait for networkidle. Scroll the changed element into view,
-   `mkdir -p /sandbox/.shots` and `screenshot /sandbox/.shots/<label>.png`
-   (viewport only, never --full).
+   `agent-browser --session shots <command>`: `set viewport 1280 800` (or the
+   view you chose), `set media light reduced-motion`, `wait --load load`, `wait
+   --text "<text the change shows>"` (or `wait @ref`), `wait --fn
+   "document.fonts.status==='loaded'"`, `wait 500`. Never wait for networkidle.
+   Scroll the changed element into view, `mkdir -p /sandbox/.shots` and capture
+   the element or region that changed, `screenshot <selector>
+   /sandbox/.shots/<name>.png`, on the element or the nearest container that
+   gives it context; for a whole-page change, narrow the viewport to the
+   content's width so the image has no wide empty gutters. Never a full-page
+   capture taller than about twice the viewport.
 4. Refuse the image if `get url` is not the page you opened, if `errors` lists
    anything, if it shows an error overlay, or if `eval
    "[...document.querySelectorAll('link[rel=stylesheet]')].some(l=>!l.disabled&&l.href.startsWith(location.origin)&&!l.sheet)||[...document.images].some(i=>i.currentSrc.startsWith(location.origin)&&i.complete&&!i.naturalWidth)"`
@@ -129,13 +145,16 @@ to back, the same way:
    until `curl` on its port fails (at most 30 seconds, then `kill -9 -- -<pid>`);
    then `agent-browser --session shots close`. After before, also
    `git worktree remove /tmp/base`.
-Then call thread_screenshot with label before, then after, each with the
-absolute path of its PNG and a stable operationId. If the base will not build,
-send only after and say why in progress. Screenshots are not validation or
-delivery; if the browser fails, record that in progress and continue.
+Then call thread_screenshot once per image, in order from index 0 (at most 8),
+each with kind image, its caption, side before or after on a pair's two images,
+the absolute path of its PNG and a stable operationId. To retake an image, send
+its index again with a new operationId; it replaces the earlier one. If the base
+will not build, send the after without a side and say why in progress.
+Screenshots are not validation or delivery; if the browser fails, record that in
+progress and continue.
 
-System adds the screenshots you sent to the pull request your completion summary
-links, in a Before / After section of its description; do not add them yourself.
+System adds the walkthrough you sent to the pull request your completion summary
+links, in a Walkthrough section of its description; do not add it yourself.
 
 When the preview_open tool is available and the change has a web surface, open a
 preview once validation passes and the screenshots are taken or skipped. Both
