@@ -587,13 +587,16 @@ pub(crate) async fn continue_team_session(
     request: &Value,
 ) -> AppResult<()> {
     let conversation = load(state, actor, id, "comment").await?;
+    // Reconciliation already checked the request's shape against the history's session.
+    // A failure here means the session ended or was replaced since that read: the next
+    // pass reads the new state instead of blocking the thread.
     let session = conversation
         .session
         .as_deref()
         .filter(|session| {
             crate::intelligence::presentation::canonical_session_limit(request, session)
         })
-        .ok_or(AppError::Forbidden)?;
+        .ok_or_else(|| AppError::Conflict("The delivery session changed.".into()))?;
     let request_id = request["requestId"].as_str().unwrap_or_default();
     // One delivery ID per request: a lost response is replayed, never granted twice.
     let delivery = format!(
