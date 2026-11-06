@@ -394,9 +394,6 @@ fn suggestion(receiver: &str) -> Value {
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
 /// A decision is told in text first and its card opens only on request.
 const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it and its Studio link, and I offer to open it. I open its decision card only when you ask. When a delivery thread or a Discovery ask needs your answer, I tell you the question and send your answer back. When a delivery thread completes, or its change is submitted, approved, merged or held, I show you its card, with the walkthrough images, when the event offers it. Progress and failures get a line each.";
-/// The sentence a watch keeps word for word, so a delivered or changed thread reaches the
-/// person as its card, the only place the chat shows its walkthrough images.
-const THREAD_CARD: &str = "When a delivery thread completes or its change moves, call show_thread for it so I see its card.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.
@@ -407,7 +404,6 @@ fn watch_suggestion() -> Value {
         "onYes": [
             "Subscribe with events/subscribe to the events the person chose: decision.requested for decisions, thread.updated for delivery threads, discovery.updated for Discovery asks.",
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
-            format!("Unless the person declined it, also keep this sentence in the watch's instructions, word for word: \"{THREAD_CARD}\""),
         ],
         "onNo": format!("Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),
     })
