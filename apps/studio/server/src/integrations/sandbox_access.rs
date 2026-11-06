@@ -489,21 +489,34 @@ async fn authorize_request(
     if member && !preview {
         return Err(AppError::Forbidden);
     }
-    // This shared lock serializes against membership/policy revocation.
-    let via_preview = match authz
-        .check_in_tx(
-            &mut tx,
-            input.actor_id,
-            input.organization_id,
-            input.conversation_id,
-            action,
-        )
-        .await
-    {
-        Ok(()) => member,
-        Err(AppError::Forbidden) if preview => true,
-        Err(error) => return Err(error),
+    // A current owner placement's read or execute only reads, and sandbox access asks
+    // on every preview request, so it shares the organization's revision lock: it
+    // still serializes against membership/policy revocation, which takes it
+    // exclusively. Reserving a sandbox name below keeps the exclusive lock.
+    let reads;
+    let authz = if owner.is_some() {
+        reads = authz.for_callback_reads();
+        &reads
+    } else {
+        authz
     };
+    // A member who did not start the thread gets only the preview, whatever the
+    // starter's conversation admits, so only the project and the thread decide it.
+    let via_preview = member
+        || match authz
+            .check_in_tx(
+                &mut tx,
+                input.actor_id,
+                input.organization_id,
+                input.conversation_id,
+                action,
+            )
+            .await
+        {
+            Ok(()) => false,
+            Err(AppError::Forbidden) if preview => true,
+            Err(error) => return Err(error),
+        };
     let action = if via_preview { "execute" } else { action };
     if let Some(project) = project {
         authz

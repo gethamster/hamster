@@ -364,6 +364,28 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
             "a runner who did not start the thread is refused a forward to {port:?}"
         );
     }
+    // Every preview request reaches here through sandbox access, so a thread sandbox's
+    // reads share the organization's revision lock: another shared holder never blocks
+    // them, while revocation, which takes it exclusively, still waits for them.
+    let mut held = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(t.org)
+        .execute(&mut *held)
+        .await?;
+    for (member, action, method) in [
+        (runner, "execute", Some("ForwardTcp")),
+        (runner, "read", Some("GetSandbox")),
+        (t.actor, "execute", Some("ExecSandbox")),
+    ] {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            ask(member, action, method),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("{member}'s {method:?} waits on a shared lock"))?
+        .map_err(|error| anyhow::anyhow!("{member}'s {method:?} is admitted: {error:?}"))?;
+    }
+    held.rollback().await?;
     // The starter's decisions are main's: a read stays a read where they no longer
     // run the project, and a member granted the starter's conversation still did not
     // start the thread.
