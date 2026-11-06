@@ -20,6 +20,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    /// One of 120 calls a minute for `key`, plus a process-wide stream.
     pub async fn admit(&self, key: &str) -> Result<OwnedSemaphorePermit> {
         let mut windows = self.windows.lock().await;
         let retained = windows
@@ -34,6 +35,13 @@ impl Limits {
         let mut next = retained;
         next.insert(key.into(), (start, count + 1));
         *windows = next;
+        self.stream()
+    }
+
+    /// A process-wide stream with no request window. Guest traffic is bounded by
+    /// each preview's streams and byte caps instead, because a cap on request
+    /// count blocks a normal page load.
+    pub fn stream(&self) -> Result<OwnedSemaphorePermit> {
         self.streams
             .clone()
             .try_acquire_owned()

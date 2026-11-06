@@ -40,6 +40,12 @@ impl Error {
             "Preview limit reached. Try again later.",
         )
     }
+    fn threads_unavailable() -> Self {
+        Self(
+            StatusCode::FORBIDDEN,
+            "Thread previews are not set up for this team.",
+        )
+    }
 }
 impl IntoResponse for Error {
     fn into_response(self) -> axum::response::Response {

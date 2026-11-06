@@ -13,8 +13,9 @@ use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 pub const LIFECYCLE_LIMIT: u32 = 120;
 /// Operations per minute for one caller role's ForwardTcp streams. The preview
 /// opens a stream per proxied HTTP request and authenticates as the tenant
-/// runtime, so it shares the runtime window with the native agent; this limit is
-/// therefore above the lifecycle limit.
+/// runtime, whose window it alone uses: the lifecycle owner's probes and tunnels
+/// count in the owner window, and the native agent opens no ForwardTcp. This
+/// limit is therefore above the lifecycle limit.
 pub const FORWARD_LIMIT: u32 = 600;
 
 /// The admission window and per-minute limit for one tenant call. ForwardTcp

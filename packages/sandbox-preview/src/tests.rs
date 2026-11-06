@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,7 @@ pub(crate) struct Fixture {
     pub org: Uuid,
     pub conversation: Uuid,
     pub sandbox: Uuid,
+    pub thread: Uuid,
     pub cookie: String,
 }
 pub(crate) struct Fake {
@@ -32,6 +33,13 @@ pub(crate) struct Fake {
     org: Uuid,
     conversation: Uuid,
     sandbox: Uuid,
+    thread: Uuid,
+    /// Resolve answers `ready: false` this many more times.
+    pub waking: AtomicU32,
+    /// Serve `APP` instead of echoing the path, for the browser proof.
+    pub app: AtomicBool,
+    /// How long each authorize takes, as a real Studio round trip does.
+    pub authorize_delay: Mutex<std::time::Duration>,
     pub authorized: AtomicBool,
     pub active: AtomicBool,
     pub stalled: AtomicBool,
@@ -62,6 +70,30 @@ impl Backend for Fake {
         }
         Ok(json!([{ "id":self.conversation,"name":"System work"}]))
     }
+    async fn resolve(
+        &self,
+        _: &config::Tenant,
+        actor: Uuid,
+        thread: Uuid,
+        port: u16,
+    ) -> Result<backend::Resolved> {
+        if actor != *self.actor.lock().expect("fixture lock")
+            || thread != self.thread
+            || port != 8080
+        {
+            return Err(Error::denied());
+        }
+        let waking = self
+            .waking
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        Ok(backend::Resolved {
+            organization: self.org,
+            conversation: self.conversation,
+            sandbox: "system-work".into(),
+            ready: !waking,
+        })
+    }
     async fn conversation(&self, _: &config::Tenant, _: &str, id: Uuid) -> Result<Uuid> {
         if id != self.conversation {
             return Err(Error::denied());
@@ -73,6 +105,8 @@ impl Backend for Fake {
         _: &config::Tenant,
         target: &Target,
     ) -> Result<Option<backend::OwnerBinding>> {
+        let delay = *self.authorize_delay.lock().expect("fixture lock");
+        tokio::time::sleep(delay).await;
         self.calls
             .lock()
             .expect("fixture lock")
@@ -106,6 +140,43 @@ impl Backend for Fake {
             cancel.cancelled().await;
             return Err(Error::denied());
         }
+        if request.extensions().get::<policy::WebSocket>().is_some() {
+            use base64::Engine;
+            use sha1::Digest;
+            let key = request.headers()["sec-websocket-key"]
+                .to_str()
+                .expect("handshake key");
+            let accept = base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(
+                format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
+            ));
+            let (guest, app) = tokio::io::duplex(65_536);
+            tokio::spawn(echo(app));
+            let mut response = Response::builder()
+                .status(StatusCode::SWITCHING_PROTOCOLS)
+                .header("upgrade", "websocket")
+                .header("connection", "upgrade")
+                .header("sec-websocket-accept", accept)
+                .header("set-cookie", "studio=attacker; Domain=.tryhamster.dev")
+                .body(Body::empty())
+                .expect("fixture handshake");
+            response
+                .extensions_mut()
+                .insert(crate::transport::Tunnel::new(Box::pin(async move {
+                    Ok(Box::new(guest) as Box<dyn crate::transport::Io>)
+                })));
+            return Ok(response);
+        }
+        if self.app.load(Ordering::SeqCst)
+            && let Some((content, body)) = APP
+                .iter()
+                .find(|(path, _, _)| *path == request.uri().path())
+                .map(|(_, content, body)| (*content, *body))
+        {
+            return Ok(Response::builder()
+                .header("content-type", content)
+                .body(Body::from(body))
+                .expect("fixture app"));
+        }
         let body = if self.stalled.load(Ordering::SeqCst) {
             Body::from_stream(futures::stream::pending::<
                 std::result::Result<bytes::Bytes, std::io::Error>,
@@ -121,16 +192,85 @@ impl Backend for Fake {
             .expect("fixture response"))
     }
 }
+/// A tiny dev-server app: a page, its stylesheet, script and image, plus the
+/// live-reload socket its script opens (answered by `echo`).
+const APP: &[(&str, &str, &str)] = &[
+    (
+        "/",
+        "text/html; charset=utf-8",
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Thread app</title><link rel="stylesheet" href="/assets/app.css"></head><body><main><img id="logo" src="/assets/logo.svg" alt="Logo" width="64" height="64"><h1>Thread app</h1><p id="script">Waiting for the script</p><p id="live">Live reload connecting</p></main><script src="/assets/app.js"></script></body></html>"#,
+    ),
+    (
+        "/assets/app.css",
+        "text/css; charset=utf-8",
+        "body{margin:0;font:16px system-ui,sans-serif;background:#ecfdf5;color:#064e3b}main{padding:48px}h1{color:rgb(5, 150, 105);font-size:40px;margin:16px 0}#live{display:inline-block;padding:4px 12px;border-radius:999px;background:#d1fae5}",
+    ),
+    (
+        "/assets/app.js",
+        "text/javascript; charset=utf-8",
+        "document.getElementById('script').textContent='Written by app.js';const live=document.getElementById('live');const socket=new WebSocket(`wss://${location.host}/__vite_hmr`);socket.onopen=()=>socket.send('ping');socket.onmessage=event=>{if(event.data==='ping')live.textContent='live reload connected';};socket.onclose=()=>{live.textContent='live reload closed';};",
+    ),
+    (
+        "/assets/logo.svg",
+        "image/svg+xml",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#059669"/><path d="M18 34l9 9 19-21" stroke="#fff" stroke-width="6" fill="none" stroke-linecap="round"/></svg>"##,
+    ),
+];
+
+/// A guest WebSocket server that echoes each text or binary message.
+async fn echo(mut io: tokio::io::DuplexStream) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let head = [io.read_u8().await?, io.read_u8().await?];
+        let opcode = head[0] & 0x0f;
+        let length = match head[1] & 0x7f {
+            126 => usize::from(io.read_u16().await?),
+            127 => usize::try_from(io.read_u64().await?).expect("fixture frame"),
+            length => usize::from(length),
+        };
+        let mut mask = [0; 4];
+        if head[1] & 0x80 != 0 {
+            io.read_exact(&mut mask).await?;
+        }
+        let mut payload = vec![0; length];
+        io.read_exact(&mut payload).await?;
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[index % 4];
+        }
+        let opcode = match opcode {
+            8 => {
+                io.write_all(&[0x88, 0]).await?;
+                return Ok(());
+            }
+            9 => 10,
+            opcode => opcode,
+        };
+        let mut frame = vec![0x80 | opcode];
+        if length < 126 {
+            frame.push(u8::try_from(length).expect("short frame"));
+        } else {
+            frame.push(126);
+            frame.extend_from_slice(&u16::try_from(length).expect("fixture frame").to_be_bytes());
+        }
+        frame.extend(payload);
+        io.write_all(&frame).await?;
+    }
+}
 pub(crate) fn fixture() -> Fixture {
     let actor = Uuid::new_v4();
     let org = Uuid::new_v4();
     let conversation = Uuid::new_v4();
     let sandbox = Uuid::new_v4();
+    let thread = Uuid::new_v4();
     let backend = Arc::new(Fake {
         actor: Mutex::new(actor),
         org,
         conversation,
         sandbox,
+        thread,
+        waking: AtomicU32::new(0),
+        app: AtomicBool::new(false),
+        authorize_delay: Default::default(),
         authorized: AtomicBool::new(true),
         active: AtomicBool::new(true),
         stalled: AtomicBool::new(false),
@@ -165,14 +305,14 @@ pub(crate) fn fixture() -> Fixture {
                     version: 1,
                     docker: None,
                     owner_workloads: vec![],
-                    snapshot_prefixes: vec![],
+                    snapshot_prefixes: vec!["registry.test/snapshots".into()],
                 }),
             )
         })
         .collect::<HashMap<_, _>>();
     let config = config::Config {
         deployment_profile: Default::default(),
-        domain: "tryhamster.dev".into(),
+        preview_domain: "tryhamster.dev".into(),
         preview_host_prefix: "pv".into(),
         access_origin: "https://access.invalid".into(),
         access_ca: "unused".into(),
@@ -198,6 +338,7 @@ pub(crate) fn fixture() -> Fixture {
         org,
         conversation,
         sandbox,
+        thread,
         cookie,
     }
 }
@@ -256,12 +397,19 @@ pub(crate) async fn activate(f: &Fixture, launch: &Value) -> (String, String) {
         .oneshot(request)
         .await
         .expect("fixture HTTP");
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let set_cookie = response.headers()["set-cookie"].to_str().expect("cookie");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("location"));
+    let set_cookie = response.headers()["set-cookie"]
+        .to_str()
+        .expect("cookie")
+        .to_owned();
     assert!(
         set_cookie.contains("Secure; HttpOnly; SameSite=Strict") && !set_cookie.contains("Domain=")
     );
-    assert_eq!(response.headers()["location"], "/");
+    let page = to_bytes(response.into_body(), 4096).await.expect("page");
+    assert!(
+        String::from_utf8_lossy(&page).contains(r#"<meta http-equiv="refresh" content="0;url=/">"#)
+    );
     (
         host,
         set_cookie.split(';').next().expect("cookie pair").into(),
@@ -473,7 +621,7 @@ async fn expired_tickets_sessions_and_restart_never_recover_credentials() {
             .lookup(&host, cookie.split('=').nth(1).expect("cookie"))
             .is_err()
     );
-    tokio::time::advance(std::time::Duration::from_secs(601)).await;
+    tokio::time::advance(state::SESSION_LIFETIME + std::time::Duration::from_secs(1)).await;
     assert!(
         !public_router(f.app.clone())
             .oneshot(guest_request(&host, &cookie, "/"))
@@ -519,6 +667,7 @@ async fn browser_logout_actor_change_and_stalled_headers_terminate_the_original_
     let launch = issue(&f).await;
     let (host, cookie) = activate(&f, &launch).await;
     *f.backend.actor.lock().expect("fixture lock") = Uuid::new_v4();
+    tokio::time::advance(state::LEASE).await;
     assert_eq!(
         public_router(f.app.clone())
             .oneshot(guest_request(&host, &cookie, "/"))
@@ -628,7 +777,7 @@ async fn same_site_foreign_preview_cannot_spend_the_victim_cookie_on_guest_mutat
     assert_eq!(response.headers()["x-frame-options"], "DENY");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn changing_owner_generation_revokes_an_existing_preview() {
     let f = fixture();
     *f.backend.owner.lock().expect("owner") = Some(backend::OwnerBinding {
@@ -651,6 +800,7 @@ async fn changing_owner_generation_revokes_an_existing_preview() {
         binding.binding_id = Uuid::new_v4();
         binding.generation += 1;
     }
+    tokio::time::advance(state::LEASE).await;
     let response = public_router(f.app.clone())
         .oneshot(guest_request(&host, &cookie, "/"))
         .await
@@ -660,4 +810,262 @@ async fn changing_owner_generation_revokes_an_existing_preview() {
         StatusCode::FORBIDDEN,
         "even a reused sandbox UUID cannot preserve an older owner grant"
     );
+}
+
+pub(crate) fn thread_owner(f: &Fixture) {
+    *f.backend.owner.lock().expect("owner") = Some(backend::OwnerBinding {
+        binding_id: Uuid::new_v4(),
+        generation: 1,
+        sandbox_id: f.sandbox,
+        workload_template: "thread-minion".into(),
+        project_id: Some(Uuid::new_v4()),
+    });
+}
+
+async fn control(f: &Fixture, path: &str, body: Value) -> Response<Body> {
+    control_router(f.app.clone())
+        .oneshot(control_request(f, path, body))
+        .await
+        .expect("HTTP")
+}
+
+#[tokio::test]
+async fn the_open_page_signs_in_first_and_accepts_only_its_canonical_link() {
+    let f = fixture();
+    let open = format!("/sandbox-previews/open/{}/8080", f.thread);
+    let mut request = control_request(&f, &open, Value::Null);
+    request.headers_mut().remove("cookie");
+    let response = control_router(f.app.clone())
+        .oneshot(request)
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response.headers()["location"],
+        format!("/auth/login?next={open}").as_str()
+    );
+    f.backend.active.store(false, Ordering::SeqCst);
+    let response = control(&f, &open, Value::Null).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER, "expired session");
+    f.backend.active.store(true, Ordering::SeqCst);
+    let thread = f.thread.to_string();
+    for path in [
+        format!("/sandbox-previews/open/{}/8080", thread.to_uppercase()),
+        format!("/sandbox-previews/open/{}/8080", thread.replace('-', "")),
+        format!("/sandbox-previews/open/{thread}/08080"),
+        format!("/sandbox-previews/open/{thread}/0"),
+        format!("/sandbox-previews/open/{thread}/65536"),
+    ] {
+        let response = control(&f, &path, Value::Null).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_thread_launch_waits_for_the_wake_and_pins_the_declared_port() {
+    let f = fixture();
+    thread_owner(&f);
+    f.backend.waking.store(1, Ordering::SeqCst);
+    let poll = json!({"thread_id":f.thread,"port":8080});
+    let response = control(&f, "/sandbox-previews/resolve", poll.clone()).await;
+    assert_eq!(value(response).await, json!({"ready":false}));
+    let launch = json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
+    let response = control(&f, "/sandbox-previews/resolve", poll.clone()).await;
+    assert_eq!(value(response).await, json!({"ready":true}));
+    let mut request = control_request(&f, "/sandbox-previews/resolve", poll);
+    request.headers_mut().remove("x-studio-csrf");
+    let response = control_router(f.app.clone())
+        .oneshot(request)
+        .await
+        .expect("HTTP");
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "a wake needs CSRF"
+    );
+    for refused in [
+        json!({"thread_id":Uuid::new_v4(),"port":8080,"operation_id":Uuid::new_v4()}),
+        json!({"thread_id":f.thread,"port":3000,"operation_id":Uuid::new_v4()}),
+    ] {
+        let response = control(&f, "/sandbox-previews/launch", refused).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+    for invalid in [
+        json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4(),"sandbox_name":"system-work"}),
+        json!({"thread_id":f.thread,"conversation_id":f.conversation,"port":8080,"operation_id":Uuid::new_v4()}),
+    ] {
+        let response = control(&f, "/sandbox-previews/launch", invalid).await;
+        assert!(response.status().is_client_error(), "mixed launch shapes");
+    }
+    let response = control(&f, "/sandbox-previews/launch", launch).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (host, cookie) = activate(&f, &value(response).await).await;
+    {
+        let calls = f.backend.calls.lock().expect("fixture lock");
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|call| call.thread == Some(f.thread)
+            && call.port == 8080
+            && call.conversation == f.conversation
+            && call.sandbox == "system-work"));
+    }
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/"))
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_thread_launch_without_an_owner_binding_or_thread_images_is_refused() {
+    let f = fixture();
+    let launch = || json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
+    let response = control(&f, "/sandbox-previews/launch", launch()).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN, "no owner binding");
+    let mut f = fixture();
+    thread_owner(&f);
+    let config = Arc::get_mut(&mut f.app.config).expect("unshared config");
+    let tenant = config
+        .tenants
+        .get_mut("https://tenant-a.tryhamster.dev")
+        .expect("tenant");
+    Arc::get_mut(tenant)
+        .expect("unshared tenant")
+        .snapshot_prefixes = vec![];
+    let response = control(
+        &f,
+        "/sandbox-previews/resolve",
+        json!({"thread_id":f.thread,"port":8080}),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        value(response).await["error"],
+        "Thread previews are not set up for this team."
+    );
+}
+
+#[tokio::test]
+async fn opening_a_thread_again_replaces_the_members_oldest_session() {
+    let f = fixture();
+    thread_owner(&f);
+    let mut sessions = Vec::new();
+    for _ in 0..3 {
+        let launch = json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
+        let response = control(&f, "/sandbox-previews/launch", launch).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        sessions.push(activate(&f, &value(response).await).await);
+    }
+    let status = |(host, cookie): &(String, String)| {
+        let app = f.app.clone();
+        let request = guest_request(host, cookie, "/");
+        async move {
+            public_router(app)
+                .oneshot(request)
+                .await
+                .expect("HTTP")
+                .status()
+        }
+    };
+    assert_eq!(status(&sessions[0]).await, StatusCode::FORBIDDEN);
+    assert_eq!(status(&sessions[1]).await, StatusCode::OK);
+    assert_eq!(status(&sessions[2]).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_guest_websocket_needs_the_previews_own_origin_and_a_valid_handshake() {
+    let f = fixture();
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    let handshake = |origin: Option<String>, version: &str| {
+        let mut request = Request::builder()
+            .uri("/socket")
+            .header("host", &host)
+            .header("cookie", &cookie)
+            .header("connection", "Upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", version)
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        request.body(Body::empty()).expect("handshake")
+    };
+    for (origin, version, status) in [
+        (None, "13", StatusCode::FORBIDDEN),
+        (
+            Some("https://tenant-a.tryhamster.dev".to_owned()),
+            "13",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Some(format!("https://pv-{}.tryhamster.dev", "0".repeat(32))),
+            "13",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            Some(format!("https://{host}")),
+            "8",
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let response = public_router(f.app.clone())
+            .oneshot(handshake(origin, version))
+            .await
+            .expect("HTTP");
+        assert_eq!(response.status(), status);
+    }
+    let response = public_router(f.app.clone())
+        .oneshot(handshake(Some(format!("https://{host}")), "13"))
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(response.headers()["upgrade"], "websocket");
+    assert_eq!(
+        response.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    assert!(!response.headers().contains_key("set-cookie"));
+}
+
+#[tokio::test]
+async fn wake_polls_spend_their_own_window_and_leave_launches_room() {
+    let f = fixture();
+    thread_owner(&f);
+    let poll = json!({"thread_id":f.thread,"port":8080});
+    for _ in 0..120 {
+        let response = control(&f, "/sandbox-previews/resolve", poll.clone()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let response = control(&f, "/sandbox-previews/resolve", poll).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let launch = json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
+    let response = control(&f, "/sandbox-previews/launch", launch).await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_studio_still_revokes_an_open_stream_within_one_lease_and_a_tick() {
+    let f = fixture();
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    let delay = std::time::Duration::from_secs(2);
+    *f.backend.authorize_delay.lock().expect("fixture lock") = delay;
+    f.backend.stalled.store(true, Ordering::SeqCst);
+    let response = public_router(f.app.clone())
+        .oneshot(guest_request(&host, &cookie, "/"))
+        .await
+        .expect("HTTP");
+    let body = tokio::spawn(async move { to_bytes(response.into_body(), 100).await });
+    // Let the first lease check run (it finishes after the delay), then revoke
+    // just after it renewed.
+    tokio::time::sleep(state::LEASE + delay + std::time::Duration::from_secs(1)).await;
+    assert!(!body.is_finished(), "access still holds");
+    f.backend.authorized.store(false, Ordering::SeqCst);
+    tokio::time::sleep(state::LEASE + state::LEASE / 4 + delay + std::time::Duration::from_secs(1))
+        .await;
+    assert!(
+        body.is_finished(),
+        "a revoked stream closes within one lease, one watch tick and one check"
+    );
+    assert!(body.await.expect("body task").is_err());
 }
