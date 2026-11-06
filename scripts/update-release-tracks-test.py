@@ -74,6 +74,34 @@ class PublicationTests(unittest.TestCase):
         for target in self.event['targets'].values():
             target['manifest']['sha256'] = 'c' * 64
 
+    def test_linux_point_keeps_other_components_runtimes_and_tracks(self):
+        target = 'kubernetes-linux-x86_64'
+        preview = self.manifest['tracks']['developer-preview']
+        prior = preview['components']['studio']
+        event = {
+            'schema_version': 2, 'component': 'studio', 'target': target,
+            'expected_point_sha256': tracks.digest({
+                'revision': {key: prior[key] for key in ('version', 'source_commit')},
+                'artifact': prior['artifacts'][target],
+            }),
+            'expected_manifest_sha256': preview['targets'][target]['manifest']['sha256'],
+            'revision': {key: self.component[key] for key in ('version', 'source_commit')},
+            'artifact': self.component['artifacts'][target],
+            'descriptor': self.event['targets'][target],
+        }
+        updated = proposal.propose(self.manifest, event, tracks)
+        expected = copy.deepcopy(self.manifest)
+        entry = expected['tracks']['developer-preview']
+        entry['components']['studio']['artifacts'][target] = event['artifact']
+        entry['components']['studio']['target_revisions'] = {target: event['revision']}
+        entry['targets'][target] = event['descriptor']
+        for key in ('generation', 'release_id'):
+            entry[key] = updated['tracks']['developer-preview'][key]
+        self.assertEqual(updated, expected)
+        self.assertEqual(proposal.propose(updated, event, tracks), updated)
+        with self.assertRaisesRegex(ValueError, 'descriptor changed'):
+            proposal.propose(self.manifest, dict(event, expected_manifest_sha256='0' * 64), tracks)
+
     def test_private_target_metadata_is_mirrored_only_after_verification(self):
         target = 'kubernetes-linux-x86_64'
         selected = self.manifest['tracks']['developer-preview']
@@ -471,7 +499,7 @@ class AutomationTests(unittest.TestCase):
         argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
         def run(*args):
             return json.dumps({'status': 'current', 'published': False}) if 'cycle' in args else 'a' * 40
-        with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', side_effect=AssertionError('no broad main gate')), mock.patch.object(automation, 'integration_ready', side_effect=AssertionError('no unrelated CI gate')), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror') as mirror, mock.patch.object(automation, 'publish_public_mirror') as public_mirror, mock.patch('builtins.print'):
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', side_effect=AssertionError('no broad main gate')), mock.patch.object(automation, 'integration_ready', side_effect=AssertionError('no unrelated CI gate')), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror') as mirror, mock.patch.object(automation, 'public_preview_visible', return_value=True), mock.patch.object(automation, 'publish_public_mirror') as public_mirror, mock.patch('builtins.print'):
             automation.main()
         self.assertTrue(any('sign' in call.args for call in commands.call_args_list))
         self.assertTrue(any('cycle' in call.args for call in commands.call_args_list))
@@ -509,7 +537,7 @@ class AutomationTests(unittest.TestCase):
                         return json.dumps(replies[len(cycles)-1])
                     return 'a' * 40
                 argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools', '--observations', '2']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='verified-mirror'), mock.patch.object(automation, 'publish_public_mirror'), mock.patch.object(automation.time, 'sleep') as delay, mock.patch('builtins.print'):
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run), mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='verified-mirror'), mock.patch.object(automation, 'public_preview_visible', return_value=True), mock.patch.object(automation, 'publish_public_mirror'), mock.patch.object(automation.time, 'sleep') as delay, mock.patch('builtins.print'):
                     automation.main()
                 self.assertEqual(len(cycles), expected)
                 self.assertEqual([call.args[0] for call in delay.call_args_list], sleeps)
@@ -541,7 +569,7 @@ class AutomationTests(unittest.TestCase):
                         return json.dumps({'status': 'qualifying', 'published': published})
                     return ''
                 argv = ['automation', 'reconcile', '--tools-dir', '/tmp/tools']
-                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='tracks-fixture') as mirror, mock.patch.object(automation, 'publish_public_mirror') as public_mirror, mock.patch('builtins.print') as output:
+                with mock.patch.object(sys, 'argv', argv), mock.patch.object(automation, 'run', side_effect=run) as commands, mock.patch.object(automation, 'api', return_value={'object': {'sha': 'a' * 40}}), mock.patch.object(automation, 'integration_ready', return_value=True), mock.patch.object(automation, 'pending_component', return_value=None), mock.patch.object(automation, 'publish_private_mirror', return_value='tracks-fixture') as mirror, mock.patch.object(automation, 'public_preview_visible', return_value=True), mock.patch.object(automation, 'publish_public_mirror') as public_mirror, mock.patch('builtins.print') as output:
                     automation.main()
                 result = json.loads(output.call_args.args[0])
                 self.assertEqual(result['published'], published)

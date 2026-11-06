@@ -29,72 +29,21 @@ the Releases `release-image` CLI, and pass the builder output as its full
 Cloud Build service-account resource name. Existing installations must import
 any manually created matching resources into OpenTofu state before applying
 the system module. These identities publish the Releases service's own image;
-System release images use the workflow below.
+System component releases use Foundry.
 
-## System release images
+## System component releases
 
-[`release-images.yml`](../.github/workflows/release-images.yml) builds the
-Studio, sandbox-access, model-broker, native agent, thread-minion and
-team-workspace images. An operator dispatches it on `main` with a full
-`source_commit` that is already on `main`, or another workflow calls it
-(pass `secrets: inherit`). It builds and pushes only: it never signs, edits
-`distribution/tracks.json` or promotes. Releases remains the only promotion
-path.
+Enroll public service projects in Foundry's Releases controller. On each
+accepted source revision, Releases builds only the enrolled component. Start
+with Linux x86_64 and publish the named artifact directly to R2. A successful
+upload produces an immutable receipt that the runtime publisher uses to advance
+one component and target in public developer preview.
 
-| Input | Images | Defaults |
-| --- | --- | --- |
-| `images: tenant` | `platform-studio`, `sandbox-access` | |
-| `images: native` | `native-agent`, `thread-minion`, `team-workspace` | agent `openai` / `gpt-6.1-sol`, environments `vertex` / `gemini-4-argon` |
-| `images: model-broker` | `model-broker` | |
-
-Each image builds in its own job on a heavy ephemeral ARC runner
-(`oss-ubuntu24-x64`), with a dedicated Docker daemon that is pruned before the
-build. Base images stay pinned by digest in the Dockerfiles and in
-`scripts/release-images.py`, and every image carries the
-`org.opencontainers.image.revision` label. Native images use the same
-verified-bundle context Cloud Build used: `system.bundle` from the checked-out
-commit, `sdk.bundle` from `gethamster/oss-adam`, which must contain the
-`apps/agent/Cargo.lock` pin, plus the tracked recipes. `tag` defaults to the
-source commit; the target repository has immutable tags, so a model-profile
-variant needs its own tag.
-
-Images are pushed to `us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard`,
-the repository the release catalog already references. The job signs in through
-GitHub OIDC as `SYSTEM_IMAGE_SERVICE_ACCOUNT` via the
-`SYSTEM_IMAGE_WORKLOAD_IDENTITY_PROVIDER` provider. Both repository variables
-are required. Set them from the oss-sre `release-automation` outputs
-`image_service_account` and `image_workload_identity_provider`. That module
-grants the account only `roles/artifactregistry.writer` on the repository,
-through a separate `system-release-images` pool that admits only this workflow
-on `main` and never shares the signing provider. Docker logs in with a
-short-lived token in a temporary `DOCKER_CONFIG`. No other secret is added;
-the Adam read token comes from the existing `OSS_CI_APP` GitHub App.
-
-The `release-images` artifact, and the `images` output when the workflow is
-called, contains one record per image: its `reference`
-(`registry/name@sha256:…`), the tag it was pushed with, and an `artifact`
-object `{uri, sha256, bytes}`. That object is the release-catalog
-`kubernetes-linux-x86_64` shape, so its `uri` can go straight into
-`distribution/tracks.json` and its digest into sandbox-access
-`owner_placements`.
-
-Before admitting a tenant, grant the Releases workload identity only the
-tenant-scoped ability to submit Cloud Builds, read required GAR metadata, and
-impersonate the configured deployer. Grant the builder permission to build and
-publish to the selected immutable-tag GAR repository. Grant the deployer
-permission to update the named Cloud Run service and its preview service
-prefix, using only the declared runtime identities. Provide the runtime and
-preview identities their application-specific permissions separately. Verify
-Cloud Build, Cloud Run, and Artifact Registry APIs are enabled in the tenant
-project. Review the effective IAM policy and audit logs; a service-account
-existence check alone is not proof of permission or isolation.
-
-Use an isolated tenant canary to build one validated checkpoint, create a
-private preview, reject an unauthorized Cloud Run invocation, promote the
-accepted digest, verify the health URL, and repeat after a simulated lost
-response. Check that the deployed revision reports the reviewed image digest
-and that a changed Run or `main` head holds promotion. Keep the tenant disabled
-until these observations pass.
+Set the exact public output basename in the controller's private
+`r2_publication` enrollment and configure the project's required build checks
+as an empty list. Keep the R2 writer and signing identities with the trusted
+controller. Run target and runtime qualification after reading back the
+published preview selection.
 
 ## GitHub and WALGIT synchronization
 

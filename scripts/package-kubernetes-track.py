@@ -182,21 +182,23 @@ def generate(root, track, images):
     for name in required:
         component = selected['components'][name]
         pin = component['artifacts'][TARGET]
+        revision = component.get('target_revisions', {}).get(TARGET, component)
         image = images.inspect(pin)
         # These two labels identify System code. Dependency labels may identify
         # packaging recipes instead of the upstream commit selected by the root.
         if name in ('agent', 'studio'):
             labels = image.get('Config', {}).get('Labels') or {}
-            require(labels.get('org.opencontainers.image.revision') == component['source_commit'],
+            require(labels.get('org.opencontainers.image.revision') == revision['source_commit'],
                     'System application image source differs from root')
         verified[name] = image
     components = {}
     for name in required:
         component = selected['components'][name]
-        row = dict(version=component['version'], source_commit=component['source_commit'],
+        revision = component.get('target_revisions', {}).get(TARGET, component)
+        row = dict(version=revision['version'], source_commit=revision['source_commit'],
                    image=image_reference(component['artifacts'][TARGET]))
         if name == 'agent':
-            row.update(images.agent(verified[name], component['source_commit']))
+            row.update(images.agent(verified[name], revision['source_commit']))
         components[name] = row
     result = dict(schema_version=1, platform='linux-x86_64', components=components)
     require(len(encoded(result)) <= LIMIT, 'Generated target metadata exceeds limit')
