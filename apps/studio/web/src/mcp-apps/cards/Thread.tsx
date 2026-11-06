@@ -22,12 +22,13 @@ export function ThreadRows({ card, limit }: { card: ThreadsCard; limit: number }
 
 /** Reads the thread again with `show_thread` and shows what it read in place; the card it read, if any. A read whose
  * change Studio couldn't read this time (`sourceChangeUnavailable`) keeps the card as it is, so a merge keeps polling
- * and a refusal isn't taken for a step already done. */
-async function refresh(threadId: string) {
+ * and a refusal isn't taken for a step already done; `onRead` still gets every card read, for its new approvals. */
+async function refresh(threadId: string, onRead?: (read: ThreadCard) => void) {
   const result = await bridge.callTool("show_thread", { thread_id: threadId });
-  if ((result?.structuredContent as { sourceChangeUnavailable?: boolean } | undefined)?.sourceChangeUnavailable === true) return null;
   const model = cardModel("thread", result);
   if (model.kind !== "thread") return null;
+  onRead?.(model);
+  if ((result?.structuredContent as { sourceChangeUnavailable?: boolean } | undefined)?.sourceChangeUnavailable === true) return null;
   bridge.showFollowUp(result);
   return model;
 }
@@ -170,13 +171,17 @@ function Composer({ card }: { card: ThreadCard }) {
   const [sent, setSent] = useState("");
   const { run, busy, notice } = useCardAction(THREAD_WORDS.sending, () => mode === "ask" ? THREAD_WORDS.asked : THREAD_WORDS.sent);
   const pending = useRef<{ action: string; id: string } | null>(null);
+  // An ask approval from a re-read the card didn't show (its change couldn't be read), while the card still holds the one
+  // it replaced.
+  const reread = useRef<{ replaced: string; ask: string } | null>(null);
   if (mode !== "message" && mode !== "ask") return note ? <p className="mcp-apps-muted">{note}</p> : null;
   const send = () => run("send", async () => {
     const message = text.trim();
     const operation = operationFor(pending.current, message, () => crypto.randomUUID());
     pending.current = operation;
+    const approval = reread.current?.replaced === card.approvals.ask ? reread.current.ask : card.approvals.ask;
     const result = mode === "ask"
-      ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id, approval: card.approvals.ask })
+      ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id, approval })
       : await bridge.callTool("message", { path: `threads/${card.threadId}?key=${operation.id}`, body: message });
     const outcome = decideOutcome(result, card.studioUrl, { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
     if (outcome.done) {
@@ -184,7 +189,9 @@ function Composer({ card }: { card: ThreadCard }) {
       setSent(mode === "ask" ? THREAD_WORDS.asked : THREAD_WORDS.sent);
       void bridge.updateModelContext(`The person ${mode === "ask" ? "asked for changes to" : "messaged"} ${fence(card.title)} from its card: ${fence(message)}`);
     }
-    if (outcome.done || (mode === "ask" && outcome.refresh)) await refresh(card.threadId);
+    if (outcome.done || (mode === "ask" && outcome.refresh)) {
+      await refresh(card.threadId, read => { reread.current = { replaced: card.approvals.ask, ask: read.approvals.ask }; });
+    }
     // A host refusal may have reached Studio: keep its key, so sending again replays rather than sending twice.
     pending.current = outcome.retry || outcome.host ? operation : null;
     return outcome;

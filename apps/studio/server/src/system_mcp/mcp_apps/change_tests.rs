@@ -325,8 +325,8 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"change_id": live, "head_sha": head, "operation_id": Uuid::new_v4()}),
     )
     .await?;
-    assert!(
-        unapproved["structuredContent"]["error"]["code"].is_string(),
+    assert_eq!(
+        unapproved["structuredContent"]["error"]["code"], "invalid_input",
         "{unapproved}"
     );
     // A made-up approval, or a card given none, is a conflict: the card re-reads for a new one.
@@ -546,8 +546,8 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(commands(blind.actor_id).await?, 0);
     // Without the card's approval, with a made-up one, or with an expired one, nothing is sent.
     let unapproved = call(&full, "ask_for_changes", json!({"thread_id": thread, "message": "Make the button blue.", "operation_id": Uuid::new_v4()})).await?;
-    assert!(
-        unapproved["structuredContent"]["error"]["code"].is_string(),
+    assert_eq!(
+        unapproved["structuredContent"]["error"]["code"], "invalid_input",
         "{unapproved}"
     );
     let made_up = call(
