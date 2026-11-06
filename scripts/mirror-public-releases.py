@@ -478,9 +478,13 @@ def direct_preview_point(previous, current):
     expected["artifacts"][target] = selected["artifacts"][target]
     expected.setdefault("target_revisions", {})[target] = selected["target_revisions"][target]
     descriptor = after["targets"][target]
+    artifact_uri = selected["artifacts"][target]["uri"]
+    direct_artifact = artifact_uri.startswith(PUBLIC_ORIGIN + "/releases/components/")
+    if target == "kubernetes-linux-x86_64":
+        direct_artifact = artifact_uri.startswith("oci://")
     return (expected == selected and descriptor["components"] == before["targets"][target]["components"]
             and name in descriptor["components"]
-            and selected["artifacts"][target]["uri"].startswith(PUBLIC_ORIGIN + "/releases/components/")
+            and direct_artifact
             and descriptor["manifest"]["uri"].startswith(PUBLIC_ORIGIN + "/releases/"))
 
 
