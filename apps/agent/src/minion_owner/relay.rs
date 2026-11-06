@@ -45,6 +45,145 @@ pub(super) async fn credential(
     Ok(value)
 }
 
+/// Callbacks the host dispatches at once for one sandbox. The guest relay answers
+/// each queued callback 504 after 40 seconds, so one slow System operation must not
+/// hold the others: the agent sends tool calls, budget checks and usage receipts in
+/// parallel. These connections share the sandbox's bounded OpenShell relay slots
+/// with the model relay, transcript streams and ordinary agent requests.
+const CALLBACK_WORKERS: usize = 4;
+
+/// The binding's System credential, shared by the callback workers.
+type CachedCredential = tokio::sync::Mutex<Option<Credential>>;
+
+struct Callbacks {
+    http: reqwest::Client,
+    base: String,
+    system_url: String,
+    identity: system_identity::ServiceClient,
+    ingress: Arc<Ingress>,
+    binding: uuid::Uuid,
+    generation: i64,
+    cached: CachedCredential,
+}
+
+impl Callbacks {
+    async fn next(&self, pause: &mut Duration) -> Option<crate::system_relay::Request> {
+        match self
+            .http
+            .get(format!("{}/_relay/next", self.base))
+            .send()
+            .await
+        {
+            Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+                *pause = Duration::from_secs(1);
+                None
+            }
+            Ok(response) if response.status().is_success() => {
+                let decoded = async {
+                    let bytes = crate::system_relay::read_body(response, 4 * 1024 * 1024).await?;
+                    Ok::<_, anyhow::Error>(serde_json::from_slice::<crate::system_relay::Request>(
+                        &bytes,
+                    )?)
+                }
+                .await;
+                match decoded {
+                    Ok(request) => {
+                        *pause = Duration::from_secs(1);
+                        Some(request)
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        None
+                    }
+                }
+            }
+            _ => {
+                // Each failed poll opens a new tunnel connection, a rate-limited access
+                // operation (120/min per tenant): back off while the sandbox is down.
+                tokio::time::sleep(*pause).await;
+                *pause = (*pause * 2).min(Duration::from_secs(30));
+                None
+            }
+        }
+    }
+
+    async fn token(&self) -> Result<String> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let mut cached = self.cached.lock().await;
+        if cached
+            .as_ref()
+            .is_none_or(|c| c.expires_at <= now.saturating_add(15))
+        {
+            *cached = Some(
+                credential(
+                    &self.http,
+                    &self.system_url,
+                    &self.identity,
+                    self.binding,
+                    self.generation,
+                )
+                .await?,
+            );
+        }
+        Ok(cached
+            .as_ref()
+            .context("missing credential")?
+            .access_token
+            .clone())
+    }
+
+    async fn dispatch(&self, request: crate::system_relay::Request) -> crate::system_relay::Reply {
+        let outcome = async {
+            // Never let a guest pick the upstream, binding, principal or credential.
+            ensure!(
+                crate::system_relay::allowed_path(&request.path),
+                "unsupported callback"
+            );
+            let token = self.token().await?;
+            self.ingress
+                .dispatch(request, &self.binding.to_string(), &token)
+                .await
+        }
+        .await;
+        let response = match outcome {
+            Ok(response) => response,
+            Err(_) => {
+                *self.cached.lock().await = None;
+                crate::system_relay::Reply {
+                    status: 503,
+                    body: "{\"error\":\"System authorization unavailable\"}".into(),
+                }
+            }
+        };
+        if response.status == 401 {
+            // Revocation can invalidate an otherwise unexpired token. Renew on
+            // the next operation without replaying this operation's effects.
+            *self.cached.lock().await = None;
+        }
+        response
+    }
+
+    async fn worker(&self) {
+        let mut pause = Duration::from_secs(1);
+        loop {
+            let Some(request) = self.next(&mut pause).await else {
+                continue;
+            };
+            let id = request.id;
+            let response = self.dispatch(request).await;
+            // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
+            let _ = self
+                .http
+                .post(format!("{}/_relay/reply/{id}", self.base))
+                .json(&response)
+                .send()
+                .await;
+        }
+    }
+}
+
 pub(super) fn start(
     record: &Record,
     system_url: String,
@@ -62,97 +201,127 @@ pub(super) fn start(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(1)
+        .pool_max_idle_per_host(CALLBACK_WORKERS)
         .build()?;
     let broker = crate::model_broker::owner_config()?;
     Ok(tokio::spawn(async move {
         let base = format!("http://127.0.0.1:{port}");
-        let callbacks = async {
-            let mut cached: Option<Credential> = None;
-            // Each failed poll opens a new tunnel connection, a rate-limited access
-            // operation (120/min per tenant): back off while the sandbox is down.
-            let mut pause = Duration::from_secs(1);
-            loop {
-                let request = match http.get(format!("{base}/_relay/next")).send().await {
-                    Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
-                        pause = Duration::from_secs(1);
-                        continue;
-                    }
-                    Ok(response) if response.status().is_success() => {
-                        let decoded = async {
-                            let bytes =
-                                crate::system_relay::read_body(response, 4 * 1024 * 1024).await?;
-                            Ok::<_, anyhow::Error>(serde_json::from_slice::<
-                                crate::system_relay::Request,
-                            >(&bytes)?)
-                        }
-                        .await;
-                        match decoded {
-                            Ok(request) => {
-                                pause = Duration::from_secs(1);
-                                request
-                            }
-                            Err(_) => {
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                                continue;
-                            }
-                        }
-                    }
-                    _ => {
-                        tokio::time::sleep(pause).await;
-                        pause = (pause * 2).min(Duration::from_secs(30));
-                        continue;
-                    }
-                };
-                let id = request.id;
-                let outcome = async {
-                    // Never let a guest pick the upstream, binding, principal or credential.
-                    ensure!(
-                        crate::system_relay::allowed_path(&request.path),
-                        "unsupported callback"
-                    );
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)?
-                        .as_secs();
-                    if cached
-                        .as_ref()
-                        .is_none_or(|c| c.expires_at <= now.saturating_add(15))
-                    {
-                        cached = Some(
-                            credential(&http, &system_url, &identity, binding, generation).await?,
-                        );
-                    }
-                    let token = &cached.as_ref().context("missing credential")?.access_token;
-                    ingress.dispatch(request, &binding.to_string(), token).await
-                }
-                .await;
-                let response = outcome.unwrap_or_else(|_| {
-                    cached = None;
-                    crate::system_relay::Reply {
-                        status: 503,
-                        body: "{\"error\":\"System authorization unavailable\"}".into(),
-                    }
-                });
-                if response.status == 401 {
-                    // Revocation can invalidate an otherwise unexpired token. Renew on
-                    // the next operation without replaying this operation's effects.
-                    cached = None;
-                }
-                // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
-                let _ = http
-                    .post(format!("{base}/_relay/reply/{id}"))
-                    .json(&response)
-                    .send()
-                    .await;
-            }
+        let callbacks = Callbacks {
+            http,
+            base: base.clone(),
+            system_url: system_url.clone(),
+            identity: identity.clone(),
+            ingress,
+            binding,
+            generation,
+            cached: CachedCredential::default(),
         };
+        let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
             tokio::join!(
-                callbacks,
+                workers,
                 super::model_relay::run(&base, broker, &system_url, &identity, binding, generation)
             );
         } else {
-            callbacks.await;
+            workers.await;
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const CONVERSATION: &str = "4fb616de-87fb-47ea-896f-cd85d6c02c46";
+
+    async fn call(guest: &str, capability: &str) -> (u16, std::time::Duration) {
+        let started = std::time::Instant::now();
+        let status = reqwest::Client::new()
+            .post(format!(
+                "{guest}/internal/agent/conversations/{CONVERSATION}/operations"
+            ))
+            .json(&serde_json::json!({"capability":capability,"arguments":{}}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        (status, started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_slow_callback_does_not_hold_the_others_past_the_guest_timeout() {
+        let system = MockServer::start().await;
+        let operations = format!("/internal/agent/conversations/{CONVERSATION}/operations");
+        Mock::given(method("POST"))
+            .and(path(&operations))
+            .and(body_partial_json(
+                serde_json::json!({"capability":"budget.policy"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({}))
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&system)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(&operations))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&system)
+            .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let guest = format!("http://{}", listener.local_addr().unwrap());
+        let serve = tokio::spawn(async move {
+            axum::serve(listener, crate::system_relay::router())
+                .await
+                .unwrap()
+        });
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let vaults = tempfile::tempdir().unwrap();
+        let expires_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3600;
+        let callbacks = Arc::new(Callbacks {
+            http: reqwest::Client::new(),
+            base: guest.clone(),
+            system_url: system.uri(),
+            identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+            ingress: Arc::new(Ingress::new(system.uri(), vaults.path().join("vault")).unwrap()),
+            binding: uuid::Uuid::new_v4(),
+            generation: 1,
+            cached: tokio::sync::Mutex::new(Some(Credential {
+                access_token: "synthetic-callback-token".into(),
+                expires_at,
+                principal: system_identity::Principal::new("synthetic-issuer", "synthetic")
+                    .unwrap(),
+                binding_id: uuid::Uuid::nil(),
+                generation: 1,
+            })),
+        });
+        let workers = tokio::spawn({
+            let callbacks = callbacks.clone();
+            async move {
+                futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker())).await;
+            }
+        });
+        let slow = tokio::spawn({
+            let guest = guest.clone();
+            async move { call(&guest, "budget.policy").await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (status, elapsed) = call(&guest, "team.progress").await;
+        assert_eq!(status, 200);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "a queued callback waited {elapsed:?} for an unrelated slow one"
+        );
+        assert_eq!(slow.await.unwrap().0, 200);
+        workers.abort();
+        serve.abort();
+    }
 }
