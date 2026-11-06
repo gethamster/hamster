@@ -292,3 +292,17 @@ fn public_install_assets_reject_mutable_and_untrusted_locations() {
         assert!(release_asset(uri).is_err(), "reject {uri}");
     }
 }
+
+#[test]
+fn tracked_linux_install_verifies_its_platform_and_public_catalog() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.manifest["platform"] = "linux-x86_64".into();
+    fixture.manifest["catalog"]["uri"] = "https://dl.tryhamster.dev/releases/v1/system-native-local-linux-x86_64.json".into();
+    fixture.manifest["artifacts"]["studio"]["uri"] = "https://dl.tryhamster.dev/releases/v1/studio.tar.gz".into();
+    let envelope = fixture.envelope()?;
+    let release = verified(&envelope, "local", None, &fixture.pem, "linux-x86_64")?;
+    assert_eq!(release.platform, "linux-x86_64");
+    assert!(verified(&envelope, "local", None, &fixture.pem, "darwin-arm64").is_err());
+    assert!(verified(&envelope, "standalone", None, &fixture.pem, "linux-x86_64").is_err());
+    Ok(())
+}

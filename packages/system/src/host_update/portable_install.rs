@@ -49,7 +49,7 @@ fn acquire_from(
     if !source.fetch_uri(&uri, MAX_MANIFEST_BYTES as u64, &mut envelope)? {
         return Ok(None);
     }
-    let release = verified(&envelope, scope, Some(version), public_key)?;
+    let release = verified(&envelope, scope, Some(version), public_key, "darwin-arm64")?;
     // Authentication and platform binding precede even staging-directory creation.
     let staging = paths::state(staging, true)?;
     let state = State::new(&staging)?;
@@ -82,7 +82,7 @@ fn directory_with_key(root: &Path, scope: &str, public_key: &str) -> Result<Opti
     let Some(envelope) = read_regular(&manifest, MAX_MANIFEST_BYTES as u64)? else {
         return Ok(None);
     };
-    let release = verified(&envelope, scope, None, public_key)?;
+    let release = verified(&envelope, scope, None, public_key, "darwin-arm64")?;
     let (_, filename) = release_asset(&release.catalog.uri)?;
     let catalog_path = paths::under(root, filename)?;
     let bytes = read_regular(&catalog_path, MAX_MANIFEST_BYTES as u64)?
@@ -112,11 +112,12 @@ pub(super) fn verified(
     scope: &str,
     version: Option<&str>,
     public_key: &str,
+    platform: &str,
 ) -> Result<ReleaseManifest> {
     let release = verify_envelope(envelope, public_key)?;
     ensure!(
-        release.platform == "darwin-arm64" && release.image.is_none(),
-        "signed installation does not target a portable Apple Silicon Mac"
+        release.platform == platform && (platform != "darwin-arm64" || release.image.is_none()),
+        "signed installation does not target this host platform"
     );
     ensure!(
         version.is_none_or(|version| release.release_id == version),
@@ -124,7 +125,7 @@ pub(super) fn verified(
     );
     let (tag, filename) = release_asset(&release.catalog.uri)?;
     ensure!(
-        tag == release.release_id && filename == format!("system-native-{scope}-darwin-arm64.json"),
+        tag == release.release_id && filename == format!("system-native-{scope}-{platform}.json"),
         "signed catalog scope or release identity differs from the installation"
     );
     Ok(release)

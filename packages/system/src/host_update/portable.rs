@@ -295,7 +295,7 @@ pub(crate) fn acquire_track_install(
         source.as_ref(),
         &host,
     )?;
-    let release = super::portable_install::verified(&envelope, &options.scope, None, PUBLIC_KEY)?;
+    let release = super::portable_install::verified(&envelope, &options.scope, None, PUBLIC_KEY, platform())?;
     Ok((
         super::portable_install::SignedInstall {
             catalog_path,
