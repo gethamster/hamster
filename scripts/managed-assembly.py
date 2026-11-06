@@ -27,6 +27,7 @@ def prepare(inputs, source_inputs, identity, selection, output):
         selection['system_commit'] = identity['commit_sha']
     for row in selection.get('components', {}).values():
         if isinstance(row, dict) and 'source_commit' not in row:
+            producer.require(isinstance(row.get('input'), str) and producer.NAME.fullmatch(row['input']), 'Invalid component input name')
             receipt = producer.load(inputs / row['input'] / 'receipt.json')
             row['source_commit'] = receipt['build']['source']['commit_sha']
     producer.require(set(selection) == {'platform', 'system_commit', 'components'}
