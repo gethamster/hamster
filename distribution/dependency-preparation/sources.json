@@ -2,7 +2,7 @@
   "schema_version": 1,
   "releases": {
     "remote": "https://github.com/gethamster/oss-releases",
-    "commit": "e6355a28c1438cc9d896ecb3f42624d36c947ce6"
+    "commit": "4ec2b373a12580429b945a9c492a9ccfac772a4f"
   },
   "sre": {
     "remote": "https://github.com/gethamster/oss-sre",
