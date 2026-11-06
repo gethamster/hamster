@@ -132,13 +132,15 @@ async fn poll_project(
         .bind(project)
         .fetch_one(pool)
         .await?;
+        // A failed recipe check leaves the tip unseen, so the next poll checks
+        // it again. It does not stop the poll for this project's other sources.
         let has_recipe = if recorded {
             false
         } else {
             match source.has_recipe(&tip).await {
-                Ok(has_recipe) => has_recipe,
+                Ok(found) => found,
                 Err(error) => {
-                    tracing::warn!(%error, %project, repository = %key.1, "snapshot source recipe unavailable");
+                    tracing::warn!(%error, %project, repository = %key.1, commit = %tip, "snapshot recipe check failed; retrying at the next poll");
                     continue;
                 }
             }
