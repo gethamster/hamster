@@ -30,6 +30,7 @@ await page.route('**/auth/session', route=>reply(route,{
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', route=>{
  const path=new URL(route.request().url()).pathname;
+ if(path.endsWith('/changes'))return reply(route,{changes:[]});
  if(path.includes('/project-3/')) {
   if(route.request().method()==='GET')return reply(route,{available:true,configuration:null,builds:[],source:{provider:'github',repositoryId:'43',name:'example/component',branch:'main'},publicationAvailable:true});
   const input=route.request().postDataJSON();
@@ -71,7 +72,7 @@ try{
  await page.getByText('Release settings saved.',{exact:true}).waitFor();
  assert.equal(configuration.environment,'qa');
  variablesChanged=true;
- await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByRole('region',{name:'Builds',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click();
  await page.getByText('Release variables or secret versions have changed. Save settings to apply them.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isEnabled(),true);
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
@@ -94,8 +95,15 @@ try{
  await page.getByRole('button',{name:'Save settings',exact:true}).click();
  await page.getByRole('alert').waitFor();
  assert.equal(configuration.recipe,'ci/release.json');
- await page.getByRole('button',{name:'Refresh',exact:true}).click();
- await page.waitForFunction(()=>[...document.querySelectorAll('input')].some(input=>input.value==='ci/release.json'));
+ await page.getByRole('region',{name:'Builds',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click();
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'stale.json','refresh preserves an unsaved settings draft');
+ await page.getByRole('button',{name:'Discard changes',exact:true}).click();
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'ci/release.json','discard adopts the latest fetched settings');
+ await page.getByLabel('Recipe',{exact:true}).fill('unsaved-again.json');
+ await page.reload();
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'ci/release.json','reload discards the local draft');
+ await page.getByText('Build details',{exact:true}).click();
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
@@ -129,7 +137,7 @@ try{
  assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
  configurationEditable=false;
  variablesChanged=true;
- await page.getByRole('button',{name:'Refresh',exact:true}).click();
+ await page.getByRole('region',{name:'Builds',exact:true}).getByRole('button',{name:'Refresh',exact:true}).click();
  await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
