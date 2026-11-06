@@ -36,7 +36,8 @@ async fn authorize(
     crate::integrations::sandbox_access::authorize_member(state, "contract", input).await
 }
 
-/// `team.preview` as the shared operation path runs it: in its own committed transaction.
+/// `team.preview`'s record in its own committed transaction. The execute check and thread
+/// lock around it in the shared operation path are covered through `call` below.
 async fn open(
     state: &AppState,
     binding: &crate::team_work::minion::Binding,

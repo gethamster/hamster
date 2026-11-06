@@ -1085,11 +1085,12 @@ mod tests {
             "/../../agent/src/client.rs"
         ))
         .unwrap();
-        let line = source
-            .lines()
-            .find(|line| line.starts_with("pub const RUNTIME_CAPABILITIES"))
-            .expect("the agent defines RUNTIME_CAPABILITIES on one line");
-        let mut agent: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        // The definition up to its `;`, however rustfmt wraps it.
+        let (_, definition) = source
+            .split_once("pub const RUNTIME_CAPABILITIES")
+            .expect("the agent defines RUNTIME_CAPABILITIES");
+        let (definition, _) = definition.split_once(';').unwrap();
+        let mut agent: Vec<&str> = definition.split('"').skip(1).step_by(2).collect();
         let mut studio = RUNTIME_CAPABILITIES.to_vec();
         agent.sort_unstable();
         studio.sort_unstable();
