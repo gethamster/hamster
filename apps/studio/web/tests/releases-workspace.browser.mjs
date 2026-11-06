@@ -19,10 +19,11 @@ let changes=[ready,blocked,ongoing];
 let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github';
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
+let gitMember=false;
 const component=(id,version,sha)=>({id,version,sourceCommit:sha.repeat(40),artifacts:[{target:'standalone-linux-x86_64',sha256:sha.repeat(64)}]});
 const tracks=['developer-preview','early-release','general-release'].map((id,i)=>({id,digest:String(i+1).repeat(64),releaseId:`system-0.1.${52-i}`,generation:52-i,components:[component('studio',`0.1.${52-i}`,String(i+1)),component('releases','0.1.24','4'),component('agent','0.1.18','5')],targets:['standalone-linux-x86_64','local-darwin-arm64'],featureFlags:{'studio.release-details':true}}));
 await page.route('**/api/**',route=>reply(route,[]));
-await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',canManageInstance:true,organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'},{id:'project-2',orgId:'org-1',name:'Empty project'}]}));
+await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',canManageInstance:!gitMember,organizations:[{id:'org-1',name:'Fixture',canManageOrganization:!gitMember}],projects:[{id:'project-1',orgId:'org-1',name:'Studio',canReadGit:gitMember},{id:'project-2',orgId:'org-1',name:'Empty project'}]}));
 await page.route('**/projects/*/source',route=>reply(route,{provider:sourceProvider}));
 await page.route('**/source/our-git/imports**',route=>{
  if(route.request().method()==='POST'){importedApprovals.push(route.request().postDataJSON());return reply(route,{})}
@@ -181,6 +182,15 @@ try {
  tracksMode='empty';
  await page.getByRole('button',{name:'Try again',exact:true}).click();
  await page.getByText('System tracks aren’t connected to this installation.',{exact:true}).waitFor();
+ gitMember=true;
+ changes=[{...ready,id:'submission:member-review',provider:'our_git',title:'Git member review'}];
+ await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
+ await page.reload();
+ await page.getByRole('button',{name:/Git member review/}).click();
+ await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('tab',{name:'Builds',exact:true}).count(),0,'Git access does not grant release administration');
+ assert.equal(await page.getByRole('tab',{name:'Tracks',exact:true}).count(),0,'Git access does not grant installation administration');
  assert.deepEqual(errors,[]);
  console.log('Release queue, exact-head review, stale and uncertain merges, separate release stages, automatic tracks, project isolation and narrow layout passed.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally {await browser.close();await server.close()}
