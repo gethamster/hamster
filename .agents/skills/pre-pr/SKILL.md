@@ -11,8 +11,9 @@ metadata:
 
 # Pre-PR
 
-Run this immediately before `gh pr create` or a push that updates a pull
-request. It adds no review round; it catches mistakes that are expensive after
+Run this immediately before pushing a review branch or creating/updating a
+Source review in Foundry. `origin` is the canonical Foundry remote; GitHub remains
+a supported customer source provider, not the upstream for these repositories. It adds no review round; it catches mistakes that are expensive after
 merge.
 
 ## 1. Rebase on the latest main
@@ -37,9 +38,9 @@ git diff --name-only --diff-filter=A origin/main...HEAD -- \
   migration comment) or ship the validation in a later, separate pull request.
 - If a change truly needs two schema steps, split the pull request.
 - Number it one above the highest migration on the latest main. Check open
-  pull requests and other active worktrees for the same number
-  (`gh pr list --state open --json number,files`, `git -C <worktree> status`) and
-  renumber before opening if another branch already claims it.
+  pending Foundry Source reviews and other active worktrees for the same number
+  (`git -C <worktree> status`) and renumber before submitting if another branch
+  already claims it. Preserve the review’s actual project and thread binding.
 - Edit only your own unmerged migration; never change a merged one.
 
 ## 3. Migration checks for SQL changes
@@ -60,7 +61,8 @@ Changes without migration SQL do not require these commands or a schema rewrite.
 
 ## 4. Affected checks
 
-Select the affected behavior's existing checks from the root `AGENTS.md` and CI,
+Select the affected behavior's existing checks from the root `AGENTS.md` and
+the current Dagger verification recipe,
 following shared verified-delivery guidance. Use
 `apps/studio/scripts/check.sh --database` when database behavior needs verification,
 reusing valid results.

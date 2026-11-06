@@ -90,6 +90,40 @@ fn hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+// Preparation status can include compiler output and private dependency paths.
+// Our Git content follows its live Git grant; GitHub keeps its source authority.
+async fn project_source_read(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<()> {
+    let ours: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) OR EXISTS(SELECT 1 FROM project_dependency_preparations WHERE project_id=$1 AND request->'source'->>'provider'='our_git')")
+        .bind(project).fetch_one(&state.pool).await?;
+    if ours {
+        state.authz.check(actor, org, project, "git_read").await?;
+    }
+    Ok(())
+}
+
+async fn thread_source_read(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repositories: &Value,
+) -> AppResult<()> {
+    if repositories
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|binding| binding["provider"] == "our_git")
+    {
+        state.authz.check(actor, org, project, "git_read").await?;
+    }
+    Ok(())
+}
+
 async fn overview(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -99,6 +133,7 @@ async fn overview(
         .authz
         .check(user.user_id, org, project, "read")
         .await?;
+    project_source_read(&state, user.user_id, org, project).await?;
     let records: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at) FROM project_dependency_preparations WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
         .bind(project).fetch_all(&state.pool).await?;
     let may_retry = state
@@ -120,6 +155,7 @@ async fn retry(
         .authz
         .check(user.user_id, org, project, "approve")
         .await?;
+    project_source_read(&state, user.user_id, org, project).await?;
     sqlx::query(
         "UPDATE project_dependency_preparations SET retry_requested=true WHERE project_id=$1",
     )
@@ -152,6 +188,14 @@ async fn thread_scope(
     let (repositories, _) =
         crate::source::thread_repositories(&mut tx, thread, row.get("actor_id")).await?;
     tx.commit().await?;
+    thread_source_read(
+        state,
+        row.get("actor_id"),
+        row.get("org_id"),
+        row.get("project_id"),
+        &repositories,
+    )
+    .await?;
     Ok((row.get("project_id"), repositories))
 }
 
@@ -694,6 +738,58 @@ pub(crate) async fn exercise_permissions(
             .await?
             .is_empty()
     );
+    let ours = json!([{"provider":"our_git","repositoryId":Uuid::new_v4(),"fullName":"example/component","defaultBranch":"main"}]);
+    let read_role = Uuid::new_v4();
+    let read_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Preparation Git reader',ARRAY['git_read'])")
+        .bind(read_role).bind(org).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(read_grant).bind(org).bind(project).bind(actor).bind(read_role).execute(&state.pool).await?;
+    thread_source_read(state, actor, org, project, &ours).await?;
+    let deny_role = Uuid::new_v4();
+    let deny_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Preparation Git denial',ARRAY['git_read'])")
+        .bind(deny_role).bind(org).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
+        .bind(deny_grant).bind(org).bind(project).bind(actor).bind(deny_role).execute(&state.pool).await?;
+    state.authz.check(actor, org, project, "read").await?;
+    assert!(matches!(
+        thread_source_read(state, actor, org, project, &ours).await,
+        Err(AppError::Forbidden)
+    ));
+    // Revoking Our Git permission does not change GitHub's established contract.
+    thread_source_read(state, actor, org, project, &binding).await?;
+    let _ = overview(State(state.clone()), user(actor), Path((org, project))).await?;
+    let _ = retry(State(state.clone()), user(actor), Path((org, project))).await?;
+    // Retained Our Git results stay protected even after repository selection changes.
+    sqlx::query("UPDATE project_dependency_preparations SET request=jsonb_set(request,'{source}','{\"provider\":\"our_git\"}') WHERE project_id=$1")
+        .bind(project).execute(&state.pool).await?;
+    assert!(matches!(
+        overview(State(state.clone()), user(actor), Path((org, project))).await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        retry(State(state.clone()), user(actor), Path((org, project))).await,
+        Err(AppError::Forbidden)
+    ));
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(deny_grant)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM authz_roles WHERE id=$1")
+        .bind(deny_role)
+        .execute(&state.pool)
+        .await?;
+    thread_source_read(state, actor, org, project, &ours).await?;
+    let _ = overview(State(state.clone()), user(actor), Path((org, project))).await?;
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(read_grant)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM authz_roles WHERE id=$1")
+        .bind(read_role)
+        .execute(&state.pool)
+        .await?;
     sqlx::query("DELETE FROM project_dependency_preparations WHERE project_id=$1")
         .bind(project)
         .execute(&state.pool)

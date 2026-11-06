@@ -56,9 +56,10 @@ not every contributor edit.
 
 ## Relevant checks and local guidance
 
-Use the affected component's existing check commands; `scripts/check.sh` is the
-aggregate check, and [.github/workflows/check.yml](.github/workflows/check.yml)
-defines CI. Do not run all components locally for an unrelated bounded fix or
+Use the affected component’s existing check commands; `scripts/check.sh` is the
+aggregate local check. Foundry is the canonical Git upstream, and Dagger/Releases
+own build and release execution. GitHub remains a supported customer Source
+provider; GitHub Actions is not the contributor build path. Do not run all components locally for an unrelated bounded fix or
 guidance-only change. Preserve required CI and use its results without duplicate
 qualification. A merged guidance change does not require an application release.
 
@@ -81,11 +82,9 @@ apply it when a sandbox workload needs a credential.
 [live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live
 validation, driving a running `cargo dev` stack through the real System MCP before merging.
 
-Contributor-only and documentation changes use the lightweight CI path. Pull
-requests and pushes to `main` run each application job only when that
-component or a shared dependency changes (root `Cargo.toml` and `Cargo.lock`,
-the identity and provider crates, toolchain and `.cargo` config, or
-`.github/workflows/check.yml`). Frontend-only changes run the web checks without rebuilding the Studio server;
-`web/chatgpt-view-version` is shared with the server. A manual run, or a push with no base commit,
-runs every application job. The required check names `system`, `studio`, and
-`agent` still succeed when their build is not required.
+For contributor changes, fetch canonical `origin/main` and use the affected local
+checks and existing Dagger verification recipe. Submit changes through Foundry’s
+Source review flow. Source approval, application publication, and release-track
+promotion retain their existing authorization boundaries; pushing a review branch
+is not permission to merge or release it. Do not recreate removed GitHub Actions
+workflows or use GitHub check names as evidence of a Foundry build.
