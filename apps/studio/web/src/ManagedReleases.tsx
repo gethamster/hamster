@@ -11,6 +11,7 @@ import { ChangeCollection } from './ChangeCollection';
 import { EmptyList } from './components/EmptyList';
 import { ImportedSourceReview } from './ImportedSourceReview';
 import { LoadingPulse } from './components/LoadingPulse';
+import { StatusRegion } from './components/StatusRegion';
 import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
@@ -126,7 +127,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           </div>
         </div>}
         <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
-      </section> : <><div className="flex items-center justify-between">{error ? <p role="status" className="text-sm text-muted-foreground">Review unavailable.</p> : <div />}<Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
+      </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{error && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
         {!error && <LoadingPulse label="Loading review…" />}</>
       : null}
     <div hidden={!!selected || imported}>

@@ -6,7 +6,6 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { useActionFeedback } from "./components/ActionFeedback";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
-import { LoadingPulse } from "./components/LoadingPulse";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { inferenceReference, signalDuration, signalLabel } from "./signals.mjs";
 import type { SignalIssue, SignalRecord, SignalView } from "./signals-types";
@@ -79,7 +78,7 @@ export function SignalDetail({ item, view, base, onClose, onInference, onChanged
     <span role="status" className="sr-only">{copied ? "ID copied" : ""}</span>
     {context && <p className="signal-context">{context}</p>}
     {error && <div role="alert" className="grid justify-items-start gap-2"><p className="text-sm text-destructive">{error}</p>{!inference && !detail && <Button variant="outline" size="sm" onClick={() => setRetry(value => value + 1)}>Retry</Button>}</div>}
-    {!inference && !detail && !error && <LoadingPulse label="Loading…" />}
+    {!inference && !detail && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
     {section === "overview" && <>
       {inference ? <>
         <dl className="signal-metrics"><div><dt>First token</dt><dd>{signalDuration(item.first_token_ms)}</dd></div><div><dt>Total duration</dt><dd>{signalDuration(item.duration_ms)}</dd></div></dl>
