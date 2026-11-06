@@ -44,9 +44,9 @@ pins), then its configured provider, then its registered name (`registered_kind`
   `server.rs` `with_walkthrough`). The model gets the same images as inline image blocks after their captions,
   within claude.ai's tool result limit ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md)). Why no
   URLs: ChatGPT is observed to auto-load only URLs in OpenAI's public index, so a private one shows as an unverified
-  image, and a signed or public link leaks to anyone a chat is shared with. Known gap: the read still carries
-  `screenshots[].url` (`links.rs` `annotate`, `team.get`), and thread events pass it on (`events/observe.rs`
-  `thread_payload`, test `a_delivered_thread_payload_links_its_pull_request_screenshots_and_preview`).
+  image, and a signed or public link leaks to anyone a chat is shared with. So reads carry no screenshot path
+  (`links.rs` `annotate`) and thread events carry no screenshots (`events/observe.rs` `thread_payload`, test
+  `a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images`).
 - **A person's actions are card-only.** `decide_proposal` and the change actions (`ChangeAction`: submit, approve,
   ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
   who clicked, so submit and approve also spend a one-time approval that `show_thread` mints for the change's open
@@ -78,9 +78,8 @@ Each is real today; say so in the journey rather than hiding it.
   instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
 - **A change that moves while unreadable is announced late:** the thread keeps the last change it read, so the
   move is news only once it can be read again (test `observe::tests::an_unreadable_change_keeps_the_last_one`).
-- **dots get no images:** an event is text only, and its payload carries screenshot links the model may turn into
-  images ChatGPT won't load (see the known gap under Decisions). No event fires before a change is submitted (test
-  `observe::tests::a_thread_change_is_news_once_submitted`).
+- **dots get no images:** an event is text only, so a delivered walkthrough is seen only by opening the card. No
+  event fires before a change is submitted (test `observe::tests::a_thread_change_is_news_once_submitted`).
 
 ## Keeping the journey true
 

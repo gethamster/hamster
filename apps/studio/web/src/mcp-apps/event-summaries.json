@@ -2,7 +2,7 @@
   "decision.requested accepted": "The proposal was accepted.",
   "decision.requested requested": "A proposal is waiting for you to accept or reject it.",
   "discovery.updated progress": "The Discovery agent is still working on your ask.",
-  "thread.updated completed": "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough: each image after its caption.",
+  "thread.updated completed": "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough images.",
   "thread.updated merged": "A delivery thread's change was merged.",
   "thread.updated question": "A delivery thread asked you a question that needs your answer.",
   "thread.updated started": "A delivery thread started work.",
