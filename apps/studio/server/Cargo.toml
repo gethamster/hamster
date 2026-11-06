@@ -98,6 +98,7 @@ uuid.workspace = true
 studio-core.workspace = true
 studio-db.workspace = true
 studio-identity.workspace = true
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 ring = "0.17"

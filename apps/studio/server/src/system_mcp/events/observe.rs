@@ -261,6 +261,23 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "results": results,
         "deliveries": deliveries,
     });
+    if status["pullRequest"].is_string() {
+        data["pullRequest"] = status["pullRequest"].clone();
+    }
+    // The links `links::annotate` gave the read: each screenshot, and each preview the
+    // member can open.
+    for (field, key) in [("screenshots", "label"), ("previews", "name")] {
+        let linked: Vec<Value> = status[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|item| item["url"].is_string())
+            .map(|item| json!({key: item[key], "url": item["url"]}))
+            .collect();
+        if !linked.is_empty() {
+            data[field] = json!(linked);
+        }
+    }
     let carried: Vec<&str> = THREAD_UNTRUSTED
         .into_iter()
         .filter(|field| data.get(field).is_some())
@@ -478,7 +495,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
         ),
-        "completed" => ("A delivery thread completed.", read, None),
+        "completed" => (
+            "A delivery thread completed. readWith returns its pull request and, when it took them, its Before | After screenshots as an image.",
+            read,
+            None,
+        ),
         _ => ("A delivery thread failed.", read, None),
     }
 }
@@ -746,6 +767,34 @@ mod tests {
             data["untrusted"],
             json!(["results", "progress", "questions"])
         );
+    }
+
+    #[test]
+    fn a_delivered_thread_payload_links_its_pull_request_screenshots_and_preview() {
+        let mut status = thread("completed", json!([]), 1);
+        status["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
+        status["screenshots"] = json!([{"id":"b","label":"before","url":"https://studio.example/b"},{"id":"a","label":"after","url":"https://studio.example/a"}]);
+        status["previews"] = json!([{"name":"web","port":5173,"url":"https://studio.example/p"},{"name":"api","port":3000}]);
+        let data = thread_payload("completed", &status);
+        assert_eq!(data["pullRequest"], "https://github.com/acme/shop/pull/42");
+        assert_eq!(
+            data["screenshots"],
+            json!([{"label":"before","url":"https://studio.example/b"},{"label":"after","url":"https://studio.example/a"}])
+        );
+        assert_eq!(
+            data["previews"],
+            json!([{"name":"web","url":"https://studio.example/p"}])
+        );
+        assert!(
+            data["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("pullRequest"))
+        );
+        let quiet = thread_payload("completed", &thread("completed", json!([]), 1));
+        for field in ["pullRequest", "screenshots", "previews"] {
+            assert!(quiet.get(field).is_none(), "{field}");
+        }
     }
 
     fn decision(standing: &str, decider: bool) -> DecisionKey {

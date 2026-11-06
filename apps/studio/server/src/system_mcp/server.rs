@@ -182,6 +182,54 @@ impl SystemMcp {
         }))
     }
 
+    /// A delivered thread's status, with its Before | After screenshots after the text as one
+    /// image the assistant can show. A thread without them, whose images can't be read, or
+    /// whose status leaves no room for them under claude.ai's 150,000 characters of a tool
+    /// result keeps its status alone.
+    async fn with_screenshots(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        mut result: Value,
+    ) -> Value {
+        let status = &result["structuredContent"];
+        if !call.is_thread() || status["state"] != "completed" {
+            return result;
+        }
+        let Some(thread) = status["threadId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        else {
+            return result;
+        };
+        match crate::team_work::screenshot::collage(
+            &self.state,
+            access.grant.actor_id,
+            access.grant.org_id,
+            thread,
+        )
+        .await
+        {
+            Ok(Some(jpeg)) => {
+                use base64::Engine;
+                let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                let image = serde_json::json!({"type":"image","data":data,"mimeType":"image/jpeg"});
+                let size = result.to_string().len() + 1 + image.to_string().len();
+                match result["content"].as_array_mut() {
+                    Some(content) if size < 150_000 => content.push(image),
+                    _ => {
+                        tracing::warn!(%thread, size, "A thread's screenshots don't fit its tool result")
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%thread, ?error, "System MCP could not attach the thread's screenshots")
+            }
+        }
+        result
+    }
+
     /// One path tool call: its route, then its Studio operation, as a tool result.
     async fn path(
         &self,
@@ -223,7 +271,9 @@ impl SystemMcp {
                 tools::outcome(&call, self.decide_on_request(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call)) => {
-                tools::outcome(&call, self.perform(&call, access, context, None).await?)
+                let result =
+                    tools::outcome(&call, self.perform(&call, access, context, None).await?);
+                self.with_screenshots(&call, access, result).await
             }
         })
     }
@@ -323,7 +373,7 @@ impl SystemMcp {
             }
         };
         let outcome = self.perform(&call, access, context, card.wait()).await?;
-        Ok(match tools::settle(&call, outcome) {
+        let result = match tools::settle(&call, outcome) {
             Ok(content) => {
                 // A proposal's card, and a decision list's proposal rows, say whether the person
                 // decides here: this host decides on cards and the member holds approve.
@@ -350,7 +400,8 @@ impl SystemMcp {
                 )
             }
             Err(refusal) => tools::result(refusal, true),
-        })
+        };
+        Ok(self.with_screenshots(&call, access, result).await)
     }
 
     /// `decide_proposal`: the person's own decision from a proposal's card, with their own

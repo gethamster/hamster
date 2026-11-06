@@ -402,3 +402,24 @@ async fn refuses_unrecorded_or_failed_validation(
     assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
+
+#[test]
+fn the_pull_request_is_the_summary_link_to_a_project_repository() {
+    let repositories = ["acme/shop".to_owned()];
+    let summary = "Opened https://github.com/evil/shop/pull/9 by mistake, then https://github.com/Acme/Shop/pull/42.";
+    assert_eq!(
+        pull_request(summary, &repositories).as_deref(),
+        Some("https://github.com/acme/shop/pull/42"),
+        "the project's own repository, as Studio names it"
+    );
+    for other in [
+        "https://github.com/evil/shop/pull/9",
+        "https://github.com/acme/shop/pull/12345678901",
+        "https://github.com/acme/shop/issues/42",
+        "http://github.com/acme/shop/pull/42",
+        "https://github.com.evil/acme/shop/pull/42",
+        "",
+    ] {
+        assert_eq!(pull_request(other, &repositories), None, "{other}");
+    }
+}

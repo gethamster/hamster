@@ -4,7 +4,8 @@
 //! Studio stores the bytes in knowledge object storage and keeps one
 //! `thread.screenshot` audit event per sandbox generation and label, like
 //! `thread.start_image`, and lists them on the thread. A member
-//! who can read the thread fetches `/api/v1/threads/{id}/screenshots/{screenshot}`.
+//! who can read the thread fetches `/api/v1/threads/{id}/screenshots/{screenshot}`, and
+//! an assistant reading a delivered thread gets the newest pair as one image (`collage`).
 use super::*;
 use crate::{
     auth::CurrentUser,
@@ -24,6 +25,8 @@ const ACTION: &str = "thread.screenshot";
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const LABELS: [&str; 2] = ["before", "after"];
+
+mod collage;
 
 /// The Studio path that serves one screenshot.
 pub(crate) fn path(thread: Uuid, id: Uuid) -> String {
@@ -226,6 +229,57 @@ pub(super) async fn download(
         HeaderValue::from_static("inline"),
     );
     Ok(response)
+}
+
+/// The newest sandbox generation's screenshots as one Before | After JPEG, for a member who
+/// can read the thread; None when it took none, none of them can be read and decoded, or they
+/// are too busy to fit a tool result. Anyone else gets 404.
+pub(crate) async fn collage(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Option<Vec<u8>>> {
+    state
+        .authz
+        .check(actor, org, thread, "read")
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    let shots: Vec<Value> = sqlx::query_scalar(
+        "SELECT data FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 AND data->>'generation'=(SELECT data->>'generation' FROM audit_events WHERE org_id=$1 AND resource_id=$2 AND action=$3 ORDER BY (data->>'generation')::bigint DESC LIMIT 1)",
+    )
+    .bind(org)
+    .bind(thread)
+    .bind(ACTION)
+    .fetch_all(&state.pool)
+    .await?;
+    if shots.is_empty() {
+        return Ok(None);
+    }
+    let storage = Storage::configured()?;
+    let mut images = Vec::new();
+    for (label, shown) in LABELS.into_iter().zip(["Before", "After"]) {
+        if let Some(shot) = shots.iter().find(|shot| shot["label"] == label) {
+            let object: ObjectRef =
+                serde_json::from_value(shot["object"].clone()).map_err(anyhow::Error::from)?;
+            // A screenshot that can't be read is left out, like one that can't be decoded.
+            match storage.read(&object).await {
+                Ok(png) => images.push((shown, png)),
+                Err(error) => {
+                    tracing::warn!(%thread, label, ?error, "A thread screenshot is left out of its image")
+                }
+            }
+        }
+    }
+    if images.is_empty() {
+        return Ok(None);
+    }
+    Ok(
+        tokio::task::spawn_blocking(move || collage::stitch(&images))
+            .await
+            .map_err(anyhow::Error::from)?
+            .map_err(anyhow::Error::from)?,
+    )
 }
 
 #[cfg(test)]
