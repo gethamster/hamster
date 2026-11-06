@@ -631,18 +631,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             activation["previews"] =
                 super::preview::restore(&mut tx, env.get("org_id"), thread, generation).await?;
             // The runtime declares restored previews and asks to suspend outside any
-            // turn, so it signs for the conversation's current session itself.
-            let session: Option<String> = sqlx::query_scalar(
-                "SELECT harness_session_id FROM agent_conversations WHERE id=$1",
-            )
-            .bind(env.get::<Uuid, _>("conversation_id"))
-            .fetch_one(&mut *tx)
-            .await?;
-            if let Some(session) = session {
-                activation["session"] = json!({"organizationId":env.get::<Uuid,_>("org_id"),
-                    "actorId":env.get::<Uuid,_>("actor_id"),"externalGrantId":env.get::<Uuid,_>("grant_id"),
-                    "sessionId":session});
-            }
+            // turn. Studio admits those calls on this generation's binding key without
+            // the harness session, which a suspension ends, so the binding names it.
+            activation["session"] = json!({"organizationId":env.get::<Uuid,_>("org_id"),
+                "actorId":env.get::<Uuid,_>("actor_id"),"externalGrantId":env.get::<Uuid,_>("grant_id"),
+                "sessionId":binding});
             activation
         }
         "ready" => {

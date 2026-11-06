@@ -64,8 +64,8 @@ pub fn start() {
 
 /// Starts the idle suspension loop after the model's own suspension was held, unless
 /// this process already runs it. The loop calls Studio with the client of that held
-/// call, limited to the runtime's capabilities: a first generation boots without
-/// `session.json`, so the boot scope is not there to fall back on.
+/// call, limited to the runtime's capabilities: a boot that restored no previews never
+/// read its boot scope.
 pub fn arm(client: StudioClient, binding: &'static Binding) -> Option<tokio::task::JoinHandle<()>> {
     if ARMED.swap(true, Ordering::SeqCst) {
         return None;
@@ -292,8 +292,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_held_suspension_runs_the_idle_loop_without_a_boot_session() {
-        // A first generation's boot has no `session.json`: the loop runs with the
-        // client of the call whose suspension was held.
+        // A boot without `session.json`: the loop runs with the client of the call
+        // whose suspension was held.
         assert!(crate::minion::session().unwrap().is_none());
         static BINDING: std::sync::LazyLock<Binding> = std::sync::LazyLock::new(|| {
             serde_json::from_value(json!({"bindingId":uuid::Uuid::new_v4(),"kind":"thread",

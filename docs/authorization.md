@@ -116,10 +116,11 @@ again until it is accepted. Every declaration names the command that starts the
 app, so a sleeping thread's latest previews keep their link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
 that declaration ends the earlier previews. Outside a turn the runtime may call
-only `team.preview`, `team.suspend` and `team.code_checkpoint`; the wake has ended
-the session it signs for, so Studio admits those three on the current generation's
-binding key alone (a turn's calls of them pass the same way), and every other
-capability still needs the conversation's current session. A completed thread's
+only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension ends
+the conversation's harness session, so every activation names the runtime's session
+by its binding, and Studio admits those three on the current generation's binding
+key alone (a turn's calls of them pass the same way). Every other capability still
+needs the conversation's current session. A completed thread's
 previews have stopped, and resolving one is not found. Studio serves no preview
 traffic.
 `thread_screenshot` (`team.screenshot`) sends one PNG of at most 1 MiB, labelled

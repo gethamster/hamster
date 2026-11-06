@@ -553,7 +553,8 @@ pub(super) async fn restored(
     assert_eq!(
         activation["session"],
         json!({"organizationId":t.org,"actorId":t.actor,
-        "externalGrantId":t.grant,"sessionId":"minion-session"})
+        "externalGrantId":t.grant,"sessionId":activation["bindingId"]}),
+        "the runtime's session is named by its binding, not the harness session"
     );
     assert_eq!(
         cards(state, t, runner).await?,
@@ -600,6 +601,8 @@ pub(super) async fn runtime_after_wake(
     let app = crate::router(state.clone());
     let b2: Uuid = serde_json::from_value(winner["bindingId"].clone())?;
     let k2 = winner["key"].as_str().unwrap();
+    // The runtime signs with the session its activation named.
+    let session = winner["session"]["sessionId"].as_str().unwrap();
     let call = |binding: Uuid, key: &str, capability: &str, arguments: &Value| {
         let request = axum::http::Request::post(format!(
             "/internal/agent/conversations/{}/operations",
@@ -608,7 +611,7 @@ pub(super) async fn runtime_after_wake(
         .header("content-type", "application/json")
         .header(
             "x-adam-tool-assertion",
-            assertion(key, t.org, t.conversation, t.actor, t.grant),
+            signed(key, t.org, t.conversation, t.actor, t.grant, session),
         )
         .header("authorization", format!("Bearer {bearer}"))
         .header(BINDING_HEADER, binding.to_string())

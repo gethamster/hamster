@@ -57,11 +57,23 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
 }
 
 fn assertion(key: &str, org: Uuid, conversation: Uuid, actor: Uuid, grant: Uuid) -> String {
+    signed(key, org, conversation, actor, grant, "minion-session")
+}
+
+/// [`assertion`] for an explicit session, as the runtime signs with its boot session.
+fn signed(
+    key: &str,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+    session: &str,
+) -> String {
     let now = chrono::Utc::now().timestamp() as u64;
     crate::identity_fixture::proof_as(
         &json!({"iss":"adam","aud":"studio-tools","sub":format!("studio:{org}:{conversation}"),
             "iat":now,"exp":now+60,"organization_id":org,"conversation_id":conversation,
-            "actor_id":actor,"session_id":"minion-session","external_grant_id":grant}),
+            "actor_id":actor,"session_id":session,"external_grant_id":grant}),
         key.as_bytes(),
         if key == SECRET { "runtime" } else { "delivery" },
     )
@@ -1565,10 +1577,24 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread).fetch_one(pool).await?;
     assert_eq!(suspensions, 1);
 
+    // A suspension reads the transcript, which ends the old sandbox's harness session;
+    // a later wake with no turn in between still hands its runtime a session.
+    sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
     // The lost thread's replacement sandbox is handed its code checkpoint, which
     // the owner reads back part by part, and the continuation says so.
     let replacement =
         lifecycle_action(&state, &activate(generation2 + 1, "sandbox-c", 18840)).await?;
+    assert_eq!(
+        replacement["session"]["sessionId"], replacement["bindingId"],
+        "a wake after the harness session ended still names the runtime's session"
+    );
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='minion-session' WHERE id=$1")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
     let handed = &replacement["codeCheckpoint"];
     assert_eq!(handed["id"], saved["checkpointId"], "{replacement}");
     assert_eq!(
