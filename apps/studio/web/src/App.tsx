@@ -279,7 +279,7 @@ function WorkspaceApp() {
         creating={creating}
         onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
         signalsActive={section === "Signals"}
-        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization ? () => { window.location.hash = "releases"; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = "releases"; } : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}

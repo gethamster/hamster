@@ -276,6 +276,10 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         })?;
         let (mut config, verifier_task) = verifier(true).await;
         config.organization = Some(org);
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, org, user).await?;
+        tx.commit().await?;
+        assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(false));
         let read = headers("GET", "/git/team/app.git/info/refs?service=git-upload-pack");
         let write = headers("POST", "/git/team/app.git/git-receive-pack");
         let role = Uuid::new_v4();
@@ -283,10 +287,12 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git test reader',ARRAY['git_read'])").bind(role).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(grant).bind(org).bind(project).bind(user).bind(role).execute(&pool).await?;
         assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
+        assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(true));
         assert_eq!(authorize_request(&state, &write, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("UPDATE authz_roles SET actions=ARRAY['git_read','git_write'] WHERE id=$1").bind(role).execute(&pool).await?;
         assert!(authorize_request(&state, &write, &config, Some(&identity)).await.is_ok());
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(grant).execute(&pool).await?;
+        assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(false));
         assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(grant).bind(org).bind(project).bind(user).bind(role).execute(&pool).await?;
         assert_eq!(authorize_request(&state, &headers("GET", "/git/team/unknown.git/info/refs"), &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));

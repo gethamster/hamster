@@ -777,14 +777,14 @@ impl Authorization {
         Ok(values)
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
-        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
+        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
         let mut values = Vec::new();
         for r in rows {
             let id = r.get::<Uuid, _>("id");
             let org = r.get::<Uuid, _>("org_id");
             if self.check(user, org, id, "read").await.is_ok() {
                 let backend_project: Option<String> = r.get("backend_project_id");
-                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project}))
+                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git")}))
             }
         }
         Ok(values)
