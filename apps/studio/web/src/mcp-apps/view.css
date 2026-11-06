@@ -630,14 +630,16 @@ button.mcp-apps-chip {
   text-decoration: underline;
 }
 
-/* A delivered thread's walkthrough inline: up to three thumbnails and a "+N" tile in one row, each a 16:10 crop of
-   its image's top at the chips' radius, edged as Studio's walkthrough edges its images. With fullscreen the row is one
-   control that opens the gallery. */
+/* A delivered thread's walkthrough inline: up to three thumbnails sharing the card's width in equal columns (two to a
+   row on a narrow card), each a 16:10 crop of its image's top at the chips' radius, edged as Studio's walkthrough
+   edges its images. A single image keeps to half a wide card. "+N" sits on the last thumbnail's corner. With
+   fullscreen the strip is one control that opens the gallery. */
 .mcp-apps-strip {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
   gap: var(--space-2);
-  width: fit-content;
-  max-width: 100%;
+  width: 100%;
   margin: 0;
   padding: 0;
   border: 0;
@@ -645,6 +647,9 @@ button.mcp-apps-chip {
   background: none;
   color: inherit;
   font: inherit;
+}
+.mcp-apps-strip[data-count="1"] {
+  width: min(100%, max(50%, 16rem));
 }
 button.mcp-apps-strip {
   cursor: zoom-in;
@@ -654,7 +659,8 @@ button.mcp-apps-strip:focus-visible {
   outline-offset: 2px;
 }
 .mcp-apps-thumb {
-  flex: 0 1 6rem;
+  display: block;
+  width: 100%;
   min-width: 0;
   aspect-ratio: 16 / 10;
   border-radius: var(--sb-chip-radius);
@@ -665,10 +671,14 @@ button.mcp-apps-strip:focus-visible {
   object-position: top;
 }
 .mcp-apps-thumb-more {
-  display: grid;
-  flex: 0 0 2.5rem;
-  place-items: center;
-  color: var(--text-muted);
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  padding: 0 var(--space-1_5);
+  border-radius: var(--sb-chip-radius);
+  outline: 1px solid var(--border);
+  background: var(--hover-solid);
+  color: var(--text-secondary);
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
