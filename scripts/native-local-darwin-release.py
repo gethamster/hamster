@@ -380,21 +380,30 @@ def released_objects(release):
     return uploads
 
 
+def stage_plan(tag, commit, uploads, project):
+    """Upload commands: one immutable Mac prerelease carrying its assets, and the private Linux prefix.
+
+    GitHub releases are immutable once published, so the Mac assets go in the
+    same ``gh release create`` that publishes the release (gh uploads them to a
+    draft first); a later ``gh release upload`` is refused.
+    """
+    plan = []
+    for name, prefix, files in uploads:
+        if name == "mac":
+            require(prefix == f"https://github.com/{GITHUB_REPOSITORY}/releases/download/{tag}/",
+                    "Mac assets must belong to this release tag")
+            plan.append(["gh", "release", "create", tag, "--repo", GITHUB_REPOSITORY, "--prerelease",
+                         "--title", tag, "--notes", f"System source: `{commit}`.", *files])
+        else:
+            require(prefix.startswith("gs://") and prefix.endswith(f"/releases/{tag}-linux/"),
+                    "Linux assets must belong to this release's private prefix")
+            plan.append(["gcloud", "storage", "cp", "--no-clobber", *files, prefix, "--project=" + project])
+    return plan
+
+
 def stage(release, execute):
     """Upload the Mac assets to a GitHub prerelease and the Linux assets to the artifact bucket."""
-    plan = []
-    for name, prefix, files in released_objects(release):
-        if name == "mac":
-            require(prefix == f"https://github.com/{GITHUB_REPOSITORY}/releases/download/{release.tag}/",
-                    "Mac assets must belong to this release tag")
-            plan.append(["gh", "release", "create", release.tag, "--repo", GITHUB_REPOSITORY, "--prerelease",
-                         "--title", release.tag, "--notes", f"System source: `{release.commit}`."])
-            plan.append(["gh", "release", "upload", release.tag, "--repo", GITHUB_REPOSITORY, *files])
-        else:
-            require(prefix.startswith("gs://") and prefix.endswith(f"/releases/{release.tag}-linux/"),
-                    "Linux assets must belong to this release's private prefix")
-            plan.append(["gcloud", "storage", "cp", "--no-clobber", *files, prefix,
-                         "--project=" + os.environ.get("SYSTEM_PROJECT_ID", "")])
+    plan = stage_plan(release.tag, release.commit, released_objects(release), os.environ.get("SYSTEM_PROJECT_ID", ""))
     for command in plan:
         if execute:
             run(command)
