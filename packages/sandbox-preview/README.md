@@ -211,8 +211,9 @@ a thread it calls `/internal/sandbox/preview/resolve` with
 `{organization_id, conversation_id, sandbox_name, ready}` and asks the owner to
 wake a suspended sandbox. Either way it then asks `/internal/sandbox/authorize`
 for **execute** permission on that conversation, actual project and bound
-sandbox. A thread target also sends `port`, which Studio checks against the
-ports the agent declared for the current sandbox generation and records as use.
+sandbox. A thread target also sends `port`; Studio then requires **execute** on
+both the thread's project and the thread, checks the port against the ports the
+agent declared for the current sandbox generation, and records the use.
 Read permission alone is insufficient. The
 tenant service credential never substitutes a System actor. Current dedicated
 Studio identity sessions are accepted independently of the legacy

@@ -80,10 +80,10 @@ that keeps running, from the directory that holds its code (for example
 or `cd /sandbox/app && …` for the local application). Then call preview_open with
 a stable operationId, `port`, a short `name` and `start`, that exact command
 including its `cd`. The thread then shows an Open preview link. Members who can
-execute the thread open the app on its own preview host, with live reload; read
-access alone does not open it. System reruns `start` from a fresh shell when the
-sandbox wakes, so it must start the app with nothing run before it. Declare only
-ports you started.
+execute both the project and the thread open the app on its own preview host,
+with live reload; read access alone does not open it. System reruns `start` from
+a fresh shell when the sandbox wakes, so it must start the app with nothing run
+before it. Declare only ports you started.
 A preview is not validation.
 
 The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
