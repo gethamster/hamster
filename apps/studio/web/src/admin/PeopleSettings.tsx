@@ -10,6 +10,7 @@ import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
+import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
 import { Choice, Field, FormSection, formClass } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
@@ -77,7 +78,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
             onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>
     </section>}
-    {tab !== 'members' && !data && !error && <p role="status" className="text-sm text-muted-foreground">Loading account settings…</p>}
+    {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
     {tab !== 'members' && !data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
       {tab === 'invitations' && data && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">

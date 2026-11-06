@@ -9,6 +9,7 @@ import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSe
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {SettingsStatus} from './components/SettingsSection';
+import {LoadingPulse} from './components/LoadingPulse';
 import {GitBranch} from 'lucide-react';
 
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -41,7 +42,7 @@ function OurGit({org,project}:{org:string;project:string}) {
  }
  function openForm(next:'connect'|'create',installation=false){setForm(next);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
-  {!data?(!error&&<p role="status" className="text-sm text-muted-foreground">Loading source…</p>):!data.ourGitAvailable?<SettingsStatus label="Our Git" description="Not configured" />:<>
+  {!data?(!error&&<LoadingPulse label="Loading source…" />):!data.ourGitAvailable?<SettingsStatus label="Our Git" description="Not configured" />:<>
    {!data.ourGitRepositories.length && !form && <SettingsStatus label="No repositories connected" />}
    <DividedList card>{data.ourGitRepositories.map(repo=><DetailRow key={repo.repositoryId} icon={<GitBranch size={16}/>} title={repo.displayName??repo.fullName} meta={repo.displayName&&repo.displayName!==repo.fullName?`${repo.fullName} · ${repo.baseBranch}`:repo.baseBranch} actions={<Button variant="ghost" size="sm" disabled={busy||data.repositories.some(r=>r.repositoryId===repo.repositoryId)} onClick={()=>void act(()=>choose(repo.repositoryId))}>{data.repositories.some(r=>r.repositoryId===repo.repositoryId)?'Selected':'Use repository'}</Button>}/>)}</DividedList>
    {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}

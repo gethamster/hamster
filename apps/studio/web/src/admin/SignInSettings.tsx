@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
+import { LoadingPulse } from '@/components/LoadingPulse';
 import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 
@@ -23,7 +24,7 @@ export function SignInSettings({ orgId }: { orgId: string }) {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading sign-in settings…</p>}
+    {!data && !error && <LoadingPulse label="Loading sign-in settings…" />}
     {!data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>

@@ -7,6 +7,7 @@ import { Button } from "./components/ui/button";
 import { ProjectSettings, type ProjectSettingsProps } from "./components/ProjectSettings";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
+import { LoadingPulse } from "./components/LoadingPulse";
 import {
   PROVIDER_LABEL, RUNTIME_LABEL, TRIGGER_LABEL, builderProblem, canRebuild, describeSnapshot, describeSources, nextPollDelay, pendingSince, rebuildMessage, relativeTime, runtimeDescription, shortCommit, shortDigest, shownRuntimes, withRequested,
   type SnapshotRecord, type SnapshotRuntime, type SnapshotState, type SourceContribution,
@@ -108,7 +109,7 @@ function Snapshots({ orgId, projectId }: { orgId: string; projectId: string }) {
     }
   }
 
-  if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
+  if (!records) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : <LoadingPulse label="Loading…" />;
   const shown = shownRuntimes(records, reported);
   const failed = records.some(record => describeSnapshot(record).kind === "failed");
   // Nothing to build from: no Rebuild, and the page points at Source settings instead.

@@ -6,6 +6,7 @@ import { PageTabs } from './components/PageTabs';
 import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
+import { LoadingPulse } from './components/LoadingPulse';
 import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
@@ -81,7 +82,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
     <PanelContentHeader title="Models"/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-    {loading&&<p role="status" className="text-sm text-muted-foreground">Loading models…</p>}
+    {loading&&<LoadingPulse label="Loading models…" />}
     {settings&&<>
       <PageTabs variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
         {value:'personal',label:'Personal',disabled:!!busy},

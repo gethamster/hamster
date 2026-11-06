@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { request, post } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { describeChange, changeDetail, canUndo, names } from "./vocabulary-feed.mjs";
 
 type Change = { id: string; termId: string; operation: string; origin: string; summary: Record<string, any>; evidenceCount: number; at: string; by: string; undoneAt?: string | null; undoneBy?: string | null };
@@ -39,7 +40,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
       {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
     </p>}
     {error && <p role="alert">{error}</p>}
-    {!changes && !error && <p className="muted-note" role="status">Loading…</p>}
+    {!changes && !error && <LoadingPulse label="Loading…" />}
     {changes?.length === 0 && !error && <p className="muted-note">No vocabulary changes yet.</p>}
     <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>
       <div>

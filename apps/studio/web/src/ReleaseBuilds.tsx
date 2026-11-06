@@ -10,6 +10,7 @@ import { Badge } from './components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
+import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type BuildSettings, type BuildDetails } from './managed-releases';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed' };
@@ -115,12 +116,12 @@ export function ReleaseBuilds({ orgId, projectId, selected = null }: { orgId: st
     </form>}
     </> : selected ? <>
       <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? stateLabel[detail.build.state] : 'Build details'}</h2><div className="release-metadata"><code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
-      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} /> : !error && <p role="status" className="text-sm text-muted-foreground">Loading build…</p>}
+      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} /> : !error && <LoadingPulse label="Loading build…" />}
     </> : <>
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
       ]} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
-      {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading builds…</p>}
+      {!data && !error && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
       {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}

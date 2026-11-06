@@ -9,6 +9,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
+import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import {
@@ -165,7 +166,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl || !projects.length} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setError(''); } }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
+    {!data && !error && <LoadingPulse label="Loading connections…" />}
     {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
       {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">

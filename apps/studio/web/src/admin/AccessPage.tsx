@@ -9,6 +9,7 @@ import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow } from '@/components/SettingsSection';
+import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Empty, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
 
@@ -89,7 +90,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
     {!selected && <Empty>{data.projects.length ? 'Open a project to manage its access.' : 'No projects available'}</Empty>}
-    {loading && <p role="status" className="text-sm text-muted-foreground">Loading access…</p>}
+    {loading && <LoadingPulse label="Loading access…" />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
       <section className="grid gap-3">
