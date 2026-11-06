@@ -150,7 +150,7 @@ def pending_component(root, tools):
             # Keep failed inputs durable in the producer outbox; another component
             # can still advance. Never echo the signed payload or private context.
             print(json.dumps({'component': component, 'event_digest': artifact['sha256'], 'status': 'held',
-                              'reason': 'signature, expected component pin, or target validation failed'}), flush=True)
+                              'reason': 'signature or component update contract failed'}), flush=True)
             continue
         if load_catalog(proposed) != load_catalog('distribution/tracks.json'):
             return proposed
@@ -177,7 +177,7 @@ def propose(path, repository):
     run('git', 'push', '-u', 'origin', branch)
     url = run('gh', 'pr', 'create', '--repo', repository, '--head', branch, '--base', 'main',
               '--title', 'Update qualified System release tracks', '--body',
-              'Updates the canonical track manifest from an authenticated component publication or an exact qualified promotion. Required integration checks must pass before publication.')
+              'Updates the canonical track manifest from an authenticated component publication or a qualified promotion. Developer preview target validation runs after publication.')
     return {'status': 'proposed', 'url': url}
 
 

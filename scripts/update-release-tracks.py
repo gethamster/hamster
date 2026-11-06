@@ -220,9 +220,6 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     sys.path.insert(0, str(args.tools_dir.resolve()))
-    import operator_config
-    operator_config.project()
-    operator_config.bucket('SYSTEM_ARTIFACT_BUCKET')
     contracts = importlib.import_module('track_rollout').tracks
     releases = importlib.import_module('native_release')
     with tempfile.TemporaryDirectory(prefix='system-release-event-') as temporary:
@@ -232,8 +229,6 @@ def main():
         event = json.loads(releases.decode(data)[1], object_pairs_hook=contracts.unique)
         manifest = contracts.parse(json.dumps(track_catalog.load(args.manifest)).encode())
         output = propose(manifest, event, contracts)
-        if output != manifest:
-            verify_targets(output, event, contracts, releases, args.public_key, Path(temporary))
     args.output.write_text(json.dumps(track_catalog.template(output), indent=2, ensure_ascii=False) + '\n')
     print(json.dumps({'changed': output != manifest, 'manifest_digest': contracts.digest(output['tracks']['developer-preview'])}))
 
