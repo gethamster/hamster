@@ -1111,6 +1111,10 @@ async fn record_transient_failure(
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     workspace::idle_one(state).await?;
+    // A completed thread its runtime left running is suspended by Studio.
+    if let Err(error) = minion::idle_one(state).await {
+        tracing::warn!(%error, "Idle thread suspension pending");
+    }
     // A suspension request becomes quiesced once the thread's history settles,
     // so the lifecycle owner can stop its environment.
     if let Err(error) = minion::reconcile_one(state).await {

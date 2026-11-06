@@ -177,6 +177,11 @@ pub(crate) async fn request_suspension(
     let prior = sqlx::query("SELECT operation_id,draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=$2")
         .bind(binding.thread).bind(binding.generation).fetch_optional(&mut **tx).await?;
     if let Some(prior) = prior {
+        // Studio's idle backstop already asked for this generation (`idle_one`): the
+        // runtime's own request is that suspension, so it ends there.
+        if prior.get::<String, _>("operation_id").starts_with(BACKSTOP) {
+            return Ok(false);
+        }
         if prior.get::<String, _>("operation_id") != op
             || prior.get::<String, _>("draft_checkpoint") != checkpoint
         {
@@ -342,6 +347,51 @@ async fn quiescence(state: &AppState, row: &sqlx::postgres::PgRow) -> AppResult<
         &history,
         usize::try_from(delivered).unwrap_or(usize::MAX),
     ))
+}
+
+/// Operation ID prefix of a suspension Studio requested for an idle thread.
+const BACKSTOP: &str = "backstop:";
+/// Audit action recording an idle thread Studio could not suspend.
+const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
+
+/// Suspend one completed thread its runtime left running, as `workspace::idle_one`
+/// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
+/// idle loop is otherwise its only suspender. It qualifies once no preview was used
+/// for 70 minutes, past any hold (10 minutes of use, held at most 60). The
+/// suspension names the draft checkpoint this generation last observed; with none
+/// observed, Studio invents none: it records the skip and tries again after another
+/// hold period. Quiescence still waits for any turn to end before the owner stops it.
+pub async fn idle_one(state: &AppState) -> AppResult<bool> {
+    let candidate = sqlx::query("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND COALESCE(e.last_preview_at,e.updated_at)<now()-interval '70 minutes' AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-interval '70 minutes') ORDER BY e.updated_at LIMIT 1")
+        .bind(BACKSTOP_SKIPPED)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(candidate) = candidate else {
+        return Ok(false);
+    };
+    let thread: Uuid = candidate.get("thread_id");
+    let generation: i64 = candidate.get("generation");
+    let Some(checkpoint) = candidate.get::<Option<String>, _>("checkpoint") else {
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,$3,$4)")
+            .bind(candidate.get::<Uuid, _>("org_id"))
+            .bind(thread)
+            .bind(BACKSTOP_SKIPPED)
+            .bind(json!({"generation":generation,"reason":"no draft checkpoint observed for this generation"}))
+            .execute(&state.pool)
+            .await?;
+        return Ok(true);
+    };
+    let mut tx = state.pool.begin().await?;
+    let changed = sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='active' AND COALESCE(last_preview_at,updated_at)<now()-interval '70 minutes'")
+        .bind(thread).bind(generation).execute(&mut *tx).await?;
+    if changed.rows_affected() == 1 {
+        sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")
+            .bind(thread).bind(generation).bind(candidate.get::<Uuid, _>("binding"))
+            .bind(format!("{BACKSTOP}{generation}")).bind(checkpoint)
+            .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 pub fn router() -> axum::Router<AppState> {

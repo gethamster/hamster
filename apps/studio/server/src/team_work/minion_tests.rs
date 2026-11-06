@@ -1640,6 +1640,139 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { unstalled(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { backstopped(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    Ok(())
+}
+
+/// A thread with its conversation and work in `state`, without an environment.
+async fn bare_thread(
+    pool: &PgPool,
+    (org, project, actor, grant): (Uuid, Uuid, Uuid, Uuid),
+    state: &str,
+) -> anyhow::Result<Uuid> {
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Bare','Contract')").bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(state).execute(pool).await?;
+    Ok(thread)
+}
+
+/// Studio suspends a completed thread its runtime left running past the preview
+/// hold, with the draft checkpoint the thread last observed; a thread with none is
+/// skipped and recorded, a held one is left alone, and the runtime's own later
+/// suspension is the same one.
+async fn backstopped(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let checkpoint = "c".repeat(64);
+    // Oldest first: idle with an observation, idle without one, used 5 minutes ago.
+    let mut threads = Vec::new();
+    for (age, used, observed) in [(3, 120, true), (2, 120, false), (1, 5, true)] {
+        let thread = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+        let sandbox = thread.to_string();
+        if observed {
+            sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+                .bind(thread)
+                .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":sandbox,"sandboxName":"tm-idle","generation":1,"phase":"active","draftCheckpoint":checkpoint}))
+                .execute(pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,preview_hold_started_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-idle',now()-make_interval(mins=>$3),CASE WHEN $3<10 THEN now()-make_interval(mins=>$3) END,now()-make_interval(days=>$4))")
+            .bind(thread).bind(&sandbox).bind(used).bind(age).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-idle','http://127.0.0.1:1/','{3000}')")
+            .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
+        threads.push(thread);
+    }
+    let skipped = |thread: Uuid| {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='thread.idle_backstop_skipped' AND (data->>'generation')::bigint=1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    let phase = |thread: Uuid| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT phase FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(pool)
+    };
+    for _ in 0..2 {
+        assert!(idle_one(state).await?);
+    }
+    assert!(
+        !idle_one(state).await?,
+        "a skip is recorded once per hold period"
+    );
+    let [idle, unobserved, held] = threads[..] else {
+        unreachable!()
+    };
+    assert_eq!(phase(idle).await?, "suspend_requested");
+    let requested: (String, String) = sqlx::query_as(
+        "SELECT operation_id,draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=1",
+    )
+    .bind(idle)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(requested, ("backstop:1".into(), checkpoint.clone()));
+    assert_eq!(
+        (phase(unobserved).await?, skipped(unobserved).await?),
+        ("active".into(), 1),
+        "no observed checkpoint: skipped and recorded, never invented"
+    );
+    assert_eq!(phase(held).await?, "active", "a held thread is left alone");
+    // The runtime's own suspension, with its own checkpoint, ends cleanly every time.
+    let binding: Uuid =
+        sqlx::query_scalar("SELECT id FROM team_delivery_bindings WHERE thread_id=$1")
+            .bind(idle)
+            .fetch_one(pool)
+            .await?;
+    let (live, _) = active(state, binding).await?;
+    for _ in 0..2 {
+        let mut tx = pool.begin().await?;
+        assert!(
+            !request_suspension(
+                &mut tx,
+                &live,
+                &json!({"operationId":"minion-idle-suspend","generation":1,"draftCheckpoint":"d".repeat(64)})
+            )
+            .await?,
+            "the backstop's suspension is the runtime's"
+        );
+        tx.commit().await?;
+    }
+    // Then it stops like any suspension and stays retained.
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(idle)
+        .execute(pool)
+        .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"acknowledge","threadId":idle,"generation":1}),
+    )
+    .await?;
+    let stopped = lifecycle_action(
+        state,
+        &json!({"action":"stopped","threadId":idle,"generation":1,"sandboxId":idle.to_string()}),
+    )
+    .await?;
+    assert_eq!(stopped["draftCheckpoint"], json!(checkpoint));
+    assert_eq!(
+        desired_of(state, idle).await?,
+        wants("stop", "suspended"),
+        "a backstopped delivered thread is retained"
+    );
     Ok(())
 }
 
@@ -1661,14 +1794,7 @@ async fn unstalled(
     // (it has no route), then a live one waiting behind both.
     let mut threads = Vec::new();
     for (age, grant) in [(3, ended), (2, grant), (1, grant)] {
-        let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
-        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
-            .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Stalled','Contract')").bind(thread).execute(pool).await?;
-        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
-            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
-        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
-            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(pool).await?;
+        let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
         sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,$2,'tm-stalled',now()-make_interval(days=>$3))")
             .bind(thread).bind(thread.to_string()).bind(age).execute(pool).await?;
         threads.push(thread);
