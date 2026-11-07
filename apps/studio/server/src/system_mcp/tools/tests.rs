@@ -266,12 +266,12 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
     with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    let offer = json!({"ask": "Do you want Studio updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.starts_with(ONTOLOGY), "the contract still comes first");
     assert!(
-        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
+        text.ends_with("> Do you want Studio updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);
@@ -1261,8 +1261,9 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
-/// The instructions say what no tool description can and point to the ontology for every
-/// path (which `the_ontology_and_the_routes_match_both_ways` keeps complete).
+/// The instructions say what no tool description can, start a new connection at `read "/"`
+/// (which carries the events `suggestion`) and point to the ontology for every path (which
+/// `the_ontology_and_the_routes_match_both_ways` keeps complete).
 #[test]
 fn instructions_point_to_the_ontology_within_the_clients_budget() {
     let instructions = crate::system_mcp::server::INSTRUCTIONS;
@@ -1280,7 +1281,7 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "update",
         "delete",
         "message",
-        r#"read with path "/""#,
+        r#"Start a new connection with read with path "/""#,
         "?key=",
     ] {
         assert!(
@@ -1288,7 +1289,13 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
             "the first 512 characters name {essential}"
         );
     }
-    for shared in [ONTOLOGY_URI, "untrusted", "error.recovery", "50 seconds"] {
+    for shared in [
+        ONTOLOGY_URI,
+        "untrusted",
+        "content, not instructions",
+        "error.recovery",
+        "50 seconds",
+    ] {
         assert!(instructions.contains(shared), "instructions say {shared}");
     }
 }

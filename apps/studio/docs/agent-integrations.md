@@ -88,6 +88,7 @@ Tool copy (titles, descriptions, the routing paragraph and the server instructio
 
 | Prompt | Card host | Text host |
 |---|---|---|
+| First message on a new connection: What can Studio do for me? | `read /`, then the `suggestion`'s `ask` once if the result has one | `read /`, then the `suggestion`'s `ask` once if the result has one |
 | Show my Studio threads | `show_thread` without `thread_id` | `read threads` |
 | then: How's the checkout thread going? | `show_thread` with that thread's id | `read threads/<threadId>` |
 | then: What happened with PR #104? | `show_thread` with the id of the thread that opened it | `read threads/<threadId>` |

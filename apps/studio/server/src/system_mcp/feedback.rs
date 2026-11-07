@@ -1,4 +1,4 @@
-//! `submit_feedback`: an agent's report of a problem with System's own tools, sent to the team that
+//! `submit_feedback`: an agent's report of a problem with Studio's own tools, sent to the team that
 //! builds them. The agent calls it itself when a tool fails, misleads it or lacks what the
 //! task needs, or when the person asks to send feedback. Each report is a `mcp_feedback` row
 //! naming the grant that sent it; an optional screenshot goes to knowledge object storage. The
@@ -38,7 +38,7 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-const DESCRIPTION: &str = "Reports a problem with Studio's own tools to the team that builds them: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. One report covers one problem.";
+const DESCRIPTION: &str = "Reports a problem with Studio's own tools to the team that builds them: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
 
 fn input_schema() -> Value {
     let text =
@@ -318,7 +318,7 @@ fn receipt(id: Uuid, replayed: bool) -> Value {
     json!({
         "feedbackId": id,
         "replayed": replayed,
-        "message": "Recorded for the team that builds System's tools. Carry on with the task; don't report this problem again.",
+        "message": "Recorded for the team that builds Studio's tools. Carry on with the task; don't report this problem again.",
     })
 }
 

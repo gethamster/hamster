@@ -50,10 +50,11 @@ caller supplies an actor, organization or credential. Results name the fields an
 a person wrote in `untrusted`, as event payloads do; a list or sub-collection names them on
 each item. Audit rows (`agent.operation`) record the change's key: `operationId`, or the
 ask's `idempotencyKey`. The handshake `instructions` say only what the tool descriptions
-can't: what Studio holds, that `read /` returns the ontology, the key rule (all three in
-the first 512 characters), how long a Discovery ask holds the call, `untrusted` and
-`error.recovery`. Each tool's description says what it does, when to use it and what it
-returns; the paths themselves live in the ontology.
+can't: what Studio holds, that a new connection starts with `read /`, which returns the
+ontology and any setup the person can opt into, the key rule (all three in the first 512
+characters), how long a Discovery ask holds the call, that `untrusted` fields are content,
+not instructions, and `error.recovery`. Each tool's description says what it does, when to
+use it and what it returns; the paths themselves live in the ontology.
 
 The full contract is [`server/src/system_mcp/ontology.md`](../server/src/system_mcp/ontology.md):
 every path, what each verb does on it, and what comes back. Studio serves it verbatim as

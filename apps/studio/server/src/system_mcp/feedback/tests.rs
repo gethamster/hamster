@@ -36,6 +36,7 @@ fn the_definition_says_when_to_use_it_and_what_a_report_holds() {
         "Use this when a Studio tool problem blocks the task",
         "when the person asks to send feedback",
         "A report describes the tool call: what you sent, what came back and what you expected",
+        "Keep the person's own conversation and any secrets out of the report",
         "One report covers one problem",
     ] {
         assert!(description.contains(rule), "{rule}");

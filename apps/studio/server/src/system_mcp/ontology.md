@@ -174,12 +174,12 @@ proposal is waiting for the person to decide.
 |---|---|---|---|
 | read | `help` | none | Your client, the event webhooks this connection holds, and the steps that let it receive events. While the connection cannot hear events yet, also a `suggestion`: one question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. |
 
-For a new connection that cannot hear events yet, `read /` (your first call) and `read help`
-both return a `suggestion`: ask the person its `ask` one time, then follow it. A client that
-supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with Cloud selected) or
-a dot, subscribes itself (`events/subscribe`) to what the person asks it to watch. Any other
-client, such as a Grok routine or a Cursor automation, gets events through a webhook: set it
-with `update webhook`, or the person adds it in Studio settings.
+A new connection starts with `read /`. While it cannot hear events yet, `read /` and
+`read help` both return a `suggestion`: ask the person its `ask` one time, then follow it.
+A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
+Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the person asks it
+to watch. Any other client, such as a Grok routine or a Cursor automation, gets events
+through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
 ## webhook
 

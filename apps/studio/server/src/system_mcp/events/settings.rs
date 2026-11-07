@@ -371,7 +371,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
 }
 
 /// The product's name in what the agent says to the person.
-const PRODUCT: &str = "Supabuild";
+const PRODUCT: &str = "Studio";
 
 /// The offer an agent makes once, when its connection cannot hear events yet.
 fn suggestion(receiver: &str) -> Value {
