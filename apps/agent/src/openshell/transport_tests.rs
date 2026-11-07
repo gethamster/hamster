@@ -6,7 +6,7 @@ use std::sync::{
 };
 #[path = "transport_fixture.rs"]
 mod fixture;
-use fixture::{fixture, fixture_options, fixture_with_creation};
+use fixture::{REFUSAL, Refusal, fixture, fixture_options, fixture_with_creation};
 
 #[tokio::test]
 async fn native_grpc_stream_roundtrips_binary_stdin_stdout_and_exit() {
@@ -259,8 +259,13 @@ async fn create_sends_versioned_vm_policy_without_overriding_workload_template()
 async fn native_operations_use_the_pinned_rust_workspace_helper_contract() {
     use adam::{InternalSandboxSession, SandboxRemovePathOptions, SandboxSpawnOptions};
     let captured = Arc::new(Mutex::new(Vec::new()));
-    let (rpc, server) =
-        fixture_options(None, Some(captured.clone()), "openshell-kata-workspace/1\n").await;
+    let (rpc, server) = fixture_options(
+        None,
+        Some(captured.clone()),
+        "openshell-kata-workspace/1\n",
+        None,
+    )
+    .await;
     let remote = Arc::new(super::session::Remote::new(
         rpc.config.clone(),
         "system-test".into(),
@@ -361,7 +366,7 @@ async fn an_incompatible_guest_helper_never_starts_user_commands() {
         "openshell-kata-workspace/1\nextra",
     ] {
         let captured = Arc::new(Mutex::new(Vec::new()));
-        let (rpc, server) = fixture_options(None, Some(captured.clone()), protocol).await;
+        let (rpc, server) = fixture_options(None, Some(captured.clone()), protocol, None).await;
         let remote = super::session::Remote::new(
             rpc.config.clone(),
             "system-test".into(),
@@ -380,6 +385,41 @@ async fn an_incompatible_guest_helper_never_starts_user_commands() {
         };
         assert!(error.to_string().contains("workspace helper"));
         assert_eq!(captured.lock().unwrap().len(), 1);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn exec_stream_refusals_keep_the_gateway_message() {
+    use adam::{InternalSandboxSession, SandboxSpawnOptions};
+    for refusal in [Refusal::Helper, Refusal::Command] {
+        let (rpc, server) = fixture_options(
+            None,
+            Some(Arc::default()),
+            "openshell-kata-workspace/1\n",
+            Some(refusal),
+        )
+        .await;
+        let remote = super::session::Remote::new(
+            rpc.config.clone(),
+            "system-test".into(),
+            Some("00000000-0000-4000-8000-000000000099".into()),
+        );
+        remote.admit(rpc.context.clone()).await.unwrap();
+        let error = match remote
+            .spawn(SandboxSpawnOptions {
+                cmd: "/bin/true".into(),
+                ..Default::default()
+            })
+            .await
+        {
+            Ok(process) => {
+                process.close_stdin().await.unwrap();
+                process.wait().await.unwrap_err()
+            }
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains(REFUSAL), "{error}");
         server.abort();
     }
 }

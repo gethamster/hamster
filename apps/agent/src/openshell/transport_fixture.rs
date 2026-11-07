@@ -14,12 +14,23 @@ use std::{
 };
 use tonic::{Request, Response, Status};
 
+/// The gateway's explanation for a refused exec stream, which errors must keep.
+pub(super) const REFUSAL: &str = "caller has reached the durable mutation admission limit";
+
+/// Which captured exec stream the gateway refuses after it has started.
+#[derive(Clone, Copy)]
+pub(super) enum Refusal {
+    Helper,
+    Command,
+}
+
 #[derive(Clone)]
 struct Fixture {
     root: Arc<tempfile::TempDir>,
     creation: Option<Arc<AtomicBool>>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    refusal: Option<Refusal>,
     token: String,
 }
 impl tonic::server::NamedService for Fixture {
@@ -37,6 +48,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
         let creation = self.creation.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let refusal = self.refusal;
         let token = self.token.clone();
         Box::pin(async move {
             if request.uri().path().ends_with("/GetSandboxPolicyStatus") {
@@ -69,6 +81,7 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
                         root,
                         capture,
                         helper_protocol,
+                        refusal,
                         token,
                     },
                     request,
@@ -81,6 +94,7 @@ struct ExecFixture {
     root: Arc<tempfile::TempDir>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    refusal: Option<Refusal>,
     token: String,
 }
 impl tonic::server::StreamingService<wire::Input> for ExecFixture {
@@ -92,6 +106,7 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
         let root = self.root.clone();
         let capture = self.capture.clone();
         let helper_protocol = self.helper_protocol;
+        let refusal = self.refusal;
         let token = self.token.clone();
         Box::pin(async move {
             if request
@@ -130,6 +145,11 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
             }
             if let Some(capture) = capture {
                 let is_protocol = start.command == ["/usr/local/bin/kata-workspace", "protocol"];
+                let refused = match refusal {
+                    Some(Refusal::Helper) => is_protocol,
+                    Some(Refusal::Command) => !is_protocol,
+                    None => false,
+                };
                 capture.lock().unwrap().push(start);
                 let (sender, receiver) = tokio::sync::mpsc::channel(1);
                 tokio::spawn(async move {
@@ -144,11 +164,14 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
                             .await
                             .unwrap();
                     }
-                    let _ = sender
-                        .send(Ok(wire::Event {
+                    let event = if refused {
+                        Err(Status::resource_exhausted(REFUSAL))
+                    } else {
+                        Ok(wire::Event {
                             payload: Some(wire::event::Payload::Exit(wire::Exit { exit_code: 0 })),
-                        }))
-                        .await;
+                        })
+                    };
+                    let _ = sender.send(event).await;
                 });
                 return Ok(Response::new(Box::pin(futures::stream::unfold(
                     receiver,
@@ -454,12 +477,13 @@ pub(super) async fn fixture() -> (Rpc, tokio::task::JoinHandle<()>) {
 pub(super) async fn fixture_with_creation(
     creation: Option<Arc<AtomicBool>>,
 ) -> (Rpc, tokio::task::JoinHandle<()>) {
-    fixture_options(creation, None, "openshell-kata-workspace/1\n").await
+    fixture_options(creation, None, "openshell-kata-workspace/1\n", None).await
 }
 pub(super) async fn fixture_options(
     creation: Option<Arc<AtomicBool>>,
     capture: Option<Arc<Mutex<Vec<wire::Exec>>>>,
     helper_protocol: &'static str,
+    refusal: Option<Refusal>,
 ) -> (Rpc, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -476,6 +500,7 @@ pub(super) async fn fixture_options(
                 creation,
                 capture,
                 helper_protocol,
+                refusal,
                 token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
@@ -548,6 +573,7 @@ pub(super) async fn tls_fixture() -> (
                 creation: None,
                 capture: None,
                 helper_protocol: "openshell-kata-workspace/1\n",
+                refusal: None,
                 token: _identity.token.clone(),
             })
             .serve_with_incoming(incoming)
