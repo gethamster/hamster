@@ -626,10 +626,9 @@ async fn an_unanswered_restart_never_deletes_the_sandbox() {
 
 #[tokio::test]
 async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
-    // The provider reports Ready while nothing inside answers (for example guest
-    // SSH wedged): restarting the agent in place alone would loop forever.
+    // Ready but unanswered (for example guest SSH wedged): reboot until the
+    // threshold, then replace.
     for (losses, expected) in [
-        (1, vec![format!("stop {NAME}"), format!("start {NAME}")]),
         (2, vec![format!("stop {NAME}"), format!("start {NAME}")]),
         (
             3,
@@ -645,11 +644,18 @@ async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
 
 #[test]
 fn in_place_recovery_escalates_with_consecutive_losses() {
-    assert_eq!(InPlace::after(0), InPlace::Restart);
-    assert_eq!(InPlace::after(1), InPlace::Restart);
-    assert_eq!(InPlace::after(2), InPlace::Reboot);
-    assert_eq!(InPlace::after(3), InPlace::Replace);
-    assert_eq!(InPlace::after(40), InPlace::Replace);
+    for running in [false, true] {
+        let first = if running {
+            InPlace::Reboot
+        } else {
+            InPlace::Start
+        };
+        assert_eq!(InPlace::after(0, running), first);
+        assert_eq!(InPlace::after(1, running), first);
+        assert_eq!(InPlace::after(2, running), InPlace::Reboot);
+        assert_eq!(InPlace::after(3, running), InPlace::Replace);
+        assert_eq!(InPlace::after(40, running), InPlace::Replace);
+    }
 }
 
 #[tokio::test]

@@ -152,7 +152,7 @@ fn refused_replay(error: &anyhow::Error) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InPlace {
     /// Start the stopped sandbox; its entry boots the next generation.
-    Restart,
+    Start,
     /// Stop and start the sandbox, keeping its files.
     Reboot,
     /// Delete the sandbox and create a successor.
@@ -160,9 +160,13 @@ enum InPlace {
 }
 
 impl InPlace {
-    fn after(losses: u32) -> Self {
+    /// A running sandbox's entry already consumed a boot (see
+    /// `apps/studio/server/examples/thread-minion/entry.sh`), so starting it changes
+    /// nothing; it reboots instead.
+    fn after(losses: u32, running: bool) -> Self {
         match losses {
-            0 | 1 => Self::Restart,
+            0 | 1 if running => Self::Reboot,
+            0 | 1 => Self::Start,
             2 => Self::Reboot,
             _ => Self::Replace,
         }
@@ -1286,13 +1290,14 @@ impl Owner {
                 .and_then(|p| p.sandbox_id.clone())
         {
             // A lost agent in a surviving sandbox boots its next generation in
-            // place, keeping its identity and drafts. Repeated losses reboot the
-            // sandbox, then replace it; drafts restore from checkpoints.
+            // place, keeping its identity and drafts: a stopped sandbox starts, a
+            // running one reboots so its entry consumes the next boot. Repeated
+            // losses replace it; drafts restore from checkpoints.
             let mode = self.in_place(&key, running);
             let woke = match mode {
                 InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
                 InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
-                InPlace::Restart => self.wake_workspace_in_place(&key, &sandbox).await,
+                InPlace::Start => self.wake_workspace_in_place(&key, &sandbox).await,
             };
             match woke {
                 Ok(()) => return self.boot_workspace(project, &sandbox, generation).await,
@@ -1380,16 +1385,9 @@ impl Owner {
             .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
     }
 
-    /// A running sandbox never restarts in place: starting it changes nothing inside.
-    /// Its entry consumed an earlier generation's boot, and its agent, while one
-    /// runs, still serves with that generation's key, so every Studio request
-    /// signed for the next generation is refused (401). It reboots instead, so the
-    /// entry consumes the next generation's boot.
+    /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
     fn in_place(&self, key: &str, running: bool) -> InPlace {
-        match InPlace::after(self.unanswered.get(key).copied().unwrap_or(0)) {
-            InPlace::Restart if running => InPlace::Reboot,
-            mode => mode,
-        }
+        InPlace::after(self.unanswered.get(key).copied().unwrap_or(0), running)
     }
 
     async fn reboot_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
