@@ -224,9 +224,9 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
     ))
 }
 
-/// The project's GitHub repositories (`owner/name:branch`, space separated) and
-/// the git author for the member who started the thread. Names were validated
-/// by Studio; anything else is dropped rather than passed to the shell.
+/// The project's GitHub repositories (`owner/name:branch`, space separated).
+/// Names were validated by Studio; anything else is dropped rather than passed
+/// to the shell.
 fn repository_environment(activation: &Value) -> String {
     let safe = |value: &str, extra: &[u8]| {
         !value.is_empty()
@@ -255,22 +255,41 @@ fn repository_environment(activation: &Value) -> String {
     if repositories.is_empty() {
         return String::new();
     }
-    let mut environment = format!(
+    format!(
         "SYSTEM_REPOSITORIES={}\n",
         shell_quote(&repositories.join(" "))
-    );
+    )
+}
+
+/// The git author for the member who started the thread, for commits to any
+/// provider's repository. A display name may contain spaces or non-ASCII
+/// letters; the shell quoting keeps it literal, so only control characters and
+/// unexpected email bytes are dropped.
+fn author_environment(activation: &Value) -> String {
+    let has_repositories = activation["repositories"]
+        .as_array()
+        .is_some_and(|repositories| !repositories.is_empty());
     let author = &activation["gitAuthor"];
-    if let (Some(name), Some(email)) = (author["name"].as_str(), author["email"].as_str())
-        && safe(name, b"")
-        && safe(email, b"@+")
-    {
-        environment.push_str(&format!(
-            "SYSTEM_GIT_AUTHOR_NAME={}\nSYSTEM_GIT_AUTHOR_EMAIL={}\n",
-            shell_quote(name),
-            shell_quote(email)
-        ));
+    let (Some(name), Some(email)) = (author["name"].as_str(), author["email"].as_str()) else {
+        return String::new();
+    };
+    let name = name.trim();
+    let valid_name = !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control);
+    let valid_email = email.len() <= 255
+        && email.matches('@').count() == 1
+        && !email.starts_with('@')
+        && !email.ends_with('@')
+        && email
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.@+".contains(&b));
+    if !has_repositories || !valid_name || !valid_email {
+        return String::new();
     }
-    environment
+    format!(
+        "SYSTEM_GIT_AUTHOR_NAME={}\nSYSTEM_GIT_AUTHOR_EMAIL={}\n",
+        shell_quote(name),
+        shell_quote(email)
+    )
 }
 
 /// A separately scoped Our Git credential serves one repository per project.
@@ -483,6 +502,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     }
     environment.push_str(&repository_environment(activation));
     environment.push_str(&our_git_environment(activation)?);
+    environment.push_str(&author_environment(activation));
     if let Some(thread) = binding.thread_id() {
         let id = uuid::Uuid::parse_str(thread).context("thread source branch identity")?;
         environment.push_str(&format!(
@@ -843,6 +863,14 @@ mod repository_tests {
     fn our_git_boot_keeps_the_exact_remote_and_rejects_retargeting() {
         let mut activation = serde_json::json!({"repositories":[{"provider":"our_git","fullName":"org/project","defaultBranch":"main","remote":"https://git.example/org/project.git"}]});
         assert_eq!(repository_environment(&activation), "");
+        activation["gitAuthor"] =
+            serde_json::json!({"name":"Ada O'Neil","email":"ada@example.com"});
+        assert_eq!(
+            author_environment(&activation),
+            "SYSTEM_GIT_AUTHOR_NAME='Ada O'\\''Neil'\nSYSTEM_GIT_AUTHOR_EMAIL='ada@example.com'\n"
+        );
+        activation["gitAuthor"]["name"] = serde_json::json!("Ada\nSYSTEM_X=1");
+        assert_eq!(author_environment(&activation), "");
         assert_eq!(
             our_git_environment(&activation).unwrap(),
             "SYSTEM_OUR_GIT_REPOSITORIES='org/project|main|https://git.example/org/project.git'\n"
@@ -876,7 +904,11 @@ mod repository_tests {
         });
         assert_eq!(
             repository_environment(&activation),
-            "SYSTEM_REPOSITORIES='acme/web:main acme/api:release/2026'\nSYSTEM_GIT_AUTHOR_NAME='octo-cat'\nSYSTEM_GIT_AUTHOR_EMAIL='42+octo-cat@users.noreply.github.com'\n"
+            "SYSTEM_REPOSITORIES='acme/web:main acme/api:release/2026'\n"
+        );
+        assert_eq!(
+            author_environment(&activation),
+            "SYSTEM_GIT_AUTHOR_NAME='octo-cat'\nSYSTEM_GIT_AUTHOR_EMAIL='42+octo-cat@users.noreply.github.com'\n"
         );
         assert_eq!(
             repository_environment(&serde_json::json!({"repositories": []})),

@@ -55,14 +55,37 @@ pub(crate) async fn thread_repositories(
             "The retained source binding is invalid.".into(),
         ));
     }
-    let author: Option<(i64, String)> =
+    Ok((json!(bindings), git_author(tx, actor).await?))
+}
+
+/// Commits are authored as the member who started the thread, for every
+/// provider. A linked GitHub account wins so commits mirrored from Our Git to
+/// GitHub attribute to the same person; otherwise their Studio identity.
+async fn git_author(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+) -> AppResult<Value> {
+    let github: Option<(i64, String)> =
         sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
             .bind(actor)
             .fetch_optional(&mut **tx)
             .await?;
-    Ok((json!(bindings), author.map_or(Value::Null, |(id, login)| {
-        json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")})
-    })))
+    if let Some((id, login)) = github {
+        return Ok(
+            json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")}),
+        );
+    }
+    let member: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT name,email FROM users WHERE id=$1 AND active")
+            .bind(actor)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(match member {
+        Some((name, Some(email))) if !name.trim().is_empty() && !email.is_empty() => {
+            json!({"name": name.trim(), "email": email})
+        }
+        _ => Value::Null,
+    })
 }
 
 #[derive(sqlx::FromRow)]

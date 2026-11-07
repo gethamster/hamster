@@ -287,6 +287,12 @@ async fn seed_logins(pool: &PgPool, root: &std::path::Path) -> anyhow::Result<()
             .bind(fixture)
             .fetch_one(pool)
             .await?;
+        // A real sign-in records the member's email; commits they start are authored with it.
+        sqlx::query("UPDATE users SET email=$2 WHERE id=$1 AND email IS NULL")
+            .bind(user)
+            .bind(email)
+            .execute(pool)
+            .await?;
         if !logins["accounts"][fixture].is_object() {
             let mut random = [0u8; 18];
             getrandom::fill(&mut random).map_err(|e| anyhow::anyhow!("random: {e}"))?;
