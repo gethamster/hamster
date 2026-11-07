@@ -12,8 +12,8 @@ export function recoveryNotice(recovery) {
   const title = recovery.restarted ? 'Environment restarted' : 'Environment replaced';
   const window = recovery.captureWindowSeconds;
   let detail;
-  // The recovery is the fold the agent was told: an earlier unsent loss can leave files gone,
-  // or code restored to a checkpoint, even when the latest change was a restart in place.
+  // The recovery is the fold the agent was told: an earlier loss the notice also covers can
+  // leave files gone, or code restored to a checkpoint, even when the latest change was a restart in place.
   if (recovery.filesLost) {
     detail = 'An environment was lost without a code checkpoint, so its files could not be recovered. The agent is re-establishing them.';
   } else if (recovery.restarted && !recovery.checkpointSavedAt) {

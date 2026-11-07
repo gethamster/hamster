@@ -16,9 +16,9 @@ test('notice states the window, variants, and goes quiet once reconciled', () =>
   assert.match(recoveryNotice({ ...base, captureWindowSeconds: null, withinBound: false }).detail, /could not be measured/);
   const restarted = recoveryNotice({ ...base, restarted: true, ...noRestore });
   assert.match(restarted.detail, /Files were kept; the step in progress was interrupted/);
-  // A restart after an unsent loss without a checkpoint does not claim the files were kept.
+  // A restart after an earlier loss without a checkpoint does not claim the files were kept.
   assert.match(recoveryNotice({ ...base, restarted: true, filesLost: true }).detail, /could not be recovered/);
-  // Nor after an unsent replacement that restored a checkpoint: the code was rolled back.
+  // Nor after an earlier replacement that restored a checkpoint: the code was rolled back.
   const restoredFirst = recoveryNotice({ ...base, restarted: true });
   assert.equal(restoredFirst.title, 'Environment restarted');
   assert.match(restoredFirst.detail, /restored to a checkpoint from about 45 seconds/);
