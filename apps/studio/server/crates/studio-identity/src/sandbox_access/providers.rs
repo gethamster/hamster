@@ -98,66 +98,6 @@ impl SandboxAccess {
         wire::decode(response_name, &response.into_inner()).map_err(|_| Error::Unavailable)
     }
 
-    async fn profile(
-        &self,
-        profile: &str,
-        nonce: &str,
-        member: Uuid,
-        organization: Uuid,
-    ) -> Result<Value, Error> {
-        self.provider_rpc(
-            "GetProviderProfile",
-            "GetProviderProfileRequest",
-            "ProviderProfileResponse",
-            json!({"id":profile}),
-            nonce,
-            member,
-            organization,
-        )
-        .await
-    }
-
-    /// Copy a fixed profile (member Claude subscription, GitHub tokens) from the primary
-    /// gateway, where the installation holds it, into this gateway when it is missing.
-    pub(super) async fn mirror_profile(
-        &self,
-        primary: &Self,
-        profile: &str,
-        member: Uuid,
-        organization: Uuid,
-    ) -> Result<(), Error> {
-        let nonce = format!("mirror-profile:{profile}:{}", Uuid::new_v4());
-        match self.profile(profile, &nonce, member, organization).await {
-            Ok(_) => return Ok(()),
-            Err(Error::Status(tonic::Code::NotFound)) => {}
-            Err(error) => return Err(error),
-        }
-        let mut existing = primary
-            .profile(profile, &nonce, member, organization)
-            .await?;
-        let Some(object) = existing["profile"].as_object_mut() else {
-            return Err(Error::Unavailable);
-        };
-        for key in ["resourceVersion", "source", "scope"] {
-            object.remove(key);
-        }
-        let result = self
-            .provider_rpc(
-                "ImportProviderProfiles",
-                "ImportProviderProfilesRequest",
-                "ImportProviderProfilesResponse",
-                json!({"profiles":[{"profile":existing["profile"]}]}),
-                &nonce,
-                member,
-                organization,
-            )
-            .await?;
-        if result["imported"] != true {
-            return Err(Error::Unavailable);
-        }
-        Ok(())
-    }
-
     /// Create an exact library profile, then store credentials and refresh material at the gateway.
     pub async fn connect_provider(
         &self,
@@ -497,6 +437,10 @@ fn standard_profile(resolved: &Resolved) -> Result<Resolved, Error> {
     )
     .map_err(|_| Error::NotConfigured)
 }
+
+#[cfg(test)]
+#[path = "dual_tests.rs"]
+mod dual_tests;
 
 #[cfg(test)]
 mod runtime_tests {

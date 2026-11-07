@@ -69,7 +69,10 @@ its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
 as a mounted `*_FILE`). All five are set together or not at all. The tenant
 workspace also needs the `github-user` and `github-installation` provider
 profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
-other profiles.
+other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import
+these and `claude-subscription` into both gateways: Studio may write providers of
+these types but not read or import their profiles, so it cannot copy them between
+gateways.
 
 The gateway imports a profile only when its id is missing, so updating the example
 does not change an installed one. Installations that followed the release steps of

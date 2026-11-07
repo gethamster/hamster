@@ -266,3 +266,26 @@ fn owner_reads_provider_installation_without_provider_secrets() {
     retargeted["receiptId"] = json!(REQUEST_ID);
     assert!(request("GetSandboxProviderStatus", retargeted, Caller::Owner).is_err());
 }
+
+/// Operators import the fixed profiles into every gateway; Studio writes providers of
+/// those types (a secret on the primary, a relay reference on the normal gateway) but
+/// never reads or imports the profiles themselves.
+#[test]
+fn studio_writes_fixed_profile_providers_but_never_reads_or_imports_their_profiles() {
+    for value in ["synthetic-github-token", "openshell:shared-credential"] {
+        let body = json!({
+            "provider": {
+                "metadata": {"name": "github-user-0123456789ab"},
+                "type": "github-user",
+                "profileWorkspace": WORKSPACE,
+                "credentials": {"GITHUB_USER_TOKEN": value}
+            },
+            "requestId": REQUEST_ID
+        });
+        request("CreateProvider", body, Caller::Studio).expect("fixed-profile provider write");
+    }
+    for id in ["github-user", "github-installation", "claude-subscription"] {
+        assert!(request("GetProviderProfile", json!({"id": id}), Caller::Studio).is_err());
+        assert!(import(json!({"id": id, "displayName": id})).is_err());
+    }
+}

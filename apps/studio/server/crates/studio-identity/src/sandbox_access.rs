@@ -338,8 +338,9 @@ impl SandboxAccess {
     }
 
     /// Give the normal gateway a fixed-profile provider that resolves through the
-    /// credential relay from the primary gateway, which alone holds the secret. Its
-    /// profile is copied from the primary when the normal gateway lacks it.
+    /// credential relay from the primary gateway, which alone holds the secret. The
+    /// operator imports the fixed profiles into both gateways; sandbox-access lets
+    /// Studio read or import only connection-owned profiles.
     pub async fn mirror_shared(
         &self,
         provider: &str,
@@ -351,11 +352,7 @@ impl SandboxAccess {
         if !self.dual {
             return Ok(());
         }
-        let standard = self.for_runtime("standard");
-        standard
-            .mirror_profile(&self.for_runtime("docker"), profile, member, organization)
-            .await?;
-        standard
+        self.for_runtime("standard")
             .save_one(
                 provider,
                 profile,
