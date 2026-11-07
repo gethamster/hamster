@@ -177,6 +177,10 @@ impl InPlace {
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
+/// Where the owner uploads a generation's boot; the entry consumes it into `current/`.
+const BOOT: &str = "/sandbox/.system-minion/boot";
+/// The binding the entry consumed, which the answering agent serves.
+const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // access rate limit (120/min per tenant) caps this near 30 environments.
@@ -533,7 +537,8 @@ impl Owner {
         }
     }
 
-    /// Publishes a generation whose agent answers and tells System it is ready.
+    /// Publishes a generation whose agent answers with this boot's binding and
+    /// tells System it is ready.
     async fn report_ready(&mut self, ready: Ready) -> Result<()> {
         match ready {
             Ready::Thread {
@@ -544,6 +549,8 @@ impl Owner {
                 started,
             } => {
                 let name = self.store.get(&thread)?.name.clone();
+                self.ensure_served(&thread, &name, &sandbox, &binding, generation)
+                    .await?;
                 self.publish_route(&thread)?;
                 let preparation = self.observe_preparation(&thread, &name, &sandbox).await;
                 self.api(
@@ -566,6 +573,8 @@ impl Owner {
             } => {
                 let key = workspace_key(&project);
                 let name = self.store.get(&key)?.name.clone();
+                self.ensure_served(&key, &name, &sandbox, &binding, generation)
+                    .await?;
                 self.publish_route(&key)?;
                 self.api(json!({"action": "workspace_ready", "projectId": project,
                     "generation": generation}))
@@ -579,6 +588,53 @@ impl Owner {
             }
         }
         Ok(())
+    }
+
+    /// The sandbox keeps `boot/` across restarts and the entry consumes any ready
+    /// boot it finds at start, before this generation's upload. An earlier boot left
+    /// unconsumed is therefore what an answering agent may serve, with a binding
+    /// System has fenced. Such a generation is reported lost, never ready, and its
+    /// own now-unconsumed upload is cleared so the next start waits for its boot.
+    async fn ensure_served(
+        &mut self,
+        key: &str,
+        name: &str,
+        sandbox: &str,
+        binding: &str,
+        generation: i64,
+    ) -> Result<()> {
+        let authority = self.authority(key)?;
+        let served = self
+            .placement
+            .capture(
+                &authority,
+                name,
+                sandbox,
+                vec!["/bin/cat".into(), SERVED_BINDING.into()],
+            )
+            .await?;
+        let served: Value = serde_json::from_slice(&served).context("served binding")?;
+        if served["bindingId"].as_str() == Some(binding) {
+            return Ok(());
+        }
+        let cleared = self
+            .placement
+            .exec(
+                &authority,
+                name,
+                sandbox,
+                vec!["/bin/rm".into(), "-rf".into(), BOOT.into()],
+                Vec::new(),
+            )
+            .await;
+        let reason = format!(
+            "the agent serves binding {} of generation {}, not this boot's {binding}",
+            served["bindingId"], served["generation"]
+        );
+        let record = self.store.get(key)?.clone();
+        self.report_lost(key, &record, generation, &reason).await;
+        cleared.context("clearing the unconsumed boot")?;
+        bail!("generation {generation}: {reason}")
     }
 
     /// Moves one environment toward System's desired state (ADR 0010). A phase

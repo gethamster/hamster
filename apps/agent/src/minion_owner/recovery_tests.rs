@@ -57,6 +57,8 @@ struct Scripted {
     transfer_fails: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
+    /// The `binding.json` the entry moved into `current/` and the agent serves.
+    serving: Mutex<Option<Value>>,
 }
 
 impl Scripted {
@@ -99,7 +101,17 @@ impl Placement for Scripted {
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
     }
-    async fn capture(&self, _: &Authority, _: &str, _: &str, _: Vec<String>) -> Result<Vec<u8>> {
+    async fn capture(
+        &self,
+        _: &Authority,
+        _: &str,
+        _: &str,
+        command: Vec<String>,
+    ) -> Result<Vec<u8>> {
+        if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
+            let serving = self.serving.lock().unwrap().clone();
+            return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
+        }
         Ok(b"openshell-kata-workspace/1\n".to_vec())
     }
     async fn sync_providers(
@@ -270,6 +282,9 @@ impl Placement for Scripted {
             !command.get(1).is_some_and(|value| value == "quiesce"),
             "quiescence and export must share one admitted execution"
         );
+        if command == ["/bin/rm", "-rf", BOOT] {
+            self.log(format!("clear boot {name}"));
+        }
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
             self.uploads
@@ -1962,6 +1977,7 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
         .unwrap();
     h.owner
         .await_ready(THREAD, agent.address().port(), booted(THREAD));
+    *h.placement.serving.lock().unwrap() = Some(json!({"bindingId":"binding-4","generation":4}));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !h.owner.booting[THREAD].probe.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1975,6 +1991,85 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0]["generation"], 4);
     assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
+
+#[tokio::test]
+async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready() {
+    // The sandbox keeps `boot/` across restarts, and the entry consumes any ready boot
+    // it finds at start, before the owner uploads this generation's. An earlier
+    // unconsumed upload leaves the agent answering with a binding System has fenced.
+    for workspace in [false, true] {
+        let (ready, lost, subject) = if workspace {
+            ("workspace_ready", "workspace_lost", "project-1")
+        } else {
+            ("ready", "lost", THREAD)
+        };
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle(ready, 200), lifecycle(lost, 200)],
+        )
+        .await;
+        let agent = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&agent)
+            .await;
+        let key = if workspace {
+            workspace_key(subject)
+        } else {
+            THREAD.into()
+        };
+        let record = h.owner.store.get(THREAD).unwrap().clone();
+        let principal: system_identity::Principal =
+            serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
+                .unwrap();
+        h.owner
+            .store
+            .put(
+                &key,
+                Record {
+                    kind: workspace.then(|| "workspace".into()),
+                    verify_key: Some("verify-key".into()),
+                    system_principal: Some(principal),
+                    ..record
+                },
+            )
+            .unwrap();
+        let generation = if workspace {
+            Ready::Workspace {
+                project: subject.into(),
+                sandbox: SANDBOX.into(),
+                generation: 4,
+                binding: "binding-4".into(),
+                started: Instant::now(),
+            }
+        } else {
+            booted(THREAD)
+        };
+        *h.placement.serving.lock().unwrap() =
+            Some(json!({"bindingId":"binding-3","generation":3}));
+        h.owner
+            .await_ready(&key, agent.address().port(), generation);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !h.owner.booting[&key].probe.is_finished() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        h.owner.settle_boots().await;
+
+        assert!(h.sent(ready).await.is_empty(), "{ready}");
+        let reports = h.sent(lost).await;
+        assert_eq!(reports.len(), 1, "{lost}");
+        assert_eq!(reports[0]["generation"], 4);
+        let reason = reports[0]["reason"].as_str().unwrap();
+        assert!(reason.contains("binding-3"), "{reason}");
+        // The unconsumed upload is cleared, so the next start waits for its own boot.
+        assert_eq!(h.placement.calls(), [format!("clear boot {NAME}")]);
+        assert!(!h.owner.backoff.ready(subject, Instant::now()));
+    }
 }
 
 #[tokio::test]
