@@ -29,8 +29,6 @@ export function Providers() {
   const [error,setError] = useState('');
   const [removing,setRemoving] = useState<string>();
   const [signIn,setSignIn] = useState<ProviderSignIn>();
-  // A rejected code restarts the sign-in at a new link without starting a new attempt.
-  const [signInLink,setSignInLink] = useState('');
   const [code,setCode] = useState('');
   const signInWindow = useRef<Window|null>(null);
   const operation = useRef(crypto.randomUUID());
@@ -42,13 +40,15 @@ export function Providers() {
     void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});
     const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
     return()=>{mounted.current=false;controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};},[]);
+  // Keyed by the attempt, not the object: a retry's new link keeps the same attempt.
+  const attemptId=signIn?.attemptId;
   useEffect(()=>{
-    if(!signIn)return;
+    if(!attemptId)return;
     const controller=new AbortController();
     let timer:ReturnType<typeof setTimeout>|undefined;
     async function poll(){
       try {
-        const result=await providerSignInStatus(signIn!.attemptId,controller.signal);
+        const result=await providerSignInStatus(attemptId!,controller.signal);
         if(controller.signal.aborted)return;
         if(result.status==='connected') {signInWindow.current?.close();setSignIn(undefined);close();await refresh();return;}
         if(result.status==='cancelled') {signInWindow.current?.close();setSignIn(undefined);return;}
@@ -57,8 +57,8 @@ export function Providers() {
       }catch(failure){if(!controller.signal.aborted){setSignIn(undefined);signInWindow.current?.close();setError((failure as Error).message);}}
     }
     void poll();
-    return()=>{controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(signIn.attemptId).catch(()=>{});};
-  },[signIn]);
+    return()=>{controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(attemptId).catch(()=>{});};
+  },[attemptId]);
   async function refresh(signal?: AbortSignal) {const generation=++loadGeneration.current;const next=await loadProviders(signal);if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){setData(next);setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);}}
   async function act(work:()=>Promise<void>) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError((failure as Error).message);try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
@@ -79,7 +79,7 @@ export function Providers() {
     await act(async()=>{try{
       const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);
       if(popup)popup.location.href=attempt.authorizationUrl;
-      setSignInLink(attempt.authorizationUrl);setCode('');
+      setCode('');
       setSignIn(attempt);
     }catch(failure){popup?.close();throw failure;}});
   }
@@ -88,7 +88,7 @@ export function Providers() {
     await act(async()=>{
       const result=await submitProviderSignInCode(signIn.attemptId,code);
       setCode('');
-      if(result.status==='retry'){setSignInLink(result.authorizationUrl);setError(result.message);}
+      if(result.status==='retry'){setSignIn(current=>current&&{...current,authorizationUrl:result.authorizationUrl});setError(result.message);}
     });
   }
   async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);signInWindow.current?.close();setSignIn(undefined);}
@@ -120,7 +120,7 @@ export function Providers() {
       {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
         ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
         : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
-      {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signInLink} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
+      {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
       <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError((failure as Error).message)):close()}>Cancel</Button></div>
     </form>}

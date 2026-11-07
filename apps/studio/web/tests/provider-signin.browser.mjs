@@ -20,6 +20,7 @@ const library = [
 ];
 const link = state => `https://claude.com/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=${state}`;
 const codes = [];
+const cancelled = [];
 let status = 'pending';
 await context.route('https://claude.com/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Claude</p>' }));
 await context.route('**/api/**', route => reply(route, []));
@@ -33,6 +34,10 @@ await context.route('**/api/v1/providers/oauth/start', route => {
   return reply(route, libraryId === 'codex'
     ? { attemptId: 'codex-attempt', authorizationUrl: 'https://claude.com/device', userCode: 'ABCD-1234', codeEntry: false }
     : { attemptId: 'claude-attempt', authorizationUrl: link('one'), userCode: null, codeEntry: true });
+});
+await context.route('**/api/v1/providers/oauth/*/cancel', route => {
+  cancelled.push(route.request().url().split('/').at(-2));
+  return reply(route, {});
 });
 await context.route('**/api/v1/providers/oauth/*/code', route => {
   const { code } = route.request().postDataJSON();
@@ -69,6 +74,8 @@ try {
   await providers.getByRole('button', { name: 'Continue', exact: true }).click();
   await providers.getByRole('alert').filter({ hasText: "Claude didn't accept that code." }).waitFor();
   assert.equal(await openSignIn.getAttribute('href'), link('two'));
+  // The new link belongs to the same attempt: the retry must not cancel it.
+  assert.ok(!cancelled.includes('claude-attempt'), `cancelled ${cancelled}`);
   assert.equal(await paste.inputValue(), '');
   await paste.fill('good#two');
   await paste.press('Enter');
