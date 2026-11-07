@@ -87,6 +87,13 @@ pub(crate) async fn member_state(state: &AppState) -> error::AppResult<AppState>
 }
 
 pub fn router(state: AppState) -> Router {
+    // Build the configured transport before accepting requests, so the first
+    // Knowledge page does not pay for native TLS certificate discovery.
+    if std::env::var_os("SYSTEM_KNOWLEDGE_S3_ENDPOINT").is_some()
+        && let Err(error) = knowledge_files::Storage::configured()
+    {
+        tracing::warn!(%error, "Knowledge storage transport is unavailable");
+    }
     let counters = std::sync::Arc::new(release_health::Counters::new());
     let web = ServeDir::new(&state.config.web_dir)
         .not_found_service(ServeFile::new(state.config.web_dir.join("index.html")));
