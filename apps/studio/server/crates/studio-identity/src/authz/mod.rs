@@ -327,8 +327,10 @@ impl Authorization {
         // A grant's lineage does not depend on the action checked (`authz_grant_valid` asks only
         // that the role holds it), so each candidate grant is validated once for every action.
         // Grants and parents are looked up per ancestor behind OFFSET 0, as in
-        // `authz_permission_valid`, so the planner can't trade the index for a scan of
-        // everything the actor holds.
+        // `authz_permission_valid` (migration 0115). OFFSET 0 is a planner fence: without it the
+        // planner may scan every grant the actor holds and every resource in the organization.
+        // Dropping it changes no answer, only the cost; the policy smokes pin the answers, not
+        // the plan shape.
         let rows=sqlx::query(r#"WITH RECURSIVE actor_grants AS MATERIALIZED (
    SELECT g.* FROM (SELECT id FROM ancestors UNION SELECT $1) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$3 AND g.resource_id=s.id OFFSET 0) g
    UNION ALL SELECT g.* FROM (SELECT id FROM ancestors UNION SELECT $1) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=$3 AND g.resource_id=s.id OFFSET 0) g
@@ -560,34 +562,33 @@ impl Authorization {
         if !valid {
             return Err(AppError::Forbidden);
         }
-        let fixed: Vec<String> = ACTIONS
+        let owned: Vec<&str> = ACTIONS
             .iter()
-            .filter(|a| **a != "manage_org")
-            .map(|a| a.to_string())
+            .copied()
+            .filter(|a| *a != "manage_org")
             .collect();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) SELECT md5($1::text||':owner-role:'||a)::uuid,$1,'Owner: '||a,ARRAY[a],true FROM unnest($2::text[]) a ON CONFLICT(org_id,name) DO NOTHING").bind(org).bind(fixed).execute(&mut *conn).await?;
-        for action in ACTIONS.iter().filter(|a| **a != "manage_org") {
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) SELECT md5($1::text||':owner-role:'||a)::uuid,$1,'Owner: '||a,ARRAY[a],true FROM unnest($2::text[]) a ON CONFLICT(org_id,name) DO NOTHING").bind(org).bind(&owned).execute(&mut *conn).await?;
+        // Each decision is about the parent, and the grants added below are all on `resource`,
+        // so the parent is evaluated once for every action rather than once per grant.
+        let held = self
+            .evaluate_all(conn, creator, org, parent, &owned, false)
+            .await?;
+        let delegated: Vec<&str> = std::iter::once("delegate")
+            .chain(owned.iter().copied())
+            .collect();
+        let delegable = self
+            .evaluate_all(conn, creator, org, parent, &delegated, true)
+            .await?;
+        for (index, action) in owned.iter().enumerate() {
             let role = format!("Owner: {action}");
             if ["read", "comment", "edit", "create"].contains(action) {
                 self.internal_grant(conn, org, resource, creator, &role, "owner_authored", false)
                     .await?;
-            } else if self
-                .evaluate(conn, creator, org, parent, action, false)
-                .await
-                .is_ok()
-            {
+            } else if held[index] {
                 self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, false)
                     .await?;
             }
-            if self
-                .evaluate(conn, creator, org, parent, "delegate", true)
-                .await
-                .is_ok()
-                && self
-                    .evaluate(conn, creator, org, parent, action, true)
-                    .await
-                    .is_ok()
-            {
+            if delegable[0] && delegable[index + 1] {
                 self.linked_owner_grant(conn, org, resource, creator, parent, &role, action, true)
                     .await?;
             }
