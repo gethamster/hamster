@@ -32,7 +32,7 @@ fn capture_window(
     })
 }
 
-/// What the continuation and status report about one recovery.
+/// The capture window a continuation and the thread's progress report.
 pub(super) struct Recovery {
     pub window: Option<i64>,
     pub within_bound: bool,
@@ -81,7 +81,7 @@ pub(super) struct Replacement<'a> {
 pub(super) async fn record(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     replacement: &Replacement<'_>,
-) -> AppResult<Recovery> {
+) -> AppResult<()> {
     // A sandbox restarted in place keeps its files and restores nothing.
     let restored = (!replacement.restarted).then_some(replacement.checkpoint);
     let checkpoint_id: Option<Uuid> =
@@ -122,10 +122,7 @@ pub(super) async fn record(
         .bind(within_bound)
         .execute(&mut **tx)
         .await?;
-    Ok(Recovery {
-        window,
-        within_bound,
-    })
+    Ok(())
 }
 
 /// The thread's latest recovery, for status; `null` when it never recovered.

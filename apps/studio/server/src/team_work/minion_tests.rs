@@ -1604,6 +1604,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { nul_history(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { superseded_chain(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
     Ok(())
 }
 
@@ -1622,6 +1627,103 @@ async fn bare_thread(
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
         .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(state).execute(pool).await?;
     Ok(thread)
+}
+
+/// Three losses before any continuation is sent leave one continuation, and it
+/// still carries the first loss: generation 1 had no checkpoint while coding,
+/// so its files are gone and the capture window stays unknown. One the agent
+/// was told is not reported again.
+async fn superseded_chain(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'chain-1','tm-chain')")
+        .bind(thread).execute(pool).await?;
+    let writing = |attempt: &'static str, generation: i64| {
+        sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,$2,'claude',1,'running',$3,$4)")
+            .bind(thread).bind(attempt).bind(generation).bind(actor).execute(pool)
+    };
+    let replace = |lost: i64, sandbox: &'static str| async move {
+        lifecycle_action(state, &json!({"action":"lost","threadId":thread,"generation":lost,"reason":"sandbox deleted"})).await?;
+        lifecycle_action(
+            state,
+            &json!({"action":"activate","threadId":thread,"generation":lost+1,"sandboxId":sandbox,
+            "sandboxName":"tm-chain","routeUrl":"http://127.0.0.1:18850/sandboxes/tm-chain/"}),
+        )
+        .await
+    };
+    let continuation = |operation: &'static str| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id=$2",
+        )
+        .bind(thread)
+        .bind(operation)
+        .fetch_one(pool)
+    };
+    // Generation 1 codes without ever saving a checkpoint, then is lost.
+    writing("chain-a1", 1).await?;
+    replace(1, "chain-2").await?;
+    // Generation 2 saves one and keeps coding for 30s, then is lost.
+    sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,2,'chain-2','[]',now()-interval '30 seconds')")
+        .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).execute(pool).await?;
+    writing("chain-a2", 2).await?;
+    replace(2, "chain-3").await?;
+    // Generation 3 restarts in place.
+    replace(3, "chain-3").await?;
+    let pending: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT operation_id,state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await?;
+    let superseded = Some("superseded".to_owned());
+    assert_eq!(
+        pending,
+        [
+            ("replacement:1:chain-2", "withdrawn", superseded.clone()),
+            ("replacement:2:chain-3", "withdrawn", superseded),
+            ("replacement:3:chain-3", "queued", None),
+        ]
+        .map(|(operation, state, code)| (operation.to_owned(), state.to_owned(), code))
+    );
+    let last = continuation("replacement:3:chain-3").await?;
+    assert!(
+        last.contains("replaces the unsent notices for generations 1, 2.")
+            && last.contains("No code checkpoint was saved from the lost sandbox")
+            && last.contains("restored from the code checkpoint")
+            && last.contains("restarted in place")
+            && last.contains("Capture window: unknown"),
+        "every unsent recovery since the last notice sent: {last}"
+    );
+    let progress: String = sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert!(
+        progress.contains("files were not recovered")
+            && progress.contains("restored from the code checkpoint")
+            && progress.contains("files were kept")
+            && progress.contains("Capture window: unknown"),
+        "progress agrees with the continuation: {progress}"
+    );
+    // Once sent, those recoveries are not reported again.
+    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND operation_id='replacement:3:chain-3'")
+        .bind(thread).execute(pool).await?;
+    replace(4, "chain-5").await?;
+    let next = continuation("replacement:4:chain-5").await?;
+    assert!(
+        !next.contains("replaces the unsent")
+            && !next.contains("No code checkpoint")
+            && next.contains("restored from the code checkpoint")
+            && next.contains("within the agreed 120s bound"),
+        "{next}"
+    );
+    Ok(())
 }
 
 /// Studio suspends a completed thread its runtime left running past the preview

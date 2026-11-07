@@ -885,15 +885,25 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     activation_identity(state, result).await
 }
 
+/// Operation ID prefix of replacement continuations.
+const CONTINUATION: &str = "replacement:";
+
+/// The operation ID of the continuation that follows `lost_generation` into
+/// `sandbox`; the one spelling of it, so a recovery is found by its continuation.
+fn continuation_operation(lost_generation: i64, sandbox: &str) -> String {
+    format!("{CONTINUATION}{lost_generation}:{sandbox}")
+}
+
 /// Replacement generations start with a bounded continuation: the durable thread
 /// history and bound baseline remain in System, but files never checkpointed out
 /// of the lost sandbox are gone, and the new generation is told so explicitly,
 /// with the measured capture window it recovers under.
 ///
 /// One continuation is pending at a time. Earlier ones still unsent describe
-/// environments since lost, so they are withdrawn (`superseded`) and this one
-/// reports every recovery since the last continuation sent: each file loss or
-/// restore still applies, and the capture window is the worst of them.
+/// environments since lost, so they are withdrawn (`superseded`) and this one,
+/// like the thread's progress, reports every recovery since the last
+/// continuation sent: each file loss or restore still applies, and the capture
+/// window is the worst of them.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -925,7 +935,7 @@ async fn replacement_continuation(
     let restarted = lost_sandbox == sandbox;
     let checkpoint = super::code_checkpoint::for_sandbox(tx, thread, sandbox).await?;
     let lost_reason = env.get::<Option<String>, _>("lost_reason");
-    let recovery = super::recovery::record(
+    super::recovery::record(
         tx,
         &super::recovery::Replacement {
             thread,
@@ -952,17 +962,34 @@ async fn replacement_continuation(
     .execute(&mut **tx)
     .await?;
     // A continuation a dispatch is sending holds its row lock; it is sent first.
-    let superseded: Vec<Uuid> = sqlx::query_scalar("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%' AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED) RETURNING id")
+    let pattern = format!("{CONTINUATION}%");
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
         .bind(thread)
+        .bind(&pattern)
+        .execute(&mut **tx)
+        .await?;
+    // Every continuation superseded since the last one the agent was told, or is
+    // being told (delivered, or left locked above): none of theirs reached it.
+    let unsent: Vec<String> = sqlx::query_scalar("SELECT operation_id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND failure_code='superseded' AND sequence>COALESCE((SELECT max(sequence) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND state<>'withdrawn'),0)")
+        .bind(thread)
+        .bind(&pattern)
         .fetch_all(&mut **tx)
         .await?;
-    // This recovery and those the withdrawn continuations reported, oldest first.
-    let reported = sqlx::query("SELECT r.generation,r.lost_generation,r.restarted,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR EXISTS(SELECT 1 FROM team_deliveries d WHERE d.id=ANY($3) AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)) ORDER BY r.generation")
+    // This recovery and those the unsent continuations reported, oldest first.
+    let reported: Vec<sqlx::postgres::PgRow> = sqlx::query("SELECT r.generation,r.lost_generation,r.sandbox_id,r.restarted,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND r.generation<=$2 ORDER BY r.generation")
         .bind(thread)
         .bind(generation)
-        .bind(&superseded)
         .fetch_all(&mut **tx)
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|r| {
+            r.get::<i64, _>("generation") == generation
+                || unsent.contains(&continuation_operation(
+                    r.get("lost_generation"),
+                    r.get("sandbox_id"),
+                ))
+        })
+        .collect();
     let earlier: Vec<String> = reported
         .iter()
         .filter(|r| r.get::<i64, _>("generation") != generation)
@@ -985,15 +1012,23 @@ async fn replacement_continuation(
                 .map(|saved| (saved, r.get("checkpoint_generation")))
         })
         .collect();
+    let unrecovered = restores.iter().any(Option::is_none);
+    let restored = restores.iter().rev().flatten().next().map(|(saved, from)| {
+        (
+            json!(saved)
+                .as_str()
+                .unwrap_or("an earlier time")
+                .to_owned(),
+            from.map_or_else(|| "unknown".to_owned(), |g| g.to_string()),
+        )
+    });
     let mut files = Vec::new();
-    if restores.iter().any(Option::is_none) {
+    if unrecovered {
         files.push("No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned());
     }
-    if let Some((saved, from)) = restores.iter().rev().flatten().next() {
+    if let Some((saved, from)) = &restored {
         files.push(format!(
-            "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
-            json!(saved).as_str().unwrap_or("an earlier time"),
-            from.map_or_else(|| "unknown".to_owned(), |g| g.to_string())
+            "The repositories were restored from the code checkpoint saved at {saved} (generation {from}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs."
         ));
     }
     if restarted {
@@ -1003,12 +1038,13 @@ async fn replacement_continuation(
         .iter()
         .map(|r| r.get("capture_window_seconds"))
         .collect();
+    let window = super::recovery::Recovery::worst(&windows).describe();
     let text = format!(
         "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}.{replaces} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
         if restarted { "restarted" } else { "replaced" },
         lost_reason.unwrap_or_default(),
         files.join(" "),
-        super::recovery::Recovery::worst(&windows).describe(),
+        window,
         if progress.is_empty() {
             "none"
         } else {
@@ -1019,7 +1055,7 @@ async fn replacement_continuation(
         .bind(Uuid::new_v4())
         .bind(thread)
         .bind(text)
-        .bind(format!("replacement:{lost_generation}:{sandbox}"))
+        .bind(continuation_operation(lost_generation, sandbox))
         .execute(&mut **tx)
         .await?;
     // Deliveries that spent their retry budget on the lost environment get a
@@ -1029,15 +1065,37 @@ async fn replacement_continuation(
         .execute(&mut **tx)
         .await?;
     // The continuation is queued work: dispatch moves it to running when delivered.
+    // Its progress states the same recoveries the continuation reports.
+    let mut outcome = Vec::new();
+    if unrecovered {
+        outcome.push(
+            "a lost sandbox had no code checkpoint, so its files were not recovered".to_owned(),
+        );
+    }
+    if let Some((saved, _)) = &restored {
+        outcome.push(format!("repositories were restored from the code checkpoint saved at {saved}, and work after it was not recovered"));
+    }
+    if restarted {
+        outcome.push("the restarted sandbox's files were kept".to_owned());
+    }
+    let head = if restarted {
+        format!("Environment restarted in place after generation {lost_generation} stopped serving")
+    } else {
+        format!(
+            "Environment replaced after provider-confirmed loss of generation {lost_generation}"
+        )
+    };
+    let since = match earlier.as_slice() {
+        [] => String::new(),
+        [one] => format!(", following the unsent loss of generation {one}"),
+        many => format!(
+            ", following the unsent losses of generations {}",
+            many.join(", ")
+        ),
+    };
     sqlx::query("UPDATE team_work SET state=CASE WHEN state IN ('running','blocked') THEN 'queued' ELSE state END,progress=$2,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(if restarted {
-            format!("Environment restarted in place after generation {lost_generation} stopped serving; sandbox files were kept.")
-        } else if checkpoint.is_null() {
-            format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; no code checkpoint existed, so sandbox files were not recovered. {}", recovery.describe())
-        } else {
-            format!("Environment replaced after provider-confirmed loss of generation {lost_generation}; repositories were restored from the code checkpoint saved at {}, and work after it was not recovered. {}", checkpoint["savedAt"].as_str().unwrap_or("an earlier time"), recovery.describe())
-        })
+        .bind(format!("{head}{since}; {}. {window}", outcome.join("; ")))
         .execute(&mut **tx)
         .await?;
     Ok(())

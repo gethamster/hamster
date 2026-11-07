@@ -183,11 +183,14 @@ after the last checkpoint, in-progress merges and the staged/unstaged split are
 not recovered; nested repositories (submodules) are recorded only as their
 commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 
-A thread has at most one pending replacement continuation. If the environment
-is lost again before the continuation is sent, the unsent one is withdrawn
+A thread has at most one pending replacement continuation, besides one a
+dispatch is already sending: that one keeps its row lock (`SKIP LOCKED`) and,
+being earlier in the thread's order, is sent first. If the environment is lost
+again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
-continuation that was sent: a file loss or restore is never dropped, and the
-capture window is the worst of them.
+continuation that was sent or is being sent, across every notice superseded
+since: a file loss or restore is never dropped, and the capture window is the
+worst of them. The thread's progress line reports the same recoveries.
 
 ## Team workspace
 
