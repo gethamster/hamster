@@ -1,6 +1,7 @@
 //! Request-scoped hosted inference. Provider and cloud credentials remain in the trusted broker.
 #![allow(clippy::result_large_err)]
 use crate::budgets;
+use adam::context::keys::MODE_KEY;
 use adam::model::{
     ModelError, ModelRequest, ModelResult, ModelStream, SharedModel,
     model_auth::{
@@ -10,6 +11,7 @@ use adam::model::{
     providers::{AnthropicModel, GoogleModel, OpenAiResponsesModel},
 };
 use adam::{BoxFuture, CancelToken};
+use adam_protocol::RunMode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -378,7 +380,7 @@ pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 /// drops its status, so Adam's harness, which retries a 5xx, does not send it again
 /// either. Any other 502 (a provider error with a known status, such as a 429 or an
 /// overload) keeps its status and stays retryable.
-fn broker_error(error: ModelError) -> Attempt {
+fn broker_error(error: ModelError, mode: RunMode) -> Attempt {
     let outcome_unknown = match &error {
         ModelError::ApiCall {
             status: 502,
@@ -392,15 +394,42 @@ fn broker_error(error: ModelError) -> Attempt {
         Attempt::Unavailable(budgets::error("Hosted model broker is unavailable."))
     } else if outcome_unknown {
         tracing::warn!(%error, "hosted model call outcome unknown");
-        Attempt::Failed(outcome_unknown_error())
+        Attempt::Failed(outcome_unknown_error(mode))
     } else {
         Attempt::Failed(error)
     }
 }
 
-/// Terminal: Adam neither retries nor names it a missing key (see [`budgets::error`]).
-fn outcome_unknown_error() -> ModelError {
-    budgets::error("Hosted model call outcome is unknown, so it was not sent again.")
+/// Final in the call: Adam neither retries it there nor names it a missing key (see
+/// [`budgets::error`]), and a conversation parks the turn for the user to send again.
+/// A task run has nobody to ask: Adam hands a `Recoverable` model error, as `Other` is, to
+/// its durable workflow, which runs the step again and sends the call again. A `Retry`
+/// error would be resent by the tool loop, so only `Terminal` fails the task without a
+/// second send. In a task the error therefore carries a 4xx status, which Adam classifies
+/// `Terminal`, and the task fails with this message. 425 (Too Early) is the status for a
+/// request a server will not risk replaying.
+fn outcome_unknown_error(mode: RunMode) -> ModelError {
+    const UNKNOWN: &str = "Hosted model call outcome is unknown, so it was not sent again.";
+    match mode {
+        RunMode::Conversation => budgets::error(UNKNOWN),
+        RunMode::Task => ModelError::ApiCall {
+            provider: "hosted model broker".into(),
+            status: 425,
+            message: UNKNOWN.into(),
+            body: String::new(),
+            data: None,
+            retryable: Some(false),
+        },
+    }
+}
+
+/// The mode of the run making this call, as Adam's harness reads it from the step context.
+fn run_mode() -> RunMode {
+    use adam::context::ContextReaderExt;
+    adam::context::load_context()
+        .ok()
+        .and_then(|context| context.lock().get(&MODE_KEY).copied())
+        .unwrap_or(RunMode::Conversation)
 }
 
 /// Retries an attempt while it reports Studio unavailable, backing off from one second
@@ -543,7 +572,8 @@ async fn reserve_and_send(
 /// reads a broken body as a retryable network error; the stream makes it final, like
 /// the marked 502 in [`broker_error`], so the harness does not send the call again. A
 /// failure the provider reported itself arrives as its own event (the broker forwards
-/// it and ends the body cleanly) and keeps the provider's classification.
+/// it and ends the body cleanly) and keeps the provider's classification. The run mode
+/// is read here, inside the step's context, because the stream may be read outside it.
 async fn send(
     remote: SharedModel,
     request: ModelRequest,
@@ -551,13 +581,14 @@ async fn send(
     deadline: Duration,
 ) -> Result<ModelStream, Attempt> {
     use futures::StreamExt;
+    let mode = run_mode();
     let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
-        .map_err(broker_error)?;
-    Ok(Box::pin(stream.map(|part| {
+        .map_err(|error| broker_error(error, mode))?;
+    Ok(Box::pin(stream.map(move |part| {
         part.map_err(|error| match error {
             ModelError::Network { .. } => {
                 tracing::warn!(%error, "hosted model stream interrupted");
-                outcome_unknown_error()
+                outcome_unknown_error(mode)
             }
             error => error,
         })
@@ -793,14 +824,17 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         let last = loop {
             calls += 1;
             let result: ModelResult<()> = wait_out_unavailability(None, || async {
-                Err(broker_error(ModelError::ApiCall {
-                    provider: "openai.responses".into(),
-                    status: 503,
-                    message: "Service Unavailable".into(),
-                    body: String::new(),
-                    data: None,
-                    retryable: None,
-                }))
+                Err(broker_error(
+                    ModelError::ApiCall {
+                        provider: "openai.responses".into(),
+                        status: 503,
+                        message: "Service Unavailable".into(),
+                        body: String::new(),
+                        data: None,
+                        retryable: None,
+                    },
+                    RunMode::Conversation,
+                ))
             })
             .await;
             let error = adam_harness::HarnessError::from(result.unwrap_err());
@@ -819,33 +853,39 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         // the request, and 403 for a revoked or stale binding (`minion_owner::model_relay`).
         let unknown =
             json!({"error":{"message":"Model request outcome unknown","type":OUTCOME_UNKNOWN}});
-        for (status, data) in [(502, Some(unknown)), (403, None)] {
-            let attempts = std::cell::Cell::new(0);
-            let started = tokio::time::Instant::now();
-            let result: ModelResult<()> = wait_out_unavailability(None, || {
-                attempts.set(attempts.get() + 1);
-                let data = data.clone();
-                async move {
-                    Err(broker_error(ModelError::ApiCall {
-                        provider: "openai.responses".into(),
-                        status,
-                        message: "Model request outcome unknown".into(),
-                        body: String::new(),
-                        data,
-                        retryable: None,
-                    }))
+        for mode in [RunMode::Conversation, RunMode::Task] {
+            for (status, data) in [(502, Some(unknown.clone())), (403, None)] {
+                let attempts = std::cell::Cell::new(0);
+                let started = tokio::time::Instant::now();
+                let result: ModelResult<()> = wait_out_unavailability(None, || {
+                    attempts.set(attempts.get() + 1);
+                    let data = data.clone();
+                    async move {
+                        Err(broker_error(
+                            ModelError::ApiCall {
+                                provider: "openai.responses".into(),
+                                status,
+                                message: "Model request outcome unknown".into(),
+                                body: String::new(),
+                                data,
+                                retryable: None,
+                            },
+                            mode,
+                        ))
+                    }
+                })
+                .await;
+                assert_eq!(attempts.get(), 1, "{status} was reserved again");
+                assert_eq!(started.elapsed(), Duration::ZERO, "{status} waited");
+                // Nor does Adam's tool loop retry it with a fresh reservation, nor, in a
+                // task, Adam's durable step retry (it re-runs a `Recoverable` step).
+                let error = adam_harness::HarnessError::from(result.unwrap_err());
+                let class = classify_model_call_error(&error);
+                assert_ne!(class, ModelCallErrorClass::Retry, "{status}: {error}");
+                if mode == RunMode::Task {
+                    assert_eq!(class, ModelCallErrorClass::Terminal, "{status}: {error}");
                 }
-            })
-            .await;
-            assert_eq!(attempts.get(), 1, "{status} was reserved again");
-            assert_eq!(started.elapsed(), Duration::ZERO, "{status} waited");
-            // Nor does Adam's tool loop retry it with a fresh reservation.
-            let error = adam_harness::HarnessError::from(result.unwrap_err());
-            assert_ne!(
-                classify_model_call_error(&error),
-                ModelCallErrorClass::Retry,
-                "{status}: {error}"
-            );
+            }
         }
     }
     /// On the direct transport the broker's own bodies reach Adam's provider client. Only
@@ -874,7 +914,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             let Err(error) = model.stream(ModelRequest::default()).await else {
                 panic!("a 502 streamed");
             };
-            let Attempt::Failed(error) = broker_error(error) else {
+            let Attempt::Failed(error) = broker_error(error, RunMode::Conversation) else {
                 panic!("{error_type} was waited out");
             };
             let error = adam_harness::HarnessError::from(error);
@@ -896,6 +936,27 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             let (url, received) = broker(ending).await;
             assert_sent(&url, &received, ending).await;
         }
+    }
+    /// A task run has no user to ask, and Adam's durable workflow runs a task step again
+    /// when its model error is `Recoverable`. A body that broke after headers must
+    /// still be sent exactly once: the task fails with the outcome-unknown message.
+    #[tokio::test]
+    async fn a_task_call_interrupted_after_headers_is_not_sent_again_by_a_step_retry() {
+        use super::stream_fixture::{Ending, broker, run_task};
+        use std::sync::atomic::Ordering;
+        let (url, received) = broker(Ending::Drops).await;
+        let done = run_task(&url).await;
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            1,
+            "a durable step retry sent the call again: {done:?}"
+        );
+        let done = done.unwrap();
+        assert_eq!(done["is_error"], true, "{done}");
+        assert_eq!(
+            done["output"],
+            "Hosted model call outcome is unknown, so it was not sent again."
+        );
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
@@ -1245,20 +1306,25 @@ pub(crate) mod stream_fixture {
         }
     }
 
+    /// The broker-backed Anthropic model the agent sends an admitted call through.
+    fn hosted(url: &str) -> SharedModel {
+        let remote = AnthropicModel::new(
+            "claude-test",
+            ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+        )
+        .with_base_url(format!("{url}/anthropic/v1"))
+        .with_http_client(reqwest::Client::new());
+        Arc::new(Hosted(Arc::new(remote)))
+    }
+
     /// Makes model calls the way Adam's tool loop does: up to its attempt limit, the next
     /// only while the last error classifies as `Retry`. Returns the last error.
     pub(crate) async fn call(url: &str) -> HarnessError {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let remote = AnthropicModel::new(
-                "claude-test",
-                ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
-            )
-            .with_base_url(format!("{url}/anthropic/v1"))
-            .with_http_client(reqwest::Client::new());
             let settings = ModelCallSettings {
-                model: Arc::new(Hosted(Arc::new(remote))),
+                model: hosted(url),
                 instructions: Vec::new(),
                 tools: Default::default(),
                 headers: Default::default(),
@@ -1280,6 +1346,93 @@ pub(crate) mod stream_fixture {
         }
     }
 
+    /// Runs one task turn the way Adam's session runtime does (`turnStep` in
+    /// adam-session): Adam's tool loop in task mode, inside a durable workflow step that
+    /// runs again while it fails. Returns the step's `Done` result, or the run's failure
+    /// once the step retries ran out.
+    pub(crate) async fn run_task(url: &str) -> Result<Value, String> {
+        use adam::workflow::{
+            Engine, EngineConfig, MemoryStore, StartOptions, StepError, WorkflowRegistry,
+            workflow_id,
+        };
+        use adam_harness::{
+            CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, StepNext,
+            ToolLoopHarness, ToolLoopHarnessConfig,
+        };
+        let model = hosted(url);
+        let mut config = ToolLoopHarnessConfig::new(
+            RunMode::Task,
+            Default::default(),
+            Arc::new(move |_, _| {
+                let model = model.clone();
+                Box::pin(async move { Ok(model) })
+            }),
+        );
+        let emit: HarnessEmitFn = Arc::new(|_, _| Box::pin(async { Ok(()) }));
+        config.handle_event = Some(emit);
+        let harness = Arc::new(ToolLoopHarness::new(config));
+        let registry = WorkflowRegistry::new();
+        let id = workflow_id("agent", "hostedTask");
+        registry.register_fn(id.clone(), move |ctx, _| {
+            let harness = harness.clone();
+            Box::pin(async move {
+                ctx.step("turnStep", Value::Null, move |_, _| {
+                    let harness = harness.clone();
+                    async move {
+                        let mut context = adam::context::ContextContainer::new();
+                        context.set(&MODE_KEY, RunMode::Task);
+                        let session = HarnessSession {
+                            session_id: "task".into(),
+                            continuation_token: "task".into(),
+                            agent: SessionAgent {
+                                model_reference: Some(adam::model::reference_for_id(
+                                    "anthropic/claude-test",
+                                )),
+                                ..Default::default()
+                            },
+                            compaction: CompactionConfig {
+                                threshold: 100_000,
+                                recent_window_size: 10,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        };
+                        let input = adam_protocol::StepInput {
+                            message: Some(adam_protocol::UserContent::Text("hi".into())),
+                            ..Default::default()
+                        };
+                        let result = adam::context::scoped(
+                            adam::context::share(context),
+                            harness.run_step(session, Some(input)),
+                        )
+                        .await
+                        // As `turnStep` maps a failed harness step: a retried failure.
+                        .map_err(|error| StepError::failed(error.to_string()))?;
+                        let StepNext::Done(done) = result.next else {
+                            return Err(StepError::fatal("the task step did not finish"));
+                        };
+                        Ok(json!({"output": done.output, "is_error": done.is_error}))
+                    }
+                })
+                .await
+            })
+        });
+        let engine = Engine::new(
+            Arc::new(MemoryStore::new()),
+            registry,
+            EngineConfig {
+                step_retry_delay: Duration::from_millis(1),
+                ..Default::default()
+            },
+        );
+        let run = engine
+            .start(&id, Value::Null, StartOptions::default())
+            .await
+            .unwrap();
+        engine.drive(run.run_id()).await.unwrap();
+        run.return_value().await.map_err(|error| error.to_string())
+    }
+
     /// Asserts how one ended stream is classified and how often the broker saw the call.
     pub(crate) async fn assert_sent(url: &str, received: &AtomicUsize, ending: Ending) {
         let error = call(url).await;
@@ -1290,7 +1443,10 @@ pub(crate) mod stream_fixture {
                     1,
                     "an interrupted call was sent again: {error}"
                 );
-                assert_eq!(error.to_string(), outcome_unknown_error().to_string());
+                assert_eq!(
+                    error.to_string(),
+                    outcome_unknown_error(RunMode::Conversation).to_string()
+                );
             }
             Ending::ProviderError => {
                 // The provider reported its own failure, so the outcome is known and

@@ -91,8 +91,10 @@ struct Policy {
     deadline_unix_ms: u64,
 }
 /// Adam labels `ModelError::Config` as a missing provider key, so admission, accounting
-/// and hosted broker failures use `Other`: terminal, with their own actionable message
-/// shown as written.
+/// and hosted broker failures use `Other`, shown as written. Adam does not retry it within
+/// the call but classifies it `Recoverable`: a conversation parks the turn for the user,
+/// and a task's durable step runs again (see `model_broker::outcome_unknown_error` for a
+/// call that must not be sent again).
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
