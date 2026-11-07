@@ -1395,7 +1395,7 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
     let control_before = context::bind(&w.state, &w.a, unrelated, "Build onboarding tips").await?;
 
-    // Discovery captures the correction as a proposal; retries cannot duplicate it.
+    // Chief captures the correction as a proposal; retries cannot duplicate it.
     let body = "Spreadsheet exports start with a UTF-8 byte order mark so accented customer names open correctly; verify by opening the file, not only by parsing it.";
     w.publish(&w.b, "learn-02-propose", vec![json!({"id":first,"path":"lessons/export-bom.md","content":lesson("Exports carry a UTF-8 byte order mark",&capture,"",body)})]).await?;
     let duplicate = w.publish(&w.b, "learn-02-duplicate", vec![json!({"id":id(),"path":"lessons/export-bom-again.md","content":lesson("Exports carry a BOM",&capture,"",body)})]).await;

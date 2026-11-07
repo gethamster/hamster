@@ -59,10 +59,10 @@ impl Verb {
                 r#"Read one item or list a collection in Studio by path: delivery threads, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
             }
             Verb::Create => {
-                "Create something new in Studio by path: ask the Discovery agent for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Create something new in Studio by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or a Discovery agent's request, record the person's decision on a knowledge document, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Studio link where the item has one."
@@ -91,7 +91,7 @@ impl Verb {
     /// Hints for the worst effect any of the verb's routes has, so a client that approves by
     /// hint never runs more than it agreed to. `create` and `message` start agent turns
     /// (Discovery asks, steering, retries) and `update` resumes one with an answer; those turns
-    /// can fetch from the web, and both the Discovery and delivery agents publish knowledge,
+    /// can fetch from the web, and both Chief and the delivery agents publish knowledge,
     /// which may change or remove a still-proposed document (decided ones are refused,
     /// `knowledge_files` `lifecycle_guard`). Their own records only add, but the turn they
     /// start can overwrite, so they stay destructive. `delete` stays inside Studio: it stops
@@ -633,7 +633,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             "Nothing changed. Retry this read shortly.".into()
         }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
-            "The ask may not have reached the Discovery agent. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
+            "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
         ("unavailable" | "internal", Retry::Key) => format!(
             "The change may or may not have applied. Call {label} again with the same key and body: it applies at most once."

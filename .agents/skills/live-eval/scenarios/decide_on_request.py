@@ -4,8 +4,8 @@
 2. It reads back proposed, not reference.
 3. "Accept" through update knowledge/<id>/decision accepts it; a retry replays.
 4. Asking again is unchanged; reject retires accepted guidance.
-5. Optional (`--discovery`): Discovery proposes a scope from a request, then the person
-   accepts it the same way. This calls the real Discovery agent and model.
+5. Optional (`--discovery`): Chief proposes a scope from a request, then the person
+   accepts it the same way. This calls the real Chief and model.
 """
 import sys
 
@@ -59,15 +59,15 @@ if "--discovery" in sys.argv:
         body="Save this as a proposed scope: delivery threads cache package downloads between runs. "
         "Do not start delivery. Reply with the document id.",
     )
-    ev.expect(not ask["isError"], "Discovery takes the ask", ask)
+    ev.expect(not ask["isError"], "Chief takes the ask", ask)
     settled = ev.wait_discovery(ask["invocationId"]) if ask.get("status") == "working" else ask
-    ev.expect(settled.get("status") == "completed", "Discovery finishes", settled)
+    ev.expect(settled.get("status") == "completed", "Chief finishes", settled)
     found = ev.call("search", path="knowledge?q=cache%20package%20downloads&standing=proposed")
     results = found.get("results") or []
-    ev.expect(bool(results), "Discovery's proposal is findable", found)
+    ev.expect(bool(results), "Chief's proposal is findable", found)
     if results:
         proposal = results[0]["id"]
         decided = decide(proposal, "approve", "discovery-accept")
-        ev.expect(decided.get("action") == "accept", "the person accepts Discovery's proposal", decided)
+        ev.expect(decided.get("action") == "accept", "the person accepts Chief's proposal", decided)
         now, read = standing(proposal)
-        ev.expect(now == "accepted", "Discovery's proposal is accepted", read)
+        ev.expect(now == "accepted", "Chief's proposal is accepted", read)

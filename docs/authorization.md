@@ -14,7 +14,7 @@ An OAuth client ID is a credential identifier and may differ from its subject.
 | Actor | Lifetime | Authority |
 | --- | --- | --- |
 | Person | Existing Zitadel account | Explicit System organization and resource grants |
-| Discovery agent | Project workspace | Current workspace grant and execution generation |
+| Chief (Discovery role) | Project workspace | Current workspace grant and execution generation |
 | Delivery agent | Work thread | Current work grant and execution generation |
 | Runtime service | Installation | Assigned runtime callbacks and workspace operations |
 | Sandbox owner | Installation | Lifecycle operations and issuance for live bindings |

@@ -52,7 +52,7 @@ pub const DECIDE_AUDIT: &str = "mcp_apps.decide";
 /// The audit label of a decision the person asked their agent for in chat.
 pub const DECIDE_ON_REQUEST_AUDIT: &str = "mcp.decide";
 
-/// How long `capture` holds the call for the Discovery agent: quick clarifications and fast
+/// How long `capture` holds the call for Chief: quick clarifications and fast
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
 pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
@@ -889,7 +889,7 @@ impl Card {
                 "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this when the person asks to open one decision or proposed scope; its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or a Discovery answer that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it."
             }
             Card::Capture => {
-                "Saves a decision or intent from this conversation to your team's knowledge as a proposal: the Discovery agent drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
+                "Saves a decision or intent from this conversation to your team's knowledge as a proposal: Chief, your team's agent, drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
             }
             Card::ShowThread => {
                 "Returns a delivery thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
@@ -901,7 +901,7 @@ impl Card {
     }
 
     /// `capture`'s one effect is a proposed document that changes nothing until a person
-    /// accepts it; its key comes from its content, and the Discovery turn may use the web.
+    /// accepts it; its key comes from its content, and the Chief turn may use the web.
     /// `show_thread` stays read-only though each read mints card approvals and prunes old ones
     /// (`approvals::mint`): those rows change nothing the person sees, and a write hint would
     /// make hosts ask before every card read, merge polling included.

@@ -68,7 +68,7 @@ A scenario is a Python file run with a ready `ev`:
 saved = ev.call("create", path=f"knowledge/scope/x.md?key={ev.key('save')}", body=CONTENT)
 ev.expect(not saved["isError"], "saved", saved)
 ask = ev.call("create", path=f"discovery?key={ev.key('ask')}", body="Propose a scope for …")
-settled = ev.wait_discovery(ask["invocationId"])          # follows the real Discovery agent
+settled = ev.wait_discovery(ask["invocationId"])          # follows the real Chief
 ev.expect(settled["status"] == "completed", "discovery finished", settled)
 ```
 

@@ -146,14 +146,14 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     if let Some(reason) = &facts.ended {
         return failed(
             "session_ended",
-            format!("The Discovery agent's session ended ({reason}) before it answered."),
+            format!("Chief's session ended ({reason}) before it answered."),
             ASK_AGAIN,
         );
     }
     if facts.refused {
         return failed(
             "not_delivered",
-            "Studio could not deliver this ask to the Discovery agent.".into(),
+            "Studio could not deliver this ask to Chief.".into(),
             ASK_AGAIN,
         );
     }
@@ -178,14 +178,14 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         if now - since >= LOST_AFTER {
             return failed(
                 "not_delivered",
-                "The Discovery agent never confirmed receiving this ask.".into(),
+                "Chief never confirmed receiving this ask.".into(),
                 REDELIVER,
             );
         }
         return Verdict::Working {
             last_activity,
             stalled: Some(json!({
-                "reason":"Delivery to the Discovery agent is not confirmed yet, for example after a restart.",
+                "reason":"Delivery to Chief is not confirmed yet, for example after a restart.",
                 "recovery": REDELIVER,
             })),
         };
@@ -195,7 +195,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         return failed(
             "stalled",
             format!(
-                r#"The Discovery agent has recorded no activity on this ask for over {} minutes; it is treated as lost. If it does finish later, read discovery/<invocationId> shows the answer."#,
+                r#"Chief has recorded no activity on this ask for over {} minutes; it is treated as lost. If it does finish later, read discovery/<invocationId> shows the answer."#,
                 LOST_AFTER.num_minutes()
             ),
             ASK_AGAIN,
@@ -203,7 +203,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     }
     let stalled = (quiet >= STALLED_AFTER).then(|| {
         json!({
-            "reason": format!("No activity from the Discovery agent for {} minutes.", quiet.num_minutes()),
+            "reason": format!("No activity from Chief for {} minutes.", quiet.num_minutes()),
             "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed.",
         })
     });

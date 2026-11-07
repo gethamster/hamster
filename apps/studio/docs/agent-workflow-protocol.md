@@ -75,9 +75,9 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Discovery: there is no way to create a thread, and knowledge is
+Work starts through Chief: there is no way to create a thread, and knowledge is
 read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through the Discovery agent. A person's accept, reject or retire decision is recorded with
+through Chief. A person's accept, reject or retire decision is recorded with
 `update knowledge/<documentId>/decision`, under the person's own approve permission; the
 `update` description says so. A question about what already exists is answered with
 `search` and `read`; the contract and the `create` description route new research, a
@@ -90,9 +90,9 @@ Every `create` and `message`, and `update` on a thread question, needs `?key=<ke
 1–128 ASCII letters, digits, `.`, `:`, `_` or `-`, made up by the client for that one
 change. Persist it with the request; after an uncertain result call again with the same
 path, key and body, and the change applies at most once. The same key with a different
-body is a `conflict`; a new key is a new change. Answering a Discovery request and
-cancelling an ask need no key: a repeat has no further effect. A read or search simply
-runs again.
+body is a `conflict`; a new key is a new change. Answering Chief's question in a
+Discovery ask and cancelling an ask need no key: a repeat has no further effect. A read
+or search simply runs again.
 
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
@@ -116,10 +116,11 @@ Results that name a knowledge document (`read knowledge`, `search knowledge?q=`,
 a person's, such as accepting a proposal; a client hands them that link. It grants
 nothing by itself.
 
-## Discovery agent
+## Chief
 
-The Discovery agent runs in the team's persistent workspace sandbox with the team
-knowledge on disk. Studio only delivers the ask there; it never runs the agent itself.
+Chief, the agent behind Discovery asks, runs in the team's persistent workspace sandbox
+with the team knowledge on disk. Studio only delivers the ask there; it never runs the
+agent itself.
 
 `create discovery?key=<key>` with the ask as `body` waits for the turn. Its result is the
 ask, a Studio record returned as tool content, not an MCP protocol state: `invocationId`
@@ -222,7 +223,7 @@ people in Studio; it can't be changed here. See
 
 ## Delivery threads
 
-Threads are started by asking the Discovery agent. `read threads` lists them.
+Threads are started by asking Chief. `read threads` lists them.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
 validation runs, deliveries, open questions and respondents; `attention.waitingFor`
 says what the thread needs and whether a person must act. For proposals brought to the

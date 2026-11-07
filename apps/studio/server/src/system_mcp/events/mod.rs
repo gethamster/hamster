@@ -102,7 +102,7 @@ pub fn definitions() -> Value {
     json!({"events": [
         {
             "name": DISCOVERY_UPDATED,
-            "description": r#"A Discovery agent ask you started (create discovery) completed, needs your input, failed, or reported progress while it works. The payload is the result of read discovery/<invocationId>, plus change. The event data may be missing when a task wakes; read discovery/<invocationId> returns an ask's current state."#,
+            "description": r#"A Discovery ask you started (create discovery) completed, needs your input, failed, or reported progress while Chief works on it. The payload is the result of read discovery/<invocationId>, plus change. The event data may be missing when a task wakes; read discovery/<invocationId> returns an ask's current state."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

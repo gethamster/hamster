@@ -355,7 +355,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "webhooks": webhooks,
         "events": {
             "thread.updated": "A delivery thread started, reported progress, asked someone a question, is ready, blocked, completed, failed or was stopped, or its change was submitted for approval, approved, merged or held.",
-            "discovery.updated": "A Discovery agent ask you started needs your input, reported progress, answered or failed.",
+            "discovery.updated": "A Discovery ask you started needs your input, reported progress, answered or failed.",
             "decision.requested": "A proposed knowledge document is waiting for you to accept or reject it (only when you may decide), then was accepted, rejected or withdrawn.",
         },
         "steps": steps,

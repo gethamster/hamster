@@ -1,4 +1,4 @@
-//! The Discovery agent (Chief) over System MCP. Each `create discovery` ask is one Chief conversation in the
+//! Chief, the agent behind Discovery asks, over System MCP. Each `create discovery` ask is one Chief conversation in the
 //! team workspace sandbox, keyed by the caller's idempotency key; Studio's MCP server
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
@@ -276,7 +276,7 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         let text = failed["data"]["error"]["message"]
             .as_str()
             .or(failed["data"]["message"].as_str())
-            .unwrap_or("The Discovery agent's turn failed.");
+            .unwrap_or("Chief's turn failed.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -313,10 +313,10 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .collect();
     recent.reverse();
     let summary = match (!turn.is_empty(), recent.last()) {
-        (false, _) => "The Discovery agent has the ask and is starting.".to_owned(),
-        (true, None) => "The Discovery agent is thinking about the ask.".to_owned(),
+        (false, _) => "Chief has the ask and is starting.".to_owned(),
+        (true, None) => "Chief is thinking about the ask.".to_owned(),
         (true, Some(last)) => {
-            format!("The Discovery agent is working: {steps} step(s) done, most recently {last}.")
+            format!("Chief is working: {steps} step(s) done, most recently {last}.")
         }
     };
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
@@ -379,9 +379,8 @@ async fn invocation(
     match status(events, &requests) {
         ("failed", error) => {
             value["status"] = json!("failed");
-            value["error"] = error.unwrap_or_else(
-                || json!({"code":-32000,"message":"The Discovery agent's turn failed."}),
-            );
+            value["error"] =
+                error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");
@@ -453,7 +452,7 @@ pub(super) fn signal(events: &[Value]) -> Signal {
                 .as_str()
                 .or(e["data"]["name"].as_str())
         })
-        .map(|tool| format!("The Discovery agent is running {tool}."));
+        .map(|tool| format!("Chief is running {tool}."));
     Signal::Moved { decisive, activity }
 }
 
@@ -609,9 +608,9 @@ pub(super) async fn execute(
                     let answered: Vec<&String> = answers.iter().map(|(r, _, _)| r).collect();
                     // A held answer waits for the other teammates asked in the same batch.
                     let summary = if held {
-                        "Your answer is saved. It goes to the Discovery agent when the other teammates it asked have answered."
+                        "Your answer is saved. It goes to Chief when the other teammates it asked have answered."
                     } else {
-                        "Your answer reached the Discovery agent. The teammate who asked continues the work."
+                        "Your answer reached Chief. The teammate who asked continues the work."
                     };
                     Ok(json!({
                         "invocationId": id,
@@ -634,7 +633,7 @@ pub(super) async fn execute(
                 return Ok(current);
             }
             Err(AppError::Conflict(
-                r#"Cancelling a running Discovery agent turn is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
+                r#"Cancelling a running Discovery ask is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
             ))
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
@@ -666,7 +665,7 @@ mod tests {
         );
         assert_eq!(
             super::progress(&[])["summary"],
-            "The Discovery agent has the ask and is starting."
+            "Chief has the ask and is starting."
         );
     }
 
@@ -854,7 +853,7 @@ mod tests {
     fn moved(decisive: bool, tool: Option<&str>) -> AppResult<Signal> {
         Ok(Signal::Moved {
             decisive,
-            activity: tool.map(|t| format!("The Discovery agent is running {t}.")),
+            activity: tool.map(|t| format!("Chief is running {t}.")),
         })
     }
 
@@ -883,7 +882,7 @@ mod tests {
         );
         assert_eq!(
             reports,
-            [Some("The Discovery agent is running orient.".to_owned())],
+            [Some("Chief is running orient.".to_owned())],
             "a running tool is reported once"
         );
         for state in ["failed", "input_required"] {
@@ -989,7 +988,7 @@ mod tests {
             ]),
             Signal::Moved {
                 decisive: false,
-                activity: Some("The Discovery agent is running orient.".into())
+                activity: Some("Chief is running orient.".into())
             }
         );
         for decisive in ["session.waiting", "turn.failed", "input.requested"] {

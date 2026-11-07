@@ -293,7 +293,7 @@ export function decisionFacts(card, locale = undefined, now = new Date()) {
   return facts;
 }
 
-// Discovery's tool steps, in words. Steps without a mapping only count toward the total.
+// Chief's tool steps, in words. Steps without a mapping only count toward the total.
 const STEP_LABELS = {
   orient: "Getting oriented",
   context: "Checking existing decisions",
@@ -326,7 +326,7 @@ export function captureCard(data, input) {
     const request = object(value);
     return {
       requestId: text(request.requestId) || key,
-      prompt: text(request.prompt) || "Discovery has a question.",
+      prompt: text(request.prompt) || "Chief has a question.",
       options: list(request.options).map(object).filter(option => text(option.id) && text(option.label)).map(option => ({ id: text(option.id), label: text(option.label) })),
     };
   });
@@ -884,9 +884,9 @@ export function captureContext(card) {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
       return `${capture} is input_required. Open requests: ${open}. Answer with update discovery/${card.invocationId}/requests/<requestId>, the answer as body.`;
     }
-    case "completed": return `${capture} completed. Discovery's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
+    case "completed": return `${capture} completed. Chief's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
     case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
-    case "working": return `${capture} is working. Discovery is drafting the proposal; no question is open.`;
+    case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }
 }

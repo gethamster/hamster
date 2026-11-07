@@ -42,8 +42,8 @@ tools errors, misleads you or lacks what the task needs.
   knowledge, threads, earlier asks) is answered with `search` and `read`, which change
   nothing. To move existing work along, read the thread, then `message` it or answer its
   question.
-- **Ask Discovery only for new work the person asks for.** `create discovery` starts an
-  agent turn that can use the web and write knowledge, so use it only when the person asks
+- **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
+  turn that can use the web and write knowledge, so use it only when the person asks
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
@@ -56,7 +56,7 @@ tools errors, misleads you or lacks what the task needs.
 
 ## discovery
 
-Asks to your team's Discovery agent. It researches across the workspace, drafts and
+Discovery asks go to Chief, your team's agent. Chief researches across the workspace, drafts and
 publishes proposed knowledge, and starts delivery threads. Each ask is a conversation you
 own, named by its `invocationId`.
 
@@ -83,7 +83,7 @@ and you continue with another call. The ask's `status` is one of:
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
   `lastActivityAt`; `progress.stalled` explains a long silence.
 
-A teammate's Discovery agent can ask you one question from their own ask. The event and
+Chief can ask you one question from a teammate's Discovery ask. The event and
 `read discovery/<invocationId>` then show `teammateAsk: true` and only the questions for
 you: never the teammate's messages, progress or result. Answer with `update` as usual. `read discovery/requests` lists every such ask, so you need no event to find one. Once
 nothing waits for your answer, the read returns `not_found`.
@@ -92,7 +92,7 @@ For structured output, say so in `body`, for example "Answer as JSON matching: â
 
 ## threads
 
-Delivery threads in this project. The Discovery agent creates them; each has its own agent
+Delivery threads in this project. Chief creates them; each has its own agent
 doing the work.
 
 | Verb | Path | Body | What it does |

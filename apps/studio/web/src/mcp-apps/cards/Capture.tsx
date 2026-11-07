@@ -14,7 +14,7 @@ async function refresh(card: CaptureCard) {
   return step;
 }
 
-/** While Discovery works or waits on a question (which may be answered in chat): poll at the agreed schedule,
+/** While Chief works or waits on a question (which may be answered in chat): poll at the agreed schedule,
  * slower while waiting, only while visible, and stop after the limit or on a refusal. */
 function usePolling(card: CaptureCard) {
   const [timedOut, setTimedOut] = useState(false);
@@ -81,7 +81,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
     case "pending":
       return <>
         <h2 className="mcp-apps-title" dir="auto">Capturing {name}…</h2>
-        <p className="mcp-apps-muted">Sending it to Discovery</p>
+        <p className="mcp-apps-muted">Sending it to Chief</p>
       </>;
     case "working":
       if (timedOut) return <>
@@ -90,15 +90,15 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <Actions actions={[studioAction(card.studioUrl)]} />
       </>;
       return <>
-        <Heading title="Discovery is drafting the proposal" pill={card.createdAt && elapsed(card.createdAt, now)} />
+        <Heading title="Chief is drafting the proposal" pill={card.createdAt && elapsed(card.createdAt, now)} />
         {card.activity && <p className="mcp-apps-muted" dir="auto">{card.activity}</p>}
       </>;
     case "input_required":
       return <>
-        <h2 className="mcp-apps-title">Discovery has a question</h2>
+        <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // Discovery's reply names paths and revisions; it reaches only the model context.
+    // Chief's reply names paths and revisions; it reaches only the model context.
     case "completed":
       return <>
         <div className="mcp-apps-stack-tight">
