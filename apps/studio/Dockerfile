@@ -25,9 +25,12 @@ COPY apps/studio/server/src ./src
 COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-version
 # Hosted Claude sign-in refuses a client other than this pin.
 COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
+# Source snapshots can preserve mtimes older than the shared Cargo target cache.
+# Refresh copied inputs when this layer runs so Cargo recompiles the current source.
 RUN --mount=type=cache,id=studio-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=studio-cargo-target,target=/src/apps/studio/server/target,sharing=locked \
-    cargo build --release --locked && cp target/release/studio /studio
+    find /src -path /src/apps/studio/server/target -prune -o -type f -exec touch {} + \
+    && cargo build --release --locked && cp target/release/studio /studio
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
