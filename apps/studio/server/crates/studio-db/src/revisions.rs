@@ -2,10 +2,12 @@
 //!
 //! Receipt checksums stay in the database. Only an exact recorded previous/current
 //! source pair may reuse a prior receipt, and a shipped migration is revised only
-//! for a change no new migration can make (it would fail or mislead on fresh
-//! installs) or for a terminology change. Each revision needs one row per released
-//! receipt, so avoid comment-only rewording otherwise: every edit adds a row per
-//! released version (apps/studio/AGENTS.md, Database).
+//! for a change no new migration can make (its SQL would fail on fresh installs, or
+//! produce schema or data that no new migration can correct) or for a terminology
+//! change. Each revision needs one row per released receipt, so avoid comment-only
+//! rewording otherwise: every edit adds a row per released receipt.
+//! `scripts/migrations.py guard` checks in CI that every revised checksum pair is
+//! recorded, not the reason for the revision (apps/studio/AGENTS.md, Database).
 
 use sqlx::migrate::Migration;
 
