@@ -158,7 +158,7 @@ pub(crate) fn google_model(model: &str) -> ModelResult<SharedModel> {
     let config = CONFIG
         .get()
         .and_then(Option::as_ref)
-        .ok_or_else(|| ModelError::config("Model broker is unavailable."))?;
+        .ok_or_else(broker_unavailable)?;
     Ok(Arc::new(
         GoogleModel::new(model, ModelAuth::Source(Arc::new(NoDirectProvider)))
             .with_vertex_base_url(format!("{}/google/v1", config.url))
@@ -305,15 +305,20 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
     }
     Ok(())
 }
-/// Adam labels `Config` as a missing provider key; a denied reservation (an exhausted
-/// budget) keeps Studio's own reason and stays terminal, like `budgets::error`.
-fn reservation_denied(error: anyhow::Error) -> ModelError {
+/// Adam labels `Config` as a missing provider key, so the hosted broker reports its
+/// own faults as `Other`: terminal, with this message shown as written.
+fn broker_unavailable() -> ModelError {
+    ModelError::other("Model broker is unavailable.")
+}
+/// A denied reservation (an exhausted budget) keeps Studio's own reason, like
+/// `budgets::error`; any other failure to reserve means Studio could not be reached.
+fn reservation_error(error: anyhow::Error) -> ModelError {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(denied) => ModelError::other(format!(
             "Hosted model reservation denied: {}",
             denied.message
         )),
-        None => ModelError::other("Hosted model reservation denied."),
+        None => ModelError::other("Hosted model reservation is unavailable."),
     }
 }
 /// Reserve even interactive calls; Studio denies absent finite policies and unsupported strict modes.
@@ -323,19 +328,19 @@ pub(crate) async fn stream(
     scope: Value,
     bytes: Vec<u8>,
 ) -> ModelResult<ModelStream> {
-    let config = CONFIG
-        .get()
-        .and_then(Option::as_ref)
-        .ok_or_else(|| ModelError::config("Model broker is unavailable."))?;
     if !matches!(
         model.provider(),
         "openai.responses" | "anthropic.messages" | "google.vertex.chat"
     ) || !request.headers.is_empty()
     {
-        return Err(ModelError::config(
+        return Err(ModelError::other(
             "Hosted inference requires supported stateless transport and host-owned headers.",
         ));
     }
+    let config = CONFIG
+        .get()
+        .and_then(Option::as_ref)
+        .ok_or_else(broker_unavailable)?;
     let mut observation =
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), &scope);
     let call = uuid::Uuid::new_v4().to_string();
@@ -343,7 +348,7 @@ pub(crate) async fn stream(
     let receipt: Receipt = serde_json::from_value(
         crate::budgets::execute("budget.reserve", args)
             .await
-            .map_err(reservation_denied)?,
+            .map_err(reservation_error)?,
     )
     .map_err(|_| ModelError::other("Invalid hosted model reservation."))?;
     validate_receipt(&receipt, &call, bytes.len())?;
@@ -456,7 +461,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     #[test]
     fn a_denied_reservation_keeps_studios_reason_and_never_reads_as_a_missing_key() {
         // Adam names every `Config` error "Model provider API key missing".
-        let exhausted = reservation_denied(
+        let exhausted = reservation_error(
             crate::client::CapabilityError {
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::CONFLICT,
@@ -469,12 +474,46 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             exhausted.to_string(),
             "Hosted model reservation denied: The hosted model budget is exhausted."
         );
-        let unreachable = reservation_denied(anyhow::anyhow!("connection reset"));
+        let unreachable = reservation_error(anyhow::anyhow!("connection reset"));
         assert!(
             matches!(unreachable, ModelError::Other(_)),
             "{unreachable:?}"
         );
-        assert_eq!(unreachable.to_string(), "Hosted model reservation denied.");
+        assert_eq!(
+            unreachable.to_string(),
+            "Hosted model reservation is unavailable."
+        );
+    }
+    #[tokio::test]
+    async fn broker_deployment_faults_never_read_as_a_missing_key() {
+        // This process never configures the broker.
+        let Err(absent) = google_model("gemini-2.5-pro") else {
+            panic!("an unconfigured broker built a model");
+        };
+        assert!(matches!(absent, ModelError::Other(_)), "{absent:?}");
+        let call = |provider: &str| {
+            let model: SharedModel =
+                Arc::new(adam::model::MockModel::default().with_provider(provider));
+            stream(model, ModelRequest::default(), json!({}), Vec::new())
+        };
+        let Err(absent) = call("anthropic.messages").await else {
+            panic!("an unconfigured broker streamed");
+        };
+        assert!(matches!(absent, ModelError::Other(_)), "{absent:?}");
+        assert_eq!(absent.to_string(), "Model broker is unavailable.");
+        let Err(unsupported) = call("mock").await else {
+            panic!("an unsupported transport streamed");
+        };
+        assert!(
+            matches!(unsupported, ModelError::Other(_)),
+            "{unsupported:?}"
+        );
+        assert!(
+            unsupported
+                .to_string()
+                .starts_with("Hosted inference requires"),
+            "{unsupported}"
+        );
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
