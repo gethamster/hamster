@@ -79,6 +79,7 @@ mod smoke {
                 local_container: false,
                 agent_oauth_clients: vec![],
                 harness_service_secret: None,
+                design_index_organizations: vec![],
             }),
         };
         let (actor, project, binding) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

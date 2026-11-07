@@ -619,7 +619,7 @@ pub(in crate::intelligence) async fn exercise(
 async fn postgres_email_confirmation_boundary() -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::test_util::isolated("email_confirmation",|pool|async move {
-            let config=crate::config::Config { local_auth:Default::default(),federation:Default::default(),bind:"127.0.0.1:0".parse()?,database_url:std::env::var("TEST_DATABASE_URL")?,public_origin:"http://localhost".into(),web_dir:"web/dist".into(),google_client_id:None,google_client_secret:None,bootstrap_subject:None,installation:"email-proof".into(),smoke_token:Some("fixture".into()),local_container:false,agent_oauth_clients:vec![],harness_service_secret:Some("x".repeat(32)) };
+            let config=crate::config::Config { local_auth:Default::default(),federation:Default::default(),bind:"127.0.0.1:0".parse()?,database_url:std::env::var("TEST_DATABASE_URL")?,public_origin:"http://localhost".into(),web_dir:"web/dist".into(),google_client_id:None,google_client_secret:None,bootstrap_subject:None,installation:"email-proof".into(),smoke_token:Some("fixture".into()),local_container:false,agent_oauth_clients:vec![],harness_service_secret:Some("x".repeat(32)),design_index_organizations:vec![] };
             let state=AppState {pool:pool.clone(),config:std::sync::Arc::new(config),authz:std::sync::Arc::new(crate::authz::Authorization::new(pool.clone()).await?)};
             let actor=Uuid::new_v4();let resource=Uuid::new_v4();let connection=Uuid::new_v4();
             let mut tx=pool.begin().await?;sqlx::query("INSERT INTO users(id,name) VALUES($1,'Email owner')").bind(actor).execute(&mut *tx).await?;

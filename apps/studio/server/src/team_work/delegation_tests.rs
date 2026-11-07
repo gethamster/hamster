@@ -30,6 +30,7 @@ fn state(pool: &PgPool, url: String, authz: crate::authz::Authorization) -> AppS
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
+            design_index_organizations: vec![],
         }),
         authz: Arc::new(authz),
     }

@@ -16,6 +16,8 @@ pub struct Config {
     pub local_container: bool,
     pub agent_oauth_clients: Vec<crate::agent_access::OAuthClient>,
     pub harness_service_secret: Option<String>,
+    /// `STUDIO_DESIGN_INDEX_ORGANIZATIONS`: members of these organizations see the MCP Apps index.
+    pub design_index_organizations: Vec<uuid::Uuid>,
 }
 
 impl Config {
@@ -76,6 +78,11 @@ impl Config {
                     .unwrap_or_else(|_| "[]".into()),
             )?,
             harness_service_secret,
+            design_index_organizations: crate::auth::design_index_organizations(
+                studio_core::env::var("STUDIO_DESIGN_INDEX_ORGANIZATIONS")
+                    .ok()
+                    .as_deref(),
+            )?,
         };
         anyhow::ensure!(
             config.smoke_token.is_none()

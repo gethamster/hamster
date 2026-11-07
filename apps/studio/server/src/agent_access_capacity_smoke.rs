@@ -152,6 +152,7 @@ async fn state(pool: sqlx::PgPool) -> anyhow::Result<AppState> {
         smoke_token: Some("capacity-smoke-token-0000000000000000".into()),
         local_container: false,
         harness_service_secret: None,
+        design_index_organizations: vec![],
         agent_oauth_clients: Vec::new(),
     };
     Ok(AppState {

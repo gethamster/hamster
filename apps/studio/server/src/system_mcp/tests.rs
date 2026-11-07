@@ -33,6 +33,7 @@ pub(in crate::system_mcp) async fn state_with(
             local_container: false,
             agent_oauth_clients,
             harness_service_secret: None,
+            design_index_organizations: vec![],
         }),
     })
 }

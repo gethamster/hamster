@@ -193,6 +193,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(secret.clone()),
+            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };

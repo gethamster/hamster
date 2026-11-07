@@ -24,6 +24,7 @@ async fn postgres_completion_publishes_once_and_preserves_thread_visibility() ->
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: Some("isolated-result-test-service-secret-long-enough".into()),
+            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };

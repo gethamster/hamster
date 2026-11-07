@@ -236,6 +236,7 @@ pub(super) mod tests {
                 local_container: false,
                 agent_oauth_clients,
                 harness_service_secret: None,
+                design_index_organizations: vec![],
             }),
         })
     }

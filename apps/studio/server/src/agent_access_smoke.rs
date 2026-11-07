@@ -120,6 +120,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         smoke_token: Some(smoke_secret.clone()),
         local_container: false,
         harness_service_secret: Some(secret.clone()),
+        design_index_organizations: vec![],
         agent_oauth_clients: vec![OAuthClient {
             client_id: "smoke-client".into(),
             name: "Smoke client".into(),

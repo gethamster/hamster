@@ -111,6 +111,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         local_container: false,
         agent_oauth_clients: vec![],
         harness_service_secret: Some(Uuid::new_v4().to_string()),
+        design_index_organizations: vec![],
     };
     let state = AppState {
         pool: pool.clone(),

@@ -23,6 +23,7 @@ fn config() -> crate::config::Config {
         local_container: false,
         agent_oauth_clients: vec![],
         harness_service_secret: None,
+        design_index_organizations: vec![],
     }
 }
 

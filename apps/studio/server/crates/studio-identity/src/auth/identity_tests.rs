@@ -21,6 +21,7 @@ pub(crate) async fn state(pool: sqlx::PgPool) -> AppResult<AppState> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
+            design_index_organizations: vec![],
         }),
     })
 }
