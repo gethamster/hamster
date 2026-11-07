@@ -178,7 +178,8 @@ impl Callbacks {
             }
             Err(_) => None,
         };
-        // Studio's own answers, a refusal included, pass through as they are. A dispatch
+        // Studio's own answers, a refusal included, pass through as they are, as does the
+        // vault callback's own 502 when System's authorize step fails. A forwarded callback
         // that got no answer (no connection, a timeout, a broken reply) is a 503 even when
         // Studio may have acted, unlike the model relay, which says whether the broker may
         // have the call. A callback is a Studio operation, not a paid provider send, and
