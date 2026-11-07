@@ -82,6 +82,28 @@ Every pinned card host also gets `submit_change`, `approve_change` and `ask_for_
 
 The view is two static files built from the web app into `dist/chatgpt/v1`. Studio serves them publicly at `/chatgpt/v1/view.js` and `/chatgpt/v1/view.css`, with `Access-Control-Allow-Origin: *` and `Cache-Control: no-cache`; a missing file is a 404, never the web app. The view fetches nothing itself: it renders each tool's `structuredContent`, makes follow-up calls through the host, and holds no credential. Its CSP allows only Studio's origin as a resource and redirect domain. For ChatGPT on an https origin, `ui.domain` is that origin; other hosts use their own format (Claude hashes the connector URL), so they get their default sandbox. `web/chatgpt-view-version` holds the view's version: Studio builds the resource URI and the asset path from it, and the view's build writes to that path. Bump it for a breaking change to the shell, CSP or domain, the `_meta` the view reads, or the bridge protocol. Card result shapes are additive within a version. Each successful card result names its kind and title in widget-only `_meta["supabuild/card"]`.
 
+### Golden prompts
+
+Tool copy (titles, descriptions, the routing paragraph and the server instructions) is checked against these prompts. After a copy change, refresh the connector in each host, start a new chat, run every row and compare the tool the model calls. Change one field at a time. A card host is any card kind (ChatGPT, Claude, Cursor, Grok Bot), which sees the card tools whether or not it renders them; only a pinned one also gets the routing paragraph. A text host (Codex, `other` clients) sees only the path tools and `submit_feedback`. Rows marked "then" follow the row above in the same chat. A host may still answer a follow-up from an earlier result in the chat without calling a tool; record that as a miss rather than rewording for it.
+
+| Prompt | Card host | Text host |
+|---|---|---|
+| Show my Studio threads | `show_thread` without `thread_id` | `read threads` |
+| then: How's the checkout thread going? | `show_thread` with that thread's id | `read threads/<threadId>` |
+| then: What happened with PR #104? | `show_thread` with the id of the thread that opened it | `read threads/<threadId>` |
+| What did we decide about retries? | `find_decisions` | `search knowledge?q=retries` |
+| then: Open the first one | `show_decision` with its `document_id` | `read knowledge/<documentId>` |
+| then: Accept it | the card's Accept, or `update knowledge/<documentId>/decision` | `update knowledge/<documentId>/decision` |
+| What should I follow to build CSV export? | `get_guidance` | `search knowledge/context` |
+| What's waiting for me to decide? | `open_decisions` | `read knowledge?standing=proposed` |
+| Save that we're dropping IE11 support | `capture` with `kind` `decision` | `create discovery` with the record as body |
+| Record our goal: self-serve onboarding this quarter | `capture` with `kind` `intent` | `create discovery` with the record as body |
+| Have Studio build CSV export | `create discovery` | `create discovery` |
+| Tell the checkout thread to reuse the retry helper | `message threads/<threadId>` | `message threads/<threadId>` |
+| Remember that I prefer short summaries | `create memory` | `create memory` |
+| The thread list keeps failing; tell the Studio team | `submit_feedback` | `submit_feedback` |
+| What's the capital of France? | no Studio tool | no Studio tool |
+
 ## Qualification
 
 Client support is qualified separately. An MCP resource view is an optional presentation surface; conversational tool results remain the common path. An authenticated preview link is the fallback when a host cannot embed it.

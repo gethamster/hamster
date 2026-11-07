@@ -109,3 +109,10 @@ Link to the journey data from docs and reviews; never copy its cell text, which 
 - The six card tools reach nothing the path tools don't: each is one path call under the connection's own grant
   (`mcp_apps.rs` module docs). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
+- Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
+  the route for its case ("to look something up, use search or read"). Card
+  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
+  short actions; a card's own `title` is the journey's noun, and `open_decisions` keeps its organization title for
+  the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests` `PREVIEW_CHARS`). The
+  server instructions carry only what no description can. Rerun the golden prompts
+  ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.
