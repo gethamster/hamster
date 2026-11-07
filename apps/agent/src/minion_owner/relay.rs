@@ -178,6 +178,13 @@ impl Callbacks {
             }
             Err(_) => None,
         };
+        // Studio's own answers, a refusal included, pass through as they are. A dispatch
+        // that got no answer (no connection, a timeout, a broken reply) is a 503 even when
+        // Studio may have acted, unlike the model relay, which says whether the broker may
+        // have the call. A callback is a Studio operation, not a paid provider send, and
+        // this cannot tell a restarting Studio from a lost reply, so it lets the caller
+        // wait and retry. The known cost: a relayed reservation Studio took but did not
+        // answer leaves an unclaimed permit (see `model_broker::studio_unavailable`).
         let response = match outcome {
             Some(response) => response,
             None => {
