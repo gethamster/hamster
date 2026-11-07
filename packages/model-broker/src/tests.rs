@@ -429,15 +429,17 @@ async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
     assert_eq!(receipt["outcome"], "failed");
 }
 
-/// A provider that answers, even with a 429 or an overload, gives a known outcome: a plain
-/// 502 a client may retry. A request the provider may have received without answering is
-/// marked `OUTCOME_UNKNOWN`, so no client replays a possibly paid call. A connection never
-/// made reached nobody and stays plain.
+/// A provider that answers with an error status, even a 429 or an overload, did not complete
+/// the call: a plain 502 a client may retry, settled as failed. A request the provider may
+/// have received without answering, or answered with a success this broker cannot relay (no
+/// event stream), is marked `OUTCOME_UNKNOWN` and settles unknown, so no client replays a
+/// possibly paid call. A connection never made reached nobody: plain, and failed.
 #[tokio::test]
 async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() {
     use tokio::io::AsyncReadExt;
     enum Provider {
         Answers(u16),
+        AnswersSuccessWithoutStream,
         DropsTheRequest,
         RefusesConnection,
     }
@@ -455,11 +457,16 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
         (Provider::Answers(529), "model_broker_error", "failed"),
         (Provider::Answers(503), "model_broker_error", "failed"),
         (
+            Provider::AnswersSuccessWithoutStream,
+            super::contract::OUTCOME_UNKNOWN,
+            "unknown",
+        ),
+        (
             Provider::DropsTheRequest,
             super::contract::OUTCOME_UNKNOWN,
             "unknown",
         ),
-        (Provider::RefusesConnection, "model_broker_error", "unknown"),
+        (Provider::RefusesConnection, "model_broker_error", "failed"),
     ] {
         let mut f = Fixture::new().await;
         f.claim(f.lease()).await;
@@ -471,6 +478,13 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                     .mount(&f.upstream)
                     .await;
                 format!("provider answers {status}")
+            }
+            Provider::AnswersSuccessWithoutStream => {
+                Mock::given(path("/v1/responses"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output":[]})))
+                    .mount(&f.upstream)
+                    .await;
+                "provider answers 200 without an event stream".to_owned()
             }
             Provider::DropsTheRequest => {
                 let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();

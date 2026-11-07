@@ -103,9 +103,10 @@ enum Denied {
     /// Refused, unavailable, or answered by the provider with an error: the status says
     /// which, and the caller may retry what its status allows.
     Status(StatusCode),
-    /// The request may have reached the provider, but no response arrived: a send that
-    /// failed or was cancelled after the connection was made. A 502 marked
-    /// [`crate::contract::OUTCOME_UNKNOWN`] so no client replays a possibly paid call.
+    /// The request may have reached the provider without a response this broker can relay:
+    /// a send that failed or was cancelled after the connection was made, or a success
+    /// without an event stream. A 502 marked [`crate::contract::OUTCOME_UNKNOWN`] so no
+    /// client replays a possibly paid call.
     OutcomeUnknown,
 }
 impl From<StatusCode> for Denied {
@@ -245,9 +246,9 @@ async fn admit(
     } else {
         connection.endpoint.clone()
     };
-    // Set while a send is in flight: the provider may have the request until a response
-    // arrives, or the request is known never to have left (it could not be built, or no
-    // connection was made).
+    // True from the start of a send until a response arrives or the send fails without
+    // leaving (a builder or connect error). If it is still true when the upstream fails or
+    // is cancelled, the provider may have the request.
     let in_flight = std::sync::atomic::AtomicBool::new(false);
     let upstream = async {
         let mut rejected: Option<Zeroizing<String>> = None;
@@ -294,23 +295,34 @@ async fn admit(
     let Some(response) = response else {
         cancel.cancel();
         watchdog.abort();
-        stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
-        return Err(if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
-            Denied::OutcomeUnknown
-        } else {
-            StatusCode::BAD_GATEWAY.into()
-        });
+        // Only a send the provider may have received is unknown. A request that never left
+        // (no credential, never built, no connection) or one the provider answered (a 401
+        // with no refreshed credential) failed, so it settles as failed and needs no
+        // reconciliation.
+        if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            return Err(Denied::OutcomeUnknown);
+        }
+        stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
+        return Err(StatusCode::BAD_GATEWAY.into());
     };
-    if !response.status().is_success()
-        || response
-            .headers()
-            .get("content-type")
-            .and_then(|h| h.to_str().ok())
-            .is_none_or(|s| !s.starts_with("text/event-stream"))
-    {
+    let event_stream = response
+        .headers()
+        .get("content-type")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|s| s.starts_with("text/event-stream"));
+    if !response.status().is_success() || !event_stream {
         cancel.cancel();
         watchdog.abort();
+        // An error status proves the provider did not complete the call, so a retry is
+        // safe. A success without an event stream may be a completed, billed call this
+        // broker cannot relay or measure: its outcome is unknown and it is never replayed.
+        let answered_success = response.status().is_success();
         drop(response);
+        if answered_success {
+            stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
+            return Err(Denied::OutcomeUnknown);
+        }
         stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
         return Err(StatusCode::BAD_GATEWAY.into());
     }
