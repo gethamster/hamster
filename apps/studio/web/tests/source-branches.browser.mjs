@@ -14,6 +14,7 @@ let selections=[];
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/github',route=>reply(route,{configured:true,appSlug:'fixture-app',installUrl:null,installations:[{id:1,account:'example',accountType:'Organization'}],repositories:[repository],projects:[{id:'project-1',name:'First project'}],projectRepositories:selections}));
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source',route=>reply(route,{provider:'github',ourGitAvailable:false,ourGitRepositories:[],repositories:selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName}))}));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/repositories',route=>{
   const body=route.request().postDataJSON();
   if(body.repositories.some(r=>r.baseBranch==='missing'))return reply(route,{error:'That source base branch does not exist.'},400);

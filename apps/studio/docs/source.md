@@ -114,6 +114,29 @@ threads. Existing threads retain their source identity and credential binding;
 credential revocation still stops future access. Selecting GitHub clears the
 Our Git selection without rewriting retained thread bindings.
 
+A project uses one provider for new threads: its selected Our Git repository,
+otherwise its GitHub repositories. Source settings opens on that provider and
+says which is **In use**. Choosing a repository from the other provider switches the
+project. GitHub repositories left linked while Our Git is selected keep their
+token so threads already bound to them continue; they are not cloned into new
+threads.
+
+When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
+lists the Our Git repositories that credential can see, through
+`GET .../source/our-git/available` (organization administration). Choosing
+**Use repository** on one that is not connected yet asks for its base branch,
+enrolls it with installation access, and selects it. **Connect by name** and
+**Connect repository** (with a delivery token) remain for repositories the
+listing does not show.
+
+## Commit authorship
+
+Thread commits are authored as the member who started the thread, for both
+providers. A member with a linked GitHub account commits as their GitHub
+`id+login@users.noreply.github.com` identity, so Our Git commits mirrored to
+GitHub attribute to the same account. Otherwise Studio uses the member's name
+and email. Without either, Our Git commits use `System delivery`.
+
 ## Merged revisions
 
 `POST /api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh`

@@ -5,9 +5,8 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { SettingsStatus } from './components/SettingsSection';
-import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
-import { Field, formClass } from './admin/AdminControls';
+import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
 import {
   connectGitHubInstallations, disconnectGitHubInstallation, gitHubErrorMessage, linkGitHubAccount, loadGitHubAccount,
   loadGitHubOrganization, selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
@@ -70,15 +69,13 @@ export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: strin
 }
 
 /** Project: select repositories from the organization's connected installations. */
-export function GitHubProject({ orgId, projectId }: { orgId: string; projectId: string }) {
-  return <GitHubSettings orgId={orgId} projectId={projectId} hideHeader />;
+export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: () => void }) {
+  return <GitHubSettings orgId={orgId} projectId={projectId} hideHeader onSaved={onSaved} />;
 }
 
-function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; projectId?: string; hideHeader: boolean }) {
+function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: string; projectId?: string; hideHeader: boolean; onSaved?: () => void }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<number[]>([]);
-  const [branches, setBranches] = useState<Record<number,string>>({});
   const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
   const refresh = async (signal?: AbortSignal) => {
     const next = await loadGitHubOrganization(orgId, signal);
@@ -94,27 +91,22 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
   }, [orgId]);
 
   const selected = (project: string) => data?.projectRepositories.filter(r => r.projectId === project) ?? [];
-  const installation = (ids: number[]) => data?.repositories.find(r => ids.includes(r.id))?.installationId;
+  const owner = (key: string) => data?.repositories.find(r => String(r.id) === key)?.installationId;
   function edit(project: string) {
     setError('');
-    setEditing(project); setChosen(selected(project).map(r => r.id));
-    setBranches(Object.fromEntries(selected(project).map(r => [r.id,r.baseBranch ?? r.defaultBranch])));
+    setEditing(project);
   }
-  function toggle(id: number) {
-    const owner = data?.repositories.find(r => r.id === id)?.installationId;
-    setChosen(current => current.includes(id) ? current.filter(c => c !== id)
-      : [...current.filter(c => data?.repositories.find(r => r.id === c)?.installationId === owner), id]);
-  }
-  async function save(project: string) {
-    const installationId = installation(chosen);
-    const repositories=chosen.map(repositoryId=>{
-      const repository=data?.repositories.find(r=>r.id===repositoryId);
+  async function save(project: string, chosen: PickedRepository[]) {
+    const installationId = chosen.length ? owner(chosen[0].key) : undefined;
+    const repositories=chosen.map(({key,branch})=>{
+      const repository=data?.repositories.find(r=>String(r.id)===key);
       if(!repository || installationId===undefined)throw new Error('Reload the repository list before saving.');
-      return {installationId,repositoryId,baseBranch:branches[repositoryId] ?? repository.defaultBranch};
+      return {installationId,repositoryId:repository.id,baseBranch:branch};
     });
     await selectProjectRepositories(orgId, project, repositories);
     setEditing(null);
     await refresh();
+    onSaved?.();
   }
 
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
@@ -148,25 +140,13 @@ function GitHubSettings({ orgId, projectId, hideHeader }: { orgId: string; proje
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
             actions={editing !== project.id && !data.repositoriesUnavailable && data.repositories.length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
-            {editing === project.id && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(() => save(project.id), 'Repositories saved.'); }}>
-              <fieldset className="grid gap-1 max-h-64 overflow-auto">
-                <legend className="sr-only">Repositories for {project.name}</legend>
-                {data.repositories.map(repository => <div key={repository.id} className="grid gap-2 py-1">
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" disabled={busy} checked={chosen.includes(repository.id)} onChange={() => toggle(repository.id)} />
-                    <span>{repository.fullName}</span>
-                  </label>
-                  {chosen.includes(repository.id) && <Field label="Base branch">
-                    <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}
-                      value={branches[repository.id] ?? repository.defaultBranch}
-                      onChange={event=>setBranches(current=>({...current,[repository.id]:event.target.value}))} />
-                  </Field>}
-                </div>)}
-              </fieldset>
-              <p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>
-              <p className="text-xs text-muted-foreground">New threads use this selection. Existing threads keep the repositories and base branches they first started with.</p>
-              <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Save</Button><Button size="sm" variant="ghost" type="button" onClick={() => {setEditing(null);setError('');}}>Cancel</Button></div>
-            </form>}
+            {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} multiple busy={busy}
+              repositories={data.repositories.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch }))}
+              initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
+              compatible={(chosen, next) => owner(chosen) === owner(next)}
+              notes={<p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>}
+              onSave={chosen => void act(() => save(project.id, chosen), 'Repositories saved.')}
+              onCancel={() => { setEditing(null); setError(''); }} />}
           </DetailRow>;
         })}</DividedList>
       </div>
