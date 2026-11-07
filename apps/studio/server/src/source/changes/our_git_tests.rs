@@ -60,12 +60,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .local_addr()?
         .port();
     let executable = git(&repo, &["--exec-path"])?;
+    let network_log = tempfile::tempfile()?;
     let mut daemon = tokio::process::Command::new(FsPath::new(&executable).join("git-daemon"))
-        .args(["--export-all", "--reuseaddr", "--listen=127.0.0.1"])
+        .args([
+            "--export-all",
+            "--reuseaddr",
+            "--verbose",
+            "--listen=127.0.0.1",
+        ])
         .arg(format!("--port={port}"))
         .arg(format!("--base-path={}", root.path().display()))
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(network_log.try_clone()?))
         .kill_on_drop(true)
         .spawn()?;
     let address = format!("127.0.0.1:{port}");
@@ -98,21 +104,64 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
     sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
         .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+    // Listing twenty changed threads must transfer their shared Git objects only once.
+    let mut other_branches = Vec::new();
+    for index in 0..19 {
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)")
+            .bind(other).bind(org).bind(project).bind(actor).bind(json!({"title":format!("Other {index}")})).execute(&pool).await?;
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
+            .bind(other).bind(project).bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+        let other_branch = format!("threads/{other}");
+        git(&repo, &["checkout", "-q", "-b", &other_branch, "main"])?;
+        commit(&repo, &format!("other change {index}"))?;
+        git(&repo, &["checkout", "-q", &branch])?;
+        other_branches.push(other_branch);
+    }
     let user = CurrentUser {
         user_id: actor,
         session_id: Uuid::new_v4(),
     };
+    let started = std::time::Instant::now();
     let discovered = changes::list(State(state.clone()), user, Path((org, project)))
         .await?
         .0;
-    assert_eq!(discovered["changes"][0]["title"], "Fix login");
-    assert_eq!(discovered["changes"][0]["state"], "available");
+    use std::io::{Read, Seek};
+    let mut log = network_log.try_clone()?;
+    log.rewind()?;
+    let mut requests = String::new();
+    log.read_to_string(&mut requests)?;
+    assert_eq!(
+        requests.matches("Request upload-pack").count(),
+        2,
+        "{requests}"
+    );
+    eprintln!(
+        "20-thread discovery: {:?}, 2 Git connections",
+        started.elapsed()
+    );
+    let discovered = discovered["changes"].as_array().unwrap();
+    assert_eq!(discovered.len(), 20);
+    let original = discovered
+        .iter()
+        .find(|change| change["id"] == format!("thread:{thread}"))
+        .unwrap();
+    assert_eq!(original["title"], "Fix login");
+    assert_eq!(original["state"], "available");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")
             .fetch_one(&pool)
             .await?,
         0
     );
+    for other_branch in other_branches {
+        git(&repo, &["branch", "-D", &other_branch])?;
+    }
+    let missing = changes::list(State(state.clone()), user, Path((org, project)))
+        .await?
+        .0;
+    assert_eq!(missing["changes"].as_array().unwrap().len(), 1);
+    assert!(missing["errors"].as_array().unwrap().is_empty());
     let operation = Uuid::new_v4();
     let id = format!("thread:{thread}");
     let review = || changes::ReviewInput {

@@ -19,6 +19,16 @@ let changes=[ready,blocked,ongoing];
 let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github';
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
+const reads = { changes: 0, source: 0, builds: 0, details: 0, tracks: 0 };
+page.on('request', request => {
+ if (request.method() !== 'GET') return;
+ const path = new URL(request.url()).pathname;
+ if (path.endsWith('/releases/changes')) reads.changes++;
+ else if (path.includes('/releases/builds/')) reads.details++;
+ else if (path.endsWith('/projects/project-1/releases')) reads.builds++;
+ else if (path.endsWith('/projects/project-1/source')) reads.source++;
+ else if (path === '/api/v1/system/releases') reads.tracks++;
+});
 let gitMember=false;
 const component=(id,version,sha)=>({id,version,sourceCommit:sha.repeat(40),artifacts:[{target:'standalone-linux-x86_64',sha256:sha.repeat(64)}]});
 const tracks=['developer-preview','early-release','general-release'].map((id,i)=>({id,digest:String(i+1).repeat(64),releaseId:`system-0.1.${52-i}`,generation:52-i,components:[component('studio',`0.1.${52-i}`,String(i+1)),component('releases','0.1.24','4'),component('agent','0.1.18','5')],targets:['standalone-linux-x86_64','local-darwin-arm64'],featureFlags:{'studio.release-details':true}}));
@@ -48,8 +58,8 @@ await page.route('**/projects/*/releases**',route=>{
   }
   return change?reply(route,change):reply(route,{error:'Change not found.'},404);
  }
- if(path.includes('/builds/'))return reply(route,{build:{id:'f'.repeat(64),state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}},result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}]}},publications:[{id:'publish-1',state:'failed',failure_code:'destination_unavailable'}],actions:[{id:'deploy-1',phase:'deployment',state:'queued',attempt:1,failure_code:null}]});
- return reply(route,{available:true,configuration:{mode:'publish',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'42',branch:'main'}},builds:[{id:'f'.repeat(64),state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}}],source:{provider:'github',repositoryId:'42',name:'example/studio',branch:'main'}});
+ if(path.includes('/builds/'))return reply(route,{build:{id:path.split('/builds/')[1],state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}},result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}]}},publications:[{id:'publish-1',state:'failed',failure_code:'destination_unavailable'}],actions:[{id:'deploy-1',phase:'deployment',state:'queued',attempt:1,failure_code:null}]});
+ return reply(route,{available:true,configuration:{mode:'publish',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'42',branch:'main'}},builds:['f','e'].map(value=>({id:value.repeat(64),state:'succeeded',source:{commit_sha:merged,tree_sha:'e'.repeat(40),branch_ref:'refs/heads/main'}})),source:{provider:'github',repositoryId:'42',name:'example/studio',branch:'main'}});
 });
 await page.route('**/api/v1/system/releases',route=>tracksMode==='denied'?reply(route,{error:'Installation administrator access is required.'},403):reply(route,tracksMode==='empty'?{available:false,installed:null}:{available:true,policy:'automatic',observedAt:'2026-11-06T06:00:00Z',tracks,candidates:[{id:'6'.repeat(64),source:'developer-preview',destination:'early-release',state:'pending',reason:'Waiting for the published component receipt.'}],history:[{id:'7'.repeat(64),source:'early-release',destination:'general-release',state:'published',at:'2026-11-06T04:30:00Z'}],installed:{track:'general-release',releaseId:'system-0.1.49',manifestDigest:'9'.repeat(64)}}));
 try {
@@ -59,6 +69,27 @@ try {
  assert.equal(await page.getByRole('tab',{name:'Changes',exact:true}).getAttribute('aria-selected'),'true');
  assert.equal(await page.getByRole('button',{name:'Refresh',exact:true}).count(),0);
  assert.equal(await page.getByRole('region',{name:'Builds',exact:true}).count(),0);
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('signed');
+ await page.getByRole('tab',{name:'Builds',exact:true}).click();
+ await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).waitFor();
+ await page.getByRole('tab',{name:'Tracks',exact:true}).click();
+ await page.getByRole('table',{name:'Track components',exact:true}).waitFor();
+ const warmReads = { ...reads };
+ for (const view of ['Changes', 'Builds', 'Tracks']) {
+  await page.getByRole('tab',{name:view,exact:true}).click();
+  if (view === 'Changes') assert.equal(await page.getByRole('textbox',{name:'Search changes',exact:true}).inputValue(),'signed','returning to Changes preserves its search');
+ }
+ assert.deepEqual(reads,warmReads,'warm tab switches issue no duplicate reads');
+ assert.equal(await page.locator('[role="tabpanel"]:visible').count(),1,'retained inactive tabs do not participate in layout');
+ await page.waitForTimeout(10500);
+ assert.equal(reads.changes,warmReads.changes,'inactive changes stop polling');
+ assert.equal(reads.builds,warmReads.builds,'inactive builds stop polling');
+ assert.equal(reads.details,warmReads.details,'inactive build details stop polling');
+ assert.ok(reads.tracks>warmReads.tracks,'the visible tracks view stays current');
+ console.log('Warm tab cycle: 0 additional reads. Inactive views: 0 reads across 10.5 seconds.');
+ await page.getByRole('tab',{name:'Changes',exact:true}).click();
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('');
+
  await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('signed');
  assert.equal(await page.getByRole('button',{name:/Bring release review/}).count(),0);
  await page.getByRole('button',{name:'Clear search',exact:true}).click();
@@ -73,6 +104,8 @@ try {
  await page.getByRole('button',{name:'Kanban',exact:true}).click();
  await page.keyboard.press('Escape');
  await page.getByRole('region',{name:'Awaiting approval',exact:true}).getByRole('button',{name:/Bring release review/}).waitFor();
+ assert.equal(await page.getByRole('region',{name:'Completed',exact:true}).count(),0,'empty board columns are omitted');
+ assert.equal(await page.getByRole('combobox',{name:'Filter change source',exact:true}).count(),0,'single-source queues omit the redundant provider filter');
  await page.screenshot({path:'/tmp/release-workspace-kanban.png',fullPage:true,animations:'disabled'});
  await page.reload();
  await page.getByRole('region',{name:'Awaiting approval',exact:true}).waitFor();
@@ -115,6 +148,15 @@ try {
  await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).click();
  await page.getByText('Publication failed · destination unavailable',{exact:true}).waitFor();
  await page.getByText('Deployment queued · attempt 1',{exact:true}).waitFor();
+ await page.getByRole('button',{name:'Close build details',exact:true}).click();
+ await page.getByRole('button',{name:'Build eeeeeeeeeeee',exact:true}).click();
+ await page.getByText('Deployment queued · attempt 1',{exact:true}).waitFor();
+ const selectedBuildReads = { ...reads };
+ await page.waitForTimeout(5500);
+ assert.equal(reads.details,selectedBuildReads.details + 1,'only the selected build detail is polled after visiting two builds');
+ assert.equal(reads.builds,selectedBuildReads.builds,'an open detail does not poll the hidden build list');
+ console.log('Selected build: 1 detail read per poll, 0 hidden list or previous-detail reads.');
+
  await page.getByRole('tab',{name:'Changes',exact:true}).focus();
  await page.keyboard.press('End');
  await page.getByText('Automatic promotion',{exact:true}).waitFor();
@@ -129,7 +171,11 @@ try {
  await page.getByRole('button',{name:'View studio artifacts',exact:true}).click();
  await page.getByRole('table',{name:'Artifact digests',exact:true}).waitFor();
  await page.getByRole('button',{name:'Close artifacts',exact:true}).click();
- assert.equal(await page.locator('details').count(),0);
+ assert.equal(await page.getByText('Track details',{exact:true}).locator('..').getAttribute('open'),null);
+ await page.getByText('Track details',{exact:true}).click();
+ await page.getByText(tracks[1].digest,{exact:true}).waitFor();
+ await page.getByRole('region',{name:'Feature defaults',exact:true}).waitFor();
+ await page.getByText('Track details',{exact:true}).click();
  tracks[2].components.push(component('retired-service','0.1.0','8'));
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Removed since General release',{exact:true}).waitFor();

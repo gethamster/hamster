@@ -72,6 +72,54 @@ impl Checkout {
             .await?;
         Ok(Some(checkout))
     }
+    /// Fetch a listing's live branches together, sharing their base and Git objects.
+    pub async fn fetch_branches(
+        remote: &str,
+        base: &str,
+        branches: &[String],
+    ) -> AppResult<(Self, Vec<String>)> {
+        let checkout = Self::empty(remote).await?;
+        let references: Vec<String> = branches
+            .iter()
+            .map(|branch| format!("refs/heads/{branch}"))
+            .collect();
+        let mut arguments = vec!["ls-remote", "--heads", "origin"];
+        arguments.extend(references.iter().map(String::as_str));
+        let advertised = checkout.run(&arguments, None, None).await?;
+        let present: Vec<String> = references
+            .into_iter()
+            .filter(|reference| {
+                advertised.lines().any(|line| {
+                    line.split_once('\t')
+                        .is_some_and(|(_, name)| name == reference)
+                })
+            })
+            .collect();
+        if present.is_empty() {
+            return Ok((checkout, present));
+        }
+        let mut arguments = vec![
+            "fetch".to_owned(),
+            "--quiet".to_owned(),
+            "--no-tags".to_owned(),
+            "--depth=1000".to_owned(),
+            "origin".to_owned(),
+            format!("+refs/heads/{base}:refs/heads/base"),
+        ];
+        arguments.extend(
+            present
+                .iter()
+                .map(|reference| format!("+{reference}:{reference}")),
+        );
+        checkout
+            .run(
+                &arguments.iter().map(String::as_str).collect::<Vec<_>>(),
+                None,
+                None,
+            )
+            .await?;
+        Ok((checkout, present))
+    }
     pub fn path(&self) -> &Path {
         self.directory.path()
     }
