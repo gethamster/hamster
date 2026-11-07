@@ -124,7 +124,12 @@ impl Remote {
             let (sender, mut events) = rpc.exec(request).await?;
             drop(sender);
             let mut identity = Vec::new();
-            while let Some(event) = events.message().await? {
+            // The outer message names the check and repeats the gateway's explanation, so
+            // the default display keeps it; the mark and status stay in the chain.
+            while let Some(event) = events.message().await.map_err(|error| {
+                let message = format!("OpenShell guest workspace helper check failed: {error}");
+                error.context(message)
+            })? {
                 match event.payload {
                     Some(wire::event::Payload::Stdout(bytes)) => {
                         ensure!(

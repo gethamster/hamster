@@ -453,6 +453,12 @@ async fn exec_stream_refusals_keep_the_gateway_message() {
             Err(error) => error,
         };
         assert!(error.to_string().contains(REFUSAL), "{error}");
+        // A refused helper check says it was the helper check, not the user's command.
+        assert_eq!(
+            error.to_string().contains("workspace helper check"),
+            matches!(refusal, Refusal::Helper),
+            "{error}"
+        );
         server.abort();
     }
 }

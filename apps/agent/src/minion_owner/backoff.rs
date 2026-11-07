@@ -141,6 +141,15 @@ mod tests {
             "policy refused"
         ))));
         assert!(permanent(&returned(tonic::Status::invalid_argument("bad"))));
+        // A caller's own context over the refusal, as the workspace helper check adds,
+        // keeps both readings.
+        let helper = |status| returned(status).context("OpenShell guest workspace helper check");
+        assert!(permanent(&helper(tonic::Status::permission_denied(
+            "policy"
+        ))));
+        assert!(refused_by_caller(&helper(
+            tonic::Status::resource_exhausted("limit")
+        )));
         for transient in [
             tonic::Status::resource_exhausted("429"),
             tonic::Status::unavailable("down"),
