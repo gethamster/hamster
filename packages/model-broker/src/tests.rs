@@ -1055,54 +1055,92 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
     task.abort();
 }
 
+/// The native client reads every Google finish reason as a finished response, a safety
+/// or recitation filter included, and the provider bills it. Each settles completed
+/// with its usage and reaches the client as written, never as an interrupted body.
 #[tokio::test]
-async fn google_stream_uses_tenant_permit_and_accounts_thinking_tokens() {
-    let mut f = Fixture::new().await;
-    let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
-    tenant.connections[0].route = "google.vertex.chat";
-    tenant.connections[0].models = vec!["gemini-4-argon".into()];
-    tenant.connections[0].endpoint = f.upstream.uri();
-    let mut lease = f.lease();
-    lease["provider"] = json!("google.vertex.chat");
-    lease["model_id"] = json!("gemini-4-argon");
-    f.claim(lease).await;
-    f.completion().await;
-    let terminal = "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":4}}\n\n";
-    Mock::given(path("/models/gemini-4-argon:streamGenerateContent"))
-        .and(header("authorization", "Bearer test-provider-token"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(terminal, "text/event-stream"))
-        .expect(1)
-        .mount(&f.upstream)
-        .await;
-    let request = Request::post("/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse")
-        .header("authorization", "Bearer opaque-permit")
-        .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
-        .header("content-type", "application/json")
-        .body(Body::from(json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":12}}).to_string())).unwrap();
-    let response = f.broker.clone().router().oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        to_bytes(response.into_body(), 8192).await.unwrap(),
-        terminal
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.studio.received_requests().await.unwrap();
-    let complete = requests
-        .iter()
-        .find(|r| r.url.path() == "/internal/models/complete")
-        .unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
-    assert_eq!(receipt["input_tokens"], 2);
-    assert_eq!(receipt["output_tokens"], 7);
-    assert_eq!(receipt["outcome"], "completed");
-    let requests = f.upstream.received_requests().await.unwrap();
-    assert!(
-        requests[0]
-            .headers
-            .get("x-model-service-authorization")
-            .is_none()
-    );
-    assert!(requests[0].url.query().unwrap().contains("alt=sse"));
+async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usage() {
+    for reason in [
+        "STOP",
+        "SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "MALFORMED_FUNCTION_CALL",
+    ] {
+        let mut f = Fixture::new().await;
+        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        tenant.connections[0].route = "google.vertex.chat";
+        tenant.connections[0].models = vec!["gemini-4-argon".into()];
+        tenant.connections[0].endpoint = f.upstream.uri();
+        let mut lease = f.lease();
+        lease["provider"] = json!("google.vertex.chat");
+        lease["model_id"] = json!("gemini-4-argon");
+        f.claim(lease).await;
+        f.completion().await;
+        let terminal = format!(
+            "data: {{\"candidates\":[{{\"finishReason\":\"{reason}\"}}],\"usageMetadata\":{{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":4}}}}\n\n"
+        );
+        Mock::given(path("/models/gemini-4-argon:streamGenerateContent"))
+            .and(header("authorization", "Bearer test-provider-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(terminal.clone(), "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&f.upstream)
+            .await;
+        let request = Request::post("/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse")
+            .header("authorization", "Bearer opaque-permit")
+            .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":12}}).to_string())).unwrap();
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(response.into_body(), 8192).await.unwrap(),
+            terminal,
+            "{reason}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let requests = f.studio.received_requests().await.unwrap();
+        let complete = requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/complete")
+            .unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
+        assert_eq!(receipt["input_tokens"], 2, "{reason}");
+        assert_eq!(receipt["output_tokens"], 7, "{reason}");
+        assert_eq!(receipt["outcome"], "completed", "{reason}");
+        let requests = f.upstream.received_requests().await.unwrap();
+        assert!(
+            requests[0]
+                .headers
+                .get("x-model-service-authorization")
+                .is_none()
+        );
+        assert!(requests[0].url.query().unwrap().contains("alt=sse"));
+    }
+}
+
+/// A prompt Google blocked before any candidate is finished too, as the native client
+/// reads it (a safety finish); an unspecified block reason is not. Google sends no
+/// `candidatesTokenCount` for it (a recorded live payload: vercel/ai#19758); its total
+/// proves nothing was generated, so the receipt is the billed prompt with no output.
+#[test]
+fn a_blocked_google_prompt_is_a_terminal_receipt() {
+    let blocked = |reason: &str, total: u64| {
+        let mut usage = super::stream::Usage::default();
+        usage
+            .push(
+                format!("data: {{\"promptFeedback\":{{\"blockReason\":\"{reason}\"}},\"usageMetadata\":{{\"promptTokenCount\":13,\"totalTokenCount\":{total}}}}}\n\n").as_bytes(),
+                google::ROUTE,
+            )
+            .unwrap();
+        usage.receipt()
+    };
+    assert_eq!(blocked("PROHIBITED_CONTENT", 13), Some((13, 0)));
+    assert_eq!(blocked("BLOCK_REASON_UNSPECIFIED", 13), None);
+    // A total the counts do not add up to proves nothing: no receipt.
+    assert_eq!(blocked("PROHIBITED_CONTENT", 20), None);
 }
 
 /// Exercises the actual broker and a disposable Dashboard over authenticated TLS.

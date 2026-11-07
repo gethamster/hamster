@@ -148,7 +148,7 @@ pub(crate) struct Usage {
     pending: Vec<u8>,
     pub terminal: bool,
     /// The provider reported its own failure in an event (`error` or `response.failed`,
-    /// or a Google `error`). The chunk carrying it is still relayed.
+    /// or a non-null Google `error`). The chunk carrying it is still relayed.
     pub failed: bool,
     pub first_content: bool,
     input: Option<u64>,
@@ -213,24 +213,38 @@ impl Usage {
                 }
                 if provider == crate::google::ROUTE {
                     if let Some(usage) = value.get("usageMetadata") {
-                        self.input = usage["promptTokenCount"].as_u64().and_then(|n| {
-                            n.checked_add(usage["toolUsePromptTokenCount"].as_u64().unwrap_or(0))
+                        let count = |key: &str| usage[key].as_u64();
+                        self.input = count("promptTokenCount").and_then(|n| {
+                            n.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))
                         });
-                        self.output = usage["candidatesTokenCount"].as_u64().and_then(|n| {
-                            n.checked_add(usage["thoughtsTokenCount"].as_u64().unwrap_or(0))
+                        let thoughts = count("thoughtsTokenCount").unwrap_or(0);
+                        // Google leaves out `candidatesTokenCount` when it generated nothing
+                        // (a blocked prompt). Its own total then proves the count is zero;
+                        // without that proof there is no receipt.
+                        let candidates = count("candidatesTokenCount").or_else(|| {
+                            let counted = self.input?.checked_add(thoughts)?;
+                            (count("totalTokenCount")? == counted).then_some(0)
                         });
+                        self.output = candidates.and_then(|n| n.checked_add(thoughts));
                     }
-                    if let Some(candidates) = value["candidates"].as_array() {
-                        for candidate in candidates {
-                            if let Some(reason) = candidate["finishReason"].as_str() {
-                                anyhow::ensure!(
-                                    matches!(reason, "STOP" | "MAX_TOKENS"),
-                                    "Google inference incomplete"
-                                );
-                                self.terminal = true;
-                            }
-                        }
-                    }
+                    // Any non-empty finish reason ends the response, as Adam's Google client
+                    // reads it (`finish_stream`), and so does a prompt blocked before any
+                    // candidate. Only a non-null `error` (above) is a provider failure.
+                    let finished = value["candidates"].as_array().is_some_and(|candidates| {
+                        candidates.iter().any(|candidate| {
+                            candidate["finishReason"]
+                                .as_str()
+                                .is_some_and(|reason| !reason.is_empty())
+                        })
+                    });
+                    let blocked =
+                        value["candidates"]
+                            .as_array()
+                            .is_none_or(|candidates| candidates.is_empty())
+                            && value["promptFeedback"]["blockReason"].as_str().is_some_and(
+                                |reason| !matches!(reason, "" | "BLOCK_REASON_UNSPECIFIED"),
+                            );
+                    self.terminal |= finished || blocked;
                 }
                 match (provider, value["type"].as_str()) {
                     // An incomplete response (the output-token limit, a content filter) is
