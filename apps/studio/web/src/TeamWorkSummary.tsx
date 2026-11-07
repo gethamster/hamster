@@ -6,8 +6,7 @@ import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { recoveryNotice } from "./recovery-notice.mjs";
-import { canStop, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
@@ -56,14 +55,15 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     finally { setPending(false); }
   }
   const stoppable = canStop(work);
-  const notice = recoveryNotice(work?.recovery);
+  const notice = workRecoveryNotice(work);
+  const workspace = workspaceLine(work);
   const summary = workSummaryText(work);
   if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
       {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
-      {work?.workspace && <p>{workspaceLine(work.workspace)}</p>}
+      {workspace && <p>{workspace}</p>}
       {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
       {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}

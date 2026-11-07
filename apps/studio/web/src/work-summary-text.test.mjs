@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -16,11 +16,23 @@ test('other work keeps stage and progress', () => {
   assert.deepEqual(workSummaryText(working), { headline: 'Working · Editing', detail: null });
 });
 test('the workspace line follows its phase, and a preview hold is not shown as pausing', () => {
-  assert.equal(workspaceLine({ phase: 'active' }), 'Workspace available');
-  assert.equal(workspaceLine({ phase: 'suspending' }), 'Saving draft and pausing workspace…');
-  assert.equal(workspaceLine({ phase: 'suspended' }), 'Workspace paused · private draft saved');
+  const at = (workspace, state = 'running') => workspaceLine({ state, workspace });
+  assert.equal(at({ phase: 'active' }), 'Workspace available');
+  assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing workspace…');
+  assert.equal(at({ phase: 'suspended' }), 'Workspace paused · private draft saved');
   // The runtime reports suspending before Studio holds it for an open preview.
-  assert.equal(workspaceLine({ phase: 'suspending', previewHeld: true }), 'Preview open · pausing once it is idle');
-  assert.equal(workspaceLine({ phase: 'active', previewHeld: true }), 'Preview open · pausing once it is idle');
-  assert.equal(workspaceLine(null), null);
+  assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview open · pausing once it is idle');
+  assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview open · pausing once it is idle');
+  assert.equal(at(null), null);
+  assert.equal(workspaceLine(undefined), null);
+});
+test('stopped work shows no workspace and no live recovery notice', () => {
+  // A stop leaves the last workspace observation behind, but its environment is retired.
+  assert.equal(workspaceLine({ state: 'stopped', workspace: { phase: 'active' } }), null);
+  const lost = { restarted: true, replaces: [], filesLost: true, captureWindowSeconds: null, captureBoundSeconds: 60, withinBound: false, reconciledAt: null, checkpointSavedAt: null, restoreLostAt: null, lostAt: '2026-11-07T12:00:00Z' };
+  assert.equal(workRecoveryNotice({ state: 'running', recovery: lost })?.title, 'Environment restarted');
+  assert.equal(workRecoveryNotice({ state: 'stopped', recovery: lost }), null);
+  // A quiet notice only records what happened, so it stays.
+  assert.equal(workRecoveryNotice({ state: 'stopped', recovery: { ...lost, reconciledAt: '2026-11-07T12:05:00Z' } })?.quiet, true);
+  assert.equal(workRecoveryNotice(undefined), null);
 });

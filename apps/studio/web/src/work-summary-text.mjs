@@ -1,3 +1,5 @@
+import { recoveryNotice } from './recovery-notice.mjs';
+
 /**
  * Text for the shared-work panel. For failed work the server's own message
  * already holds the last progress and the recovery hint, so it replaces the
@@ -18,14 +20,25 @@ export function canStop(work) {
 }
 
 /**
- * The workspace's state. The runtime reports suspending when it asks to pause;
- * Studio holds that pause while a member uses the thread's preview (previewHeld),
- * so the sandbox stays up until the preview goes idle.
+ * The workspace's state, or null when there is none to show: stopped work's environment is
+ * retired, so no workspace line applies to it. The runtime reports suspending when it asks to
+ * pause; Studio holds that pause while a member uses the thread's preview (previewHeld), so
+ * the sandbox stays up until the preview goes idle.
  */
-export function workspaceLine(workspace) {
-  if (!workspace) return null;
+export function workspaceLine(work) {
+  const workspace = work?.workspace;
+  if (!workspace || work.state === 'stopped') return null;
   if (workspace.previewHeld) return 'Preview open · pausing once it is idle';
   if (workspace.phase === 'suspended') return 'Workspace paused · private draft saved';
   if (workspace.phase === 'suspending') return 'Saving draft and pausing workspace…';
   return 'Workspace available';
+}
+
+/**
+ * The latest recovery's notice for the panel. A live one says the agent is redoing work, which
+ * no longer happens once the work is stopped, so stopped work keeps only a quiet one.
+ */
+export function workRecoveryNotice(work) {
+  const notice = recoveryNotice(work?.recovery);
+  return notice && (notice.quiet || work.state !== 'stopped') ? notice : null;
 }
