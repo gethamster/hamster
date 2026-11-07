@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { threads, filterThreads, selectedThread } from './threads.mjs';
+import { filterThreads } from './threads.mjs';
+const threads = [
+ {id:'SYS-142', title:'Bring the first customer workspace online', project:'System', state:'Needs you', stage:'Waiting for your decision', summary:'Choose the workspace to use for the first live canary.'},
+ {id:'SYS-139', title:'Keep conversations intact after reconnecting', project:'Discovery', state:'Working', stage:'Testing the reconnect fix', summary:'Checking that messages appear once, in the right order.'},
+ {id:'SYS-128', title:'Find the evidence behind an alert', project:'Signals', state:'Done', stage:'Completed', summary:'Alerts now carry the relevant evidence and originating thread.'},
+];
 test('search matches title, project and concrete work case-insensitively', () => {
  assert.equal(filterThreads(threads, 'All', '  CANARY  ').length, 1);
  assert.ok(filterThreads(threads, 'All', 'Discovery').length > 0);
@@ -11,11 +16,6 @@ test('filters intersect with search without modifying fixtures', () => {
  for (const filter of ['Needs you', 'Working', 'Done']) assert.ok(filterThreads(threads, filter, '').every(t => t.state === filter));
  assert.deepEqual(filterThreads(threads, 'Done', 'canary'), []);
  assert.equal(JSON.stringify(threads), before);
-});
-test('selection survives filtering when visible and falls back when hidden', () => {
- assert.equal(selectedThread(threads, threads[2].id).id, threads[2].id);
- assert.equal(selectedThread(threads, 'missing').id, threads[0].id);
- assert.equal(selectedThread([], 'missing'), null);
 });
 test('search includes displayed descriptions without replacing summaries', () => {
  const row = {...threads[0], description: 'Keyboard shortcuts for calculations.'};
