@@ -899,28 +899,17 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     activation_identity(state, result).await
 }
 
-/// Operation ID prefix of replacement continuations. Members choose their own
-/// operation IDs and may start one with it, so a continuation is matched by the
-/// prefix on System's own deliveries only (`origin_actor_id IS NULL`).
-const CONTINUATION: &str = "replacement:";
-
-/// The operation ID of the continuation that follows `lost_generation` into
-/// `sandbox`; the one spelling of it, so a recovery is found by its continuation.
-fn continuation_operation(lost_generation: i64, sandbox: &str) -> String {
-    format!("{CONTINUATION}{lost_generation}:{sandbox}")
-}
-
 /// Replacement generations start with a bounded continuation: the durable thread
 /// history and bound baseline remain in System, but files never checkpointed out
 /// of the lost sandbox are gone, and the new generation is told so explicitly,
-/// with the measured capture window it recovers under.
+/// with the measured capture window it recovers under. A continuation names the
+/// recovery it reports (`recovery_generation`); no other delivery has one.
 ///
 /// One continuation is pending at a time, though one a dispatch is already
 /// sending can sit beside it. Earlier unsent ones describe environments since
 /// lost, so they are withdrawn (`superseded`) and this one, like the thread's
-/// progress, reports every recovery since the last continuation sent or being
-/// sent: each file loss or restore still applies, and the capture window is the
-/// worst of them. The caller holds the thread's `team_work` row lock.
+/// progress, reports their recoveries too (`recovery::folded`). The caller holds
+/// the thread's `team_work` row lock.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -979,102 +968,22 @@ async fn replacement_continuation(
     .execute(&mut **tx)
     .await?;
     // A continuation a dispatch is sending holds its row lock; it is sent first.
-    let pattern = format!("{CONTINUATION}%");
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
         .bind(thread)
-        .bind(&pattern)
         .execute(&mut **tx)
         .await?;
-    // Every continuation superseded since the last one the agent was told, or is
-    // being told (delivered, or left locked above): none of theirs reached it.
-    let unsent: Vec<String> = sqlx::query_scalar("SELECT operation_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND failure_code='superseded' AND sequence>COALESCE((SELECT max(sequence) FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND state<>'withdrawn'),0)")
-        .bind(thread)
-        .bind(&pattern)
-        .fetch_all(&mut **tx)
-        .await?;
-    // This recovery and those the unsent continuations reported, oldest first.
-    let reported: Vec<sqlx::postgres::PgRow> = sqlx::query("SELECT r.generation,r.lost_generation,r.sandbox_id,r.restarted,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND r.generation<=$2 ORDER BY r.generation")
-        .bind(thread)
-        .bind(generation)
-        .fetch_all(&mut **tx)
+    let fold = Box::pin(super::recovery::folded(&mut **tx, thread, generation))
         .await?
-        .into_iter()
-        .filter(|r| {
-            r.get::<i64, _>("generation") == generation
-                || unsent.contains(&continuation_operation(
-                    r.get("lost_generation"),
-                    r.get("sandbox_id"),
-                ))
-        })
-        .collect();
-    let earlier: Vec<String> = reported
-        .iter()
-        .filter(|r| r.get::<i64, _>("generation") != generation)
-        .map(|r| r.get::<i64, _>("lost_generation").to_string())
-        .collect();
-    let replaces = match earlier.as_slice() {
-        [] => String::new(),
-        [one] => format!(" This notice replaces the unsent notice for generation {one}."),
-        many => format!(
-            " This notice replaces the unsent notices for generations {}.",
-            many.join(", ")
-        ),
-    };
-    // A replacement restored the checkpoint it names, or none existed to restore.
-    let restores: Vec<Option<(chrono::DateTime<chrono::Utc>, Option<i64>)>> = reported
-        .iter()
-        .filter(|r| !r.get::<bool, _>("restarted"))
-        .map(|r| {
-            r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("checkpoint_saved_at")
-                .map(|saved| (saved, r.get("checkpoint_generation")))
-        })
-        .collect();
-    let unrecovered = restores.iter().any(Option::is_none);
-    let restored = restores.iter().rev().flatten().next().map(|(saved, from)| {
-        (
-            json!(saved)
-                .as_str()
-                .unwrap_or("an earlier time")
-                .to_owned(),
-            from.map_or_else(|| "unknown".to_owned(), |g| g.to_string()),
-        )
-    });
-    let mut files = Vec::new();
-    if unrecovered {
-        files.push("No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned());
-    }
-    if let Some((saved, from)) = &restored {
-        files.push(format!(
-            "The repositories were restored from the code checkpoint saved at {saved} (generation {from}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs."
-        ));
-    }
-    if restarted {
-        files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
-    }
-    let windows: Vec<Option<i64>> = reported
-        .iter()
-        .map(|r| r.get("capture_window_seconds"))
-        .collect();
-    let window = super::recovery::Recovery::worst(&windows).describe();
-    let text = format!(
-        "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}.{replaces} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
-        if restarted { "restarted" } else { "replaced" },
-        lost_reason.unwrap_or_default(),
-        files.join(" "),
-        window,
-        if progress.is_empty() {
-            "none"
-        } else {
-            progress.as_str()
-        },
-    );
-    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) VALUES($1,$2,$3,$4)")
-        .bind(Uuid::new_v4())
-        .bind(thread)
-        .bind(text)
-        .bind(continuation_operation(lost_generation, sandbox))
-        .execute(&mut **tx)
-        .await?;
+        .ok_or_else(|| AppError::Unavailable("The recovery was not recorded.".into()))?;
+    sqlx::query(
+        "INSERT INTO team_deliveries(id,thread_id,text,recovery_generation) VALUES($1,$2,$3,$4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(thread)
+    .bind(fold.notice(&questions, &progress))
+    .bind(generation)
+    .execute(&mut **tx)
+    .await?;
     // Deliveries that spent their retry budget on the lost environment get a
     // fresh budget for the new one; authority blocks stay for reconciliation.
     sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE thread_id=$1 AND state='exhausted'")
@@ -1082,37 +991,9 @@ async fn replacement_continuation(
         .execute(&mut **tx)
         .await?;
     // The continuation is queued work: dispatch moves it to running when delivered.
-    // Its progress states the same recoveries the continuation reports.
-    let mut outcome = Vec::new();
-    if unrecovered {
-        outcome.push(
-            "a lost sandbox had no code checkpoint, so its files were not recovered".to_owned(),
-        );
-    }
-    if let Some((saved, _)) = &restored {
-        outcome.push(format!("repositories were restored from the code checkpoint saved at {saved}, and work after it was not recovered"));
-    }
-    if restarted {
-        outcome.push("the restarted sandbox's files were kept".to_owned());
-    }
-    let head = if restarted {
-        format!("Environment restarted in place after generation {lost_generation} stopped serving")
-    } else {
-        format!(
-            "Environment replaced after provider-confirmed loss of generation {lost_generation}"
-        )
-    };
-    let since = match earlier.as_slice() {
-        [] => String::new(),
-        [one] => format!(", following the unsent loss of generation {one}"),
-        many => format!(
-            ", following the unsent losses of generations {}",
-            many.join(", ")
-        ),
-    };
     sqlx::query("UPDATE team_work SET state=CASE WHEN state IN ('running','blocked') THEN 'queued' ELSE state END,progress=$2,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(format!("{head}{since}; {}. {window}", outcome.join("; ")))
+        .bind(fold.progress())
         .execute(&mut **tx)
         .await?;
     Ok(())

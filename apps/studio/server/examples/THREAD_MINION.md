@@ -193,6 +193,10 @@ after the last checkpoint, in-progress merges and the staged/unstaged split are
 not recovered; nested repositories (submodules) are recorded only as their
 commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 
+A continuation names the recovery it reports (`team_deliveries.recovery_generation`,
+a foreign key to `team_delivery_recoveries`); no other delivery has one. Deliveries
+inserted before migration 0117 carry none until they are backfilled.
+
 A thread has at most one pending replacement continuation, besides one a
 dispatch is already sending: that one keeps its row lock (`SKIP LOCKED`) and,
 being earlier in the thread's order, is sent first. If the environment is lost
@@ -200,7 +204,8 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. The thread's progress line reports the same recoveries. A
+worst of them. The thread's progress line and `team.get`'s `recovery` (its window,
+checkpoint, `replaces` and `filesLost`) report the same fold. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.
@@ -212,8 +217,8 @@ session runs in, so `team.retry` on failed work does not withdraw them: retrying
 latest delivery starts a new session, seeded with the thread's earlier turns, and
 sends every exhausted, authority-blocked or queued delivery to it as it is, in order.
 Nothing is sent twice and no member message is withdrawn. When the latest delivery
-was delivered, the retry sends a copy as a new delivery; a copied continuation keeps
-its operation ID, so a later replacement supersedes the copy like any unsent one.
+was delivered, the retry sends a copy as a new delivery; a copied continuation names
+the same recovery, so a later replacement supersedes the copy like any unsent one.
 
 ## Team workspace
 

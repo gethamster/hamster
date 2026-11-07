@@ -373,12 +373,13 @@ pub(crate) async fn external(
                 match latest {
                     // Each delivery reaches the agent once under its own ID (a replay
                     // returns the stored receipt), so the latest message goes out as a
-                    // new delivery under the thread owner's authority. A System
-                    // continuation keeps its operation ID, so a later replacement still
-                    // supersedes the copy if it is not sent first; a member's operation
-                    // ID is theirs, and never moves to a System delivery.
+                    // new delivery under the thread owner's authority. A copied
+                    // continuation still names its recovery, so a later replacement
+                    // supersedes the copy if it is not sent first. A System delivery's
+                    // operation ID is copied too: a continuation from before migration
+                    // 0117 has only that key, which the backfill links it by.
                     Some(true) => {
-                        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) SELECT $2,thread_id,text,CASE WHEN origin_actor_id IS NULL THEN operation_id END FROM team_deliveries WHERE id=$1")
+                        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id,recovery_generation) SELECT $2,thread_id,text,CASE WHEN origin_actor_id IS NULL THEN operation_id END,recovery_generation FROM team_deliveries WHERE id=$1")
                             .bind(delivery).bind(Uuid::new_v4()).execute(&mut *tx).await?;
                         true
                     }

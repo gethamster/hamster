@@ -1017,7 +1017,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "one replacement owner"
     );
     let continuation: Vec<String> = sqlx::query_scalar(
-        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%'",
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL",
     )
     .bind(unplaced)
     .fetch_all(pool)
@@ -1142,7 +1142,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     // The replacement's continuation was never sent: the restart's continuation
     // supersedes it and still carries its restore instruction.
     let superseded: (String, Option<String>) = sqlx::query_as(
-        "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'",
+        "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=2",
     )
     .bind(unplaced)
     .fetch_one(pool)
@@ -1153,7 +1153,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "one unsent continuation at a time"
     );
     let restart: String = sqlx::query_scalar(
-        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:2:sandbox-r2'",
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=3",
     )
     .bind(unplaced)
     .fetch_one(pool)
@@ -1174,16 +1174,33 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .unwrap()
             .contains("files were kept")
     );
+    // The restart kept its files, but the replacement before it was never told: the
+    // recovery reports that replacement's restore and window too, as the notice does.
     let restarted = &status(&state, actor, org, unplaced).await?["recovery"];
     assert_eq!(
         (
             &restarted["generation"],
             &restarted["restarted"],
-            &restarted["captureWindowSeconds"],
+            &restarted["replaces"],
+            &restarted["filesLost"],
+            &restarted["withinBound"],
             &restarted["checkpointId"]
         ),
-        (&json!(3), &json!(true), &json!(0), &Value::Null),
-        "a sandbox restarted in place lost no files: {restarted}"
+        (
+            &json!(3),
+            &json!(true),
+            &json!([1]),
+            &json!(false),
+            &json!(true),
+            &json!(lost_checkpoint)
+        ),
+        "{restarted}"
+    );
+    assert!(
+        restarted["captureWindowSeconds"]
+            .as_i64()
+            .is_some_and(|w| w > 0),
+        "the replacement's window, not the restart's 0s: {restarted}"
     );
     // Coding wrote for ten minutes after the last checkpoint: over the bound.
     sqlx::query(
@@ -1206,7 +1223,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     lifecycle_action(&state, &replace_activate(4, "sandbox-r4", 18831)).await?;
     let woke: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:3:sandbox-r4'",
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=4",
     )
     .bind(unplaced)
     .fetch_one(pool)
@@ -1220,7 +1237,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "an exceeded window is reported, not hidden: {over}"
     );
     let text: String = sqlx::query_scalar(
-        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:3:sandbox-r4'",
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=4",
     )
     .bind(unplaced)
     .fetch_one(pool)
@@ -1581,7 +1598,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         ),
         "a checkpoint is readable only for its own thread"
     );
-    let continued: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%:sandbox-c'")
+    let continued: String = sqlx::query_scalar("SELECT d.text FROM team_deliveries d JOIN team_delivery_recoveries r ON r.thread_id=d.thread_id AND r.generation=d.recovery_generation WHERE d.thread_id=$1 AND r.sandbox_id='sandbox-c'")
         .bind(thread).fetch_one(pool).await?;
     assert!(
         continued.contains("restored from the code checkpoint")
@@ -1668,12 +1685,12 @@ async fn superseded_chain(
         )
         .await
     };
-    let continuation = |operation: &'static str| {
+    let continuation = |generation: i64| {
         sqlx::query_scalar::<_, String>(
-            "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id=$2",
+            "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2",
         )
         .bind(thread)
-        .bind(operation)
+        .bind(generation)
         .fetch_one(pool)
     };
     let member = |operation: &'static str, state: &'static str| {
@@ -1693,7 +1710,7 @@ async fn superseded_chain(
     // Generation 3 restarts in place.
     replace(3, "chain-3").await?;
     let pending: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT operation_id,state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        "SELECT COALESCE(operation_id,'recovery '||recovery_generation),state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
     )
     .bind(thread)
     .fetch_all(pool)
@@ -1703,14 +1720,14 @@ async fn superseded_chain(
         pending,
         [
             ("replacement:queued", "queued", None),
-            ("replacement:1:chain-2", "withdrawn", superseded.clone()),
+            ("recovery 2", "withdrawn", superseded.clone()),
             ("replacement:told", "delivered", None),
-            ("replacement:2:chain-3", "withdrawn", superseded),
-            ("replacement:3:chain-3", "queued", None),
+            ("recovery 3", "withdrawn", superseded),
+            ("recovery 4", "queued", None),
         ]
         .map(|(operation, state, code)| (operation.to_owned(), state.to_owned(), code))
     );
-    let last = continuation("replacement:3:chain-3").await?;
+    let last = continuation(4).await?;
     assert!(
         last.contains("replaces the unsent notices for generations 1, 2.")
             && last.contains("No code checkpoint was saved from the lost sandbox")
@@ -1730,11 +1747,44 @@ async fn superseded_chain(
             && progress.contains("Capture window: unknown"),
         "progress agrees with the continuation: {progress}"
     );
+    // team.get reports the same fold: both earlier losses, the lost files, the
+    // latest restore and the worst window, not only the in-place restart.
+    let recovery = &Box::pin(status(state, actor, org, thread)).await?["recovery"];
+    assert_eq!(
+        (
+            &recovery["generation"],
+            &recovery["restarted"],
+            &recovery["replaces"],
+            &recovery["filesLost"],
+            &recovery["captureWindowSeconds"],
+            &recovery["withinBound"],
+        ),
+        (
+            &json!(4),
+            &json!(true),
+            &json!([1, 2]),
+            &json!(true),
+            &Value::Null,
+            &json!(false)
+        ),
+        "{recovery}"
+    );
+    assert!(recovery["checkpointSavedAt"].is_string(), "{recovery}");
     // Once sent, those recoveries are not reported again.
-    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND operation_id='replacement:3:chain-3'")
-        .bind(thread).execute(pool).await?;
+    sqlx::query(
+        "UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND recovery_generation=4",
+    )
+    .bind(thread)
+    .execute(pool)
+    .await?;
     replace(4, "chain-5").await?;
-    let next = continuation("replacement:4:chain-5").await?;
+    let next = continuation(5).await?;
+    let recovery = &Box::pin(status(state, actor, org, thread)).await?["recovery"];
+    assert_eq!(
+        (&recovery["replaces"], &recovery["filesLost"]),
+        (&json!([]), &json!(false)),
+        "{recovery}"
+    );
     assert!(
         !next.contains("replaces the unsent")
             && !next.contains("No code checkpoint")
@@ -1771,18 +1821,18 @@ async fn retried_continuation(
         )
         .await
     };
-    let continuations = |operation: &'static str| {
+    let continuations = |generation: i64| {
         sqlx::query_as::<_, (String, Option<String>)>(
-            "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id=$2 ORDER BY sequence",
+            "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2 ORDER BY sequence",
         )
         .bind(thread)
-        .bind(operation)
+        .bind(generation)
         .fetch_all(pool)
     };
     let row = |state: &str, code: Option<&str>| (state.to_owned(), code.map(str::to_owned));
     lost(1).await?;
     lifecycle_action(state, &activate(2, "retry-2")).await?;
-    let told: Uuid = sqlx::query_scalar("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND operation_id='replacement:1:retry-2' RETURNING id")
+    let told: Uuid = sqlx::query_scalar("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND recovery_generation=2 RETURNING id")
         .bind(thread).fetch_one(pool).await?;
     sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
         .bind(thread)
@@ -1803,7 +1853,7 @@ async fn retried_continuation(
     )
     .await?;
     assert_eq!(
-        continuations("replacement:1:retry-2").await?,
+        continuations(2).await?,
         [row("delivered", None), row("queued", None)],
         "the retry's copy is still that continuation"
     );
@@ -1811,11 +1861,11 @@ async fn retried_continuation(
     lost(2).await?;
     lifecycle_action(state, &activate(3, "retry-3")).await?;
     assert_eq!(
-        continuations("replacement:1:retry-2").await?,
+        continuations(2).await?,
         [row("delivered", None), row("withdrawn", Some("superseded"))]
     );
     let notice: String = sqlx::query_scalar(
-        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'",
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=3",
     )
     .bind(thread)
     .fetch_one(pool)
@@ -1826,14 +1876,14 @@ async fn retried_continuation(
     );
     // A retry requeuing that notice holds the work row and the notice's row while a
     // replacement is activated: the replacement waits, then supersedes it.
-    sqlx::query("UPDATE team_deliveries SET state='exhausted',attempts=5 WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'")
+    sqlx::query("UPDATE team_deliveries SET state='exhausted',attempts=5 WHERE thread_id=$1 AND recovery_generation=3")
         .bind(thread).execute(pool).await?;
     let mut retry = pool.begin().await?;
     sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
         .bind(thread)
         .execute(&mut *retry)
         .await?;
-    sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'")
+    sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts WHERE thread_id=$1 AND recovery_generation=3")
         .bind(thread).execute(&mut *retry).await?;
     lost(3).await?;
     let replacement = tokio::spawn({
@@ -1849,7 +1899,7 @@ async fn retried_continuation(
     retry.commit().await?;
     replacement.await??;
     assert_eq!(
-        continuations("replacement:2:retry-3").await?,
+        continuations(3).await?,
         [row("withdrawn", Some("superseded"))],
         "the requeued notice is superseded, not sent beside the new one"
     );
@@ -1926,7 +1976,7 @@ async fn stopped_thread(
         "{stopped}"
     );
     let deliveries: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT COALESCE(operation_id,''),state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        "SELECT COALESCE(operation_id,'recovery '||recovery_generation),state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
     )
     .bind(thread)
     .fetch_all(pool)
@@ -1935,7 +1985,7 @@ async fn stopped_thread(
     assert_eq!(
         deliveries,
         [
-            ("replacement:1:stop-2", "withdrawn", stopped_code.clone()),
+            ("recovery 2", "withdrawn", stopped_code.clone()),
             ("told", "delivered", None),
             ("queued", "withdrawn", stopped_code),
         ]

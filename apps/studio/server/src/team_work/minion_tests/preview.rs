@@ -734,7 +734,7 @@ pub(super) async fn woken(
         "a completed thread never continues in another sandbox"
     );
     let continued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%'",
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL",
     )
     .bind(t.thread)
     .fetch_one(pool)

@@ -2495,7 +2495,8 @@ CREATE TABLE public.team_deliveries (
     operation_id text,
     sequence bigint NOT NULL,
     retry_after_attempt integer DEFAULT 0 NOT NULL,
-    failure_code text
+    failure_code text,
+    recovery_generation bigint
 );
 
 --
@@ -6873,6 +6874,13 @@ ALTER TABLE ONLY public.team_deliveries
 
 ALTER TABLE ONLY public.team_deliveries
     ADD CONSTRAINT team_deliveries_question_id_fkey FOREIGN KEY (question_id) REFERENCES public.team_questions(id);
+
+--
+-- Name: team_deliveries team_deliveries_recovery_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_deliveries
+    ADD CONSTRAINT team_deliveries_recovery_fkey FOREIGN KEY (thread_id, recovery_generation) REFERENCES public.team_delivery_recoveries(thread_id, generation) NOT VALID;
 
 --
 -- Name: team_deliveries team_deliveries_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

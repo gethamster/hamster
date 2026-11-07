@@ -12,7 +12,11 @@ export function recoveryNotice(recovery) {
   const title = recovery.restarted ? 'Environment restarted' : 'Environment replaced';
   const window = recovery.captureWindowSeconds;
   let detail;
-  if (recovery.restarted) {
+  // The recovery is the fold the agent was told: an earlier unsent loss can leave files gone,
+  // or code restored to a checkpoint, even when the latest change was a restart in place.
+  if (recovery.filesLost) {
+    detail = 'An environment was lost without a code checkpoint, so its files could not be recovered. The agent is re-establishing them.';
+  } else if (recovery.restarted && !recovery.checkpointSavedAt) {
     detail = 'Files were kept; the step in progress was interrupted. The agent is continuing from there.';
   } else if (window == null) {
     detail = 'How much work was lost could not be measured, so some work may need redoing. The agent is checking what the restored code contains.';
@@ -30,10 +34,11 @@ export const recoveryDividerText = 'Work after this point was lost with the old 
  * Index of the first message newer than the restored code and not newer than the loss,
  * where the divider goes; -1 when nothing can be placed. Messages carry `at`, not the
  * environment generation (conversation and environment generations are numbered apart),
- * so placement is by time. Nothing is marked for an in-place restart or an unmeasured window.
+ * so placement is by time. Nothing is marked when no checkpoint was restored (an in-place
+ * restart alone, or an unmeasured window).
  */
 export function recoveryDividerIndex(messages, recovery) {
-  if (!recovery || recovery.restarted || !recovery.checkpointSavedAt) return -1;
+  if (!recovery?.checkpointSavedAt) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
   const lost = Date.parse(recovery.lostAt);
   if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;

@@ -35,32 +35,253 @@ fn capture_window(
 /// The capture window a continuation and the thread's progress report.
 pub(super) struct Recovery {
     pub window: Option<i64>,
-    pub within_bound: bool,
 }
 
 impl Recovery {
     /// The worst of several recoveries one continuation reports: unknown if any
     /// window is unknown, otherwise the longest.
     pub(super) fn worst(windows: &[Option<i64>]) -> Self {
-        let window = windows
-            .iter()
-            .try_fold(0, |worst, window| window.map(|w| worst.max(w)));
         Self {
-            window,
-            within_bound: window.is_some_and(|w| w <= CAPTURE_BOUND_SECONDS),
+            window: windows
+                .iter()
+                .try_fold(0, |worst, window| window.map(|w| worst.max(w))),
         }
+    }
+    /// Whether the window is known and within the agreed bound.
+    pub(super) fn within_bound(&self) -> bool {
+        self.window.is_some_and(|w| w <= CAPTURE_BOUND_SECONDS)
     }
     pub(super) fn describe(&self) -> String {
         match self.window {
             Some(window) => format!(
                 "Capture window: {window}s of work could have been lost, {} the agreed {CAPTURE_BOUND_SECONDS}s bound.",
-                if self.within_bound { "within" } else { "over" }
+                if self.within_bound() {
+                    "within"
+                } else {
+                    "over"
+                }
             ),
             None => format!(
                 "Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed {CAPTURE_BOUND_SECONDS}s bound."
             ),
         }
     }
+}
+
+type At = chrono::DateTime<chrono::Utc>;
+
+/// One recovery a continuation reports.
+pub(super) struct Reported {
+    pub lost_generation: i64,
+    pub lost_sandbox: Option<String>,
+    pub restarted: bool,
+    pub lost_reason: Option<String>,
+    pub checkpoint_id: Option<Uuid>,
+    pub checkpoint_saved_at: Option<At>,
+    pub checkpoint_generation: Option<i64>,
+    pub window: Option<i64>,
+}
+
+/// The code checkpoint a fold's latest replacement restored.
+pub(super) struct Restore {
+    pub id: Option<Uuid>,
+    pub saved_at: At,
+    pub generation: Option<i64>,
+}
+
+/// What one continuation reports: the newest recovery, and every earlier one whose
+/// notice the agent was never sent. Each file loss or restore still applies, and the
+/// capture window is the worst of them. The notice the agent receives, the thread's
+/// progress line and `team.get`'s recovery all read this one fold.
+pub(super) struct Fold {
+    newest: Reported,
+    /// The lost generations of the earlier recoveries, oldest first.
+    earlier: Vec<i64>,
+    /// A replacement found no code checkpoint to restore, so its files are gone.
+    unrecovered: bool,
+    restored: Option<Restore>,
+    window: Recovery,
+}
+
+impl Fold {
+    /// `reported` oldest first; `None` when there is nothing to report.
+    pub(super) fn new(mut reported: Vec<Reported>) -> Option<Self> {
+        let window = Recovery::worst(&reported.iter().map(|r| r.window).collect::<Vec<_>>());
+        // A replacement restored the checkpoint it names, or none existed to restore.
+        let replacements = reported.iter().filter(|r| !r.restarted);
+        let unrecovered = replacements
+            .clone()
+            .any(|r| r.checkpoint_saved_at.is_none());
+        let restored = replacements.rev().find_map(|r| {
+            r.checkpoint_saved_at.map(|saved_at| Restore {
+                id: r.checkpoint_id,
+                saved_at,
+                generation: r.checkpoint_generation,
+            })
+        });
+        let newest = reported.pop()?;
+        Some(Self {
+            earlier: reported.iter().map(|r| r.lost_generation).collect(),
+            newest,
+            unrecovered,
+            restored,
+            window,
+        })
+    }
+
+    pub(super) fn window(&self) -> &Recovery {
+        &self.window
+    }
+    pub(super) fn unrecovered(&self) -> bool {
+        self.unrecovered
+    }
+    pub(super) fn restored(&self) -> Option<&Restore> {
+        self.restored.as_ref()
+    }
+    pub(super) fn earlier(&self) -> &[i64] {
+        &self.earlier
+    }
+
+    /// The earlier generations as one phrase: `{one}` or `{many}` with the list.
+    fn earlier_phrase(&self, one: &str, many: &str) -> String {
+        match self.earlier.as_slice() {
+            [] => String::new(),
+            [generation] => format!("{one} {generation}"),
+            generations => format!(
+                "{many} {}",
+                generations
+                    .iter()
+                    .map(i64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    /// The continuation the new generation is sent first, with the thread's open
+    /// `questions` (already listed, or "none") and its last recorded `progress`.
+    pub(super) fn notice(&self, questions: &str, progress: &str) -> String {
+        let newest = &self.newest;
+        let replaces = match self.earlier.as_slice() {
+            [] => String::new(),
+            _ => format!(
+                " This notice replaces the unsent {}.",
+                self.earlier_phrase("notice for generation", "notices for generations")
+            ),
+        };
+        let mut files = Vec::new();
+        if self.unrecovered {
+            files.push("No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned());
+        }
+        if let Some(restore) = &self.restored {
+            files.push(format!(
+                "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
+                saved(restore.saved_at),
+                restore
+                    .generation
+                    .map_or_else(|| "unknown".to_owned(), |g| g.to_string()),
+            ));
+        }
+        if newest.restarted {
+            files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
+        }
+        format!(
+            "System {} this thread's environment after generation {} ({}) stopped serving: {}.{replaces} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
+            if newest.restarted {
+                "restarted"
+            } else {
+                "replaced"
+            },
+            newest.lost_generation,
+            newest.lost_sandbox.as_deref().unwrap_or_default(),
+            newest.lost_reason.as_deref().unwrap_or_default(),
+            files.join(" "),
+            self.window.describe(),
+            if progress.is_empty() {
+                "none"
+            } else {
+                progress
+            },
+        )
+    }
+
+    /// The thread's progress line while the continuation is pending.
+    pub(super) fn progress(&self) -> String {
+        let newest = &self.newest;
+        let mut outcome = Vec::new();
+        if self.unrecovered {
+            outcome.push(
+                "a lost sandbox had no code checkpoint, so its files were not recovered".to_owned(),
+            );
+        }
+        if let Some(restore) = &self.restored {
+            outcome.push(format!(
+                "repositories were restored from the code checkpoint saved at {}, and work after it was not recovered",
+                saved(restore.saved_at)
+            ));
+        }
+        if newest.restarted {
+            outcome.push("the restarted sandbox's files were kept".to_owned());
+        }
+        let head = if newest.restarted {
+            format!(
+                "Environment restarted in place after generation {} stopped serving",
+                newest.lost_generation
+            )
+        } else {
+            format!(
+                "Environment replaced after provider-confirmed loss of generation {}",
+                newest.lost_generation
+            )
+        };
+        let since = match self.earlier.as_slice() {
+            [] => String::new(),
+            _ => format!(
+                ", following the unsent {}",
+                self.earlier_phrase("loss of generation", "losses of generations")
+            ),
+        };
+        format!(
+            "{head}{since}; {}. {}",
+            outcome.join("; "),
+            self.window.describe()
+        )
+    }
+}
+
+/// A checkpoint time as the agent and progress read it (RFC 3339, UTC `Z`).
+fn saved(at: At) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+}
+
+/// The fold `generation`'s continuation reports: that recovery, and every one whose
+/// continuation was superseded after the last continuation sent or being sent (not
+/// withdrawn) before it. While that continuation is being written it does not exist
+/// yet, and every superseded one since the last continuation not withdrawn counts.
+pub(super) async fn folded<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    thread: Uuid,
+    generation: i64,
+) -> AppResult<Option<Fold>> {
+    let rows = sqlx::query("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation")
+        .bind(thread)
+        .bind(generation)
+        .fetch_all(db)
+        .await?;
+    Ok(Fold::new(
+        rows.iter()
+            .map(|r| Reported {
+                lost_generation: r.get("lost_generation"),
+                lost_sandbox: r.get("lost_sandbox_id"),
+                restarted: r.get("restarted"),
+                lost_reason: r.get("lost_reason"),
+                checkpoint_id: r.get("checkpoint_id"),
+                checkpoint_saved_at: r.get("checkpoint_saved_at"),
+                checkpoint_generation: r.get("checkpoint_generation"),
+                window: r.get("capture_window_seconds"),
+            })
+            .collect(),
+    ))
 }
 
 /// Inputs from the lifecycle owner's replacement of one generation.
@@ -105,7 +326,7 @@ pub(super) async fn record(
         replacement.lost_at,
         saved_at,
     );
-    let within_bound = window.is_some_and(|w| w <= CAPTURE_BOUND_SECONDS);
+    let within_bound = Recovery { window }.within_bound();
     sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,checkpoint_id,checkpoint_saved_at,capture_window_seconds,capture_bound_seconds,within_bound) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (thread_id,generation) DO NOTHING")
         .bind(replacement.thread)
         .bind(replacement.generation)
@@ -125,30 +346,40 @@ pub(super) async fn record(
     Ok(())
 }
 
-/// The thread's latest recovery, for status; `null` when it never recovered.
+/// The thread's latest recovery, for status; `null` when it never recovered. Its
+/// window, bound and checkpoint are the fold its continuation reports, as the
+/// notice and progress state them: `replaces` lists the earlier lost generations
+/// folded in, and `filesLost` says a lost sandbox in the fold had no checkpoint.
 pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
-    let row = sqlx::query("SELECT generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,recovered_at,checkpoint_id,checkpoint_saved_at,capture_window_seconds,capture_bound_seconds,within_bound,reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 ORDER BY generation DESC LIMIT 1")
+    let row = sqlx::query("SELECT generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,recovered_at,capture_bound_seconds,reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 ORDER BY generation DESC LIMIT 1")
         .bind(thread)
         .fetch_optional(&state.pool)
         .await?;
-    type At = chrono::DateTime<chrono::Utc>;
-    Ok(row.map_or(Value::Null, |r| {
-        json!({
-            "generation": r.get::<i64, _>("generation"),
-            "lostGeneration": r.get::<i64, _>("lost_generation"),
-            "lostSandboxId": r.get::<Option<String>, _>("lost_sandbox_id"),
-            "sandboxId": r.get::<String, _>("sandbox_id"),
-            "restarted": r.get::<bool, _>("restarted"),
-            "lostReason": r.get::<Option<String>, _>("lost_reason"),
-            "lostAt": r.get::<At, _>("lost_at"),
-            "recoveredAt": r.get::<At, _>("recovered_at"),
-            "checkpointId": r.get::<Option<Uuid>, _>("checkpoint_id"),
-            "checkpointSavedAt": r.get::<Option<At>, _>("checkpoint_saved_at"),
-            "captureWindowSeconds": r.get::<Option<i64>, _>("capture_window_seconds"),
-            "captureBoundSeconds": r.get::<i64, _>("capture_bound_seconds"),
-            "withinBound": r.get::<bool, _>("within_bound"),
-            "reconciledAt": r.get::<Option<At>, _>("reconciled_at"),
-        })
+    let Some(r) = row else {
+        return Ok(Value::Null);
+    };
+    let generation: i64 = r.get("generation");
+    let fold = Box::pin(folded(&state.pool, thread, generation))
+        .await?
+        .ok_or_else(|| AppError::Unavailable("The thread's recovery could not be read.".into()))?;
+    let restored = fold.restored();
+    Ok(json!({
+        "generation": generation,
+        "lostGeneration": r.get::<i64, _>("lost_generation"),
+        "lostSandboxId": r.get::<Option<String>, _>("lost_sandbox_id"),
+        "sandboxId": r.get::<String, _>("sandbox_id"),
+        "restarted": r.get::<bool, _>("restarted"),
+        "lostReason": r.get::<Option<String>, _>("lost_reason"),
+        "lostAt": r.get::<At, _>("lost_at"),
+        "recoveredAt": r.get::<At, _>("recovered_at"),
+        "replaces": fold.earlier(),
+        "filesLost": fold.unrecovered(),
+        "checkpointId": restored.and_then(|c| c.id),
+        "checkpointSavedAt": restored.map(|c| c.saved_at),
+        "captureWindowSeconds": fold.window().window,
+        "captureBoundSeconds": r.get::<i64, _>("capture_bound_seconds"),
+        "withinBound": fold.window().within_bound(),
+        "reconciledAt": r.get::<Option<At>, _>("reconciled_at"),
     }))
 }
 
@@ -208,10 +439,81 @@ mod tests {
     #[test]
     fn the_worst_recovery_is_unknown_or_the_longest() {
         let worst = Recovery::worst(&[Some(0), Some(35), Some(12)]);
-        assert_eq!((worst.window, worst.within_bound), (Some(35), true));
+        assert_eq!((worst.window, worst.within_bound()), (Some(35), true));
         let over = Recovery::worst(&[Some(0), Some(600)]);
-        assert_eq!((over.window, over.within_bound), (Some(600), false));
+        assert_eq!((over.window, over.within_bound()), (Some(600), false));
         let unknown = Recovery::worst(&[Some(600), None, Some(0)]);
-        assert_eq!((unknown.window, unknown.within_bound), (None, false));
+        assert_eq!((unknown.window, unknown.within_bound()), (None, false));
+    }
+
+    fn reported(
+        lost_generation: i64,
+        restarted: bool,
+        saved: Option<At>,
+        window: Option<i64>,
+    ) -> Reported {
+        Reported {
+            lost_generation,
+            lost_sandbox: Some(format!("sandbox-{lost_generation}")),
+            restarted,
+            lost_reason: Some("sandbox deleted".into()),
+            checkpoint_id: saved.map(|_| Uuid::nil()),
+            checkpoint_saved_at: saved,
+            checkpoint_generation: saved.map(|_| lost_generation),
+            window,
+        }
+    }
+
+    /// Loss 1 had no checkpoint, loss 2 restored one, loss 3 restarted in place: the
+    /// notice and progress state the same three facts and the worst window.
+    #[test]
+    fn a_fold_keeps_every_unsent_recovery_in_notice_and_progress() {
+        let saved: At = "2026-11-07T15:03:04.805757Z".parse().unwrap();
+        let fold = Fold::new(vec![
+            reported(1, false, None, None),
+            reported(2, false, Some(saved), Some(30)),
+            reported(3, true, None, Some(0)),
+        ])
+        .unwrap();
+        let notice = fold.notice("none", "Editing");
+        assert!(
+            notice.starts_with("System restarted this thread's environment after generation 3 (sandbox-3) stopped serving: sandbox deleted. This notice replaces the unsent notices for generations 1, 2.")
+                && notice.contains("No code checkpoint was saved from the lost sandbox")
+                && notice.contains("restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z (generation 2)")
+                && notice.contains("restarted in place, so its files are kept")
+                && notice.contains("Capture window: unknown")
+                && notice.ends_with("Last recorded progress: Editing"),
+            "{notice}"
+        );
+        assert_eq!(
+            fold.progress(),
+            "Environment restarted in place after generation 3 stopped serving, following the unsent losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+        );
+        assert_eq!((fold.earlier(), fold.unrecovered()), (&[1, 2][..], true));
+        assert_eq!(fold.restored().map(|r| r.saved_at), Some(saved));
+    }
+
+    #[test]
+    fn a_single_recovery_replaces_nothing() {
+        let fold = Fold::new(vec![reported(4, false, None, Some(0))]).unwrap();
+        assert!(!fold.notice("none", "").contains("replaces the unsent"));
+        assert!(
+            fold.notice("none", "")
+                .ends_with("Last recorded progress: none")
+        );
+        assert_eq!(
+            fold.progress(),
+            "Environment replaced after provider-confirmed loss of generation 4; a lost sandbox had no code checkpoint, so its files were not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound."
+        );
+        assert!(Fold::new(Vec::new()).is_none());
+        let one = Fold::new(vec![
+            reported(5, false, None, Some(0)),
+            reported(6, false, None, Some(0)),
+        ])
+        .unwrap();
+        assert!(
+            one.notice("none", "")
+                .contains("replaces the unsent notice for generation 5.")
+        );
     }
 }
