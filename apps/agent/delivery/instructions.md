@@ -172,8 +172,6 @@ link. Members who can execute both the project and the thread open the app on it
 own preview host, with live reload; read access alone does not open it. Declare
 only ports you started. A preview is not validation.
 
-
-
 Record concise progress that names what changed, what was validated and what is
 blocked. When the accepted scope is delivered and a validation run on the final
 revision passed, call team_complete with a stable operationId, the result

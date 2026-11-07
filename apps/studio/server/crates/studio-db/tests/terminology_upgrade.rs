@@ -49,7 +49,7 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
     let outcome = async {
         // Model the immediately preceding installed schema, with real SQLx receipts.
         Migrator {
-            migrations: Cow::Owned(studio_db::MIGRATOR.iter().filter(|m| m.version < 111).cloned().collect()),
+            migrations: Cow::Owned(studio_db::MIGRATOR.iter().filter(|m| m.version < 114).cloned().collect()),
             ..Migrator::DEFAULT
         }.run(&pool).await?;
         // Fixed identities belong only to this isolated schema. Nothing is copied
@@ -94,7 +94,7 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
         studio_db::migrate(&pool).await?;
         studio_db::prepare(&pool, studio_db::MigrateMode::Verify).await?;
         assert_eq!(retained_snapshot_records(&pool).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
-        let after_receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<111 ORDER BY version").fetch_all(&pool).await?;
+        let after_receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<114 ORDER BY version").fetch_all(&pool).await?;
         assert_eq!(receipts, after_receipts, "historical migration receipts remain unchanged");
         let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM project_dependency_preparations").fetch_one(&pool).await?;
         assert_eq!(requests, 0, "historical pending snapshot attempts cannot become executable preparation requests");

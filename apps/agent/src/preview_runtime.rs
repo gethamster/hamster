@@ -175,7 +175,11 @@ fn launch(preview: &Restorable) -> anyhow::Result<()> {
         .arg(&preview.start)
         .current_dir("/sandbox")
         .env_clear()
-        .envs(crate::sandbox_env::snapshot().iter().map(|(k, v)| (k, v)))
+        .envs(
+            crate::sandbox_env::environment()
+                .iter()
+                .map(|(k, v)| (k, v)),
+        )
         .env("PATH", crate::validation::SANDBOX_PATH)
         .env("HOME", root.join("home"))
         .envs(crate::sandbox_env::egress_trust(std::env::vars()))

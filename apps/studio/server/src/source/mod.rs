@@ -5,7 +5,6 @@ mod create;
 pub use config::{Provider, RepositoryBinding};
 mod bindings;
 mod bundle;
-pub(crate) use bundle::Bundle;
 mod git;
 mod imports;
 mod merge;

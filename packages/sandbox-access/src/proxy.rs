@@ -596,7 +596,7 @@ pub async fn authorize(
         .binding(&binding.tenant_id)?
         .context("tenant no longer enrolled")?;
     ensure!(current == *binding, "tenant identity changed");
-    let body = authorize_body(&app.config, binding, context, operation)?;
+    let mut body = authorize_body(&app.config, binding, context, operation)?;
     let endpoint = studio_endpoint(&app.config, binding);
     let mut client = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
@@ -856,19 +856,14 @@ mod authorize_body_tests {
         let mut forward = operation("execute", None);
         forward.method = "ForwardTcp".into();
         forward.forward_port = Some(3000);
-        let body = authorize_body(&config, &binding, &context, &forward)
-            .expect("authorization body");
+        let body =
+            authorize_body(&config, &binding, &context, &forward).expect("authorization body");
         assert_eq!(body["forward_port"], 3000);
         assert!(
-            authorize_body(
-                &config,
-                &binding,
-                &context,
-                &operation("execute", None)
-            )
-            .expect("authorization body")
-            .get("forward_port")
-            .is_none()
+            authorize_body(&config, &binding, &context, &operation("execute", None))
+                .expect("authorization body")
+                .get("forward_port")
+                .is_none()
         );
     }
 
