@@ -321,11 +321,7 @@ mod tests {
             .expect(1)
             .mount(&guest)
             .await;
-        let config = Config {
-            url: upstream.uri(),
-            service,
-            client: reqwest::Client::new(),
-        };
+        let config = Config::plain(upstream.uri(), service);
         let request = Request {
             id,
             path: "/openai/v1/responses".into(),
@@ -371,11 +367,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(404))
             .mount(&guest)
             .await;
-        let config = Config {
-            url: upstream.uri(),
-            service: "a".repeat(64),
-            client: reqwest::Client::new(),
-        };
+        let config = Config::plain(upstream.uri(), "a".repeat(64));
         let request = Request {
             id,
             path: "/openai/v1/responses".into(),
@@ -474,11 +466,7 @@ mod tests {
             (stale.uri(), 403, "the binding is stale"),
         ] {
             let broker = MockServer::start().await;
-            let config = Config {
-                url: broker.uri(),
-                service: "a".repeat(64),
-                client: reqwest::Client::new(),
-            };
+            let config = Config::plain(broker.uri(), "a".repeat(64));
             let identity = system_identity::ServiceClient::load(&identity.path).unwrap();
             let guest = guest_with_pending_request().await;
             let owner = tokio::spawn({
@@ -536,11 +524,7 @@ mod tests {
                 .await
                 .unwrap();
             let id = request.id;
-            let config = Config {
-                url,
-                service: "a".repeat(64),
-                client: reqwest::Client::new(),
-            };
+            let config = Config::plain(url, "a".repeat(64));
             let failure = forward(&http, &guest.url, &config, request)
                 .await
                 .unwrap_err();
@@ -573,11 +557,7 @@ mod tests {
                 let guest = guest.clone();
                 async move {
                     let http = reqwest::Client::new();
-                    let config = Config {
-                        url,
-                        service: "a".repeat(64),
-                        client: reqwest::Client::new(),
-                    };
+                    let config = Config::plain(url, "a".repeat(64));
                     loop {
                         let next = http
                             .get(format!("{guest}/_model/next"))

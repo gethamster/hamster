@@ -11,13 +11,22 @@ use adam::model::{
     providers::{AnthropicModel, GoogleModel, OpenAiResponsesModel},
 };
 use adam::{BoxFuture, CancelToken};
+use adam_harness::{
+    HarnessError,
+    error::ErrorShape,
+    model_call_error::{ModelCallErrorClass, classify_model_call_error},
+};
 use adam_protocol::RunMode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +35,74 @@ pub(crate) struct Config {
     pub(crate) url: String,
     pub(crate) service: String,
     pub(crate) client: reqwest::Client,
+    /// The broker's TLS roots, so each call can build its own [`call_client`].
+    roots: Vec<reqwest::Certificate>,
+}
+
+/// The broker transport: no proxy, no redirects, and only the given TLS roots.
+fn transport(roots: &[reqwest::Certificate]) -> reqwest::ClientBuilder {
+    roots.iter().fold(
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .tls_built_in_root_certs(false),
+        |builder, root| builder.add_root_certificate(root.clone()),
+    )
+}
+
+/// A client for one hosted call that sets `connected` once its connection to the broker
+/// (or the sandbox relay) is made. Before that nothing was written, so a failure is a
+/// call never sent; after it the broker may have the call. The relay owner draws the
+/// same line with `is_connect` (`minion_owner::model_relay`). Adam reports both as one
+/// network error, so the call needs its own client to tell them apart.
+fn call_client(
+    roots: &[reqwest::Certificate],
+    connected: Arc<AtomicBool>,
+) -> reqwest::Result<reqwest::Client> {
+    transport(roots)
+        .connector_layer(RecordConnect(connected))
+        .build()
+}
+
+#[derive(Clone)]
+struct RecordConnect(Arc<AtomicBool>);
+impl<S> tower::Layer<S> for RecordConnect {
+    type Service = RecordedConnect<S>;
+    fn layer(&self, inner: S) -> Self::Service {
+        RecordedConnect {
+            inner,
+            connected: self.0.clone(),
+        }
+    }
+}
+#[derive(Clone)]
+struct RecordedConnect<S> {
+    inner: S,
+    connected: Arc<AtomicBool>,
+}
+impl<S, R> tower::Service<R> for RecordedConnect<S>
+where
+    S: tower::Service<R>,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = BoxFuture<'static, Result<S::Response, S::Error>>;
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(cx)
+    }
+    fn call(&mut self, request: R) -> Self::Future {
+        let connected = self.connected.clone();
+        let connecting = self.inner.call(request);
+        Box::pin(async move {
+            let connection = connecting.await;
+            if connection.is_ok() {
+                connected.store(true, Ordering::SeqCst);
+            }
+            connection
+        })
+    }
 }
 struct PermitSource(String);
 struct NoDirectProvider;
@@ -93,12 +170,10 @@ pub(crate) fn configure() -> Result<(), String> {
         Some(Config {
             url: format!("http://127.0.0.1:{}", crate::system_relay::PORT),
             service: String::new(),
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(3))
+            client: transport(&[])
                 .build()
                 .map_err(|_| "Sandbox model relay is unavailable.")?,
+            roots: Vec::new(),
         })
     } else {
         if relay.is_some() {
@@ -189,21 +264,24 @@ impl Config {
         if roots.is_empty() {
             return Err("Model broker CA bundle is empty.".into());
         }
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(3))
-            .tls_built_in_root_certs(false);
-        for root in roots {
-            builder = builder.add_root_certificate(root);
-        }
         Ok(Self {
             url: raw.trim_end_matches('/').to_owned(),
             service,
-            client: builder
+            client: transport(&roots)
                 .build()
                 .map_err(|_| "Model broker TLS transport unavailable.")?,
+            roots,
         })
+    }
+    /// A plain-HTTP configuration for a test server.
+    #[cfg(test)]
+    pub(crate) fn plain(url: String, service: String) -> Self {
+        Self {
+            url,
+            service,
+            client: reqwest::Client::new(),
+            roots: Vec::new(),
+        }
     }
 }
 fn read_ca(path: &Path) -> Result<Vec<u8>, String> {
@@ -378,22 +456,26 @@ pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
 /// not admit the call, and the owner's relay only when it could not reach Studio or the
-/// broker. Like an unavailable reservation, it fails without that status once the wait
-/// runs out. No other failure is waited out. A 502 marked [`OUTCOME_UNKNOWN`] becomes
-/// [`outcome_unknown_error`]: without a status in a conversation, so Adam's harness,
-/// which retries a 5xx, does not send it again, and with 425 in a task run, so Adam's
-/// durable step retry does not either. Any other status passes through as the broker
-/// gave it: a 502 for a provider error (a 429, an overload) stays retryable.
-fn broker_error(error: ModelError, mode: RunMode) -> Attempt {
+/// broker. So does a network error before the connection was made (`connected` false).
+/// Like an unavailable reservation, these fail without a status once the wait runs out.
+/// No other failure is waited out. A 502 marked [`OUTCOME_UNKNOWN`], or a network error
+/// after the connection was made, becomes [`outcome_unknown_error`]: the broker may have
+/// the call. That is without a status in a conversation, so Adam's harness, which retries
+/// a 5xx or a network error, does not send it again, and with 425 in a task run, so
+/// Adam's durable step retry does not either. Any other status passes through as the
+/// broker gave it: a 502 for a provider error (a 429, an overload) stays retryable.
+fn broker_error(error: ModelError, mode: RunMode, connected: bool) -> Attempt {
     let outcome_unknown = match &error {
         ModelError::ApiCall {
             status: 502,
             data: Some(data),
             ..
         } => data["error"]["type"] == OUTCOME_UNKNOWN,
+        ModelError::Network { .. } => connected,
         _ => false,
     };
-    if error.status_code() == Some(503) {
+    if error.status_code() == Some(503) || matches!(error, ModelError::Network { .. }) && !connected
+    {
         tracing::warn!(%error, "hosted model call not sent");
         Attempt::Unavailable(budgets::error("Hosted model broker is unavailable."))
     } else if outcome_unknown {
@@ -541,12 +623,15 @@ async fn reserve_and_send(
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
+    let connected = Arc::new(AtomicBool::new(false));
+    let client = call_client(&config.roots, connected.clone())
+        .map_err(|_| Attempt::Failed(broker_unavailable()))?;
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let remote: SharedModel = match model.provider() {
         "openai.responses" => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
-                .with_http_client(config.client.clone());
+                .with_http_client(client);
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -558,7 +643,7 @@ async fn reserve_and_send(
         "anthropic.messages" => {
             let mut remote = AnthropicModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/anthropic/v1", config.url))
-                .with_http_client(config.client.clone());
+                .with_http_client(client);
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -570,7 +655,7 @@ async fn reserve_and_send(
         "google.vertex.chat" => {
             let mut remote = GoogleModel::new(model.model_id(), auth)
                 .with_vertex_base_url(format!("{}/google/v1", config.url))
-                .with_http_client(config.client.clone());
+                .with_http_client(client);
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -582,7 +667,7 @@ async fn reserve_and_send(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    let stream = send(remote, request, &abort, deadline).await?;
+    let stream = send(remote, request, &abort, deadline, &connected).await?;
     observation.headers();
     Ok(observation.stream(stream))
 }
@@ -597,18 +682,21 @@ async fn reserve_and_send(
 /// the marked 502 in [`broker_error`], so the harness does not send the call again. A
 /// failure the provider reported itself arrives as its own event (the broker forwards
 /// it and ends the body cleanly) and keeps the provider's classification. A Google
-/// continuation Adam could not send is final too ([`continuation_error`]). The run mode
+/// continuation Adam could not send is final too ([`continuation_error`]), and so, in a
+/// task run, is any other failure after headers that Adam would retry as a durable step
+/// ([`final_in_task`]). `connected` comes from the call's [`call_client`]. The run mode
 /// is read here, inside the step's context, because the stream may be read outside it.
 async fn send(
     remote: SharedModel,
     request: ModelRequest,
     abort: &CancelToken,
     deadline: Duration,
+    connected: &AtomicBool,
 ) -> Result<ModelStream, Attempt> {
     use futures::StreamExt;
     let mode = run_mode();
     let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
-        .map_err(|error| broker_error(error, mode))?;
+        .map_err(|error| broker_error(error, mode, connected.load(Ordering::SeqCst)))?;
     Ok(Box::pin(stream.map(move |part| match part {
         Err(error @ ModelError::Network { .. }) => {
             tracing::warn!(%error, "hosted model stream interrupted");
@@ -621,8 +709,48 @@ async fn send(
             tracing::warn!(%kind, %message, "hosted Google continuation not sent");
             Err(continuation_error(mode))
         }
+        Ok(ModelStreamPart::Error {
+            message,
+            error_type,
+        }) => {
+            let shape = HarnessError::Shape(ErrorShape {
+                message: message.clone(),
+                error_type: error_type.clone(),
+                ..Default::default()
+            });
+            match final_in_task(shape, mode) {
+                Some(error) => Err(error),
+                None => Ok(ModelStreamPart::Error {
+                    message,
+                    error_type,
+                }),
+            }
+        }
+        Err(error) => {
+            let error = Arc::new(error);
+            match final_in_task(HarnessError::Model(error.clone()), mode) {
+                Some(error) => Err(error),
+                None => Err(Arc::into_inner(error).expect("the probe was dropped")),
+            }
+        }
         part => part,
     })))
+}
+
+/// In a task run Adam sends the whole call again, as a durable step retry, for a model
+/// error it classifies `Recoverable`. After headers the broker had the call, and the
+/// provider may already have billed it, whether the failure is one the provider reported
+/// (OpenAI's `error` or `response.failed`, a Google `error`) or one Adam's client raised
+/// itself (a malformed event). So, like an unknown outcome, such an error fails the task
+/// ([`not_sent_again`]) with its own message. Adam classifies the same error the same
+/// way here (`classify_model_call_error`). A conversation keeps the error and parks the
+/// turn; a `Retry` error stays retryable, as the contract allows for a known failure.
+fn final_in_task(error: HarnessError, mode: RunMode) -> Option<ModelError> {
+    (mode == RunMode::Task && classify_model_call_error(&error) == ModelCallErrorClass::Recoverable)
+        .then(|| {
+            tracing::warn!(%error, "hosted model call failed after headers in a task run");
+            not_sent_again(&error.error_message(), mode)
+        })
 }
 
 #[cfg(test)]
@@ -862,6 +990,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                         retryable: None,
                     },
                     RunMode::Conversation,
+                    true,
                 ))
             })
             .await;
@@ -899,6 +1028,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                                 retryable: None,
                             },
                             mode,
+                            true,
                         ))
                     }
                 })
@@ -942,7 +1072,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             let Err(error) = model.stream(ModelRequest::default()).await else {
                 panic!("a 502 streamed");
             };
-            let Attempt::Failed(error) = broker_error(error, RunMode::Conversation) else {
+            let Attempt::Failed(error) = broker_error(error, RunMode::Conversation, true) else {
                 panic!("{error_type} was waited out");
             };
             let error = adam_harness::HarnessError::from(error);
@@ -960,7 +1090,11 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     #[tokio::test]
     async fn a_direct_call_interrupted_after_headers_is_not_sent_again() {
         use super::stream_fixture::{Ending, assert_sent, broker};
-        for ending in [Ending::Drops, Ending::ProviderError] {
+        for ending in [
+            Ending::DropsBeforeHeaders,
+            Ending::Drops,
+            Ending::ProviderError,
+        ] {
             let (url, received) = broker(ending).await;
             assert_sent(&url, &received, ending).await;
         }
@@ -985,6 +1119,91 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             done["output"],
             "Hosted model call outcome is unknown, so it was not sent again."
         );
+    }
+    /// A provider failure reported in its own event after output started: the broker
+    /// relays it and ends the body cleanly. Adam classifies OpenAI's `error` and
+    /// `response.failed` (as `Other`) and a Google `error` (an error part) `Recoverable`,
+    /// so a task run's durable step retry sent the whole call again, four times in all.
+    /// The task now fails with the provider's message after one send.
+    #[tokio::test]
+    async fn a_provider_failure_after_output_fails_the_task_without_sending_the_call_again() {
+        use super::stream_fixture::{hosted_google, hosted_openai, run_task};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        const OPENAI_OUTPUT: &str = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"delta\":\"partial\"}\n\n";
+        const GOOGLE_OUTPUT: &str = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"partial\"}]}}]}\n\n";
+        type Hosted = fn(&str) -> SharedModel;
+        let cases: [(Hosted, &str, &str, String, &str); 3] = [
+            (
+                hosted_openai,
+                "/openai/v1/responses",
+                "openai error",
+                format!(
+                    "{OPENAI_OUTPUT}data: {{\"type\":\"error\",\"message\":\"The server had an error\"}}\n\n"
+                ),
+                "The server had an error",
+            ),
+            (
+                hosted_openai,
+                "/openai/v1/responses",
+                "openai response.failed",
+                format!(
+                    "{OPENAI_OUTPUT}data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"code\":\"server_error\",\"message\":\"Response failed\"}}}}}}\n\n"
+                ),
+                "Response failed",
+            ),
+            (
+                hosted_google,
+                "/google/v1/models/gemini-4-argon:streamGenerateContent",
+                "google error",
+                format!(
+                    "{GOOGLE_OUTPUT}data: {{\"error\":{{\"code\":500,\"message\":\"Internal error\",\"status\":\"INTERNAL\"}}}}\n\n"
+                ),
+                "Internal error",
+            ),
+        ];
+        for (hosted, generate, case, body, message) in cases {
+            let broker = MockServer::builder().start().await;
+            Mock::given(path(generate))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&broker)
+                .await;
+            let done = run_task(hosted(&broker.uri())).await;
+            let sent = broker.received_requests().await.unwrap().len();
+            assert_eq!(sent, 1, "{case}: sent {sent} times: {done:?}");
+            let done = done.unwrap();
+            assert_eq!(done["is_error"], true, "{case}: {done}");
+            assert_eq!(done["output"], message, "{case}");
+        }
+    }
+
+    /// A call whose connection to the broker was never made reached nobody: like the
+    /// relay owner's 503 for a connect failure, it is waited out with a fresh permit.
+    /// Once connected, a failure before headers may have reached the broker, so it is
+    /// final (`Ending::DropsBeforeHeaders` above).
+    #[tokio::test]
+    async fn a_direct_call_that_never_connected_is_waited_out() {
+        let connected = Arc::new(AtomicBool::new(false));
+        let remote: SharedModel = Arc::new(
+            AnthropicModel::new(
+                "claude-test",
+                ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+            )
+            .with_base_url(format!(
+                "http://{}/anthropic/v1",
+                super::stream_fixture::REFUSED
+            ))
+            .with_http_client(call_client(&[], connected.clone()).unwrap()),
+        );
+        let attempt = send(
+            remote,
+            ModelRequest::default(),
+            &CancelToken::new(),
+            Duration::from_secs(30),
+            &connected,
+        )
+        .await;
+        assert!(matches!(attempt, Err(Attempt::Unavailable(_))));
+        assert!(!connected.load(Ordering::SeqCst));
     }
     /// Google ends a long generation with `CONTINUATION` and a token, and Adam asks for
     /// the rest with a second request on the same, already spent permit. The broker
@@ -1301,12 +1520,15 @@ pub(crate) mod stream_fixture {
     /// The provider's own report of a failure, which the broker forwards as written.
     pub(crate) const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
 
-    /// How the broker ends the stream after its opening.
+    /// How the broker ends the call.
     #[derive(Clone, Copy)]
     pub(crate) enum Ending {
-        /// The connection drops mid-body.
+        /// The connection drops after the whole request was read, before any headers:
+        /// the broker may already have sent it upstream.
+        DropsBeforeHeaders,
+        /// The connection drops mid-body, after headers and [`OPENING`].
         Drops,
-        /// The provider's error event, then a cleanly finished body.
+        /// [`OPENING`], the provider's error event, then a cleanly finished body.
         ProviderError,
     }
 
@@ -1325,6 +1547,10 @@ pub(crate) mod stream_fixture {
                     tokio::spawn(async move {
                         read_request(&mut socket).await;
                         received.fetch_add(1, Ordering::SeqCst);
+                        if let Ending::DropsBeforeHeaders = ending {
+                            let _ = socket.shutdown().await;
+                            return;
+                        }
                         let chunk = |data: &str| format!("{:x}\r\n{data}\r\n", data.len());
                         let mut response = format!(
                             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{}",
@@ -1369,49 +1595,78 @@ pub(crate) mod stream_fixture {
         }
     }
 
-    /// The broker-backed model, sent the way `reserve_and_send` sends an admitted call.
-    struct Hosted(SharedModel);
+    /// The broker-backed model, sent the way `reserve_and_send` sends an admitted call:
+    /// each call builds its own remote on its own [`call_client`].
+    struct Hosted {
+        descriptor: SharedModel,
+        remote: fn(&str, reqwest::Client) -> SharedModel,
+        url: String,
+    }
     impl LanguageModel for Hosted {
         fn provider(&self) -> &str {
-            self.0.provider()
+            self.descriptor.provider()
         }
         fn model_id(&self) -> &str {
-            self.0.model_id()
+            self.descriptor.model_id()
         }
         fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
             Box::pin(async move {
+                let connected = Arc::new(AtomicBool::new(false));
+                let client = call_client(&[], connected.clone()).unwrap();
                 send(
-                    self.0.clone(),
+                    (self.remote)(&self.url, client),
                     request,
                     &CancelToken::new(),
                     Duration::from_secs(30),
+                    &connected,
                 )
                 .await
                 .map_err(|(Attempt::Failed(error) | Attempt::Unavailable(error))| error)
             })
         }
     }
+    fn hosted_with(url: &str, remote: fn(&str, reqwest::Client) -> SharedModel) -> SharedModel {
+        Arc::new(Hosted {
+            descriptor: remote(url, reqwest::Client::new()),
+            remote,
+            url: url.to_owned(),
+        })
+    }
+    fn permit() -> ModelAuth {
+        ModelAuth::Source(Arc::new(PermitSource("p".repeat(64))))
+    }
 
     /// The broker-backed Anthropic model the agent sends an admitted call through.
     pub(crate) fn hosted(url: &str) -> SharedModel {
-        let remote = AnthropicModel::new(
-            "claude-test",
-            ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
-        )
-        .with_base_url(format!("{url}/anthropic/v1"))
-        .with_http_client(reqwest::Client::new());
-        Arc::new(Hosted(Arc::new(remote)))
+        hosted_with(url, |url, client| {
+            Arc::new(
+                AnthropicModel::new("claude-test", permit())
+                    .with_base_url(format!("{url}/anthropic/v1"))
+                    .with_http_client(client),
+            )
+        })
     }
 
     /// The broker-backed Google model the agent sends an admitted call through.
     pub(crate) fn hosted_google(url: &str) -> SharedModel {
-        let remote = GoogleModel::new(
-            "gemini-4-argon",
-            ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
-        )
-        .with_vertex_base_url(format!("{url}/google/v1"))
-        .with_http_client(reqwest::Client::new());
-        Arc::new(Hosted(Arc::new(remote)))
+        hosted_with(url, |url, client| {
+            Arc::new(
+                GoogleModel::new("gemini-4-argon", permit())
+                    .with_vertex_base_url(format!("{url}/google/v1"))
+                    .with_http_client(client),
+            )
+        })
+    }
+
+    /// The broker-backed OpenAI Responses model the agent sends an admitted call through.
+    pub(crate) fn hosted_openai(url: &str) -> SharedModel {
+        hosted_with(url, |url, client| {
+            Arc::new(
+                OpenAiResponsesModel::new("gpt-test", permit())
+                    .with_base_url(format!("{url}/openai/v1"))
+                    .with_http_client(client),
+            )
+        })
     }
 
     /// Makes model calls the way Adam's tool loop does: up to its attempt limit, the next
@@ -1533,7 +1788,7 @@ pub(crate) mod stream_fixture {
     pub(crate) async fn assert_sent(url: &str, received: &AtomicUsize, ending: Ending) {
         let error = call(url).await;
         match ending {
-            Ending::Drops => {
+            Ending::DropsBeforeHeaders | Ending::Drops => {
                 assert_eq!(
                     received.load(Ordering::SeqCst),
                     1,
