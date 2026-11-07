@@ -49,7 +49,11 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
         client.context().await?;
         crate::guidance::register_client(&session.id, client.clone());
     }
-    if !observations::deliverable() {
+    // Studio admits committed observations only through the System broker, whose
+    // authority stays outside sandboxes. A bound minion (the team workspace or a
+    // thread) can never reach it, so it journals nothing: a retry could not deliver.
+    // Studio reads a minion's committed inputs from its session instead.
+    if crate::minion::active() {
         return Ok(());
     }
     let mut scope = client.broker_scope();
