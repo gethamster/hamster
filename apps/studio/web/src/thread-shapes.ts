@@ -213,7 +213,8 @@ export interface TeamWorkStatus {
   [field: string]: unknown;
 }
 
-/** An accepted knowledge file at the project's head (`knowledge_files/graph.rs::summary`). */
+/** An accepted knowledge file at the project's head: `knowledge_files/graph.rs::summary` plus the
+ * `fileId` that `knowledge_files/acceptance.rs::current` adds. */
 export interface AcceptedKnowledge {
   id: string;
   fileId: string;

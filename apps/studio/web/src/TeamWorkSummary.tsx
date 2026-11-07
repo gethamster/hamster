@@ -7,39 +7,26 @@ import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import type { AcceptedKnowledge, KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
-type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
+type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
 // Questions, proposals, blocked progress and exhausted deliveries already render below.
 const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
-type SharedWork = {
-  attention?: { stage: string; state: string; waitingFor: WaitingFor | null } | null;
-  state?: string | null;
-  progress?: string | null;
-  workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
-  deliveries?: { id: string; state: string; attempts: number }[];
-  questions: { id: string; question: string; respondentId: string; answer?: string | null; answeredBy?: string | null }[];
-  recovery?: { restarted: boolean; replaces: number[]; filesLost: boolean; captureWindowSeconds: number | null; captureBoundSeconds: number; withinBound: boolean; reconciledAt: string | null; checkpointSavedAt: string | null; restoreLostAt: string | null; lostAt: string } | null;
-  scopeBinding?: { revision: string; scope: { title: string; path: string }; decisions: { title: string; path: string }[]; method: { title: string; path: string }[] } | null;
-};
-/** An accepted record derived from the published files at the current head. */
-type Decision = { fileId: string; path: string; title?: string | null; type?: string | null; revision: string; appliesTo?: string[] };
-
-type Proposal = { fileId: string; revision: string; current: boolean; headRevision: string | null; applicability: string; file: { path: string; content: string } };
 
 /** A stored projection only: rendering this panel never asks Chief to reason. */
 export function TeamWorkSummary({ work, decisions = [], proposals = [], members = [], command }: {
-  work?: SharedWork;
-  proposals?: Proposal[];
+  work?: TeamWorkStatus;
+  proposals?: KnowledgeProposal[];
   command: ThreadCommand;
-  decisions?: Decision[];
+  decisions?: AcceptedKnowledge[];
   members?: { id: string; name: string }[];
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [confirmingStop, setConfirmingStop] = useState(false);
-  async function decide(proposal: Proposal, action: "accept" | "reject") {
+  async function decide(proposal: KnowledgeProposal, action: "accept" | "reject") {
     setPending(true); setError("");
     try {
       await command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action });
