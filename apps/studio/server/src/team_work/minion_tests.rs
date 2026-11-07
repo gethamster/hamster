@@ -1770,6 +1770,11 @@ async fn superseded_chain(
         "{recovery}"
     );
     assert!(recovery["checkpointSavedAt"].is_string(), "{recovery}");
+    // The restore recovered from generation 2's loss, before the in-place restart.
+    assert!(
+        recovery["restoreLostAt"].is_string() && recovery["restoreLostAt"] != recovery["lostAt"],
+        "{recovery}"
+    );
     // Once sent, those recoveries are not reported again.
     sqlx::query(
         "UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND recovery_generation=4",

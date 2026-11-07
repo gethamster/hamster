@@ -31,16 +31,17 @@ export function recoveryNotice(recovery) {
 export const recoveryDividerText = 'Work after this point was lost with the old environment and is being redone.';
 
 /**
- * Index of the first message newer than the restored code and not newer than the loss,
- * where the divider goes; -1 when nothing can be placed. Messages carry `at`, not the
- * environment generation (conversation and environment generations are numbered apart),
- * so placement is by time. Nothing is marked when no checkpoint was restored (an in-place
- * restart alone, or an unmeasured window).
+ * Index of the first message newer than the restored code and not newer than the loss it
+ * recovered from, where the divider goes; -1 when nothing can be placed. That loss is
+ * `restoreLostAt`: after a folded restore and a later restart, work done between the two
+ * was kept. Messages carry `at`, not the environment generation (conversation and
+ * environment generations are numbered apart), so placement is by time. Nothing is
+ * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window).
  */
 export function recoveryDividerIndex(messages, recovery) {
   if (!recovery?.checkpointSavedAt) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
-  const lost = Date.parse(recovery.lostAt);
+  const lost = Date.parse(recovery.restoreLostAt ?? recovery.lostAt);
   if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;
   return messages.findIndex(m => {
     const at = Date.parse(m.at);
