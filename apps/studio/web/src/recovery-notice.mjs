@@ -52,10 +52,8 @@ export function recoveryDividerText(work) {
  * was kept. Messages carry `at`, not the environment generation (conversation and
  * environment generations are numbered apart), so placement is by time. Nothing is
  * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window).
- * `work` is `thread.teamWork`.
  */
-export function recoveryDividerIndex(messages, work) {
-  const recovery = work?.recovery;
+export function recoveryDividerIndex(messages, recovery) {
   if (!recovery?.checkpointSavedAt) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
   const lost = Date.parse(recovery.restoreLostAt);

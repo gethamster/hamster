@@ -28,16 +28,16 @@ test('notice states the window, variants, and goes quiet once reconciled', () =>
 test('divider sits at the first message after the checkpoint and not after the loss', () => {
   const at = s => ({ at: `2026-01-01T00:00:${s}Z` });
   const messages = [at('05'), at('20'), at('40'), at('58')];
-  assert.equal(recoveryDividerIndex(messages, { recovery: base }), 1);
-  assert.equal(recoveryDividerIndex([at('05'), at('58')], { recovery: base }), -1);
+  assert.equal(recoveryDividerIndex(messages, base), 1);
+  assert.equal(recoveryDividerIndex([at('05'), at('58')], base), -1);
   // A restart that folds in an earlier restore marks the work lost since that checkpoint,
   // up to the loss the restore recovered from, not the restart: work after it was kept.
   const folded = { ...base, restarted: true, restoreLostAt: '2026-01-01T00:00:30Z' };
-  assert.equal(recoveryDividerIndex(messages, { recovery: folded }), 1);
-  assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], { recovery: folded }), -1);
-  assert.equal(recoveryDividerIndex(messages, { recovery: { ...base, restarted: true, ...noRestore } }), -1);
-  assert.equal(recoveryDividerIndex(messages, { recovery: { ...base, ...noRestore } }), -1);
-  assert.equal(recoveryDividerIndex([{}, at('20')], { recovery: base }), 1);
+  assert.equal(recoveryDividerIndex(messages, folded), 1);
+  assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], folded), -1);
+  assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true, ...noRestore }), -1);
+  assert.equal(recoveryDividerIndex(messages, { ...base, ...noRestore }), -1);
+  assert.equal(recoveryDividerIndex([{}, at('20')], base), 1);
 });
 
 test('only active work promises to redo lost work; ended work keeps the divider as a past fact', () => {
@@ -51,7 +51,6 @@ test('only active work promises to redo lost work; ended work keeps the divider 
   }
   for (const state of ['failed', 'completed', 'stopped']) {
     assert.equal(redoesLostWork({ state }), false, state);
-    assert.equal(recoveryDividerIndex(messages, { state, recovery: base }), 1, state);
     assert.equal(recoveryDividerText({ state, recovery: base }), lost, state);
   }
   assert.equal(recoveryDividerIndex(messages, undefined), -1);
