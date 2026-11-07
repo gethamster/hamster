@@ -81,7 +81,7 @@ fn requests_are_classified_before_authorization() {
         (
             "POST",
             "/git/team/app.git/git-receive-pack",
-            Access::Write,
+            Access::Receive,
             Some("team/app"),
         ),
         (
@@ -239,6 +239,42 @@ async fn service_bypass_still_requires_verified_identity_and_write_capability() 
     Ok(())
 }
 
+/// Receive-pack has one authority, the receive route, which reads its ref commands.
+/// The general route refuses every form of it, even for a writer it would otherwise
+/// admit, so a URL form the edge's receive location misses fails closed.
+#[tokio::test]
+async fn general_route_refuses_every_receive_pack_form() -> anyhow::Result<()> {
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+    let state = super::super::identity_tests::state(pool).await?;
+    let (mut config, task) = verifier(true).await;
+    config.services.insert("member@example.test".into());
+    for path in [
+        "/git/team/app.git/git-receive-pack",
+        "/git/team/app/git-receive-pack",
+        "/git/team/app/api/git-receive-pack",
+        "/git/team/app.git/api/git-receive-pack",
+    ] {
+        assert_eq!(
+            authorize_request(&state, &headers("POST", path), &config, None).await,
+            Err(StatusCode::FORBIDDEN),
+            "{path}"
+        );
+    }
+    assert!(
+        authorize_request(
+            &state,
+            &headers("GET", "/git/team/app/info/refs?service=git-receive-pack"),
+            &config,
+            None
+        )
+        .await
+        .is_ok(),
+        "the push advertisement stays on the general route"
+    );
+    task.abort();
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and loopback identity fixtures"]
 async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyhow::Result<()> {
@@ -283,7 +319,7 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         tx.commit().await?;
         assert_eq!(state.authz.accessible_projects(user).await?[0]["canReadGit"], json!(false));
         let read = headers("GET", "/git/team/app.git/info/refs?service=git-upload-pack");
-        let write = headers("POST", "/git/team/app.git/git-receive-pack");
+        let write = headers("GET", "/git/team/app.git/info/refs?service=git-receive-pack");
         let role = Uuid::new_v4();
         let grant = Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git test reader',ARRAY['git_read'])").bind(role).bind(org).execute(&pool).await?;

@@ -85,6 +85,9 @@ fn auth_url_checked(value: &str) -> Result<url::Url, StatusCode> {
 enum Access {
     Read,
     Write,
+    /// A `git-receive-pack` POST: a write whose ref commands only the receive route
+    /// reads, so only that route authorizes it.
+    Receive,
     Admin,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -203,8 +206,9 @@ fn target(headers: &HeaderMap) -> Result<Target, StatusCode> {
         {
             // LFS batch only describes transfers; upload PUT and verify remain writes.
             Access::Read
-        } else if (method == Method::POST
-            && matches!(operation.as_str(), "git-receive-pack" | "info/lfs/verify"))
+        } else if method == Method::POST && operation == "git-receive-pack" {
+            Access::Receive
+        } else if (method == Method::POST && operation == "info/lfs/verify")
             || (method == Method::PUT && operation.starts_with("info/lfs/objects/"))
         {
             Access::Write
@@ -377,6 +381,11 @@ async fn authorize_request(
     identity: Option<&ZitadelClient>,
 ) -> Result<(), StatusCode> {
     let target = target(headers)?;
+    // Pushes go through the receive route, which checks the refs they update. Refusing
+    // them here makes any URL form the edge does not route there fail closed.
+    if target.access == Access::Receive {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let client = transport()?;
     let principal = authenticate(&client, config, headers).await?;
     authorize_verified(state, headers, config, identity, &target, &principal, false)
@@ -487,10 +496,10 @@ async fn authorize_human(
         .map_err(unavailable)?;
     let mut targets = vec![(
         scope(&mut transaction, config, target).await?,
-        if target.access == Access::Write {
-            "git_write"
-        } else {
+        if target.access == Access::Read {
             "git_read"
+        } else {
+            "git_write"
         },
     )];
     if require_merge {

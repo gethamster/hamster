@@ -134,7 +134,7 @@ fn receive_target(headers: &HeaderMap) -> Result<Target, StatusCode> {
         .parse()
         .map_err(|_| StatusCode::FORBIDDEN)?;
     if one_header(headers, "x-original-method")? != "POST"
-        || target.access != Access::Write
+        || target.access != Access::Receive
         || target.repository.is_none()
         || uri.path()
             != format!(
