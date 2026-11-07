@@ -36,7 +36,8 @@ push a fast-forward update directly to it, without creating a Studio thread. Eve
 push checks the current project grants; a multi-ref push that includes the base
 branch requires Merge Git before any ref is forwarded. Other branches, including
 one named `main` in a repository whose base branch differs, require Write Git.
-Studio refuses any push that deletes the base branch, whatever the pusher's grants.
+Studio refuses any push that deletes the base branch, whatever the pusher's grants;
+in a repository Studio never enrolled, it refuses deleting `main`.
 On repositories Studio creates, the Git host also refuses deleting the base
 branch and force-pushing any branch (`system-source-no-delete`,
 `system-source-no-force`); protected tag rewrites remain prohibited by the Git

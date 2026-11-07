@@ -43,8 +43,15 @@ async fn receive_request(
         target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
     )
     .await?;
-    // Merge Git advances the base branch; it never deletes it, for anyone.
-    if bases.iter().any(|base| prelude.deletes(base)) {
+    // Merge Git advances the base branch; it never deletes it, for anyone. A
+    // repository Studio never enrolled records no base branch, so its default one,
+    // main, keeps that guard.
+    let deletes_base = if bases.is_empty() {
+        prelude.deletes(DEFAULT_BASE)
+    } else {
+        bases.iter().any(|base| prelude.deletes(base))
+    };
+    if deletes_base {
         return Err(StatusCode::FORBIDDEN);
     }
     let base = bases.iter().any(|base| prelude.refs.contains(base));
@@ -76,10 +83,13 @@ async fn receive_request(
     .await
 }
 
+/// The base branch of a repository no enrollment names.
+const DEFAULT_BASE: &str = "refs/heads/main";
+
 /// The refs of the base branches Studio guards in `repository`: each Our Git
 /// enrollment of it names one, and every one of them needs Merge Git. A repository
 /// Studio never enrolled has none; humans cannot push to it (`scope`), and installation
-/// services keep their host-level authority there.
+/// services keep their host-level authority there, except to delete [`DEFAULT_BASE`].
 async fn base_refs(state: &AppState, repository: &str) -> Result<Vec<String>, StatusCode> {
     sqlx::query_scalar(
         "SELECT DISTINCT 'refs/heads/'||base_branch FROM our_git_repositories WHERE full_name=$1",

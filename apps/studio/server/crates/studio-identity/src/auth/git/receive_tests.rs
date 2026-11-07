@@ -133,7 +133,7 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
                     _ => StatusCode::UNAUTHORIZED.into_response(),
                 }
             }))
-            .route("/team/app.git/git-receive-pack", post(move |headers: HeaderMap, body: Body| {
+            .route("/team/{repository}/git-receive-pack", post(move |headers: HeaderMap, body: Body| {
                 let recorded = recorded.clone();
                 async move {
                     let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024).await.unwrap();
@@ -220,6 +220,22 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         let calls = received.lock().await;
         assert_eq!(calls.len(),5); assert_eq!(calls[4].1,main);
         assert_eq!(calls[4].0[header::AUTHORIZATION],"Bearer member","another branch named main is an ordinary branch");
+        drop(calls);
+        // A repository Studio never enrolled has no recorded base branch; its main is
+        // still never deleted through Merge Git, while its other branches are the
+        // service's to move under its host authority.
+        let unenrolled = |credential| request_headers("/team/other.git/git-receive-pack", credential);
+        let mut delete = packet(&format!("{} {} refs/heads/main", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
+        for service in ["worker","merger"] {
+            assert_eq!(receive_request(&state,&unenrolled(service),Body::from(delete.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"an unenrolled repository's main is never deleted");
+        }
+        assert_eq!(received.lock().await.len(),5);
+        let mut feature = packet(&format!("{} {} refs/heads/feature", "1".repeat(40), "0".repeat(40))); feature.extend(b"0000");
+        let response = receive_request(&state,&unenrolled("worker"),Body::from(feature.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let _ = axum::body::to_bytes(response.into_body(),1024).await?;
+        let calls = received.lock().await;
+        assert_eq!(calls.len(),6); assert_eq!(calls[5].1,feature);
+        assert_eq!(calls[5].0[header::AUTHORIZATION],"Bearer worker");
         drop(calls);
         git_task.abort(); identity_task.abort(); Ok(())
     }).await
