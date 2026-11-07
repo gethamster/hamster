@@ -24,7 +24,8 @@ use axum::{
 
 const ACTION: &str = "thread.preview";
 const MAX_PREVIEWS: i64 = 4;
-/// Ports the thread agent itself serves inside the sandbox.
+/// Ports the thread agent itself serves inside the sandbox, which no preview may name.
+/// A test pins them to the agent's own constants.
 const RESERVED: [i64; 2] = [18785, 18786];
 const MAX_START: usize = 1024;
 
@@ -457,4 +458,47 @@ async fn wake(
 ) -> AppResult<Json<Value>> {
     let resolved = locate(&state, user.user_id, thread, port, false).await?;
     Ok(Json(json!({"ready": resolved["ready"]})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RESERVED;
+
+    /// The agent's own ports (`apps/agent/src/preview.rs` `RESERVED`) are the ones Studio
+    /// refuses to declare as previews; Studio's copy is the boundary, since anything
+    /// holding the binding key can call `team.preview`. The two apps share no crate, so
+    /// this reads the agent's source and resolves each constant it names.
+    #[test]
+    fn reserved_ports_match_the_agents() {
+        let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/../../agent/src");
+        let read = |path: &str| std::fs::read_to_string(format!("{agent}/{path}")).ok();
+        let source = read("preview.rs").unwrap();
+        let (_, definition) = source
+            .split_once("const RESERVED: [u16; 2] = [")
+            .expect("the agent defines RESERVED");
+        let (definition, _) = definition.split_once(']').unwrap();
+        let mut ports: Vec<i64> = definition
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let (module, constant) = name
+                    .strip_prefix("crate::")
+                    .and_then(|path| path.rsplit_once("::"))
+                    .unwrap_or_else(|| panic!("{name} names a crate constant"));
+                let module = module.replace("::", "/");
+                let file = read(&format!("{module}.rs"))
+                    .or_else(|| read(&format!("{module}/mod.rs")))
+                    .unwrap_or_else(|| panic!("{name}'s module exists"));
+                let (_, value) = file
+                    .split_once(&format!("const {constant}: u16 = "))
+                    .unwrap_or_else(|| panic!("{name} is a u16 constant"));
+                value.split_once(';').unwrap().0.trim().parse().unwrap()
+            })
+            .collect();
+        let mut studio = RESERVED.to_vec();
+        ports.sort_unstable();
+        studio.sort_unstable();
+        assert_eq!(ports, studio);
+    }
 }
