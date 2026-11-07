@@ -96,8 +96,8 @@ Each connected client should then report, in this order:
 
 | Event | What the client shows | What you do |
 | --- | --- | --- |
-| `discovery.updated progress` (repeated) | Chief is working on the ask | nothing |
-| `discovery.updated completed` | Chief started the thread | nothing |
+| `discovery.updated progress` (repeated) | "The Discovery agent is still working on your ask." | nothing |
+| `discovery.updated completed` | "The Discovery agent answered your ask." | nothing |
 | `thread.updated started` | The thread started | nothing |
 | `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
 | `thread.updated started` / `progress` | Work continues; progress at most every 30 s | nothing |

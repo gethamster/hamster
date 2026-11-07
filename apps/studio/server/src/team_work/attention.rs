@@ -156,8 +156,14 @@ fn progress(stage: &str, mut waiting: Value) -> Value {
 }
 
 fn derive(s: &Signals, viewer: Uuid) -> Value {
-    // A stopped thread's open question can no longer be answered.
-    if let Some((id, question, respondent)) = s.question.as_ref().filter(|_| s.state != "stopped") {
+    // Stopped and failed work refuse an answer (`team.answer`): a stopped thread's open
+    // question waits for nobody, and a failed one's waits for a retry, which the failed
+    // attention below asks for.
+    if let Some((id, question, respondent)) = s
+        .question
+        .as_ref()
+        .filter(|_| s.state != "stopped" && s.state != "failed")
+    {
         return action(
             viewer,
             Some(*respondent),

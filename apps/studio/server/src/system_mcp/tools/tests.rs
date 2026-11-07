@@ -1403,12 +1403,14 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("pending", true, true)),
             format!(
-                "Changes awaiting your approval — open it in Studio to approve and merge it: {review}{links}"
+                "The change is awaiting your approval — open it in Studio to approve and merge it: {review}{links}"
             ),
         ),
         (
             status("completed", change("pending", false, false)),
-            format!("Changes awaiting approval by someone with merge access: {review}{links}"),
+            format!(
+                "The change is awaiting approval by someone with merge access: {review}{links}"
+            ),
         ),
         (
             status("completed", change("approved", false, false)),

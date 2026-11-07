@@ -127,7 +127,6 @@ export const SURFACES = [
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
     deviates: [
-      { state: "receipt", rule: "words", note: "Activity says “Approved this version…” where the pill and button say Accept." },
       { state: "not-found", rule: "words", note: "“isn't” is typed with a straight apostrophe; Studio’s copy uses ’." },
     ],
   },

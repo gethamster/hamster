@@ -78,7 +78,7 @@ and you continue with another call. The ask's `status` is one of:
 - `completed`: `result` is the answer.
 - `failed`: `error.recovery` says what to do.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
-  `options`. Show them to the user, get their answers, and `update` each request.
+  `options`. Show them to the person, get their answers, and `update` each request.
 - `working`: the turn outlasted the call (about 50 seconds). Wait `pollAfterMs`, then
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
   `lastActivityAt`; `progress.stalled` explains a long silence.

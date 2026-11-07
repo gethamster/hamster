@@ -21,6 +21,10 @@ try {
   // (`team_work/attention.rs::derive`), so the panel keeps the question but waits for nobody.
   await panel('stopped').getByText('Which region ships first?').waitFor();
   assert.equal(await panel('stopped').getByText(/^Waiting for/).count(), 0, 'Stopped work waits for no answer');
+  // Failed work refuses the answer too until a retry requeues it, so the panel asks for the retry instead.
+  await panel('failed').getByText('Which region ships first?').waitFor();
+  await panel('failed').getByText(/An authorized teammate can retry it/).first().waitFor();
+  assert.equal(await panel('failed').getByText(/^Waiting for/).count(), 0, 'Failed work waits for a retry, not an answer');
 
   // Stopping ends the delivery agent's work; Studio still sends a later message to Chief (`integrations/delivery.rs` `dispatch_as`).
   await panel('waiting').getByRole('button', { name: 'Stop work…' }).click();

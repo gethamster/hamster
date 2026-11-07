@@ -29,9 +29,9 @@ export function workspaceLine(work) {
   const workspace = work?.workspace;
   if (!workspace || work.state === 'stopped') return null;
   if (workspace.previewHeld) return 'Preview open · pausing once it is idle';
-  if (workspace.phase === 'suspended') return 'Workspace paused · private draft saved';
-  if (workspace.phase === 'suspending') return 'Saving draft and pausing workspace…';
-  return 'Workspace available';
+  if (workspace.phase === 'suspended') return 'Environment paused · private draft saved';
+  if (workspace.phase === 'suspending') return 'Saving draft and pausing environment…';
+  return 'Environment available';
 }
 
 /**

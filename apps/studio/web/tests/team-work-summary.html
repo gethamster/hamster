@@ -10,8 +10,10 @@
   const work = (state, attention) => ({ state, attention, progress: null, workspace: null, deliveries: [], questions: [question], recovery: null, scopeBinding: null, startImages: [], previews: [], screenshots: [] });
   const asked = { stage: 'Question for you', state: 'Needs you', waitingFor: { kind: 'question', message: question.question, questionId: question.id, respondentId: 'ada', actionRequired: true, actorId: 'ada' } };
   const stopped = { stage: 'Execution stopped', state: 'Done', waitingFor: null };
+  const failed = { stage: 'Execution failed', state: 'Needs you', waitingFor: { kind: 'failed', message: 'The delivery session failed. An authorized teammate can retry it.', deliveryId: null, actionRequired: true, actorId: null } };
   const command = async () => ({});
   createRoot(document.getElementById('root')).render(h('div', null,
     h('div', { 'data-case': 'waiting' }, h(TeamWorkSummary, { work: work('waiting', asked), members, command })),
-    h('div', { 'data-case': 'stopped' }, h(TeamWorkSummary, { work: work('stopped', stopped), members, command }))));
+    h('div', { 'data-case': 'stopped' }, h(TeamWorkSummary, { work: work('stopped', stopped), members, command })),
+    h('div', { 'data-case': 'failed' }, h(TeamWorkSummary, { work: work('failed', failed), members, command }))));
 </script></body></html>

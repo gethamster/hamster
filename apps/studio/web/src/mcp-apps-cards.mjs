@@ -591,14 +591,15 @@ export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", block
 /** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
  * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
- * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped thread's open question
- * waits for nobody: Studio refuses its answer and no longer asks for one (`team_work/attention.rs` `derive`). */
+ * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped or failed thread's open
+ * question waits for nobody: Studio refuses its answer (`team_work.rs` team.answer), for good once stopped and until a
+ * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). */
 export function threadComposer(card) {
-  if (card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed.stopped };
+  if (card.work === "stopped" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
   if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
-  if (card.work === "blocked" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
+  if (card.work === "blocked") return { mode: "closed", note: THREAD_WORDS.closed.blocked };
   return { mode: "", note: "" };
 }
 

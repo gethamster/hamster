@@ -28,7 +28,7 @@ export const FROM_A_CARD = "from a card in chat";
 
 /** What a person's decision on a document did, in Studio's Activity words, which the decision card's Activity shares. */
 export function receiptSentence(receipt) {
-  const did = receipt.action === "accept" ? "Approved this version as project guidance"
+  const did = receipt.action === "accept" ? "Accepted this version as project guidance"
     : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal";
   return receipt.channel === "mcp-app" ? `${did} ${FROM_A_CARD}` : did;
 }

@@ -30,7 +30,7 @@ test("multiple knowledge statuses query the selected union and merge ranked resu
 });
 
 test("a receipt reads in Studio's Activity words, with the card channel named", () => {
-  assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Approved this version as project guidance");
+  assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Accepted this version as project guidance");
   assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Stopped using this version as project guidance");
   assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this proposal from a card in chat");
 });

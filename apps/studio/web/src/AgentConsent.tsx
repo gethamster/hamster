@@ -70,14 +70,14 @@ export function AgentConsent() {
       {loading && <LoadingPulse label="Loading connection request…" />}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {signedOut && <>
-        <p>Sign in to this System instance to continue.</p>
+        <p>Sign in to Studio to continue.</p>
         <Button nativeButton={false} className="justify-self-start" render={<a href={authorizationUrl} />}>Sign in</Button>
       </>}
       {view && <>
         <p>Signed in as {view.userName}.</p>
         {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
         <p>This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.</p>
-        <p>The connection expires in 30 days. You can disconnect it at any time in Settings → Agents.</p>
+        <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>
         <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
           <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}
             placeholder="Choose a project" disabled={busy} onChange={setProject}

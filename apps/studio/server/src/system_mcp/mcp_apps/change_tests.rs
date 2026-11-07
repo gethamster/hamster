@@ -408,7 +408,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (&json!(submission), &json!("pending"), &json!(true)),
         "{change}"
     );
-    assert!(next_step(&pending).starts_with("Changes awaiting your approval"));
+    assert!(next_step(&pending).starts_with("The change is awaiting your approval"));
     // The events sweep notices the submission, though the thread's own state didn't move.
     let changed = events::store::changed_threads(&pool, &full, None, since).await?;
     assert!(changed.iter().any(|(id, _)| *id == thread), "{changed:?}");

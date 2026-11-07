@@ -710,10 +710,10 @@ pub fn thread_next_step(status: &Value) -> String {
     let delivered = status["state"] == "completed";
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
-            "Changes awaiting your approval — open it in Studio to approve and merge it: {review}"
+            "The change is awaiting your approval — open it in Studio to approve and merge it: {review}"
         )),
         Some("pending") => with_links(format!(
-            "Changes awaiting approval by someone with merge access: {review}"
+            "The change is awaiting approval by someone with merge access: {review}"
         )),
         Some("approved") => with_links(format!("Approved; merging now: {review}")),
         Some("merged") => with_links(match link(&change["mergeSha"]) {

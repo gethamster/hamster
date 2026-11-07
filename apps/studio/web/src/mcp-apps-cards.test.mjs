@@ -403,6 +403,8 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   // Stopping leaves the question open but Studio no longer asks for its answer (`team_work/attention.rs::derive`)
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
   assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
+  // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
+  assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
 });
 
 test("a change action's refusal reads in the thread card's words", () => {

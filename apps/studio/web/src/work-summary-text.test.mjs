@@ -17,9 +17,9 @@ test('other work keeps stage and progress', () => {
 });
 test('the workspace line follows its phase, and a preview hold is not shown as pausing', () => {
   const at = (workspace, state = 'running') => workspaceLine({ state, workspace });
-  assert.equal(at({ phase: 'active' }), 'Workspace available');
-  assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing workspace…');
-  assert.equal(at({ phase: 'suspended' }), 'Workspace paused · private draft saved');
+  assert.equal(at({ phase: 'active' }), 'Environment available');
+  assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing environment…');
+  assert.equal(at({ phase: 'suspended' }), 'Environment paused · private draft saved');
   // The runtime reports suspending before Studio holds it for an open preview.
   assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview open · pausing once it is idle');
   assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview open · pausing once it is idle');

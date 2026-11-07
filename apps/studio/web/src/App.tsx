@@ -374,7 +374,7 @@ function WorkspaceApp() {
         {section === "Signals" && <SignalsPage key={`signals:${orgId}`} orgId={orgId} />}
         {section === "Releases" && <PageContent><ManagedReleases key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} /></PageContent>}
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a session.</div>}
+        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
         {section === "Knowledge" && <KnowledgePage key={`knowledge:${orgId}`} orgId={orgId} />}
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel

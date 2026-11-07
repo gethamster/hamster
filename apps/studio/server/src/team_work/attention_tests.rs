@@ -162,3 +162,34 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(status["attention"]["state"], "Needs you");
     Ok(())
 }
+
+/// `team.answer` refuses an answer while work is stopped or failed, so neither asks for one:
+/// a failed thread asks for the retry that makes its question answerable again.
+#[test]
+fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
+    let respondent = Uuid::new_v4();
+    let signals = |state: &str| Signals {
+        state: state.into(),
+        progress: String::new(),
+        starter: respondent,
+        subscribed: true,
+        proposals: vec![],
+        environment: None,
+        lost_reason: None,
+        wake_requested: false,
+        question: Some((
+            Uuid::new_v4(),
+            "Which region ships first?".into(),
+            respondent,
+        )),
+        delivery: None,
+        last_delivery: None,
+    };
+    let kind = |state: &str| derive(&signals(state), respondent)["waitingFor"]["kind"].clone();
+    assert_eq!(kind("waiting"), "question");
+    assert_eq!(kind("failed"), "failed");
+    assert_eq!(
+        derive(&signals("stopped"), respondent)["stage"],
+        "Execution stopped"
+    );
+}

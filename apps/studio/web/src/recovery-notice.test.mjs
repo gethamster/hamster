@@ -53,5 +53,6 @@ test('only active work promises to redo lost work; ended work keeps the divider 
     assert.equal(redoesLostWork({ state }), false, state);
     assert.equal(recoveryDividerText({ state, recovery: base }), lost, state);
   }
+  assert.equal(recoveryDividerIndex(messages, base), 1);
   assert.equal(recoveryDividerIndex(messages, undefined), -1);
 });
