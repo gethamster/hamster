@@ -1,4 +1,4 @@
-//! One new document from a person's own agent, without a Discovery turn: the current
+//! One new document from a person's own agent, without a Chief turn: the current
 //! snapshot plus the new file, published through the same checks as every publication
 //! (`publish`: edit authority, OKF validation, and proposals only, ADR 0007). The caller's
 //! exact bytes are stored, less any key only a decision writes (`strip_decision`); nothing

@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
-        // The sequence a Discovery turn records when its model call is aborted.
+        // The sequence a Chief turn records when its model call is aborted.
         let events = vec![
             json!({"type":"message.received"}),
             json!({"type":"step.started"}),

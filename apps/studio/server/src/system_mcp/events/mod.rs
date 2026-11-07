@@ -1,5 +1,5 @@
 //! MCP Events (OpenAI's webhook profile, MCP 2026-07-28): `events/list`, `events/subscribe`
-//! and `events/unsubscribe`, and a sweep that turns stored Discovery, delivery-thread and
+//! and `events/unsubscribe`, and a sweep that turns stored Discovery ask, delivery-thread and
 //! knowledge-proposal changes into signed webhook deliveries. A subscription belongs to the
 //! grant that made it and only ever reports what that grant can read through
 //! `read discovery/<invocationId>`, `read threads/<threadId>` and `read knowledge/<documentId>`,

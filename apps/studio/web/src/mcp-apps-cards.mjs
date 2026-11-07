@@ -727,7 +727,7 @@ export function pollStep(result) {
   return retries(object(object(result.structuredContent).error)) ? "retry" : "refused";
 }
 
-/** The `update` path that answers a Discovery request with one of its options. */
+/** The `update` path that answers Chief's request in a Discovery ask with one of its options. */
 export function answerPath(card, requestId, optionId) {
   return `discovery/${encodeURIComponent(card.invocationId)}/requests/${encodeURIComponent(requestId)}?option=${encodeURIComponent(optionId)}`;
 }

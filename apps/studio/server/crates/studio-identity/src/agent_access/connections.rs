@@ -148,7 +148,7 @@ pub(super) async fn revoke(
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     projection(&state, id, user.user_id).await?;
-    // Revoke before waiting: a call holding the grant's guard (a long Discovery turn, a
+    // Revoke before waiting: a call holding the grant's guard (a long Chief turn, a
     // queued team delivery) must not keep the token alive or time the request out.
     let mut tx = state.pool.begin().await?;
     let grant=sqlx::query_as::<_,Grant>("UPDATE agent_connections SET revoked_at=COALESCE(revoked_at,now()),token_hash=NULL WHERE id=$1 AND actor_id=$2 RETURNING id,actor_id,org_id,project_id,client_id")

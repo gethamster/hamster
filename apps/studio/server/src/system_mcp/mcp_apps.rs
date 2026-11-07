@@ -886,7 +886,7 @@ impl Card {
                 "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a Studio link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
             }
             Card::ShowDecision => {
-                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this when the person asks to open one decision or proposed scope; its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or a Discovery answer that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it."
+                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this when the person asks to open one decision or proposed scope; its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it."
             }
             Card::Capture => {
                 "Saves a decision or intent from this conversation to your team's knowledge as a proposal: Chief, your team's agent, drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
