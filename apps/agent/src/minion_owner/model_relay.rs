@@ -432,10 +432,7 @@ mod tests {
         }
     }
     fn closed_port() -> String {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = closed.local_addr().unwrap();
-        drop(closed);
-        format!("http://{address}")
+        format!("http://{}", crate::model_broker::stream_fixture::REFUSED)
     }
 
     /// Before forwarding, Studio being down (no connection, or its proxy's 502-504) is a

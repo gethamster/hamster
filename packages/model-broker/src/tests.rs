@@ -126,7 +126,37 @@ impl Fixture {
     fn request(&self) -> Request<Body> {
         Request::post("/openai/v1/responses").header("authorization","Bearer opaque-permit").header("x-model-service-authorization",format!("Bearer {}","a".repeat(64))).header("content-type","application/json").body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string())).unwrap()
     }
+    /// The settlement the broker posted for this fixture's call. A relayed body settles in
+    /// the relay's own task after the body ends, so this waits for that request. A test
+    /// must not end before it: wiremock pools its servers, so a settlement still in
+    /// flight would land on a later test's server and show up as a stray request there.
+    async fn receipt(&self) -> serde_json::Value {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(request) = self
+                    .studio
+                    .received_requests()
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|r| r.url.path() == "/internal/models/complete")
+                {
+                    break serde_json::from_slice(&request.body).unwrap();
+                }
+                // Polls without spinning a core beside the settlement it waits for.
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the broker settled the call")
+    }
 }
+
+/// A local address nothing listens on, so a connection to it is refused. It is fixed and
+/// below the ephemeral range, which no test server bound to port 0 is ever given. Binding
+/// and dropping a listener instead frees an ephemeral port that a server another test
+/// starts meanwhile can take, and the request meant to be refused reaches that test.
+const REFUSED: &str = "127.0.0.1:1";
 use sha2::Digest;
 const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
@@ -148,20 +178,15 @@ async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usag
         to_bytes(response.into_body(), 8192).await.unwrap(),
         TERMINAL
     );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let receipt = f.receipt().await;
     let requests = f.studio.received_requests().await.unwrap();
     let claim: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(claim["tenant_id"], "one");
     assert_eq!(claim["permit"], "opaque-permit");
     assert_eq!(claim["wire_sha256"].as_str().unwrap().len(), 64);
-    let complete = requests
-        .iter()
-        .find(|r| r.url.path() == "/internal/models/complete")
-        .unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
-    assert_eq!(body["outcome"], "completed");
-    assert_eq!(body["input_tokens"], 2);
-    assert_eq!(body["output_tokens"], 3);
+    assert_eq!(receipt["outcome"], "completed");
+    assert_eq!(receipt["input_tokens"], 2);
+    assert_eq!(receipt["output_tokens"], 3);
     let requests = f.upstream.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     assert!(
@@ -302,13 +327,11 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
                     .await;
                 "Studio answers late".to_owned()
             }
-            // A closed port refuses the connection, as Studio's proxy did mid-restart.
+            // A port nothing listens on refuses the connection, as Studio's proxy did
+            // mid-restart.
             Studio::RefusesConnection => {
-                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let address = closed.local_addr().unwrap();
-                drop(closed);
                 let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().authority.base = format!("http://{address}");
+                Arc::get_mut(&mut tenants[0]).unwrap().authority.base = format!("http://{REFUSED}");
                 "Studio refuses the connection".to_owned()
             }
         };
@@ -351,15 +374,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
                     .await;
                 (authority.uri(), format!("billing answers {status}"))
             }
-            Billing::RefusesConnection => {
-                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let address = closed.local_addr().unwrap();
-                drop(closed);
-                (
-                    format!("http://{address}"),
-                    "billing refuses the connection".to_owned(),
-                )
-            }
+            Billing::RefusesConnection => (
+                format!("http://{REFUSED}"),
+                "billing refuses the connection".to_owned(),
+            ),
         };
         let outbox = tempfile::tempdir().unwrap();
         let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
@@ -492,12 +510,9 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                 "provider drops the request".to_owned()
             }
             Provider::RefusesConnection => {
-                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let address = closed.local_addr().unwrap();
-                drop(closed);
                 let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
                 Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint =
-                    format!("http://{address}/v1/responses");
+                    format!("http://{REFUSED}/v1/responses");
                 "provider refuses the connection".to_owned()
             }
         };
@@ -542,6 +557,9 @@ async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
         .await
         .unwrap();
     assert!(to_bytes(response.into_body(), 8192).await.is_err());
+    let receipt = f.receipt().await;
+    assert_eq!(receipt["outcome"], "failed");
+    assert!(receipt["output_tokens"].is_null());
 }
 
 /// A failure the provider reports in its own event is a known outcome: the client
@@ -564,16 +582,7 @@ async fn a_provider_failure_event_reaches_the_client_and_settles_failed() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), failed);
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.studio.received_requests().await.unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(
-        &requests
-            .iter()
-            .find(|r| r.url.path() == "/internal/models/complete")
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "failed");
     assert!(receipt["output_tokens"].is_null());
 }
@@ -600,16 +609,7 @@ async fn an_incomplete_response_settles_its_usage_receipt() {
         to_bytes(response.into_body(), 8192).await.unwrap(),
         incomplete
     );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.studio.received_requests().await.unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(
-        &requests
-            .iter()
-            .find(|r| r.url.path() == "/internal/models/complete")
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "completed");
     assert_eq!(receipt["input_tokens"], 2);
     assert_eq!(receipt["output_tokens"], 12);
@@ -683,16 +683,7 @@ async fn terminal_without_valid_usage_keeps_the_reservation_unknown() {
         .await
         .unwrap();
     assert!(to_bytes(response.into_body(), 8192).await.is_err());
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    let requests = f.studio.received_requests().await.unwrap();
-    let receipt: serde_json::Value = serde_json::from_slice(
-        &requests
-            .iter()
-            .find(|r| r.url.path() == "/internal/models/complete")
-            .unwrap()
-            .body,
-    )
-    .unwrap();
+    let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "unknown");
     assert!(receipt["input_tokens"].is_null());
     assert!(receipt["output_tokens"].is_null());
@@ -993,6 +984,7 @@ async fn revocation_closes_a_stalled_established_stream() {
         .unwrap()
         .is_err()
     );
+    assert_eq!(f.receipt().await["outcome"], "cancelled");
     task.abort();
 }
 
@@ -1033,23 +1025,7 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
             .any(|r| r.url.path() == "/internal/models/complete")
     );
     drop(response);
-    let receipt = tokio::time::timeout(std::time::Duration::from_secs(1), async {
-        loop {
-            if let Some(request) = f
-                .studio
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .find(|r| r.url.path() == "/internal/models/complete")
-            {
-                break serde_json::from_slice::<serde_json::Value>(&request.body).unwrap();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "cancelled");
     assert!(receipt["input_tokens"].is_null());
     task.abort();
@@ -1100,13 +1076,7 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
             terminal,
             "{reason}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        let requests = f.studio.received_requests().await.unwrap();
-        let complete = requests
-            .iter()
-            .find(|r| r.url.path() == "/internal/models/complete")
-            .unwrap();
-        let receipt: serde_json::Value = serde_json::from_slice(&complete.body).unwrap();
+        let receipt = f.receipt().await;
         assert_eq!(receipt["input_tokens"], 2, "{reason}");
         assert_eq!(receipt["output_tokens"], 7, "{reason}");
         assert_eq!(receipt["outcome"], "completed", "{reason}");

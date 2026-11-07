@@ -750,9 +750,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         for status in [400, 403, 409, 500] {
             assert!(!studio_unavailable(&refused(status)), "{status}");
         }
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = closed.local_addr().unwrap();
-        drop(closed);
+        let address = super::stream_fixture::REFUSED;
         let refused_connection = reqwest::Client::new()
             .post(format!("http://{address}/"))
             .send()
@@ -1212,6 +1210,11 @@ pub(crate) mod stream_fixture {
     use futures::StreamExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// A local address nothing listens on, so a connection to it is refused. It is fixed
+    /// and below the ephemeral range, which no test server bound to port 0 is ever given;
+    /// a port freed by dropping a listener could be taken by another test's server.
+    pub(crate) const REFUSED: &str = "127.0.0.1:1";
 
     const OPENING: &str = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",

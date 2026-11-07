@@ -387,9 +387,7 @@ mod tests {
             })))
             .mount(&stale)
             .await;
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let down = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
+        let down = format!("http://{}", crate::model_broker::stream_fixture::REFUSED);
         let identity = system_identity::test_util::IdentityFixture::start().await;
         // An identity configuration whose issuer refuses every connection.
         let issuer_down = tempfile::tempdir().unwrap();
