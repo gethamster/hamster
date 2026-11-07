@@ -68,7 +68,7 @@ own, named by its `invocationId`.
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it when the person asks what waits for them. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. |
-| delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because stopping a running turn isn't supported yet. |
+| delete | `discovery/<invocationId>` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Studio record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, error?, inputRequests?, progress?, pollAfterMs?}`.

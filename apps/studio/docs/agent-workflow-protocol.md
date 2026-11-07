@@ -148,7 +148,7 @@ copies the session's latest events into Studio first.
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
 The same ask continues. `delete discovery/<invocationId>` is the cancel call, and today it
 stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
-input is refused with `conflict`, because stopping a running turn isn't supported yet.
+input is refused with `conflict`, because a running ask can't be cancelled yet.
 
 An ask does not stay `working` forever. It fails with `error.reason` and
 `error.recovery` when its session ends before answering (`session_ended`), when

@@ -93,9 +93,11 @@ pub(super) struct Restore {
 }
 
 /// What one continuation reports: the newest recovery, and every earlier one whose
-/// notice the agent was never sent. Each file loss or restore still applies, and the
-/// capture window is the worst of them. The notice the agent receives, the thread's
-/// progress line and `team.get`'s recovery all read this one fold.
+/// continuation was superseded since the last one sent or being sent (a retry's copy
+/// of a notice the agent already received counts too). The notice also covers them:
+/// each file loss or restore still applies, and the capture window is the worst of
+/// them. The notice the agent receives, the thread's progress line and `team.get`'s
+/// recovery all read this one fold.
 pub(super) struct Fold {
     newest: Reported,
     /// The lost generations of the earlier recoveries, oldest first.
