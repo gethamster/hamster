@@ -58,10 +58,20 @@ fn six_tools_named_by_verb_with_honest_hints() {
         } else {
             assert_eq!(properties, ["body", "path"]);
         }
-        assert!(
-            def["description"].as_str().unwrap().contains(r#"path "/""#),
-            "{name} points at the ontology"
+        let description = def["description"].as_str().unwrap();
+        assert_eq!(
+            description.contains(r#"path "/""#),
+            name == "read",
+            "only read's description points at the ontology"
         );
+        assert!(
+            schema["properties"]["path"]["description"]
+                .as_str()
+                .unwrap()
+                .contains(r#"path "/""#),
+            "{name}'s path points at the ontology"
+        );
+        assert!(description.contains(" Use this when "), "{name} says when");
         assert!(def.get("outputSchema").is_none(), "{name}");
         let hints = &def["annotations"];
         assert!(def["title"].is_string(), "{name} has a title");

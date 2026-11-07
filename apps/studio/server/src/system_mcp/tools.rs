@@ -48,25 +48,30 @@ impl Verb {
         Self::ALL.into_iter().find(|verb| verb.name() == name)
     }
 
+    /// What the tool does, when to use it, and what it returns. Only `read` points to the
+    /// ontology here; every `path` parameter points there too.
     fn description(self) -> &'static str {
         match self {
             Verb::Search => {
-                r#"Search your team's published knowledge by path: words (knowledge?q=…) or the guidance a feature request must follow (knowledge/context, with the request as body), or your own private facts by words (memory?q=…). Read path "/" for the ontology."#
+                "Search Studio by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one thing or list a collection in your team's System by path: delivery threads, Discovery agent asks, published knowledge, or your own private memory (memory). Read path "/" first: it returns the ontology, every path and what each verb does on it."#
+                r#"Read one item or list a collection in Studio by path: delivery threads, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
             }
             Verb::Create => {
-                r#"Create something new in your team's System by path: ask the Discovery agent for new research, a knowledge change or new delivery the person asked for (create discovery, with the request as body), publish a whole new knowledge document as written (create knowledge/<document path>?key=<key>, with its OKF Markdown as body), retry a delivery, or remember a private fact about yourself (create memory?key=<key>, with the fact as body). To look something up, use search or read. Read path "/" for the ontology."#
+                "Create something new in Studio by path: ask the Discovery agent for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
-            Verb::Update => {
-                r#"Update something that exists in your team's System by path: answer a delivery thread's question or a Discovery agent's request, with the answer as body, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). Read path "/" for the ontology."#
-            }
+            Verb::Update => concat!(
+                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or a Discovery agent's request, record the person's decision on a knowledge document, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Use this when the person answers a question, decides on a proposal or corrects a record. ",
+                people_decide!(),
+                ". Returns the result as JSON, with a Studio link where the item has one."
+            ),
             Verb::Delete => {
-                r#"Delete something in your team's System by path. discovery/<invocationId> is the cancel call for a Discovery agent ask: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (conflict) because stopping a running turn isn't supported yet. memory/<factId>?key=<key>&version=<n> forgets one of your private facts. webhook stops this connection's event webhook. Read path "/" for the ontology."#
+                "Cancel or remove something in Studio by path: cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because stopping a running turn is not supported yet."
             }
             Verb::Message => {
-                r#"Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a Discovery ask (discovery/<invocationId>). Read path "/" for the ontology."#
+                "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
             }
         }
     }

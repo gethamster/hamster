@@ -38,7 +38,7 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-const DESCRIPTION: &str = "Report a problem with System's own tools to the team that builds them. Call it yourself when a System tool returns an error you can't resolve, returns something wrong or confusing, lacks something the task needs, or its description misled you; also when the person asks to send feedback about System. Don't call it for routine success, and send one report per problem, not one per retry. Describe only the tool problem: leave out the person's private conversation, secrets and anything unrelated. A screenshot can go in image, as base64 with its mimeType.";
+const DESCRIPTION: &str = "Reports a problem with Studio's own tools to the team that builds them: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. One report covers one problem.";
 
 fn input_schema() -> Value {
     let text =
@@ -47,9 +47,9 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: System lacks something the task needs. idea: anything else the person or you would improve."},
+            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: Studio lacks something the task needs. idea: anything else the person or you would improve."},
             "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S","description":"What happened, in plain words: what you called it with, what it did, and why that blocked or misled you."},
-            "tool": {"type":"string","maxLength":200,"description":"The System tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
+            "tool": {"type":"string","maxLength":200,"description":"The Studio tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
             "expected": text("What you expected the tool to do instead."),
             "error": text("The error the tool returned, word for word, if any."),
             "image": {
@@ -73,7 +73,7 @@ pub fn definition() -> Tool {
     let Value::Object(schema) = input_schema() else {
         unreachable!("the feedback input schema is an object")
     };
-    let title = "Send feedback about System";
+    let title = "Send feedback about Studio";
     let mut tool = Tool::new(NAME, DESCRIPTION, schema)
         .with_title(title)
         // An identical report is recorded once, so a retry changes nothing.

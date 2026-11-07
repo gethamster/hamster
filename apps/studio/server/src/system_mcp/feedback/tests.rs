@@ -27,16 +27,16 @@ fn refused(arguments: Value) -> String {
 }
 
 #[test]
-fn the_definition_says_when_to_call_it_and_what_to_leave_out() {
+fn the_definition_says_when_to_use_it_and_what_a_report_holds() {
     let tool = serde_json::to_value(definition()).unwrap();
     assert_eq!(tool["name"], "submit_feedback");
+    assert_eq!(tool["title"], "Send feedback about Studio");
     let description = tool["description"].as_str().unwrap();
     for rule in [
-        "Call it yourself when a System tool returns an error",
+        "Use this when a Studio tool problem blocks the task",
         "when the person asks to send feedback",
-        "Don't call it for routine success",
-        "one report per problem",
-        "leave out the person's private conversation",
+        "A report describes the tool call: what you sent, what came back and what you expected",
+        "One report covers one problem",
     ] {
         assert!(description.contains(rule), "{rule}");
     }
