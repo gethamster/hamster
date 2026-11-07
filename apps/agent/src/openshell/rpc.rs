@@ -7,6 +7,7 @@ use prost::Message;
 use std::{sync::Arc, time::Duration};
 use tonic::{
     Request,
+    body::Body,
     client::Grpc,
     transport::{Certificate, Channel, ClientTlsConfig, Endpoint},
 };
@@ -22,13 +23,48 @@ pub(crate) fn describe(status: &tonic::Status) -> String {
     }
 }
 
+type HttpErrorFuture<E> = futures::future::BoxFuture<'static, Result<http::Response<Body>, E>>;
+type AccessChannel = tower::util::AndThen<
+    Channel,
+    fn(http::Response<Body>) -> HttpErrorFuture<tonic::transport::Error>,
+>;
+
+/// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
+/// would decode that body as a frame and report only "invalid compression flag: 123",
+/// so the refusal becomes the same `Internal` status carrying the HTTP status and body.
+/// An empty body keeps tonic's HTTP status mapping.
+fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
+    Box::pin(async move {
+        let grpc = response
+            .headers()
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/grpc"));
+        if response.status() == http::StatusCode::OK || grpc {
+            return Ok(response);
+        }
+        let (parts, body) = response.into_parts();
+        let body = http_body_util::BodyExt::collect(http_body_util::Limited::new(body, 4096))
+            .await
+            .map(|collected| collected.to_bytes());
+        let detail = match &body {
+            Ok(bytes) if bytes.is_empty() => {
+                return Ok(http::Response::from_parts(parts, Body::default()));
+            }
+            Ok(bytes) => String::from_utf8_lossy(bytes).chars().take(300).collect(),
+            Err(_) => "unreadable response body".to_owned(),
+        };
+        Ok(tonic::Status::internal(format!("HTTP {}: {detail}", parts.status)).into_http())
+    })
+}
+
 #[derive(Clone)]
 pub struct Rpc {
     pub config: Arc<Config>,
     pub context: Context,
     pub sandbox_id: Option<String>,
     pub runtime: Option<super::runtime::Runtime>,
-    channel: Channel,
+    channel: AccessChannel,
     identity: system_identity::ServiceClient,
 }
 impl Rpc {
@@ -46,6 +82,7 @@ impl Rpc {
             .connect()
             .await
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
+        let channel = tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
         let identity = system_identity::ServiceClient::load(&config.identity_file)?;
         Ok(Self {
             runtime: Some(config.runtime),
@@ -394,5 +431,58 @@ mod timeout_tests {
                 std::time::Duration::from_secs(30)
             );
         }
+    }
+}
+#[cfg(test)]
+mod http_error_tests {
+    use super::*;
+
+    async fn call(status: http::StatusCode, body: &'static [u8]) -> tonic::Status {
+        let service = tower::service_fn(move |_: http::Request<Body>| async move {
+            let mut response = http::Response::new(Body::new(http_body_util::Full::new(
+                bytes::Bytes::from_static(body),
+            )));
+            *response.status_mut() = status;
+            response.headers_mut().insert(
+                http::header::CONTENT_TYPE,
+                http::HeaderValue::from_static("application/json"),
+            );
+            Ok::<_, std::convert::Infallible>(response)
+        });
+        let service = tower::ServiceExt::and_then(
+            service,
+            surface_http_errors::<std::convert::Infallible> as fn(_) -> _,
+        );
+        let mut client = Grpc::new(service);
+        client.ready().await.expect("ready");
+        client
+            .unary(
+                Request::new(wire::Workspace::default()),
+                http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/CreateSandbox"),
+                ProstCodec::<wire::Workspace, wire::Workspace>::default(),
+            )
+            .await
+            .expect_err("refused")
+    }
+
+    #[tokio::test]
+    async fn an_access_refusal_reports_its_http_status_and_reason() {
+        let status = call(
+            http::StatusCode::CONFLICT,
+            br#"{"error":{"code":"creation_intent_changed","message":"creation_intent_changed"}}"#,
+        )
+        .await;
+        // Same code tonic reported for the undecodable body; only the explanation changes.
+        assert_eq!(status.code(), tonic::Code::Internal);
+        assert_eq!(
+            status.message(),
+            r#"HTTP 409 Conflict: {"error":{"code":"creation_intent_changed","message":"creation_intent_changed"}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_http_error_keeps_the_http_status_mapping() {
+        let status = call(http::StatusCode::SERVICE_UNAVAILABLE, b"").await;
+        assert_eq!(status.code(), tonic::Code::Unavailable);
     }
 }

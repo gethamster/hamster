@@ -54,6 +54,7 @@ http-body-util = "0.1"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tracing = "0.1"
 url = "2"
+tower = { version = "0.5", features = ["util"] }
 # The minion ingress keeps harness OAuth vaults on the host (ADR 0008).
 adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "e80e0f11666539fc51ce999662c6070df11f51ed" }
 
@@ -68,7 +69,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 wiremock = "0.6"
 axum = "0.8"
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
 
 [profile.dev]
 debug = 0
