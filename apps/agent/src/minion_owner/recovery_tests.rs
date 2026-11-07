@@ -2002,7 +2002,7 @@ async fn a_starting_generation_without_a_boot_is_reported_lost_although_an_agent
             ..record
         };
         h.owner.store.put(&key, record).unwrap();
-        // The eval supplies a healthy local agent directly, so no VM tunnel opens.
+        // The test supplies a healthy local agent directly, so no VM tunnel opens.
         h.owner.tunnels.insert(
             key.clone(),
             [tokio::spawn(async {}), tokio::spawn(async {})],
@@ -2019,7 +2019,54 @@ async fn a_starting_generation_without_a_boot_is_reported_lost_although_an_agent
         assert!(converged.is_err(), "the subject's backoff keeps growing");
         assert!(
             h.placement.calls().is_empty(),
-            "recovery boots the next generation"
+            "recovery waits for System to mark it lost"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_boot_that_never_answers_is_replaced_but_a_refused_boot_is_not() {
+    // Three passes each report a starting generation lost, then recovery runs. Only
+    // a readiness wait that ran out counts toward replacing the sandbox.
+    for never_answers in [true, false] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("lost", 200), lifecycle("activate", 409)],
+        )
+        .await;
+        for _ in 0..3 {
+            if never_answers {
+                let probe = tokio::spawn(async { bail!("agent did not answer") });
+                h.owner.booting.insert(
+                    THREAD.into(),
+                    Booting {
+                        probe,
+                        ready: booted(THREAD),
+                    },
+                );
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !h.owner.booting[THREAD].probe.is_finished() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                h.owner.settle_boots().await;
+            }
+            // A refused boot (for example RESOURCE_EXHAUSTED) never armed a wait.
+            assert!(h.owner.converge(&starting(THREAD)).await.is_err());
+        }
+        h.placement.calls.lock().unwrap().clear();
+        let _ = h.owner.converge(&desired("run", "lost")).await;
+        let expected = if never_answers {
+            vec![format!("delete {NAME}"), "create tm-thread1-4".to_owned()]
+        } else {
+            vec![format!("stop {NAME}"), format!("start {NAME}")]
+        };
+        assert_eq!(
+            h.placement.calls(),
+            expected,
+            "never answers: {never_answers}"
         );
     }
 }

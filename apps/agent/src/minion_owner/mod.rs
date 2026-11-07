@@ -515,7 +515,12 @@ impl Owner {
             let generation = json!(ready.generation());
             let result = match probe.await {
                 Ok(Ok(())) => self.report_ready(ready).await,
-                Ok(Err(error)) => Err(error),
+                Ok(Err(error)) => {
+                    // The agent never answered: a loss, so repeated ones escalate to
+                    // replacement. A refused boot never arms a wait and is not counted.
+                    *self.unanswered.entry(key.clone()).or_default() += 1;
+                    Err(error)
+                }
                 Err(error) => Err(error.into()),
             };
             self.settled(
@@ -1864,6 +1869,9 @@ impl Owner {
     /// next generation (rebooting a running sandbox first).
     async fn report_unbooted(&mut self, key: &str, generation: i64) -> Result<()> {
         let record = self.store.records.get(key).cloned().unwrap_or_default();
+        // A transient `ready` report failure or an owner restart mid-boot also lands
+        // here, costing one reboot and a new generation: losing it is the safe
+        // direction, since an answering agent may be the previous generation's.
         self.report_lost(key, &record, generation, UNBOOTED).await;
         // A failure keeps the subject's backoff growing, so a boot that keeps failing
         // does not spend a generation and a gateway admission on every pass.
