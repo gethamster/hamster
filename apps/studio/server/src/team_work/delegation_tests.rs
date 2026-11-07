@@ -161,7 +161,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
 
     // Chief follows what its conversation delegated: nothing yet, and never a refusal.
     let none = native(&state, &approver.context, "team.get", json!({})).await?;
-    assert_eq!(none, json!({"threads": []}));
+    assert_eq!(none, json!({"threads": [], "truncated": false}));
 
     // A browser-only member with no agent connection is told how to delegate.
     let visitor = Uuid::new_v4();
@@ -238,6 +238,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{followed}"
     );
     assert_eq!(followed["threads"].as_array().map(Vec::len), Some(1));
+    assert_eq!(followed["truncated"], json!(false), "{followed}");
 
     // A replay returns the same thread and drafts no second scope.
     let replay = delegate_as(&state, &approver, request.clone()).await?;
@@ -423,5 +424,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .as_array()
             .is_none_or(Vec::is_empty)
     );
+
+    // Past the newest 20 delegations, Chief's list says it was cut.
+    for n in 0..20 {
+        sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id,created_at) VALUES($1,$2,'',$3,now()-interval '1 day')")
+            .bind(approver.context.conversation_id)
+            .bind(format!("older-{n}"))
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+    }
+    let capped = native(&state, &approver.context, "team.get", json!({})).await?;
+    assert_eq!(capped["truncated"], json!(true), "{capped}");
+    assert_eq!(capped["threads"].as_array().map(Vec::len), Some(20));
     Ok(())
 }

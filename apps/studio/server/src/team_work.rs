@@ -864,16 +864,22 @@ pub(crate) async fn native(
     }
     status(state, context.actor_id, context.organization_id, thread).await
 }
-/// `team.get` from Chief: the status of each thread this conversation delegated, newest
-/// first. A thread the member can no longer read is left out.
+/// How many delegated threads `team.get` from Chief reports.
+const DELEGATED_LIMIT: i64 = 20;
+/// `team.get` from Chief: the status of each of the newest [`DELEGATED_LIMIT`] threads
+/// this conversation delegated, newest first. `truncated` says older delegations exist
+/// beyond them. A thread the member can no longer read is left out.
 async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let threads: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT thread_id FROM team_delegations WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 20",
+    let mut threads: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT thread_id FROM team_delegations WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT $2",
     )
     .bind(conversation)
+    .bind(DELEGATED_LIMIT + 1)
     .fetch_all(&state.pool)
     .await?;
+    let truncated = threads.len() > DELEGATED_LIMIT as usize;
+    threads.truncate(DELEGATED_LIMIT as usize);
     let mut statuses = Vec::with_capacity(threads.len());
     for thread in threads {
         match status(state, context.actor_id, context.organization_id, thread).await {
@@ -882,7 +888,7 @@ async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Va
             Err(error) => return Err(error),
         }
     }
-    Ok(json!({ "threads": statuses }))
+    Ok(json!({ "threads": statuses, "truncated": truncated }))
 }
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact
 /// revision to an accepted scope, every applicable accepted decision and the

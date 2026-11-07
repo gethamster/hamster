@@ -358,7 +358,7 @@ pub async fn native_tools(
         "team_status",
         "team.get",
         Collaboration,
-        "Read shared team progress, questions, answers and permitted respondent identities. No inference or transcript access is required."
+        "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest 20 threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required."
     );
     tool!(
         crate::knowledge_files::Progress,
