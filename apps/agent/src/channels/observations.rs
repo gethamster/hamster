@@ -135,6 +135,14 @@ async fn owner_enqueue(envelope: Value) -> anyhow::Result<Value> {
     crate::client::StudioClient::broker_execute("event.enqueue", envelope).await
 }
 
+/// Studio admits committed observations only through the System broker, whose
+/// authority stays outside sandboxes. A bound minion (the team workspace or a
+/// thread) can never reach it, so it journals nothing: a retry could not deliver.
+/// Studio reads a minion's committed inputs from its session instead.
+pub(crate) fn deliverable() -> bool {
+    !crate::minion::active()
+}
+
 /// Persistence errors propagate; an unavailable owner leaves the durable journal for retry.
 pub async fn enqueue(envelope: &Value) -> anyhow::Result<anyhow::Result<()>> {
     let root = validate_spool()?;
@@ -271,5 +279,32 @@ mod tests {
         let conflict = serde_json::json!({"operationId":"committed-event-1","kind":"different"});
         assert!(persist_at(directory.path(), &conflict).is_err());
         assert_eq!(fs::metadata(first).unwrap().permissions().mode() & 0o077, 0);
+    }
+
+    #[test]
+    fn only_unbound_runtimes_deliver_committed_observations() {
+        for bound in [true, false] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .env_clear()
+                .arg("--ignored")
+                .arg("--exact")
+                .arg("channels::observations::tests::deliverable_child")
+                .env("OBSERVATION_TEST_BOUND", bound.to_string());
+            if bound {
+                child.env(
+                    "SYSTEM_MINION_CONFIG",
+                    "/sandbox/.system-minion/current/binding.json",
+                );
+            }
+            assert!(child.status().unwrap().success(), "bound={bound}");
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated child of only_unbound_runtimes_deliver_committed_observations"]
+    fn deliverable_child() {
+        let bound = std::env::var("OBSERVATION_TEST_BOUND").as_deref() == Ok("true");
+        assert_eq!(deliverable(), !bound);
     }
 }

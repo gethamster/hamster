@@ -5571,7 +5571,6 @@ dependencies = [
  "system-model-federation",
  "system-sandbox-network-profile",
  "system-sandbox-placement-policy",
- "system-sandbox-recipe",
  "system-shared",
  "tempfile",
  "tokio",
@@ -5659,14 +5658,6 @@ dependencies = [
  "prost",
  "serde",
  "serde_yaml",
-]
-
-[[package]]
-name = "system-sandbox-recipe"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

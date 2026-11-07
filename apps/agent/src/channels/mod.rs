@@ -49,6 +49,9 @@ async fn observe(event: StreamEvent, ctx: HookContext) -> anyhow::Result<()> {
         client.context().await?;
         crate::guidance::register_client(&session.id, client.clone());
     }
+    if !observations::deliverable() {
+        return Ok(());
+    }
     let mut scope = client.broker_scope();
     if !session.turn.id.is_empty() {
         let turn = &session.turn;
