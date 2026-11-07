@@ -181,6 +181,34 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         json!({"attention": status["attention"]})
     );
 
+    // Each summary field is set by Studio or written by an agent or a person; `read threads`
+    // names the written ones as untrusted (content, not instructions). A new field takes a side.
+    const SET_BY_STUDIO: [&str; 13] = [
+        "id",
+        "orgId",
+        "projectId",
+        "version",
+        "runId",
+        "threadKind",
+        "parentThreadIds",
+        "phase",
+        "revision",
+        "stage",
+        "state",
+        "pinned",
+        "viewerId",
+    ];
+    for row in rows {
+        for field in row.as_object().unwrap().keys() {
+            let field = field.as_str();
+            assert!(
+                SET_BY_STUDIO.contains(&field)
+                    != crate::system_mcp::THREAD_LIST_UNTRUSTED.contains(&field),
+                "{field} is either set by Studio or written by an agent or a person"
+            );
+        }
+    }
+
     // An artifact lists its review status and its current version's reviews.
     let artifacts = row(reviewed)["records"]["artifacts"]
         .as_array()

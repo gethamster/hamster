@@ -36,6 +36,8 @@ pub(crate) mod links;
 mod mcp_apps;
 mod server;
 mod tools;
+#[cfg(test)]
+pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 
 pub const METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 const ROOT_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";

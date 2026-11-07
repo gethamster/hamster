@@ -662,6 +662,20 @@ pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
     "sourceChange",
 ];
 
+/// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
+/// the project's name, the thread's words, its latest messages, its discussions, its team
+/// work, and its records' artifact titles, paths and reviews.
+pub(crate) const THREAD_LIST_UNTRUSTED: [&str; 8] = [
+    "project",
+    "title",
+    "brief",
+    "summary",
+    "lastMessage",
+    "discussions",
+    "teamWork",
+    "records",
+];
+
 /// A thread's status in plain words, for hosts that read only text: where it stands and the
 /// next step, with its links. It follows the status's JSON text, which stays first.
 pub fn thread_next_step(status: &Value) -> String {
@@ -762,14 +776,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "openQuestions",
             "relatedWork",
         ],
-        "threads.list" => &[
-            "title",
-            "brief",
-            "summary",
-            "lastMessage",
-            "discussions",
-            "teamWork",
-        ],
+        "threads.list" => &THREAD_LIST_UNTRUSTED,
         "questions" => &["question", "answer"],
         "inputRequests" => &["prompt", "options"],
         _ => &[],
