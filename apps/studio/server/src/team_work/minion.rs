@@ -1094,7 +1094,9 @@ mod tests {
         assert!(requested_binding(&headers).is_err());
     }
     /// The agent's copy (`apps/agent/src/client.rs`) names the same capabilities, in any
-    /// order. The two apps share no crate, so this reads its source.
+    /// order. The two apps share no crate, so this reads its source. client.rs is in
+    /// STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs this test when it
+    /// changes: keep the two in step.
     #[test]
     fn the_agent_limits_its_runtime_to_the_same_capabilities() {
         let source = std::fs::read_to_string(concat!(

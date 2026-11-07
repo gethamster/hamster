@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
+from pathlib import Path
+import re
+import subprocess
 import unittest
 
 import check_scope
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def jobs(paths, event='pull_request', base='abc'):
@@ -43,6 +48,40 @@ class CheckScopeTest(unittest.TestCase):
                      'apps/agent/delivery/instructions.md'):
             selected, _ = jobs([path])
             self.assertEqual(selected, {'agent_runtime', 'studio_runtime'}, path)
+
+    def test_markdown_the_agent_embeds_or_tests_read_runs_the_agent(self):
+        # adam_build::agent() compiles these into the binary; guidance_tests.rs and
+        # evals/vocabulary.rs read them.
+        for path in ('apps/agent/agent/operating-principles.md',
+                     'apps/agent/agent/instructions.md',
+                     'apps/agent/agent/native-workflow.md',
+                     'apps/agent/agent/skills/product-vocabulary/SKILL.md',
+                     'apps/agent/extensions/system-shared/extension/instructions/policy.md'):
+            selected, _ = jobs([path])
+            self.assertEqual(selected, {'agent_runtime'}, path)
+
+    def test_markdown_studio_embeds_runs_studio(self):
+        selected, _ = jobs(['apps/studio/server/src/system_mcp/ontology.md'])
+        self.assertEqual(selected, {'studio_runtime', 'studio_database'})
+
+    def test_markdown_a_package_test_reads_runs_that_package(self):
+        selected, _ = jobs(['packages/sandbox-access/README.md'])
+        self.assertEqual(selected, {'sandbox_access'})
+
+    def test_every_markdown_a_rust_file_includes_is_selected(self):
+        # Derived from the code: any include_str!/include_bytes! of a .md file must
+        # run a job, however the paths above change.
+        tracked = subprocess.check_output(
+            ['git', 'ls-files', '-z', '*.rs'], cwd=ROOT).decode().split('\0')
+        include = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]+\.md)"\s*\)')
+        found = 0
+        for source in filter(None, tracked):
+            for target in include.findall((ROOT / source).read_text(errors='replace')):
+                path = (ROOT / source).parent.joinpath(target).resolve().relative_to(ROOT).as_posix()
+                found += 1
+                self.assertFalse(check_scope.ignored(path), f'{source} includes {path}')
+                self.assertTrue(check_scope.affected(path), f'{source} includes {path}')
+        self.assertGreater(found, 0)
 
     def test_agent_extensions_also_run_their_package_jobs(self):
         network, _ = jobs(['apps/agent/extensions/sandbox-network-profile/src/lib.rs'])
@@ -86,6 +125,10 @@ class CheckScopeTest(unittest.TestCase):
             'docs/releases.md',
             'AGENTS.md',
             'apps/studio/docs/source.md',
+            'apps/agent/docs/guidance.md',
+            'apps/agent/AGENTS.md',
+            'apps/agent/vendor/PATCHES.md',
+            'apps/studio/server/examples/TEAM_DELIVERY.md',
             '.github/workflows/release-images.yml',
             '.github/actionlint.yaml',
         ])

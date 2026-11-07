@@ -472,7 +472,10 @@ mod tests {
     /// The agent's own ports (`apps/agent/src/preview.rs` `RESERVED`) are the ones Studio
     /// refuses to declare as previews; Studio's copy is the boundary, since anything
     /// holding the binding key can call `team.preview`. The two apps share no crate, so
-    /// this reads the agent's source and resolves each constant it names.
+    /// this reads the agent's source and resolves each constant it names. Every file it
+    /// reads (preview.rs and the modules of those constants) is in
+    /// STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs this test when
+    /// one changes: keep the two in step.
     #[test]
     fn reserved_ports_match_the_agents() {
         let agent = concat!(env!("CARGO_MANIFEST_DIR"), "/../../agent/src");

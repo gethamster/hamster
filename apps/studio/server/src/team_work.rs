@@ -1754,6 +1754,8 @@ mod tests {
             assert!(!delivery_branch(branch, thread), "{branch}");
         }
         // The agent mints the branch from its instructions, so they name the same length.
+        // That file is in STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs
+        // these tests when it changes: keep the two in step.
         let instructions = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../agent/delivery/instructions.md"

@@ -6,7 +6,8 @@ the root Cargo.toml and Cargo.lock, the identity and provider crates those
 jobs compile, toolchain and Cargo config, and this workflow. A manual run,
 or a diff with no base commit, runs every application job. Unclassified
 paths do too. Documentation and workflows other than check.yml do not start
-application jobs. Jobs that do run on main still save rust-cache as before.
+application jobs, except markdown a binary embeds or a test reads (see
+COMPILED_MARKDOWN_TREES). Jobs that do run on main still save rust-cache as before.
 """
 
 import os
@@ -63,10 +64,33 @@ BRIDGE_SHARED = frozenset({
     'scripts/check_scope_test.py',
 })
 
+# Markdown that is compiled into a binary or read by a test, so it is not documentation:
+#  - apps/agent/{agent,delivery,extensions}: adam_build::agent() embeds the markdown in
+#    these trees (instructions, skills, policy) as the agent's resources, include_str!
+#    pulls some in, and guidance_tests.rs and evals/vocabulary.rs read them.
+#  - apps/studio/server/src: Studio embeds system_mcp/ontology.md with include_str!.
+# scripts/check_scope_test.py checks that every markdown file a Rust include_str!
+# names is selected. These paths run the jobs `affected` gives their tree.
+COMPILED_MARKDOWN_TREES = (
+    'apps/agent/agent',
+    'apps/agent/delivery',
+    'apps/agent/extensions',
+    'apps/studio/server/src',
+)
+
+# Markdown outside those trees that a test reads. A test in sandbox-access
+# checks the README's documented enrollment body against the wire contract.
+COMPILED_MARKDOWN_FILES = frozenset({
+    'packages/sandbox-access/README.md',
+})
+
 # Agent files Studio's tests read to pin Studio's copies: the reserved preview ports
 # (preview.rs RESERVED and the constants it names), the runtime capabilities
 # (client.rs) and the delivery branch name (instructions.md). A change to them runs
-# Studio's tests as well as the agent's.
+# Studio's tests as well as the agent's. The tests that read them are
+# team_work.rs (delivery_branch), team_work/minion.rs (RUNTIME_CAPABILITIES) and
+# team_work/preview.rs (reserved_ports_match_the_agents), under apps/studio/server/src;
+# each names this set, so keep the two in step.
 STUDIO_PINNED_AGENT_PATHS = frozenset({
     'apps/agent/src/preview.rs',
     'apps/agent/src/minion_owner/mod.rs',
@@ -101,9 +125,15 @@ def zero_sha(sha):
     return not sha or set(sha) == {'0'}
 
 
+def compiled_markdown(path):
+    return path.endswith('.md') and (
+        path in COMPILED_MARKDOWN_FILES
+        or any(under(path, root) for root in COMPILED_MARKDOWN_TREES))
+
+
 def ignored(path):
     """Paths this workflow does not compile or execute."""
-    if path in STUDIO_PINNED_AGENT_PATHS:
+    if compiled_markdown(path):
         return False
     if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/skills/')):
         return True
