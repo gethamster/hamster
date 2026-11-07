@@ -7,7 +7,8 @@ use super::*;
 
 const IN_PROGRESS: &str = "Execution in progress";
 
-/// Stored signals that explain a wait. Read in one statement for any number of threads.
+/// Stored signals that explain a wait. Read in two statements for any number of threads: the
+/// signals, then which of their starters have a coding subscription.
 struct Signals {
     state: String,
     progress: String,
@@ -53,7 +54,16 @@ async fn signals(
         .bind(threads)
         .fetch_all(&state.pool)
         .await?;
-    let mut subscriptions = std::collections::HashMap::<(Uuid, Uuid), bool>::new();
+    // Settings → Providers connections count; the legacy columns stay a fallback. One
+    // statement answers every starter the legacy columns don't.
+    let mut starters: Vec<(Uuid, Uuid)> = rows
+        .iter()
+        .filter(|r| !r.get::<bool, _>("legacy_subscribed"))
+        .map(|r| (r.get("org_id"), r.get("actor_id")))
+        .collect();
+    starters.sort_unstable();
+    starters.dedup();
+    let subscriptions = crate::providers::coding_subscriptions(&state.pool, &starters).await?;
     let mut signals = std::collections::HashMap::with_capacity(rows.len());
     for r in rows {
         let question = match (
@@ -79,22 +89,8 @@ async fn signals(
             }),
             _ => None,
         };
-        // Settings → Providers connections count; the legacy columns stay a fallback.
         let starter = (r.get("org_id"), r.get("actor_id"));
-        let subscribed = r.get::<bool, _>("legacy_subscribed")
-            || match subscriptions.get(&starter) {
-                Some(subscribed) => *subscribed,
-                None => {
-                    let subscribed = crate::providers::has_coding_subscription(
-                        &state.pool,
-                        starter.0,
-                        starter.1,
-                    )
-                    .await?;
-                    subscriptions.insert(starter, subscribed);
-                    subscribed
-                }
-            };
+        let subscribed = r.get::<bool, _>("legacy_subscribed") || subscriptions.contains(&starter);
         signals.insert(
             r.get("thread_id"),
             Signals {

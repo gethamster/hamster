@@ -67,21 +67,28 @@ pub(crate) async fn authorize_credential(
         _ => Err(AppError::Forbidden),
     }
 }
-/// Connections a thread sandbox of `$2` (organization) and `$3` (actor) receives.
-const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id<>'our-git' AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=$2) OR (scope='personal' AND owner_user_id=$3))";
+/// Connections a thread sandbox receives, for the organization `sandbox.org` and the actor
+/// `sandbox.actor` its query provides (`ONE_SANDBOX` for `$2` and `$3`).
+const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id<>'our-git' AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
+/// The one sandbox of `$2` (organization) and `$3` (actor), for `SANDBOX_CONNECTIONS`.
+const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
 
-/// Whether a thread sandbox for `actor` receives an active coding subscription.
-/// Uses the same rule as [`selected`], so attention matches the sandbox.
-pub(crate) async fn has_coding_subscription(
+/// Which of these `(organization, actor)` thread sandboxes receive an active coding
+/// subscription, in one statement. Uses the same rule as [`selected`], so attention matches
+/// the sandbox.
+pub(crate) async fn coding_subscriptions(
     pool: &sqlx::PgPool,
-    org: Uuid,
-    actor: Uuid,
-) -> AppResult<bool> {
+    sandboxes: &[(Uuid, Uuid)],
+) -> AppResult<std::collections::HashSet<(Uuid, Uuid)>> {
     let Ok(tenant) = tenant() else {
-        return Ok(false);
+        return Ok(Default::default());
     };
-    Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex'))"))
-        .bind(tenant).bind(org).bind(actor).fetch_one(pool).await?)
+    if sandboxes.is_empty() {
+        return Ok(Default::default());
+    }
+    let (orgs, actors): (Vec<Uuid>, Vec<Uuid>) = sandboxes.iter().copied().unzip();
+    Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex'))"))
+        .bind(tenant).bind(orgs).bind(actors).fetch_all(pool).await?.into_iter().collect())
 }
 /// Personal credentials override the same slot only in that person's private thread.
 pub(crate) async fn selected(
@@ -95,7 +102,7 @@ pub(crate) async fn selected(
     if let Some(actor) = actor {
         import_legacy(pool, actor).await?;
     }
-    let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
+    let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
         .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
     let mut by_slot = std::collections::BTreeMap::new();
     for row in rows {
@@ -118,7 +125,7 @@ pub(crate) async fn selected_codex_account(
     let Ok(tenant) = tenant() else {
         return Ok(None);
     };
-    let rows: Vec<Option<String>> = sqlx::query_scalar(&format!("SELECT public_config->>'accountId' FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND slot='codex' ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
+    let rows: Vec<Option<String>> = sqlx::query_scalar(&format!("SELECT public_config->>'accountId' FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} AND slot='codex' ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
         .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
     Ok(rows.into_iter().last().flatten().filter(|account| {
         !account.is_empty() && account.len() <= 256 && account.bytes().all(|b| b.is_ascii_graphic())

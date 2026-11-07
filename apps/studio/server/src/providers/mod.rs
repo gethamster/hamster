@@ -17,7 +17,7 @@ use crate::{
 pub(crate) use oauth_native::codex_models;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
-    authorize_credential, has_coding_subscription, selected, selected_codex_account,
+    authorize_credential, coding_subscriptions, selected, selected_codex_account,
 };
 pub use routes::router;
 use serde_json::{Value, json};
