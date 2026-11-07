@@ -190,7 +190,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "answered as the turn settled: {elapsed:?}"
     );
     assert!(
-        reports.contains(&Some("The Discovery agent is running orient.".into())),
+        reports.contains(&Some("Chief is running orient.".into())),
         "{reports:?}"
     );
     let catch_up = harness

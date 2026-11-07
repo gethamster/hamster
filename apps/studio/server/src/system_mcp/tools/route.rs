@@ -362,7 +362,7 @@ pub(super) static ROUTES: [Route; 35] = [
         )
     },
     // A new proposed document, published from the caller's exact bytes with no agent turn.
-    // Changing an existing document still goes through the Discovery agent.
+    // Changing an existing document still goes through Chief.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
@@ -701,9 +701,9 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             .collect();
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
-            ("threads", Verb::Create) => "Threads start through the Discovery agent: create discovery?key=<key> with the request in body.".to_owned(),
+            ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through the Discovery agent: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

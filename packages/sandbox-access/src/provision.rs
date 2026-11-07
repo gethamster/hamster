@@ -458,7 +458,7 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
         Err(error) if error.code() == tonic::Code::NotFound => (),
         Err(error) => return Err(remote(error)),
     }
-    crate::templates::remove_configured(&mut client, binding, &app.config).await?;
+    crate::templates::remove_named(&mut client, binding, crate::templates::NAME).await?;
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
@@ -705,6 +705,89 @@ mod tests {
             fixture.state.templates.lock().await.get(key),
             Some(&original)
         );
+    }
+
+    /// A workspace enrolled before a sandbox image or profile rollout stays deletable.
+    #[tokio::test]
+    async fn cascade_removal_deletes_an_owned_template_from_an_earlier_spec() {
+        use crate::config::SandboxResourceProfile;
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        let mut client = super::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        let earlier = crate::config::Config {
+            sandbox_image: "registry.example/old@sha256:0000".into(),
+            sandbox_resource_profile: SandboxResourceProfile::Local1Cpu2Gib,
+            ..fixture.app.config.as_ref().clone()
+        };
+        crate::templates::ensure_configured(&mut client, &binding, &earlier)
+            .await
+            .expect("template enrolled under the earlier spec");
+        let key = "tenant-a/system-agent";
+        assert!(fixture.state.templates.lock().await.contains_key(key));
+        super::remove_runtime(&fixture.app, &binding, true)
+            .await
+            .expect("owned template removed after a spec change");
+        assert!(!fixture.state.templates.lock().await.contains_key(key));
+    }
+
+    #[tokio::test]
+    async fn cascade_removal_refuses_a_template_owned_by_another_tenant_or_workspace() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("private fixture binding");
+        let mut client = super::admin_client(&fixture.app)
+            .await
+            .expect("authenticated operator channel");
+        crate::templates::ensure_configured(&mut client, &binding, &fixture.app.config)
+            .await
+            .expect("current template");
+        let key = "tenant-a/system-agent";
+        let original = fixture.state.templates.lock().await[key].clone();
+        let relabel = |key: &str, value: &str| {
+            let mut foreign = original.clone();
+            foreign
+                .metadata
+                .as_mut()
+                .expect("metadata")
+                .labels
+                .insert(key.into(), value.into());
+            foreign
+        };
+        let mut other_workspace = original.clone();
+        other_workspace
+            .metadata
+            .as_mut()
+            .expect("metadata")
+            .workspace = "tenant-b".into();
+        for foreign in [
+            relabel("platform.tenant-id", "tenant-b"),
+            relabel("platform.managed-by", "someone-else"),
+            other_workspace,
+        ] {
+            fixture
+                .state
+                .templates
+                .lock()
+                .await
+                .insert(key.into(), foreign.clone());
+            let error = super::remove_runtime(&fixture.app, &binding, true)
+                .await
+                .expect_err("a foreign template is never deleted");
+            assert_eq!(
+                (error.0, error.1),
+                (StatusCode::CONFLICT, "template_mismatch")
+            );
+            assert_eq!(fixture.state.templates.lock().await[key], foreign);
+        }
     }
 
     use super::*;

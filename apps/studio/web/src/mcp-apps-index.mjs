@@ -152,7 +152,7 @@ export const SURFACES = [
   },
   {
     id: "capture", name: "Capture", tool: "capture",
-    job: "Turn something said in chat into a proposal, answering Discovery’s questions on the way.",
+    job: "Turn something said in chat into a proposal, answering Chief’s questions on the way.",
     actions: [["Working", "None"], ["Question", "Its options as buttons (up to three), else answer in chat"], ["Completed", "Review in Studio"], ["Failed", "None"]],
     states: [
       { id: "sending", label: "Sending", input: { title: "Hold EU-Frankfurt at the 25% step" } },

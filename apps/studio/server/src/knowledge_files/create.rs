@@ -1,4 +1,4 @@
-//! One new document from a person's own agent, without a Discovery turn: the current
+//! One new document from a person's own agent, without a Chief turn: the current
 //! snapshot plus the new file, published through the same checks as every publication
 //! (`publish`: edit authority, OKF validation, and proposals only, ADR 0007). The caller's
 //! exact bytes are stored, less any key only a decision writes (`strip_decision`); nothing
@@ -75,7 +75,7 @@ pub(super) async fn create(
                 return Ok(receipt(*existing, path, head));
             }
             return Err(AppError::Conflict(format!(
-                "{path} already exists. Read it and change it through the Discovery agent, or create the document at a new path."
+                "{path} already exists. Read it and change it through Chief, or create the document at a new path."
             )));
         }
         if base.iter().any(|f| f.0 == id) {

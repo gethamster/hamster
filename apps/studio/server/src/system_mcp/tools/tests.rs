@@ -705,7 +705,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
             .all(|route| !route.operation.starts_with("knowledge.publish")
                 && route.operation != "threads.create"
                 && route.operation != "projects.list"),
-        "work starts through Discovery; whole-snapshot publishing and projects stay out"
+        "work starts through Chief; whole-snapshot publishing and projects stay out"
     );
 }
 
@@ -811,7 +811,7 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         create_thread["recovery"]
             .as_str()
             .unwrap()
-            .starts_with("Threads start through the Discovery agent: create discovery?key=<key>")
+            .starts_with("Threads start through Chief: create discovery?key=<key>")
     );
 
     let publish = refused(Verb::Update, "knowledge/scopes/checkout.md", Some("edit"));

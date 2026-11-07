@@ -228,7 +228,7 @@ test("capture follows each Discovery status", () => {
   const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", studioUrl: KNOWLEDGE };
   assert.equal(cardModel("capture", null, { title: "CSV first" }).status, "pending");
   assert.equal(cardModel("capture", null, { title: "CSV first" }).title, "CSV first");
-  const working = cardModel("capture", ok({ ...base, status: "working", pollAfterMs: 2000, progress: { summary: "The Discovery agent is thinking about the ask.", stepsCompleted: 0, recentTools: [] } }));
+  const working = cardModel("capture", ok({ ...base, status: "working", pollAfterMs: 2000, progress: { summary: "Chief is thinking about the ask.", stepsCompleted: 0, recentTools: [] } }));
   assert.equal(working.activity, "Thinking it through");
   assert.equal(working.pollAfterMs, 2000);
   const asking = cardModel("capture", ok({ ...base, status: "input_required", inputRequests: { "q-1": { requestId: "q-1", kind: "question", prompt: "Which format?", options: [{ id: "csv", label: "CSV" }, { id: "x" }] } } }));
@@ -240,13 +240,13 @@ test("capture follows each Discovery status", () => {
 });
 
 test("capture progress reads as plain words, never tool ids", () => {
-  assert.equal(captureActivity({ summary: "The Discovery agent is working: 2 step(s) done, most recently context.", stepsCompleted: 2, recentTools: ["orient", "context"] }), "Checking existing decisions · 2 steps");
+  assert.equal(captureActivity({ summary: "Chief is working: 2 step(s) done, most recently context.", stepsCompleted: 2, recentTools: ["orient", "context"] }), "Checking existing decisions · 2 steps");
   assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["orient"] }), "Getting oriented · 1 step");
   // Transcripts recorded before the rename still read as words.
   assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["system_orient"] }), "Getting oriented · 1 step");
   assert.equal(captureActivity({ stepsCompleted: 3, recentTools: ["system_unlisted_tool"] }), "Working · 3 steps");
-  assert.equal(captureActivity({ summary: "The Discovery agent has the ask and is starting.", stepsCompleted: 0, recentTools: [] }), "Starting");
-  assert.equal(captureActivity({ summary: "The Discovery agent is thinking about the ask.", stepsCompleted: 0, recentTools: [] }), "Thinking it through");
+  assert.equal(captureActivity({ summary: "Chief has the ask and is starting.", stepsCompleted: 0, recentTools: [] }), "Starting");
+  assert.equal(captureActivity({ summary: "Chief is thinking about the ask.", stepsCompleted: 0, recentTools: [] }), "Thinking it through");
   assert.equal(captureActivity(undefined), "");
 });
 
@@ -463,9 +463,9 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
   assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Discovery's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Discovery's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Discovery is drafting the proposal; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the proposal; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);

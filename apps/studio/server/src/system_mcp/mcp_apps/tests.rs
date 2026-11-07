@@ -1700,9 +1700,9 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     ok("get_guidance", &guidance);
 
-    // The same capture, approved twice, reaches Discovery as one keyed ask, which Studio
-    // delivers at most once; a new wording is another ask. This fixture has no Discovery
-    // agent, so each call is refused after the key is recorded.
+    // The same capture, approved twice, reaches Chief as one keyed ask, which Studio
+    // delivers at most once; a new wording is another ask. This fixture has no Chief, so
+    // each call is refused after the key is recorded.
     let capture = json!({"kind":"decision","title":"CSV first","statement":"We ship CSV export before Parquet."});
     let first = call(&owner, "capture", capture.clone()).await?;
     assert_eq!(

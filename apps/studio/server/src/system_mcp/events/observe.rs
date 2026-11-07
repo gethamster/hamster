@@ -553,9 +553,9 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
         return match change {
             "input_required" => (
                 if data["teammateAsk"] == true {
-                    "A teammate's Discovery agent asked you a question that needs your answer."
+                    "Chief has a question for you from a teammate's Discovery ask."
                 } else {
-                    "The Discovery agent needs your input to continue."
+                    "Chief needs your input to continue."
                 },
                 format!("discovery/{ask}/requests"),
                 first_key("inputRequests").map(|request| {
@@ -565,17 +565,13 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
             ),
-            "completed" => ("The Discovery agent answered your ask.", read, None),
+            "completed" => ("Chief answered your Discovery ask.", read, None),
             "failed" => (
-                "Your Discovery agent ask failed.",
+                "Your Discovery ask failed.",
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
             ),
-            _ => (
-                "The Discovery agent is still working on your ask.",
-                read,
-                None,
-            ),
+            _ => ("Chief is still working on your Discovery ask.", read, None),
         };
     }
     let thread = data["threadId"].as_str().unwrap_or_default();
@@ -765,7 +761,7 @@ mod tests {
         let ask = uuid::Uuid::new_v4();
         let mut failed = invocation_payload(
             "failed",
-            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "The Discovery agent's session ended (gone) before it answered.", "recovery": "Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."}}),
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "Chief's session ended (gone) before it answered.", "recovery": "Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."}}),
         );
         describe(super::super::DISCOVERY_UPDATED, "failed", &mut failed, me);
         assert_eq!(failed["error"]["reason"], "session_ended");
@@ -780,7 +776,7 @@ mod tests {
         );
         let mut stalled = invocation_payload(
             "progress",
-            &json!({"invocationId": ask, "status": "working", "progress": {"summary": "Reading", "stalled": {"reason": "No activity from the Discovery agent for 20 minutes.", "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed."}}}),
+            &json!({"invocationId": ask, "status": "working", "progress": {"summary": "Reading", "stalled": {"reason": "No activity from Chief for 20 minutes.", "recovery": "It may be on a long step; keep polling. After an hour of silence the ask is reported as failed."}}}),
         );
         describe(
             super::super::DISCOVERY_UPDATED,

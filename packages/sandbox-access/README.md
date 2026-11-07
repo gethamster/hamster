@@ -196,13 +196,14 @@ fsynced before acknowledgment. Retired token fingerprints are discarded during
 state decoding and confer no authority. Deletion tombstones the tenant identity.
 
 DELETE rejects a nonempty workspace. It verifies workspace ownership, membership
-subjects and roles, and template shape before removing the managed template.
+subjects and roles, and template ownership before removing the managed template,
+whatever image or resources an earlier release enrolled it with.
 It removes both owned memberships, verifies that no members remain, then deletes
 the workspace, tombstones the tenant identity. Cleanup also
 removes an owned policy broker left after the network profile was disabled, and
 accepts a partially completed removal on retry. Disabling the profile alone does
-not change existing memberships. The service never deletes a foreign or modified
-template. Namespace, workload and storage deletion remains with tenant-manager/IaC.
+not change existing memberships. The service never deletes a foreign template.
+Namespace, workload and storage deletion remains with tenant-manager/IaC.
 A deleted tenant
 ID cannot be re-enrolled, preserving the platform's non-reuse rule.
 
