@@ -92,7 +92,14 @@ fn main() {
                 Ok(())
             })
             .and_then(|_| system_agent::channels::prewarm::validate_config())
-            .and_then(|_| system_agent::channels::observations::validate_spool().map(|_| ()));
+            .and_then(|_| {
+                // A bound minion journals no observations (`channels::observe`) and starts
+                // with `--no-schedules`, so nothing flushes one either: it has no spool.
+                if system_agent::minion::active() {
+                    return Ok(());
+                }
+                system_agent::channels::observations::validate_spool().map(|_| ())
+            });
         if let Err(error) = validation {
             eprintln!("System startup configuration failed: {error}");
             std::process::exit(2);

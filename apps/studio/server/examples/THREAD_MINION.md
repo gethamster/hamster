@@ -220,8 +220,8 @@ The owner drives OpenShell through its CLI against one local gateway. This examp
 placement through the tenant `sandbox-access` service or its immutable guest
 image. Those belong to the separate production-backend qualification. Recipient inbox acknowledgement
 and crash-after-send recovery, external channels and Studio acceptance are unrun.
-Committed-runtime observations from minions stay in the sandbox spool because
-minions have no broker authority.
+Minions journal no committed-runtime observations and have no observation spool:
+they hold no broker authority, so Studio reads their committed inputs from the session.
 
 The Discovery workspace and delivery thread images use the same `system-agent`
 executable. Its prepared binding selects the corresponding isolated authored

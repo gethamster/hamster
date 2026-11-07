@@ -8,8 +8,8 @@ set -eu
 umask 077
 agent=${1:-/usr/local/bin/system-agent}
 state=/sandbox/.system-minion
-mkdir -p "$state/observations"
-chmod 700 "$state" "$state/observations"
+mkdir -p "$state"
+chmod 700 "$state"
 while [ ! -f "$state/boot/ready" ]; do sleep 1; done
 rm -rf "$state/current"
 mv "$state/boot" "$state/current"
@@ -179,12 +179,11 @@ SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 # The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
 . /usr/local/share/system-minion/model.env
 SYSTEM_AGENT_SANDBOX_BACKEND=process
-SYSTEM_OBSERVATION_SPOOL="$state/observations"
 ADAM_FROZEN_ARTIFACTS=1
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
 export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
-  SYSTEM_OBSERVATION_SPOOL ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
+  ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
 "$agent" system-relay &
 relay_pid=$!
 "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
