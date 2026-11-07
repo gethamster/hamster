@@ -151,7 +151,7 @@ fn refused_replay(error: &anyhow::Error) -> bool {
 /// How recovery reuses a recorded sandbox after consecutive not-serving losses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InPlace {
-    /// Start the agent again in the running sandbox.
+    /// Start the stopped sandbox; its entry boots the next generation.
     Restart,
     /// Stop and start the sandbox, keeping its files.
     Reboot,
@@ -672,11 +672,12 @@ impl Owner {
             } else {
                 self.presence(&prior).await
             };
+            let running = matches!(presence, Presence::Ready);
             match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
-                    let mode = self.in_place(thread);
+                    let mode = self.in_place(thread, running);
                     if mode == InPlace::Replace {
                         // Repeatedly unanswered while the provider reports it: replace.
                         self.store
@@ -1246,12 +1247,14 @@ impl Owner {
         let generation = work["generation"].as_i64().context("generation")? + 1;
         let prior = self.store.records.get(&key).cloned();
         let mut allow_wake = true;
+        let mut running = false;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
             } else {
                 self.presence(record).await
             };
+            running = matches!(presence, Presence::Ready);
             match presence {
                 Presence::Deleting => {
                     let id = record
@@ -1279,19 +1282,7 @@ impl Owner {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts. Repeated losses reboot the
             // sandbox, then replace it; drafts restore from checkpoints.
-            let mode = self.in_place(&key);
-            // An agent booted under another execution grant still runs and still holds
-            // its generation's key: starting the running sandbox would leave it serving
-            // and the new generation's boot unconsumed. Reboot so the entry boots anew.
-            let mode = if mode == InPlace::Restart
-                && prior
-                    .as_ref()
-                    .is_some_and(|record| self.booted_under_other_grant(record))
-            {
-                InPlace::Reboot
-            } else {
-                mode
-            };
+            let mode = self.in_place(&key, running);
             let woke = match mode {
                 InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
                 InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
@@ -1383,8 +1374,16 @@ impl Owner {
             .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
     }
 
-    fn in_place(&self, key: &str) -> InPlace {
-        InPlace::after(self.unanswered.get(key).copied().unwrap_or(0))
+    /// A running sandbox never restarts in place: starting it changes nothing inside.
+    /// Its entry consumed an earlier generation's boot, and its agent, while one
+    /// runs, still serves with that generation's key, so every Studio request
+    /// signed for the next generation is refused (401). It reboots instead, so the
+    /// entry consumes the next generation's boot.
+    fn in_place(&self, key: &str, running: bool) -> InPlace {
+        match InPlace::after(self.unanswered.get(key).copied().unwrap_or(0)) {
+            InPlace::Restart if running => InPlace::Reboot,
+            mode => mode,
+        }
     }
 
     async fn reboot_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {

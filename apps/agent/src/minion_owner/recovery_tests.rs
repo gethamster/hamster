@@ -543,14 +543,35 @@ async fn next_generation(phase: &str, observed: Option<Phase>, held: Held) -> (V
 
 #[tokio::test]
 async fn the_next_generation_reuses_a_sandbox_that_exists() {
-    for (phase, observed) in [
-        ("lost", Phase::Stopped),
-        ("lost", Phase::Ready),
-        ("suspended", Phase::Stopped),
-    ] {
+    for (phase, observed) in [("lost", Phase::Stopped), ("suspended", Phase::Stopped)] {
         let (calls, activate) = next_generation(phase, Some(observed), Held::Record).await;
         assert_eq!(calls, [format!("start {NAME}")], "{phase}/{observed:?}");
         assert_eq!(activate["generation"], 4);
+        assert_eq!(activate["sandboxId"], SANDBOX, "same sandbox and files");
+    }
+}
+
+#[tokio::test]
+async fn a_running_sandbox_is_rebooted_so_its_entry_boots_the_next_generation() {
+    // A loss the agent itself survives (for example sandbox commands refused by the
+    // gateway) leaves the sandbox Ready and its agent serving with the lost
+    // generation's key. Starting it again would change nothing inside: the next
+    // generation's boot would stay unconsumed and Studio's requests refused (401).
+    for losses in [0, 1] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+        h.owner.unanswered.insert(THREAD.to_owned(), losses);
+        let _ = h.owner.converge(&desired("run", "lost")).await;
+        assert_eq!(
+            h.placement.calls(),
+            [format!("stop {NAME}"), format!("start {NAME}")],
+            "after {losses} losses"
+        );
+        let activate = h
+            .sent("activate")
+            .await
+            .first()
+            .cloned()
+            .unwrap_or_default();
         assert_eq!(activate["sandboxId"], SANDBOX, "same sandbox and files");
     }
 }
@@ -608,7 +629,7 @@ async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
     // The provider reports Ready while nothing inside answers (for example guest
     // SSH wedged): restarting the agent in place alone would loop forever.
     for (losses, expected) in [
-        (1, vec![format!("start {NAME}")]),
+        (1, vec![format!("stop {NAME}"), format!("start {NAME}")]),
         (2, vec![format!("stop {NAME}"), format!("start {NAME}")]),
         (
             3,
@@ -1028,39 +1049,47 @@ async fn provider_revisions_do_not_mutate_a_nonserving_sandbox() {
 }
 
 #[tokio::test]
-async fn a_changed_execution_grant_reboots_the_workspace_in_place() {
-    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    let key = workspace_key("project-1");
-    let mut old = h.owner.store.get(THREAD).unwrap().clone();
-    old.kind = Some("workspace".into());
-    old.name = "tw-project1".into();
-    old.execution_sha256 = Some("booted-under-the-previous-grant".into());
-    let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
-    h.placement
-        .sandboxes
-        .lock()
-        .unwrap()
-        .insert(old.name.clone(), prior);
-    h.owner.store.remove(THREAD).unwrap();
-    h.owner.store.put(&key, old).unwrap();
-    std::fs::write(
-        h.owner.config.root.join("execution.json"),
-        b"{\"current\":true}",
-    )
-    .unwrap();
-    // Stop before activation; this test owns no real runtime or provider.
-    assert!(
-        h.owner
-            .provision_workspace(&json!({"projectId":"project-1",
-        "organizationId":"org-1","generation":3}))
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        h.placement.calls(),
-        ["stop tw-project1", "start tw-project1"],
-        "the running agent stops, so the next generation boots in the same sandbox"
-    );
+async fn a_running_workspace_reboots_in_place_under_any_grant() {
+    // Under the previous grant or the current one, the running agent still holds
+    // the lost generation's key; only a stop lets the entry consume the next boot.
+    for previous_grant in [true, false] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = workspace_key("project-1");
+        std::fs::write(
+            h.owner.config.root.join("execution.json"),
+            b"{\"current\":true}",
+        )
+        .unwrap();
+        let mut old = h.owner.store.get(THREAD).unwrap().clone();
+        old.kind = Some("workspace".into());
+        old.name = "tw-project1".into();
+        old.execution_sha256 = Some(if previous_grant {
+            "booted-under-the-previous-grant".into()
+        } else {
+            boot::execution_sha256(&h.owner.config.root).unwrap()
+        });
+        let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(old.name.clone(), prior);
+        h.owner.store.remove(THREAD).unwrap();
+        h.owner.store.put(&key, old).unwrap();
+        // Stop before activation; this test owns no real runtime or provider.
+        assert!(
+            h.owner
+                .provision_workspace(&json!({"projectId":"project-1",
+            "organizationId":"org-1","generation":3}))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            h.placement.calls(),
+            ["stop tw-project1", "start tw-project1"],
+            "previous grant: {previous_grant}"
+        );
+    }
 }
 
 /// The harness's sandbox as a team workspace on the normal (Standard) runtime,
