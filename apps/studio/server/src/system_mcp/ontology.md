@@ -12,8 +12,8 @@ tools errors, misleads you or lacks what the task needs.
 - `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
 - `update` changes something that exists: answers a question, or corrects a private fact.
-- `delete` removes or ends something: the cancel call for a Discovery ask, or forgetting a
-  private fact.
+- `delete` removes or ends something: stopping a delivery thread's work, the cancel call for a
+  Discovery ask, or forgetting a private fact.
 - `search` finds published knowledge by words or by a feature request, or your private facts
   by words. It changes nothing.
 - `message` sends a message to an agent conversation: a delivery thread or a Discovery ask.
@@ -28,7 +28,7 @@ tools errors, misleads you or lacks what the task needs.
 - A path or query that holds `?`, `#`, `&` or `%` as text percent-encodes it (`%3F`, `%23`,
   `%26`, `%25`); `+` is a plus sign, not a space. Give each query name once.
 - Every `create` and `message`, `update` on a thread question or a fact, and `delete` of a
-  fact, needs `?key=<id>`: a stable
+  thread or a fact, needs `?key=<id>`: a stable
   ID you make up for that one change, 1 to 128 letters, digits, `.`, `:`, `_` or `-`. After an
   uncertain result, call again with the **same** path, key and body: the change applies at
   most once. A new key is a new change; the same key with a different body is a `conflict`.
@@ -104,6 +104,7 @@ doing the work.
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message. |
 | update | `threads/<threadId>/questions/<questionId>?key=<key>` | required: your answer | Answers a question the thread's agent asked you; the work then continues. Only the asked respondent can answer. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
+| delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, its sandbox is deleted (work not pushed is lost), and it takes no more messages, answers or retries. Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
 Threads can't be created here. To start one, `create discovery`.
 

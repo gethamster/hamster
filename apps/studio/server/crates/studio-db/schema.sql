@@ -4458,7 +4458,7 @@ ALTER TABLE ONLY public.team_work
 --
 
 ALTER TABLE public.team_work
-    ADD CONSTRAINT team_work_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'waiting'::text, 'ready'::text, 'blocked'::text, 'failed'::text, 'completed'::text]))) NOT VALID;
+    ADD CONSTRAINT team_work_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'running'::text, 'waiting'::text, 'ready'::text, 'blocked'::text, 'failed'::text, 'completed'::text, 'stopped'::text]))) NOT VALID;
 
 --
 -- Name: team_workspace_bindings team_workspace_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -

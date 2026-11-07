@@ -1,5 +1,5 @@
-//! The thread `retry` command: native delivery threads get the delivery route, legacy Runs
-//! keep their path, and the `execute` check comes first.
+//! The thread `retry` and `stop` commands: native delivery threads get the delivery route
+//! or stop their team work, legacy Runs keep their path, and the `execute` check comes first.
 use super::*;
 use std::sync::Arc;
 
@@ -99,5 +99,38 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ),
         "a caller without execute access learns nothing about the delivery"
     );
+    // `stop` ends a native delivery's team work: it has no Run to cancel.
+    let stop = |who: Uuid, thread: Uuid, op: &'static str| {
+        let state = &state;
+        async move { dispatch(state, who, &json!({"id":thread}), "stop", &json!({}), op).await }
+    };
+    assert!(
+        matches!(
+            stop(outsider, native, "stop-denied").await,
+            Err(AppError::Forbidden) | Err(AppError::NotFound)
+        ),
+        "a caller without execute access cannot stop the delivery"
+    );
+    assert_eq!(stop(actor, native, "stop").await?, json!({}));
+    let work: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+        .bind(native)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(work, "stopped");
+    let deliveries: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+    )
+    .bind(native)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        deliveries,
+        vec![("withdrawn".to_owned(), Some("stopped".to_owned())); 2],
+        "nothing queued for the stopped work is sent"
+    );
+    match stop(actor, legacy, "stop-legacy").await {
+        Err(AppError::Invalid(message)) => assert!(message.contains("Connect a repository")),
+        other => panic!("legacy thread must keep the Run cancellation path, got {other:?}"),
+    }
     Ok(())
 }

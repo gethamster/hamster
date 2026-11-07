@@ -222,6 +222,7 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                "stopped" => out.push("stopped"),
                 _ => {}
             }
         }
@@ -629,6 +630,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
         ),
         "completed" => (
             "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough images.",
+            read,
+            None,
+        ),
+        "stopped" => (
+            "A member stopped a delivery thread. Its sandbox is deleted, and it takes no more messages.",
             read,
             None,
         ),

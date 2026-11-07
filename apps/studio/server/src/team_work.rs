@@ -31,6 +31,9 @@ const DELIVERY_ATTEMPTS: i32 = 5;
 /// budget, or their authority or session needed the reconciliation a retry performs.
 const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
+/// Lifecycle states no delivery, answer or question moves work out of: failed work
+/// resumes only through `team.retry`; completed and stopped work never resumes.
+const ENDED: &str = "('failed','completed','stopped')";
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -345,10 +348,15 @@ pub(crate) async fn external(
             .fetch_one(&mut *tx)
             .await?;
             let lifecycle: String = work.get("state");
-            if lifecycle == "completed" {
-                return Err(AppError::Conflict(
-                    "Completed work cannot be retried.".into(),
-                ));
+            if matches!(lifecycle.as_str(), "completed" | "stopped") {
+                return Err(AppError::Conflict(format!(
+                    "{} work cannot be retried.",
+                    if lifecycle == "completed" {
+                        "Completed"
+                    } else {
+                        "Stopped"
+                    }
+                )));
             }
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
@@ -453,7 +461,7 @@ pub(crate) async fn external(
             .bind(op)
             .execute(&mut *tx)
             .await?;
-            let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed')")
+            let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
@@ -463,11 +471,92 @@ pub(crate) async fn external(
                 ));
             }
         }
+    } else if operation == "team.stop" {
+        state
+            .authz
+            .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+            .await?;
+        stop_in_tx(&mut tx, grant.actor_id, thread).await?;
     } else {
         return Err(AppError::Invalid("Unknown team operation.".into()));
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
+}
+
+/// A member's stop from Studio, as `team.stop` stops a connected client's: the
+/// member's own `execute` authority on the thread is the whole check, so a thread
+/// whose owner's client is gone can still be stopped.
+pub(crate) async fn member_stop(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    // The organization's authorization lock comes before the thread's, as for a client.
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "execute")
+        .await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    stop_in_tx(&mut tx, actor, thread).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Ends delivery work for good at a member's request. Its work becomes `stopped`,
+/// every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
+/// sessions are closed, and the environment's bindings are revoked, so the
+/// runtime's calls are refused at once and the lifecycle owner retires the
+/// environment (`minion::desired`). Delivered messages, progress and results stay.
+/// Stopping stopped work changes nothing; completed work has nothing left to stop.
+async fn stop_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let lifecycle: String =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    match lifecycle.as_str() {
+        "stopped" => return Ok(()),
+        "completed" => {
+            return Err(AppError::Conflict(
+                "Completed work has nothing left to stop.".into(),
+            ));
+        }
+        _ => {}
+    }
+    sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .bind(format!("Stopped by verified member {actor}."))
+        .execute(&mut **tx)
+        .await?;
+    // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
+    // delivered (`withdraw_if_stopped`).
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='stopped' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(&format!(
+        "UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND state IN {}",
+        recovery::WRITING
+    ))
+    .bind(thread)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='stopped' WHERE thread_id=$1 AND state='active'")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// A member's message from Studio's thread composer, queued for the thread's
@@ -537,7 +626,7 @@ async fn queue_follow_up(
     }
     // Lifecycle guard rides on the write: completion can commit after this
     // transaction's earlier reads because it locks team_work, not the resource.
-    let queued = sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed','blocked')")
+    let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
         return Err(AppError::Conflict(
@@ -860,14 +949,14 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {
-            if matches!(lifecycle.as_str(), "failed" | "completed") {
+            if matches!(lifecycle.as_str(), "failed" | "completed" | "stopped") {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).execute(&mut *tx).await?;
         }
-        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','completed') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)").bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
@@ -1212,6 +1301,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         .bind(delivery)
         .execute(&mut *tx)
         .await?;
+        withdraw_if_stopped(&mut tx, delivery, thread).await?;
         tx.commit().await?;
         return Ok(false);
     }
@@ -1312,12 +1402,36 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).execute(&mut *tx).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
+    withdraw_if_stopped(&mut tx, delivery, thread).await?;
     tx.commit().await?;
     result.map(|_| true)
+}
+
+/// Withdraws a delivery this dispatch holds, unless it was delivered, when its work
+/// is stopped: the stop skips a delivery a dispatch has locked. Locking the work row
+/// (after the delivery, as dispatch always does) means a stop either committed first
+/// and is seen here, or waits for this dispatch and then withdraws the delivery itself.
+async fn withdraw_if_stopped(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let stopped: bool =
+        sqlx::query_scalar("SELECT state='stopped' FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    if stopped {
+        sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='stopped' WHERE id=$1 AND state<>'delivered'")
+            .bind(delivery)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Retain the immutable delivery identity across bounded retry cycles.
@@ -1330,7 +1444,7 @@ async fn record_transient_failure(
     let exhausted: bool = sqlx::query_scalar("UPDATE team_deliveries SET attempts=attempts+1,state=CASE WHEN attempts-retry_after_attempt+1 >= $2 THEN 'exhausted' ELSE 'queued' END,failure_code='transport_unavailable',next_attempt_at=now()+interval '30 seconds' WHERE id=$1 RETURNING state='exhausted'")
         .bind(delivery).bind(DELIVERY_ATTEMPTS).fetch_one(&mut **tx).await?;
     if exhausted {
-        sqlx::query("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('completed','failed')")
+        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Message delivery exhausted its retry budget. An authorized teammate can retry the retained delivery.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
             .bind(thread).execute(&mut **tx).await?;
     }
     Ok(())

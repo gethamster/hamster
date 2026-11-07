@@ -12,6 +12,11 @@ export function workSummaryText(work) {
   };
 }
 
+/** Whether the work can still be stopped: completed and stopped work has nothing left to stop. */
+export function canStop(work) {
+  return Boolean(work?.state) && !['completed', 'stopped'].includes(work.state);
+}
+
 /**
  * The workspace's state. The runtime reports suspending when it asks to pause;
  * Studio holds that pause while a member uses the thread's preview (previewHeld),

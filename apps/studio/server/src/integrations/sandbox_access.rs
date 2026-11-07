@@ -170,7 +170,7 @@ async fn authorize_placement(
             .collect::<Vec<_>>();
         let github = crate::source::providers_in(pool, thread, input.actor_id).await?;
         if !environment_name(rest, thread)
-            || (input.action == "create" && state == "completed")
+            || (input.action == "create" && matches!(state.as_str(), "completed" | "stopped"))
             || (input.action != "detach_provider"
                 && input
                     .providers

@@ -67,10 +67,15 @@ pub(super) async fn complete(
     args: &Value,
     lifecycle: &str,
 ) -> AppResult<()> {
-    if lifecycle == "failed" {
-        return Err(AppError::Conflict(
-            "Failed work cannot be completed.".into(),
-        ));
+    if matches!(lifecycle, "failed" | "stopped") {
+        return Err(AppError::Conflict(format!(
+            "{} work cannot be completed.",
+            if lifecycle == "failed" {
+                "Failed"
+            } else {
+                "Stopped"
+            }
+        )));
     }
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -197,7 +202,7 @@ pub(super) async fn complete(
         .await?;
     }
     sqlx::query(
-        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1 AND state<>'failed'",
+        "UPDATE team_work SET state='completed',progress=$2,updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped')",
     )
     .bind(binding.thread)
     .bind(summary)

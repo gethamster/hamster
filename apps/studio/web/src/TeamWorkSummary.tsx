@@ -7,7 +7,7 @@ import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { recoveryNotice } from "./recovery-notice.mjs";
-import { workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import { canStop, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = { kind: string; message: string; actionRequired: boolean; exhausted?: boolean };
@@ -39,6 +39,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const [confirmingStop, setConfirmingStop] = useState(false);
   async function decide(proposal: Proposal, action: "accept" | "reject") {
     setPending(true); setError("");
     try {
@@ -46,6 +47,15 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     } catch (error) { setError(error instanceof Error ? error.message : "The decision could not be recorded."); }
     finally { setPending(false); }
   }
+  async function stop() {
+    setPending(true); setError("");
+    try {
+      await command("stop");
+      setConfirmingStop(false);
+    } catch (error) { setError(error instanceof Error ? error.message : "The work could not be stopped."); }
+    finally { setPending(false); }
+  }
+  const stoppable = canStop(work);
   const notice = recoveryNotice(work?.recovery);
   const summary = workSummaryText(work);
   if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
@@ -58,6 +68,11 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
+      {stoppable && (confirmingStop
+        ? <p>Stopping ends this work for good: its sandbox is deleted, so changes not pushed are lost, and it takes no more messages.{" "}
+          <Button variant="destructive" disabled={pending} onClick={() => void stop()}>Stop work</Button>{" "}
+          <Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(false)}>Keep working</Button></p>
+        : <p><Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(true)}>Stop work…</Button></p>)}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>
         <p>Scope: {displayTitle(work.scopeBinding.scope)}</p>
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}

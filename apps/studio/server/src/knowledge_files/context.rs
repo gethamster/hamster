@@ -277,7 +277,7 @@ pub(super) async fn prepare(
                 .push(json!({"id":row.get::<Uuid,_>("id"),"threadId":thread,"question":question}));
         }
     }
-    let work = sqlx::query("SELECT t.id,t.title,t.brief,w.state,w.scope_binding FROM team_work w JOIN workspace_threads t ON t.id=w.thread_id WHERE w.project_id=$1 AND w.state NOT IN ('completed','failed','cancelled') ORDER BY w.updated_at DESC LIMIT 100")
+    let work = sqlx::query("SELECT t.id,t.title,t.brief,w.state,w.scope_binding FROM team_work w JOIN workspace_threads t ON t.id=w.thread_id WHERE w.project_id=$1 AND w.state NOT IN ('completed','failed','stopped') ORDER BY w.updated_at DESC LIMIT 100")
         .bind(authority.project_id)
         .fetch_all(&state.pool)
         .await?;

@@ -386,7 +386,7 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
     assert_eq!(update["result"]["isError"], true, "{update}");
     let error = &update["result"]["structuredContent"]["error"];
     assert_eq!(error["code"], "method_not_allowed");
-    assert_eq!(error["allow"], json!(["read", "message"]));
+    assert_eq!(error["allow"], json!(["read", "delete", "message"]));
     assert!(
         error["ontology"]
             .as_str()

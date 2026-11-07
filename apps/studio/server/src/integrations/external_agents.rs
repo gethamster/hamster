@@ -216,7 +216,7 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
-        "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" => {
+        "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {
             crate::team_work::external(state, grant, operation, args).await
         }
         "knowledge.publish"

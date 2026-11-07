@@ -130,7 +130,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": THREAD_UPDATED,
-            "description": r#"A delivery thread in your project started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked on a delivery that needs a retry, completed with results, or failed; or its change was submitted for approval, approved, merged, or held because its source moved. The event data may be missing when a task wakes; read threads lists the project's delivery threads, and read threads/<threadId> returns one thread's current state."#,
+            "description": r#"A delivery thread in your project started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked on a delivery that needs a retry, completed with results, failed, or was stopped by a member; or its change was submitted for approval, approved, merged, or held because its source moved. The event data may be missing when a task wakes; read threads lists the project's delivery threads, and read threads/<threadId> returns one thread's current state."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",
@@ -142,7 +142,7 @@ pub fn definitions() -> Value {
                 "required": ["threadId", "change", "state"],
                 "properties": {
                     "threadId": {"type": "string", "format": "uuid"},
-                    "change": {"type": "string", "enum": ["started", "progress", "ready", "question", "blocked", "completed", "failed", "submitted", "approved", "merged", "held"]},
+                    "change": {"type": "string", "enum": ["started", "progress", "ready", "question", "blocked", "completed", "failed", "stopped", "submitted", "approved", "merged", "held"]},
                     "summary": {"type": "string", "description": SUMMARY},
                     "readWith": call(READ_WITH),
                     "answerWith": call(&format!("The System MCP call that answers the question asked of you, with the answer as body. Present only when you are the respondent. {KEY}")),

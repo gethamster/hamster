@@ -698,9 +698,23 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                         && prior_sandbox
                             .as_deref()
                             .is_some_and(|prior| prior != sandbox));
+                // The work row before any delivery, as `team.retry` and `team.stop` take
+                // it: a retry requeuing continuations or a stop has then committed or
+                // waits, so the supersede below skips only a dispatch's lock, and a
+                // stopped thread never gets another generation.
+                let work_state: String =
+                    sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+                        .bind(thread)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                if work_state == "stopped" {
+                    return Err(AppError::Conflict(
+                        "A stopped thread does not start again.".into(),
+                    ));
+                }
                 // A completed thread wakes only to serve its previews again: never in
                 // another sandbox, which would continue its work as a new delivery.
-                if replacing && env.get::<String, _>("work_state") == "completed" {
+                if replacing && work_state == "completed" {
                     return Err(AppError::Conflict(
                         "A completed thread restarts only in its own sandbox.".into(),
                     ));
@@ -906,7 +920,7 @@ fn continuation_operation(lost_generation: i64, sandbox: &str) -> String {
 /// lost, so they are withdrawn (`superseded`) and this one, like the thread's
 /// progress, reports every recovery since the last continuation sent or being
 /// sent: each file loss or restore still applies, and the capture window is the
-/// worst of them.
+/// worst of them. The caller holds the thread's `team_work` row lock.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -915,13 +929,6 @@ async fn replacement_continuation(
     generation: i64,
     sandbox: &str,
 ) -> AppResult<()> {
-    // The thread's work row first, as `team.retry` takes it before any delivery: a
-    // retry that requeues continuations has then committed, or waits, and a lock the
-    // supersede below skips can only be a dispatch's.
-    sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
-        .bind(thread)
-        .execute(&mut **tx)
-        .await?;
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
     let open: Vec<(Uuid, String)> = sqlx::query_as(
@@ -1113,11 +1120,12 @@ async fn replacement_continuation(
 
 /// The desired state of every live thread environment (ADR 0010). The owner
 /// converges each one: `run` serves the current or next generation, `stop`
-/// keeps it stopped (a planned suspension), `retire` deletes a finished one.
+/// keeps it stopped (a planned suspension), `retire` deletes a finished one. A
+/// stopped thread's environment is retired in any phase: nothing will run there.
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {}) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()

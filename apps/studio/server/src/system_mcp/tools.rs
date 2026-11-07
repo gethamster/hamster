@@ -68,7 +68,7 @@ impl Verb {
                 ". Returns the result as JSON, with a Studio link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Studio by path: cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because stopping a running turn is not supported yet."
+                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; its sandbox is deleted and it takes no more messages), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because stopping a running turn is not supported yet."
             }
             Verb::Message => {
                 "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -94,9 +94,9 @@ impl Verb {
     /// can fetch from the web, and both the Discovery and delivery agents publish knowledge,
     /// which may change or remove a still-proposed document (decided ones are refused,
     /// `knowledge_files` `lifecycle_guard`). Their own records only add, but the turn they
-    /// start can overwrite, so they stay destructive. `delete` is the cancel call for an ask
-    /// and stays inside Studio; it is labelled destructive for what cancelling means, though
-    /// today it stops nothing. Every change is keyed in its path or replays by its content, so
+    /// start can overwrite, so they stay destructive. `delete` stays inside Studio: it stops
+    /// a delivery thread's work (deleting its sandbox), forgets a fact, removes the webhook,
+    /// or is the cancel call for an ask. Every change is keyed in its path or replays by its content, so
     /// the same arguments apply at most once: each tool is idempotent.
     fn annotations(self) -> Value {
         let mut hints = match self {
@@ -344,6 +344,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"threadId":uuid(),"questionId":uuid(),"operationId":key(),"answer":text()}),
                 &["threadId", "questionId", "operationId", "answer"],
+            ),
+        ),
+        (
+            "team.stop",
+            object(
+                json!({"threadId":uuid(),"operationId":key()}),
+                &["threadId", "operationId"],
             ),
         ),
         (
@@ -757,7 +764,9 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "chief.waiting" => &["asks"],
-        "team.get" | "team.message" | "team.answer" | "team.retry" => &THREAD_UNTRUSTED,
+        "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
+            &THREAD_UNTRUSTED
+        }
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],

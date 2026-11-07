@@ -253,6 +253,17 @@ async fn dispatch_as(
     if action == "retry" {
         refuse_native_delivery_retry(state, actor, id, permission).await?;
     }
+    // A native delivery has no Run to cancel: stopping it ends its team work.
+    if action == "stop"
+        && let Some(org) =
+            sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM team_work WHERE thread_id=$1")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?
+    {
+        crate::team_work::member_stop(state, actor, org, id).await?;
+        return Ok(json!({}));
+    }
     let scope = scope(state, actor, id, permission).await?;
     if action == "answer_question" && origin == AnswerOrigin::Agent {
         state.authz.check(actor, scope.org, id, "execute").await?;

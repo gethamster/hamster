@@ -63,7 +63,17 @@ Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from t
 by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
-environments and retires finished threads.
+environments and retires finished threads: completed ones once their previews go
+idle, and stopped ones at once, in any phase.
+
+A member who may execute a thread stops its work for good with Studio's `stop`
+command or System MCP `delete threads/<threadId>` (`team.stop`). The work becomes
+`stopped`, its unsent deliveries are withdrawn (`failure_code='stopped'`), its coding
+sessions are interrupted and its bindings revoked, so the runtime's callbacks are
+refused at once; the owner then retires the environment, and an activation for a
+stopped thread is refused. Delivered messages and the thread's history stay. Without
+it, a thread no agent completes is recovered and re-dispatched for as long as its
+sandbox keeps being lost.
 
 The runtime directory holds `execution.json`, the owner's records
 (`owner-state.json`) and its credential-free journal (`owner-journal.jsonl`).

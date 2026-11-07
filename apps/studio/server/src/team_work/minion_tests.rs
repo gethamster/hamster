@@ -1614,6 +1614,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { retried_continuation(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { stopped_thread(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
     Ok(())
 }
 
@@ -1848,6 +1853,149 @@ async fn retried_continuation(
         [row("withdrawn", Some("superseded"))],
         "the requeued notice is superseded, not sent beside the new one"
     );
+    Ok(())
+}
+
+/// A member stops a thread its agent never completes: unsent deliveries are withdrawn
+/// and delivered ones kept, the runtime's binding and coding sessions end, and the
+/// owner retires the environment instead of serving it again. Nothing moves stopped
+/// work again, a second stop replays, and completed work cannot be stopped.
+async fn stopped_thread(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'stop-1','tm-stop')")
+        .bind(thread).execute(pool).await?;
+    let activate = move |generation: i64, sandbox: &'static str| {
+        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
+            "sandboxName":"tm-stop","routeUrl":"http://127.0.0.1:18852/sandboxes/tm-stop/"})
+    };
+    let lost = |generation: i64| async move {
+        lifecycle_action(
+            state,
+            &json!({"action":"lost","threadId":thread,"generation":generation,"reason":"sandbox deleted"}),
+        )
+        .await
+    };
+    // The live shape: lost and recovered again and again, never completed.
+    lost(1).await?;
+    lifecycle_action(state, &activate(2, "stop-2")).await?;
+    let told = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,operation_id,state) VALUES($1,$2,'steer',$3,'told','delivered')")
+        .bind(told).bind(thread).bind(actor).execute(pool).await?;
+    let later = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,operation_id) VALUES($1,$2,'later',$3,'queued')")
+        .bind(later).bind(thread).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'stop-a2','claude',1,'running',2,$2)")
+        .bind(thread).bind(actor).execute(pool).await?;
+    assert_eq!(desired_of(state, thread).await?, wants("run", "starting"));
+    let owner = Grant {
+        id: grant,
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    let stop = json!({"threadId":thread,"operationId":"stop-1"});
+    // A dispatch holds the queued message while the member stops: the stop skips it,
+    // and the dispatch withdraws it before it commits, however its attempt ended.
+    let mut dispatch = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM team_deliveries WHERE id=$1 FOR UPDATE")
+        .bind(later)
+        .execute(&mut *dispatch)
+        .await?;
+    let stopped = external(state, &owner, "team.stop", &stop).await?;
+    let held: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE id=$1")
+        .bind(later)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(held, "queued", "the stop skipped the dispatch's delivery");
+    super::super::withdraw_if_stopped(&mut dispatch, later, thread).await?;
+    dispatch.commit().await?;
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["attention"]["stage"], "Execution stopped");
+    assert!(
+        stopped["progress"].as_str().unwrap().starts_with(&format!(
+            "Stopped by verified member {actor}. Last progress: "
+        )),
+        "{stopped}"
+    );
+    let deliveries: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT COALESCE(operation_id,''),state,failure_code FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await?;
+    let stopped_code = Some("stopped".to_owned());
+    assert_eq!(
+        deliveries,
+        [
+            ("replacement:1:stop-2", "withdrawn", stopped_code.clone()),
+            ("told", "delivered", None),
+            ("queued", "withdrawn", stopped_code),
+        ]
+        .map(|(operation, state, code)| (operation.to_owned(), state.to_owned(), code))
+    );
+    let (bindings, coding): (i64, String) = sqlx::query_as("SELECT (SELECT count(*) FROM team_delivery_bindings WHERE thread_id=$1 AND state='active'),(SELECT state FROM team_coding_attempts WHERE thread_id=$1 AND attempt_id='stop-a2')")
+        .bind(thread).fetch_one(pool).await?;
+    assert_eq!((bindings, coding.as_str()), (0, "interrupted"));
+    assert_eq!(
+        desired_of(state, thread).await?,
+        wants("retire", "starting"),
+        "the owner retires a stopped thread's environment in any phase"
+    );
+    // An owner that read `run` before the stop cannot start another generation.
+    lost(2).await?;
+    assert!(matches!(
+        lifecycle_action(state, &activate(3, "stop-3")).await,
+        Err(AppError::Conflict(_))
+    ));
+    // Nothing moves stopped work again; a second stop replays.
+    for (operation, args) in [
+        (
+            "team.retry",
+            json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"}),
+        ),
+        (
+            "team.message",
+            json!({"threadId":thread,"operationId":"message-stopped","message":"go on"}),
+        ),
+    ] {
+        assert!(
+            matches!(
+                external(state, &owner, operation, &args).await,
+                Err(AppError::Conflict(_))
+            ),
+            "{operation}"
+        );
+    }
+    assert_eq!(
+        external(state, &owner, "team.stop", &stop).await?["progress"],
+        stopped["progress"]
+    );
+    super::super::member_stop(state, actor, org, thread).await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"retired","threadId":thread,"sandboxId":"stop-2"}),
+    )
+    .await?;
+    assert_eq!(desired_of(state, thread).await?, None);
+    let completed = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+    assert!(matches!(
+        external(
+            state,
+            &owner,
+            "team.stop",
+            &json!({"threadId":completed,"operationId":"stop-completed"}),
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
     Ok(())
 }
 

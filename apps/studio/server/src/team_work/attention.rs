@@ -160,7 +160,8 @@ fn progress(stage: &str, mut waiting: Value) -> Value {
 }
 
 fn derive(s: &Signals, viewer: Uuid) -> Value {
-    if let Some((id, question, respondent)) = &s.question {
+    // A stopped thread's open question can no longer be answered.
+    if let Some((id, question, respondent)) = s.question.as_ref().filter(|_| s.state != "stopped") {
         return action(
             viewer,
             Some(*respondent),
@@ -181,6 +182,9 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     }
     if s.state == "completed" {
         return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
+    }
+    if s.state == "stopped" {
+        return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
     }
     if !s.subscribed {
         return action(

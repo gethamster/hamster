@@ -13,7 +13,7 @@ the `?query`, with `?`, `#` and `%` percent-encoded and each query name given on
 agent that receives it (required for `message`); `read` and `delete` take none, and a path
 that takes no body refuses one. `create` makes something new (an ask, a delivery retry);
 `read` reads one thing or lists a collection; `update` changes something that exists (an
-answer); `delete` removes or ends something (its one path is the cancel call for an ask);
+answer); `delete` removes or ends something (stopping a thread's work, or the cancel call for an ask);
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
@@ -35,8 +35,8 @@ tool search still load it. `search` and `read` are read-only and closed-world;
 resume agent turns (an ask, a follow-up, steering, a retry, an answer) that can fetch from
 the web and publish knowledge, which may change or remove a still-proposed document (a
 decided one is refused). Their own records only add; the turn they start is what can
-overwrite. `delete` is destructive and closed-world: it is the
-cancel call for an ask, inside Studio, though today it stops nothing. Every tool is
+overwrite. `delete` is destructive and closed-world: it stops a thread's work (deleting its
+sandbox), forgets a fact, removes the webhook, or is the cancel call for an ask, all inside Studio. Every tool is
 idempotent: each change is keyed by the `?key=` in its path or replays by its content, so
 the same arguments have no further effect. A unit test classifies every route's effect and
 fails when a route exceeds its
@@ -238,7 +238,12 @@ the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<k
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
-owner grant must be active.
+owner grant must be active. `delete threads/<threadId>?key=<key>`, with no body, stops the
+thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
+the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
+takes no more messages, answers or retries. It needs `execute` on the thread, not the
+owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
+thread command does the same for a delivery thread.
 
 In Studio, the thread's composer steers the delivery agent the same way while the agent
 can take a message: the delivery is queued, running or waiting for a message, and no
@@ -247,8 +252,8 @@ on and execute the thread can send it, and their `execute` authority is checked 
 when the message is delivered: a message whose sender lost it is withdrawn, not
 delivered, and the messages after it are delivered as usual. Messages in the thread's
 discussions and documents, and messages forwarded from them, go to Chief, and so do
-messages sent while a question is open or after the delivery is blocked, completed or
-failed.
+messages sent while a question is open or after the delivery is blocked, completed,
+failed or stopped.
 
 ## MCP Events
 

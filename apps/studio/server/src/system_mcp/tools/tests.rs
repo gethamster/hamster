@@ -164,7 +164,7 @@ fn effect(operation: &str) -> Effect {
         | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
-        "chief.cancel" => Effect::Cancels,
+        "chief.cancel" | "team.stop" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
         "memory.remember" | "memory.forget" | "knowledge.create" | "knowledge.decide"
         | "webhook.save" | "webhook.remove" => Effect::Records,
@@ -257,7 +257,12 @@ fn search_and_read_split_queries_from_lookups() {
     );
     assert_eq!(
         routes(Verb::Delete),
-        ["chief.cancel", "webhook.remove", "memory.forget"]
+        [
+            "team.stop",
+            "chief.cancel",
+            "webhook.remove",
+            "memory.forget"
+        ]
     );
 }
 
@@ -480,6 +485,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "team.retry",
             json!({"threadId":T,"deliveryId":D,"operationId":"retry-1"}),
+        ),
+        (
+            Verb::Delete,
+            format!("threads/{T}?key=stop-1"),
+            None,
+            "team.stop",
+            json!({"threadId":T,"operationId":"stop-1"}),
         ),
         (
             Verb::Create,
@@ -705,7 +717,10 @@ fn cancelling_an_ask_is_a_delete() {
         &refused(Verb::Delete, &format!("discovery/{I}"), Some("stop")),
         &["delete discovery/<invocationId>", "no body"],
     );
-    for path in [format!("threads/{T}"), format!("knowledge/{D}")] {
+    for path in [
+        format!("threads/{T}/questions/{Q}"),
+        format!("knowledge/{D}"),
+    ] {
         let error = refused(Verb::Delete, &path, None);
         assert_eq!(error["code"], "method_not_allowed", "{path}");
     }
@@ -783,8 +798,11 @@ fn calls_that_moved_to_another_verb_name_it() {
 fn wrong_paths_and_verbs_return_the_ontology_section() {
     let thread_update = refused(Verb::Update, "threads/x", Some("x"));
     assert_eq!(thread_update["ontology"], section("threads"));
-    assert_eq!(thread_update["allow"], json!(["read", "message"]));
-    says(&thread_update, &["update", "threads/x", "read", "message"]);
+    assert_eq!(thread_update["allow"], json!(["read", "delete", "message"]));
+    says(
+        &thread_update,
+        &["update", "threads/x", "read", "delete", "message"],
+    );
 
     let create_thread = refused(Verb::Create, "threads", Some("Build checkout"));
     assert_eq!(create_thread["code"], "method_not_allowed");
@@ -846,6 +864,7 @@ fn writes_need_a_key_and_refusals_teach_it() {
             format!("threads/{T}/deliveries/{D}/retries"),
             None,
         ),
+        (Verb::Delete, format!("threads/{T}"), None),
     ] {
         let error = refused(verb, &path, body);
         assert_eq!(error["code"], "invalid_input", "{path}");
