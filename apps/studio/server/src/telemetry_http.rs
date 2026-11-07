@@ -81,11 +81,16 @@ pub async fn observe(request: Request, next: Next) -> Response {
         .get::<axum::extract::MatchedPath>()
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "unmatched".into());
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
+    let elapsed = started.elapsed();
+    // Standard browser timing separates Studio work from transport and rendering.
+    if let Ok(value) = format!("studio;dur={:.2}", elapsed.as_secs_f64() * 1000.0).parse() {
+        response.headers_mut().append("server-timing", value);
+    }
     if let Some(exporter) = exporter {
         let trace = Uuid::new_v4().simple().to_string();
         let span = Uuid::new_v4().simple().to_string();
-        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+started.elapsed().as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
+        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
         if exporter.try_send(body).is_err() {
             tracing::warn!("Studio telemetry queue full; sample dropped");
         }
@@ -264,6 +269,26 @@ pub(crate) fn native_inference(
 #[cfg(test)]
 mod native_tests {
     use super::*;
+    #[tokio::test]
+    async fn http_timing_is_available_without_an_exporter() {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(observe));
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let timing = response.headers()["server-timing"].to_str().unwrap();
+        let duration: f64 = timing.strip_prefix("studio;dur=").unwrap().parse().unwrap();
+        assert!(duration.is_finite() && duration >= 0.0);
+    }
+
     #[test]
     fn native_telemetry_replaces_claimed_identity_and_rejects_payloads() {
         let org = Uuid::new_v4();

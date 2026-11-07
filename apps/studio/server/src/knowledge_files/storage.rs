@@ -1,13 +1,27 @@
 //! S3 versions are opaque. No caller-supplied key or version crosses this boundary.
 use super::*;
 use object_store::{GetOptions, ObjectStore, aws::AmazonS3Builder, path::Path};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone)]
 pub struct Storage {
     store: Arc<dyn ObjectStore>,
     identity: String,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+struct Configuration {
+    endpoint: String,
+    bucket: String,
+    region: String,
+    access_key: String,
+    secret_key: String,
+}
+
+// Retain one installation configuration. All values, including credentials, must
+// still match the environment before its connection pool can be reused.
+type Store = Mutex<Option<(Configuration, Storage)>>;
+static STORE: OnceLock<Store> = OnceLock::new();
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +39,10 @@ impl ObjectRef {
 }
 
 impl Storage {
+    pub(super) fn identity(&self) -> &str {
+        &self.identity
+    }
+
     /// Configure the owning service, never the agent workload, with S3 credentials.
     pub fn configured() -> AppResult<Self> {
         let env = |key| {
@@ -32,39 +50,39 @@ impl Storage {
                 AppError::Unavailable(format!("Configure {key} on the knowledge service."))
             })
         };
-        let endpoint = env("SYSTEM_KNOWLEDGE_S3_ENDPOINT")?;
-        let bucket = env("SYSTEM_KNOWLEDGE_S3_BUCKET")?;
-        let url = url::Url::parse(&endpoint)
-            .map_err(|_| AppError::Invalid("Invalid storage endpoint.".into()))?;
-        let local =
-            url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
-        if (!local && url.scheme() != "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err(AppError::Invalid(
-                "Storage requires HTTPS or explicit local loopback.".into(),
-            ));
-        }
-        let store = AmazonS3Builder::new()
-            .with_endpoint(&endpoint)
-            .with_bucket_name(&bucket)
-            .with_region(
-                std::env::var("SYSTEM_KNOWLEDGE_S3_REGION").unwrap_or_else(|_| "us-east-1".into()),
-            )
-            .with_access_key_id(env("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY")?)
-            .with_secret_access_key(env("SYSTEM_KNOWLEDGE_S3_SECRET_KEY")?)
-            .with_allow_http(local)
-            .with_virtual_hosted_style_request(false)
-            .build()
-            .map_err(|_| {
-                AppError::Unavailable("Knowledge object storage configuration failed.".into())
-            })?;
-        Ok(Self {
-            store: Arc::new(store),
-            identity: format!("{}/{bucket}", endpoint.trim_end_matches('/')),
+        Self::from_configuration(Configuration {
+            endpoint: env("SYSTEM_KNOWLEDGE_S3_ENDPOINT")?,
+            bucket: env("SYSTEM_KNOWLEDGE_S3_BUCKET")?,
+            region: std::env::var("SYSTEM_KNOWLEDGE_S3_REGION")
+                .unwrap_or_else(|_| "us-east-1".into()),
+            access_key: env("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY")?,
+            secret_key: env("SYSTEM_KNOWLEDGE_S3_SECRET_KEY")?,
         })
     }
+
+    fn from_configuration(configuration: Configuration) -> AppResult<Self> {
+        let store = STORE.get_or_init(Default::default);
+        if let Some(storage) = store.lock().ok().and_then(|cached| {
+            cached
+                .as_ref()
+                .filter(|(saved, _)| saved == &configuration)
+                .map(|(_, storage)| storage.clone())
+        }) {
+            return Ok(storage);
+        }
+        let storage = configuration.build()?;
+        if let Ok(mut cached) = store.lock() {
+            // A concurrent request may have finished building this configuration.
+            if let Some((saved, existing)) = cached.as_ref()
+                && saved == &configuration
+            {
+                return Ok(existing.clone());
+            }
+            *cached = Some((configuration, storage.clone()));
+        }
+        Ok(storage)
+    }
+
     pub async fn put(&self, key: &str, bytes: Vec<u8>) -> AppResult<ObjectRef> {
         let sha256 = digest(&bytes);
         let result = self
@@ -126,5 +144,98 @@ impl Storage {
             ));
         }
         Ok(bytes.to_vec())
+    }
+}
+
+impl Configuration {
+    fn build(&self) -> AppResult<Storage> {
+        let url = url::Url::parse(&self.endpoint)
+            .map_err(|_| AppError::Invalid("Invalid storage endpoint.".into()))?;
+        let local =
+            url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
+        if (!local && url.scheme() != "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(AppError::Invalid(
+                "Storage requires HTTPS or explicit local loopback.".into(),
+            ));
+        }
+        let store = AmazonS3Builder::new()
+            .with_endpoint(&self.endpoint)
+            .with_bucket_name(&self.bucket)
+            .with_region(&self.region)
+            .with_access_key_id(&self.access_key)
+            .with_secret_access_key(&self.secret_key)
+            .with_allow_http(local)
+            .with_virtual_hosted_style_request(false)
+            .build()
+            .map_err(|_| {
+                AppError::Unavailable("Knowledge object storage configuration failed.".into())
+            })?;
+        Ok(Storage {
+            store: Arc::new(store),
+            identity: format!("{}/{}", self.endpoint.trim_end_matches('/'), self.bucket),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configuration() -> Configuration {
+        Configuration {
+            endpoint: "http://127.0.0.1:19000".into(),
+            bucket: format!("cache-fixture-{}", Uuid::new_v4()),
+            region: "us-east-1".into(),
+            access_key: "fixture-access".into(),
+            secret_key: "fixture-secret".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn stores_reuse_only_the_complete_configuration() {
+        let original = configuration();
+        let first = Storage::from_configuration(original.clone()).unwrap();
+        let again = Storage::from_configuration(original.clone()).unwrap();
+        assert!(Arc::ptr_eq(&first.store, &again.store));
+
+        let changes = [
+            Configuration {
+                endpoint: "http://localhost:19000".into(),
+                ..original.clone()
+            },
+            Configuration {
+                bucket: "another-bucket".into(),
+                ..original.clone()
+            },
+            Configuration {
+                region: "us-west-2".into(),
+                ..original.clone()
+            },
+            Configuration {
+                access_key: "rotated-access".into(),
+                ..original.clone()
+            },
+            Configuration {
+                secret_key: "rotated-secret".into(),
+                ..original.clone()
+            },
+        ];
+        for changed in changes {
+            let storage = Storage::from_configuration(changed.clone()).unwrap();
+            assert!(!Arc::ptr_eq(&first.store, &storage.store));
+            let again = Storage::from_configuration(changed).unwrap();
+            assert!(Arc::ptr_eq(&storage.store, &again.store));
+        }
+        let invalid = Configuration {
+            endpoint: "http://storage.example".into(),
+            ..original
+        };
+        assert!(matches!(
+            Storage::from_configuration(invalid),
+            Err(AppError::Invalid(_))
+        ));
     }
 }

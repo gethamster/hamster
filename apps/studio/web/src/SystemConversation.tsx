@@ -40,6 +40,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   const [sessionEnded,setSessionEnded]=useState(false);
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
+  const delivery=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
   const streamCursor=useRef<AgentStreamCursor|null>(null);
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
@@ -55,7 +56,29 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
-  function select(id:string|null){stream.current?.abort();generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
+  async function observe(targetId:string,sessionId:string|undefined,controller:AbortController,current:number){
+    const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
+    try{
+      // Stored history paints first; resume live events at its session-bound cursor.
+      let nextIndex=agentStreamStart(streamCursor.current,sessionId);
+      const query=new URLSearchParams({startIndex:String(nextIndex)});
+      if(sessionId)query.set('sessionId',sessionId);
+      await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
+        if(!isCurrent()||event.$eve)return;
+        nextIndex++;
+        if(sessionId&&(streamCursor.current?.sessionId!==sessionId||nextIndex>streamCursor.current.nextIndex))streamCursor.current={sessionId,nextIndex};
+        publish(appendAgentEvent(events.current,event));
+        if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
+      },controller.signal);
+      if(isCurrent()){
+        intelligence.refresh();
+        const latest=await request(`/api/v1/conversations/${targetId}`,{signal:controller.signal});
+        if(isCurrent())publish(mergeAgentHistory(events.current,latest.events||[]));
+      }
+    }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
+    finally{if(stream.current===controller)stream.current=null;}
+  }
+  function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
     if(pending)return;
     if(transferDraft)copyDraftTo([orgId,"chief","new","composer"]);
@@ -95,6 +118,10 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         const cursor=conversation.streamCursor as AgentStreamCursor|undefined;
         if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
         publish(mergeAgentHistory(events.current,conversation.events||[]));setLoadError("");
+        if(conversation.agentSessionId&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
+          const controller=new AbortController();stream.current=controller;
+          void observe(conversationId,conversation.agentSessionId,controller,generation.current);
+        }
       }
     }catch(cause){if(!abort.signal.aborted)setLoadError((cause as Error).message);}finally{loading=false;}};
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
@@ -110,28 +137,13 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     if(pending||responding||sessionEnded||!draft.trim())return;
     if(!withinTextLimit(draft,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
     setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");
-    const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
-    const ownsDelivery=()=>generation.current===current&&stream.current===controller;
+    const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
+    const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
-    const resume=streamCursor.current;
     let targetId=conversationId;
     let created:Conversation|undefined;
-    async function observe(sessionId?:string){
-      try{
-        // The stream belongs to the current runtime session, not all persisted generations.
-        let nextIndex=agentStreamStart(resume,sessionId);
-        const query=new URLSearchParams({startIndex:String(nextIndex)});
-        if(sessionId)query.set('sessionId',sessionId);
-        await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
-          if(!isCurrent()||event.$eve)return;
-          nextIndex++;
-          if(sessionId&&(streamCursor.current?.sessionId!==sessionId||nextIndex>streamCursor.current.nextIndex))streamCursor.current={sessionId,nextIndex};
-          publish(appendAgentEvent(events.current,event));
-          if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
-        },controller.signal);
-        if(isCurrent()){intelligence.refresh();const latest=await request(`/api/v1/conversations/${targetId}`,{signal:controller.signal});if(isCurrent())publish(mergeAgentHistory(events.current,latest.events||[]));}
-      }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
-    }
+    const waiting=pendingMessage(events.current,draft);
+    awaitingDelivery.current=waiting;setOutbox(waiting);
     try{
       if(!targetId){
         const conversation:Conversation=await durableAction(`chief-create:${orgId}:${projectId}:personal`,{orgId,projectId,scope:"personal"},operation=>post<Conversation>("/api/v1/conversations",{...operation.value,operationId:operation.operationId}));
@@ -145,14 +157,14 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       });
       if(!ownsDelivery())return;clearDraft();if(created)remember(created);setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
       // Delivery is complete; observing future events may never reach EOF.
-      if(isCurrent())void observe(receipt.agentSessionId);
+      if(isCurrent())void observe(targetId,receipt.agentSessionId,controller,current);
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
       setError((cause as Error).message);
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
-    finally{if(ownsDelivery())setPending(false);}
+    finally{if(ownsDelivery()){delivery.current=null;setPending(false);}}
   }
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;

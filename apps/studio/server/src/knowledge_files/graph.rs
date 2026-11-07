@@ -400,23 +400,37 @@ pub fn term_json(term: &okf::TermSpec) -> Value {
     })
 }
 
-type Cache = Mutex<VecDeque<((Uuid, Uuid), Arc<Graph>)>>;
+type Cache = Mutex<VecDeque<((Uuid, Uuid, String), Arc<Graph>)>>;
+static CACHE: OnceLock<Cache> = OnceLock::new();
 
-/// Small per-process cache keyed by project and exact revision; safe to drop at any time.
-pub fn cached(project: Uuid, revision: Uuid, build: impl FnOnce() -> Graph) -> Arc<Graph> {
-    static CACHE: OnceLock<Cache> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    if let Some(hit) = cache.lock().ok().and_then(|c| {
-        c.iter()
-            .find(|(k, _)| *k == (project, revision))
-            .map(|(_, g)| g.clone())
-    }) {
+/// Immutable graphs belong to an exact project revision in one object store.
+pub fn cached_graph(project: Uuid, revision: Uuid, storage: &str) -> Option<Arc<Graph>> {
+    CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .ok()
+        .and_then(|cache| {
+            cache
+                .iter()
+                .find(|((p, r, s), _)| *p == project && *r == revision && s == storage)
+                .map(|(_, graph)| graph.clone())
+        })
+}
+
+/// Retains at most sixteen immutable revisions. Caller-specific permissions are never cached.
+pub fn cached(
+    project: Uuid,
+    revision: Uuid,
+    storage: &str,
+    build: impl FnOnce() -> Graph,
+) -> Arc<Graph> {
+    if let Some(hit) = cached_graph(project, revision, storage) {
         return hit;
     }
     let graph = Arc::new(build());
-    if let Ok(mut c) = cache.lock() {
-        c.push_front(((project, revision), graph.clone()));
-        c.truncate(16);
+    if let Ok(mut cache) = CACHE.get_or_init(Default::default).lock() {
+        cache.push_front(((project, revision, storage.to_owned()), graph.clone()));
+        cache.truncate(16);
     }
     graph
 }

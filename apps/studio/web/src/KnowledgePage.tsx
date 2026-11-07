@@ -1,6 +1,6 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { useEffect, useState, useRef } from "react";
-import { request, post, operationId } from "./api";
+import { apiSession, request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
@@ -31,7 +31,8 @@ const standings = [["", "All"], ...STANDING_GROUPS];
 /** Browse canonical OKF documents and open their content in the shared panels. */
 export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const [projects, setProjects] = useState<{ id: string; name: string }[]>(() =>
+    (apiSession()?.projects || []).filter(project => !orgId || project.orgId === orgId));
   const [selectedProject, selectProject] = useProjectSelection(orgId || "", projects);
   const stacked = useStackedPanes();
   const lastRouteProject = useRef<string | null>(null);
@@ -78,12 +79,10 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
     if (!route.project) return;
     const controller = new AbortController();
     const paths = knowledgeListPaths(route.project, query, standing);
-    const timer = setTimeout(() => {
-      void Promise.all(paths.map(path => request<{ results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })))
+    void Promise.all(paths.map(path => request<{ results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })))
         .then(values => { if (!controller.signal.aborted) { setResults(mergeKnowledgeResults(values, !!query.trim())); setListError(""); } })
         .catch(failure => { if (!controller.signal.aborted) setListError(failure instanceof Error ? failure.message : "Search failed."); });
-    }, 200);
-    return () => { clearTimeout(timer); controller.abort(); };
+    return () => controller.abort();
   }, [route.project, query, standing, reload]);
   useEffect(() => {
     setView(null);

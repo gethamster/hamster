@@ -2,7 +2,17 @@
 use super::*;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use reqwest::Method as HttpMethod;
-use std::{env, path::PathBuf, time::Duration};
+use std::{env, path::PathBuf, sync::LazyLock, time::Duration};
+
+// Requests carry the current installation's credentials; the shared transport
+// only retains connections and TLS configuration.
+static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+});
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -143,12 +153,10 @@ impl ZitadelClient {
     pub fn new(config: IdentityConfig) -> AppResult<Self> {
         Ok(Self {
             config,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(15))
-                .build()
-                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?,
+            client: HTTP
+                .as_ref()
+                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?
+                .clone(),
         })
     }
     pub async fn service_token(&self) -> AppResult<String> {

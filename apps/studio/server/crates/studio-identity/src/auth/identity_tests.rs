@@ -331,3 +331,57 @@ async fn postgres_session_reports_organization_and_installation_management() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn identity_transport_reuses_connections_without_caching_credentials() -> anyhow::Result<()> {
+    use axum::{extract::ConnectInfo, http::HeaderMap, routing::get};
+    use std::{collections::HashSet, io::Write, net::SocketAddr, sync::Mutex};
+    let peers = Arc::new(Mutex::new(HashSet::new()));
+    let observed = peers.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = Router::new().route(
+        "/probe",
+        get(
+            move |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| {
+                let observed = observed.clone();
+                async move {
+                    observed.lock().unwrap().insert(peer);
+                    Json(json!({"authorization":headers["authorization"].to_str().unwrap()}))
+                }
+            },
+        ),
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+    });
+    for token in [
+        "first-disposable-test-token",
+        "second-disposable-test-token",
+    ] {
+        let mut credential = tempfile::NamedTempFile::new()?;
+        writeln!(credential, "{token}")?;
+        let client = identity::ZitadelClient::new(identity::IdentityConfig {
+            api_url: format!("http://{address}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "test".into(),
+            client_secret_file: None,
+            org_id: "test".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })?;
+        let response = client.request(reqwest::Method::GET, "/probe", None).await?;
+        assert_eq!(response["authorization"], format!("Bearer {token}"));
+    }
+    assert_eq!(peers.lock().unwrap().len(), 1);
+    server.abort();
+    Ok(())
+}
