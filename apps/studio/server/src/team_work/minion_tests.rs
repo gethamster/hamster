@@ -1974,10 +1974,16 @@ async fn stopped_thread(
     dispatch.commit().await?;
     assert_eq!(stopped["state"], "stopped");
     assert_eq!(stopped["attention"]["stage"], "Execution stopped");
+    // The progress names the member, never their id.
     assert!(
-        stopped["progress"].as_str().unwrap().starts_with(&format!(
-            "Stopped by verified member {actor}. Last progress: "
-        )),
+        stopped["progress"]
+            .as_str()
+            .unwrap()
+            .starts_with("Stopped by Minion contract. Last progress: ")
+            && !stopped["progress"]
+                .as_str()
+                .unwrap()
+                .contains(&actor.to_string()),
         "{stopped}"
     );
     let deliveries: Vec<(String, String, Option<String>)> = sqlx::query_as(
@@ -2051,6 +2057,30 @@ async fn stopped_thread(
         .await,
         Err(AppError::Conflict(_))
     ));
+    // A name reads as one line; a member with no readable name is named only as a member.
+    let blank = Uuid::new_v4();
+    let spaced = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,E'\\n'),($2,E' Ada\\n\\tLovelace ')")
+        .bind(blank)
+        .bind(spaced)
+        .execute(pool)
+        .await?;
+    for (stopper, expected) in [
+        (Uuid::new_v4(), "Stopped by a member."),
+        (blank, "Stopped by a member."),
+        (spaced, "Stopped by Ada Lovelace."),
+    ] {
+        let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+        let mut tx = pool.begin().await?;
+        super::super::stop_in_tx(&mut tx, stopper, thread).await?;
+        tx.commit().await?;
+        let progress: String =
+            sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        assert!(progress.starts_with(expected), "{progress}");
+    }
     Ok(())
 }
 

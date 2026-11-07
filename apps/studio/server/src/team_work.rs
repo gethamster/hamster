@@ -564,6 +564,10 @@ pub(crate) async fn member_stop(
 /// runtime's calls are refused at once and the lifecycle owner retires the
 /// environment (`minion::desired`). Delivered messages, progress and results stay.
 /// Stopping stopped work changes nothing; completed work has nothing left to stop.
+/// Progress names the member by display name, as knowledge receipts name their `actor`
+/// (`knowledge_files/acceptance.rs`); their id stays in the audit row each caller writes
+/// (Studio's `stop` command in `workspace/commands.rs`, a connected client's
+/// `agent.operation` in `agent_access::audit_operation`).
 async fn stop_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actor: Uuid,
@@ -584,9 +588,9 @@ async fn stop_in_tx(
         }
         _ => {}
     }
-    sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_work SET state='stopped',progress='Stopped by '||COALESCE((SELECT NULLIF(btrim(regexp_replace(name,'\\s+',' ','g')),'') FROM users WHERE id=$2),'a member')||'.'||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(format!("Stopped by verified member {actor}."))
+        .bind(actor)
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
