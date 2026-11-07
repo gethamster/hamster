@@ -578,6 +578,67 @@ async fn a_provider_failure_event_reaches_the_client_and_settles_failed() {
     assert!(receipt["output_tokens"].is_null());
 }
 
+/// An OpenAI response that stops at the output-token limit is a finished, billed call:
+/// the client reads `response.incomplete` as a length finish, so the body ends cleanly
+/// and the call settles completed with the usage the provider reported.
+#[tokio::test]
+async fn an_incomplete_response_settles_its_usage_receipt() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    let incomplete = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":2,\"output_tokens\":12}}}\n\n";
+    f.upstream(incomplete).await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(response.into_body(), 8192).await.unwrap(),
+        incomplete
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let requests = f.studio.received_requests().await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/complete")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(receipt["outcome"], "completed");
+    assert_eq!(receipt["input_tokens"], 2);
+    assert_eq!(receipt["output_tokens"], 12);
+}
+
+/// The native client ignores a Google chunk whose `error` is null. Were it a failure
+/// here, the broker would end the body cleanly and the client would accept the partial
+/// output as a finished call; as a plain chunk, a body with no terminal receipt is
+/// interrupted instead.
+#[test]
+fn a_null_google_error_is_not_a_provider_failure() {
+    let mut usage = super::stream::Usage::default();
+    usage
+        .push(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}],\"error\":null}\n\n",
+            google::ROUTE,
+        )
+        .unwrap();
+    assert!(!usage.failed);
+    assert_eq!(usage.receipt(), None);
+    usage
+        .push(
+            b"data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}\n\n",
+            google::ROUTE,
+        )
+        .unwrap();
+    assert!(usage.failed);
+}
+
 #[test]
 fn event_parser_handles_split_receipts_and_anthropic_cached_input() {
     let mut usage = super::stream::Usage::default();

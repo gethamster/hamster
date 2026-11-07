@@ -203,7 +203,11 @@ impl Usage {
                         })
                     }),
                 };
-                if provider == crate::google::ROUTE && value.get("error").is_some() {
+                // A null `error` is no failure, as in the native client: relayed as one, the
+                // body would end cleanly with nothing the client reads as an error.
+                if provider == crate::google::ROUTE
+                    && value.get("error").is_some_and(|error| !error.is_null())
+                {
                     self.failed = true;
                     return Ok(());
                 }
@@ -229,7 +233,9 @@ impl Usage {
                     }
                 }
                 match (provider, value["type"].as_str()) {
-                    ("openai.responses", Some("response.completed")) => {
+                    // An incomplete response (the output-token limit, a content filter) is
+                    // still a finished, billed one with its own usage receipt.
+                    ("openai.responses", Some("response.completed" | "response.incomplete")) => {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.input = value["response"]["usage"]["input_tokens"].as_u64();
                         self.output = value["response"]["usage"]["output_tokens"].as_u64();
@@ -261,7 +267,6 @@ impl Usage {
                         self.failed = true;
                         return Ok(());
                     }
-                    (_, Some("response.incomplete")) => anyhow::bail!("provider execution failed"),
                     _ => {}
                 }
             }
