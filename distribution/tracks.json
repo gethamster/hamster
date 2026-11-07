@@ -22,9 +22,9 @@
               "uri": "https://dl.tryhamster.dev/releases/components/agent/local-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223/agent.oci.tar"
             },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/agent@sha256:b4e39a63ff782db934640fe4b722106c9bb5567f137a5144a45779dca5dc0658",
-              "sha256": "b4e39a63ff782db934640fe4b722106c9bb5567f137a5144a45779dca5dc0658",
-              "bytes": 868
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:cf9bd89ff0b2a87725b98d87add3765c2bc453bcba10ac5b20d7c7dc5e01793e",
+              "sha256": "cf9bd89ff0b2a87725b98d87add3765c2bc453bcba10ac5b20d7c7dc5e01793e",
+              "bytes": 953
             },
             "local-darwin-arm64": {
               "bytes": 35576370,
@@ -48,6 +48,10 @@
               "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
               "version": "f3171d74999420e4f8997f66354782317196b0e7"
             },
+            "kubernetes-linux-x86_64": {
+              "version": "f3171d74999420e4f8997f66354782317196b0e7-hosted-6f71dd22",
+              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7"
+            },
             "local-linux-x86_64": {
               "source_commit": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7",
               "version": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7"
@@ -55,10 +59,862 @@
             "standalone-linux-x86_64": {
               "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
               "version": "f3171d74999420e4f8997f66354782317196b0e7"
+            }
+          },
+          "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
+        },
+        "clickhouse": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 215557788,
+              "sha256": "eac8f7b924db5fbfdd6c75fee73339c7c656827c0914dd60ed90136d9425ef13",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickhouse-eac8f7b924db5fbf.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 234584736,
+              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz"
+            }
+          },
+          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
+          "version": "26.8.17.4"
+        },
+        "clickstack": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 137215323,
+              "sha256": "b2005f9b41f26d0d3f8c070d0103478b41aa293d3f94d292bd0b2b14d68bdfdf",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickstack-b2005f9b41f26d0d.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 95986588,
+              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz"
+            }
+          },
+          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
+          "version": "2.40.0"
+        },
+        "delivery": {
+          "artifacts": {
+            "artifact-delivery-linux-x86_64": {
+              "bytes": 3001245,
+              "sha256": "07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa",
+              "uri": "https://dl.tryhamster.dev/releases/components/delivery/local-linux-x86_64/a3b919a1ab226eef19cbe443dddf6d9911313d18/07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa/delivery-linux-amd64.tar.gz"
+            }
+          },
+          "source_commit": "a3b919a1ab226eef19cbe443dddf6d9911313d18",
+          "version": "a3b919a1ab226eef19cbe443dddf6d9911313d18"
+        },
+        "go": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 47348392,
+              "sha256": "89715959376efe613e8c7a3d4151d41698c741193f3c9b4800f88ef4622070f8",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-go-89715959376efe61.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 51761655,
+              "sha256": "103d349e6413fc1975c5571501db510088aa41bf78c7a815b8899a75f8d878d9",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-go-103d349e6413fc19.tar.gz"
+            }
+          },
+          "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5",
+          "version": "1.26.10"
+        },
+        "local-sandbox-access": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 5513840,
+              "sha256": "7f59d8db81ec0f37ae7167bc8eba3f4aca747827e9d656ba2e548cfa04ac3016",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.43-local-sandbox.1/system-native-local-darwin-arm64-local-sandbox-access-7f59d8db81ec0f37.tar.gz"
+            }
+          },
+          "source_commit": "827f941922d989debd4d18ee4e852adc502b2fe1",
+          "version": "827f941922d989debd4d18ee4e852adc502b2fe1"
+        },
+        "minio-client": {
+          "artifacts": {
+            "local-linux-x86_64": {
+              "bytes": 10917112,
+              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
+              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz"
+            }
+          },
+          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
+          "version": "git-7394ce0dd2a8-b26370236553"
+        },
+        "model-broker": {
+          "artifacts": {
+            "artifact-model-broker-linux-x86_64": {
+              "bytes": 11873792,
+              "sha256": "0a4a6b5aab3db4ee745512491a42d20ee6a8a0666b501fa6b7a6f9fe5e734ae6",
+              "uri": "https://dl.tryhamster.dev/releases/components/model-broker/local-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/0a4a6b5aab3db4ee745512491a42d20ee6a8a0666b501fa6b7a6f9fe5e734ae6/model-broker.oci.tar"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 2575029,
+              "sha256": "94c4309b2cc1042078775447f1020647d817cf03246259e6ea8461a1a408c84d",
+              "uri": "https://dl.tryhamster.dev/releases/components/model-broker/standalone-linux-x86_64/19d35c13b7fb70b800ef1557e8a4a636eed3ac71/94c4309b2cc1042078775447f1020647d817cf03246259e6ea8461a1a408c84d/model-broker-94c4309b2cc10420.tar.gz"
+            }
+          },
+          "source_commit": "163981a6376ea79a3233ef4563caba9d7c256063",
+          "target_revisions": {
+            "artifact-model-broker-linux-x86_64": {
+              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
+              "version": "f3171d74999420e4f8997f66354782317196b0e7"
+            },
+            "standalone-linux-x86_64": {
+              "source_commit": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71",
+              "version": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71"
+            }
+          },
+          "version": "163981a6376ea79a3233ef4563caba9d7c256063"
+        },
+        "mongodb": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 45854171,
+              "sha256": "d9f171f7c05ea5364b7714254ede65f210acfdf65e4fe35416f8ee3457fb4a3e",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-mongodb-d9f171f7c05ea536.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 110047723,
+              "sha256": "fd5941f7451e12fc288223ba056711a0c1b8c66821b2ef7064e61b54bc9bb215",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-mongodb-fd5941f7451e12fc.tar.gz"
+            }
+          },
+          "source_commit": "ba70b6a13fda907977110bf46e6c8137f5de48f6",
+          "version": "8.0.16"
+        },
+        "native-tools": {
+          "artifacts": {
+            "local-linux-x86_64": {
+              "bytes": 754261,
+              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
+              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz"
+            }
+          },
+          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
+          "version": "git-67d8c828e7bd-d465ab6c5161"
+        },
+        "nginx": {
+          "artifacts": {
+            "kubernetes-linux-x86_64": {
+              "bytes": 6791,
+              "sha256": "7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8",
+              "uri": "oci://docker.io/nginxinc/nginx-unprivileged@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8"
+            }
+          },
+          "source_commit": "61141700fbe3bb03ee7379fd0a5cba5c9c5fc885",
+          "version": "1.28.2-alpine"
+        },
+        "node": {
+          "artifacts": {
+            "local-linux-x86_64": {
+              "bytes": 59137925,
+              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
+              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz"
+            }
+          },
+          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
+          "version": "git-ce7aaf1cee78-b9f78106a5a5"
+        },
+        "openshell": {
+          "artifacts": {
+            "artifact-openshell-linux-x86_64": {
+              "bytes": 44290372,
+              "sha256": "7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5",
+              "uri": "https://dl.tryhamster.dev/releases/components/openshell/local-linux-x86_64/a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7/7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5/openshell-gateway-x86_64-unknown-linux-gnu.tar.gz"
+            },
+            "local-darwin-arm64": {
+              "bytes": 46557995,
+              "sha256": "f5618f7b4a79d114773104f44b1e386e81612a7ddb53d54457759b7a066333d6",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.45-openshell.2/system-native-local-darwin-arm64-openshell-f5618f7b4a79d114.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 55550876,
+              "sha256": "1c65cafac740c43ee9ed6a071e168336868d337c35111771664f6efc0d6e5030",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.56/openshell-1c65cafac740c43e.tar.gz"
+            }
+          },
+          "source_commit": "7aec4f71df49a957884d95378fd4647de6151043",
+          "target_revisions": {
+            "artifact-openshell-linux-x86_64": {
+              "source_commit": "a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7",
+              "version": "a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7"
+            }
+          },
+          "version": "0.1.6-system.6"
+        },
+        "openshell-kata": {
+          "artifacts": {
+            "artifact-openshell-kata-linux-x86_64": {
+              "bytes": 34023792,
+              "sha256": "3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394",
+              "uri": "https://dl.tryhamster.dev/releases/components/openshell-kata/local-linux-x86_64/3c5663358f717b13f0cef5e09a3079b911eb7f7e/3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394/openshell-kata-linux-amd64.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 17545938,
+              "sha256": "6a8906b92e8a0e5a6c39ca85a500c0a64d44976171d9f23f1e3ed853646f52de",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.50/openshell-kata-6a8906b92e8a0e5a.tar.gz"
+            }
+          },
+          "source_commit": "0184b502634357df526263eda02fff11969f9845",
+          "target_revisions": {
+            "artifact-openshell-kata-linux-x86_64": {
+              "source_commit": "3c5663358f717b13f0cef5e09a3079b911eb7f7e",
+              "version": "3c5663358f717b13f0cef5e09a3079b911eb7f7e"
+            }
+          },
+          "version": "0184b502634357df526263eda02fff11969f9845"
+        },
+        "platform": {
+          "artifacts": {
+            "artifact-platform-linux-x86_64": {
+              "bytes": 4343,
+              "sha256": "d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5",
+              "uri": "https://dl.tryhamster.dev/releases/components/platform/local-linux-x86_64/e702ddbb91ac061c6e3d48ec4aaeb5e716856a64/d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5/platform-linux-amd64.tar.gz"
+            }
+          },
+          "source_commit": "e702ddbb91ac061c6e3d48ec4aaeb5e716856a64",
+          "version": "e702ddbb91ac061c6e3d48ec4aaeb5e716856a64"
+        },
+        "postgres": {
+          "artifacts": {
+            "kubernetes-linux-x86_64": {
+              "bytes": 6496,
+              "sha256": "839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
+              "uri": "oci://docker.io/library/postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5"
+            },
+            "local-darwin-arm64": {
+              "bytes": 37654762,
+              "sha256": "ac5304c3c4b5798bfa8651286fcacb6d88e47c74c7e36c6b1d358cd60a728c2b",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-postgres-ac5304c3c4b5798b.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 29244059,
+              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz"
+            }
+          },
+          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
+          "version": "17.11"
+        },
+        "releases": {
+          "artifacts": {
+            "artifact-releases-linux-x86_64": {
+              "bytes": 7902403,
+              "sha256": "e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512",
+              "uri": "https://dl.tryhamster.dev/releases/components/releases/local-linux-x86_64/2a63646a856e4f5cfe87551992e654e2a90fbfda/e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512/releases-linux-amd64.tar.gz"
+            },
+            "local-darwin-arm64": {
+              "bytes": 5529288,
+              "sha256": "650e813b12db8c78b1959d786d10f5a432e0557c38796315e63a2476c1a035db",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-native-local-darwin-arm64-releases-650e813b12db8c78.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 7844799,
+              "sha256": "7ad622d7b65da34e4c4ca777ea80d144ca0904139d5d09d0c7dcfdc1d3ec1acb",
+              "uri": "https://dl.tryhamster.dev/releases/components/releases/local-linux-x86_64/2a63646a856e4f5cfe87551992e654e2a90fbfda/7ad622d7b65da34e4c4ca777ea80d144ca0904139d5d09d0c7dcfdc1d3ec1acb/system-native-local-linux-x86_64-releases-7ad622d7b65da34e.tar.gz"
+            }
+          },
+          "source_commit": "5b177edb13dc81f9d8640aea48cd359f8c5a5ead",
+          "target_revisions": {
+            "artifact-releases-linux-x86_64": {
+              "source_commit": "2a63646a856e4f5cfe87551992e654e2a90fbfda",
+              "version": "2a63646a856e4f5cfe87551992e654e2a90fbfda"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "2a63646a856e4f5cfe87551992e654e2a90fbfda",
+              "version": "2a63646a856e4f5cfe87551992e654e2a90fbfda"
+            }
+          },
+          "version": "0.1.8"
+        },
+        "rust": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 139157936,
+              "sha256": "6a5d340266c2ef997726f6280bc64b06f3161af3d4faca5d8056b887a43b8870",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rust-6a5d340266c2ef99.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 199189377,
+              "sha256": "b8925a2f76444fdf38f595e4730907fcf00a1968bcfa4da7bda6cda02d1e5785",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rust-b8925a2f76444fdf.tar.gz"
+            }
+          },
+          "source_commit": "88d9e12ae178fab0fb5cc050a94da85685d449ea",
+          "version": "1.98.0"
+        },
+        "rustfs": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 88099360,
+              "sha256": "50c3d2ee29568624eca058caac41005c8ceabad47d1d1481688673afe97b5007",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rustfs-50c3d2ee29568624.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 105793697,
+              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz"
+            }
+          },
+          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
+          "version": "1.0.1"
+        },
+        "sandbox-access": {
+          "artifacts": {
+            "artifact-sandbox-access-linux-x86_64": {
+              "bytes": 8795293,
+              "sha256": "a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003",
+              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-access/local-linux-x86_64/75db21aff1dd4f83df8e50e2d8ff9987132b6c5c/a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003/sandbox-access-native-linux-amd64.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 8729773,
+              "sha256": "6593301d57745685d1028aaef8e3e6cc6428fd2f6a029d28399479a0c7fc10e9",
+              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-access/standalone-linux-x86_64/7b23acd6f078e94919f636e3288a129f4e3fd41d/6593301d57745685d1028aaef8e3e6cc6428fd2f6a029d28399479a0c7fc10e9/sandbox-access-6593301d57745685.tar.gz"
+            }
+          },
+          "source_commit": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1",
+          "target_revisions": {
+            "artifact-sandbox-access-linux-x86_64": {
+              "source_commit": "75db21aff1dd4f83df8e50e2d8ff9987132b6c5c",
+              "version": "75db21aff1dd4f83df8e50e2d8ff9987132b6c5c"
+            },
+            "standalone-linux-x86_64": {
+              "source_commit": "7b23acd6f078e94919f636e3288a129f4e3fd41d",
+              "version": "7b23acd6f078e94919f636e3288a129f4e3fd41d"
+            }
+          },
+          "version": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1"
+        },
+        "sandbox-images": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 568368476,
+              "sha256": "efe8e670d3be74fea7bcc471e65904f3208f6a3744520f6e3c3387d4dd51ea82",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.43-local-sandbox.1/system-native-local-darwin-arm64-sandbox-images-efe8e670d3be74fe.tar.gz"
+            }
+          },
+          "source_commit": "827f941922d989debd4d18ee4e852adc502b2fe1",
+          "version": "827f941922d989debd4d18ee4e852adc502b2fe1"
+        },
+        "sandbox-preview": {
+          "artifacts": {
+            "artifact-sandbox-preview-linux-x86_64": {
+              "bytes": 4413767,
+              "sha256": "49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0",
+              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/local-linux-x86_64/f3248c6232112600131cf7c67cbc52194c3a8649/49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0/sandbox-preview-native-linux-amd64.tar.gz"
             },
             "kubernetes-linux-x86_64": {
-              "version": "f3171d74999420e4f8997f66354782317196b0e7",
-              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7"
+              "bytes": 4273,
+              "sha256": "069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/sandbox-preview@sha256:069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 4378634,
+              "sha256": "9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5",
+              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/standalone-linux-x86_64/f3248c6232112600131cf7c67cbc52194c3a8649/9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5/sandbox-preview-9ac1811196749964.tar.gz"
+            }
+          },
+          "source_commit": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c",
+          "target_revisions": {
+            "artifact-sandbox-preview-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            },
+            "kubernetes-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            },
+            "standalone-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            }
+          },
+          "version": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c"
+        },
+        "signals": {
+          "artifacts": {
+            "artifact-signals-linux-x86_64": {
+              "bytes": 6811314,
+              "sha256": "cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464",
+              "uri": "https://dl.tryhamster.dev/releases/components/signals/local-linux-x86_64/3c132c9d50eee8bc66eee2f2ab56f0722893225f/cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464/signals-linux-amd64.tar.gz"
+            },
+            "local-darwin-arm64": {
+              "bytes": 4518440,
+              "sha256": "d75bdf13426d74825eb510a442557672c6eaa644389c30230bba2a019a066aea",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.18-naming.1-mac/system-native-local-darwin-arm64-signals-d75bdf13426d7482.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 6810940,
+              "sha256": "ecbdb3ba155e1a1c8e95bdfc56dda5a91f6c8283468789a29fbae31f9bcd72ab",
+              "uri": "https://dl.tryhamster.dev/releases/components/signals/local-linux-x86_64/3c132c9d50eee8bc66eee2f2ab56f0722893225f/ecbdb3ba155e1a1c8e95bdfc56dda5a91f6c8283468789a29fbae31f9bcd72ab/system-native-local-linux-x86_64-signals-ecbdb3ba155e1a1c.tar.gz"
+            }
+          },
+          "source_commit": "689a6330d5780e770efd4cdef166b0b87dea5d92",
+          "target_revisions": {
+            "artifact-signals-linux-x86_64": {
+              "source_commit": "3c132c9d50eee8bc66eee2f2ab56f0722893225f",
+              "version": "3c132c9d50eee8bc66eee2f2ab56f0722893225f"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "3c132c9d50eee8bc66eee2f2ab56f0722893225f",
+              "version": "3c132c9d50eee8bc66eee2f2ab56f0722893225f"
+            }
+          },
+          "version": "0.1.9"
+        },
+        "studio": {
+          "artifacts": {
+            "artifact-studio-linux-x86_64": {
+              "bytes": 30229936,
+              "sha256": "291b4fe4e4bb2524f2345b3fa57a8f51f09b3945e7e8d7363b653b62e09fc169",
+              "uri": "https://dl.tryhamster.dev/releases/components/studio/local-linux-x86_64/f3248c6232112600131cf7c67cbc52194c3a8649/291b4fe4e4bb2524f2345b3fa57a8f51f09b3945e7e8d7363b653b62e09fc169/studio-native-linux-amd64.tar.gz"
+            },
+            "kubernetes-linux-x86_64": {
+              "bytes": 1248,
+              "sha256": "bf2b571ede79e9c4579043f1f2cac39f6eaad29c91e5fc5c09602ecd8fc3a383",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/studio@sha256:bf2b571ede79e9c4579043f1f2cac39f6eaad29c91e5fc5c09602ecd8fc3a383"
+            },
+            "local-darwin-arm64": {
+              "bytes": 25948642,
+              "sha256": "d1bc68a63fa24e8341f7d8c53dee9f0a00eae3eb022c9e065d297d7372fa8d4b",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-native-local-darwin-arm64-studio-d1bc68a63fa24e83.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 29523793,
+              "sha256": "379ee592ee696759981c96584a679496ac1a455b785d7a2d2323881b86cf50d7",
+              "uri": "https://dl.tryhamster.dev/releases/components/studio/local-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/379ee592ee696759981c96584a679496ac1a455b785d7a2d2323881b86cf50d7/system-native-local-linux-x86_64-studio-379ee592ee696759.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 281817595,
+              "sha256": "5157e3ade986cdc94d99b715cf44db978c6b689d318795a915586e42be66c660",
+              "uri": "https://dl.tryhamster.dev/releases/components/studio/standalone-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/5157e3ade986cdc94d99b715cf44db978c6b689d318795a915586e42be66c660/studio-5157e3ade986cdc9.tar.gz"
+            }
+          },
+          "source_commit": "fd73ce5a768de15808ff3ea61ea71be1b95821d5",
+          "target_revisions": {
+            "artifact-studio-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            },
+            "kubernetes-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
+              "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
+            },
+            "standalone-linux-x86_64": {
+              "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
+              "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
+            }
+          },
+          "version": "fd73ce5a768de15808ff3ea61ea71be1b95821d5"
+        },
+        "system-helper": {
+          "artifacts": {
+            "artifact-system-helper-linux-x86_64": {
+              "bytes": 5888517,
+              "sha256": "01fb10f20c717d350aa897c86a6d11aa0ec1d240b84c10a716121efbe9abfe42",
+              "uri": "https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/da2380be30a32d667f6e1bb6f37a1ddd0af6dea8/01fb10f20c717d350aa897c86a6d11aa0ec1d240b84c10a716121efbe9abfe42/system-helper-linux-amd64.tar.gz"
+            },
+            "local-darwin-arm64": {
+              "bytes": 5228493,
+              "sha256": "b390bdbf030a353c1324d12489b33ab300837a12316fad94b0630e5deccc2219",
+              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390bdbf030a353c.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 5890564,
+              "sha256": "59e6bb81ccff98b64059a9a28799acf1e2caccd58e3a7eb32c915495a9c17e91",
+              "uri": "https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/da2380be30a32d667f6e1bb6f37a1ddd0af6dea8/59e6bb81ccff98b64059a9a28799acf1e2caccd58e3a7eb32c915495a9c17e91/system-native-local-linux-x86_64-system-helper-59e6bb81ccff98b6.tar.gz"
+            }
+          },
+          "source_commit": "29b80ea64b07724e33ec03bbb6a9f6d7649e96b5",
+          "target_revisions": {
+            "artifact-system-helper-linux-x86_64": {
+              "source_commit": "da2380be30a32d667f6e1bb6f37a1ddd0af6dea8",
+              "version": "da2380be30a32d667f6e1bb6f37a1ddd0af6dea8"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "da2380be30a32d667f6e1bb6f37a1ddd0af6dea8",
+              "version": "da2380be30a32d667f6e1bb6f37a1ddd0af6dea8"
+            }
+          },
+          "version": "0.1.13"
+        },
+        "verdict": {
+          "artifacts": {
+            "artifact-verdict-linux-x86_64": {
+              "bytes": 4673889,
+              "sha256": "a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5",
+              "uri": "https://dl.tryhamster.dev/releases/components/verdict/local-linux-x86_64/12dc5ffde515cf34a34a9349adf1fb3141d8e558/a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5/verdict-linux-amd64.tar.gz"
+            }
+          },
+          "source_commit": "12dc5ffde515cf34a34a9349adf1fb3141d8e558",
+          "version": "12dc5ffde515cf34a34a9349adf1fb3141d8e558"
+        },
+        "walgit": {
+          "artifacts": {
+            "local-darwin-arm64": {
+              "bytes": 73581194,
+              "sha256": "10643b2e762a96598e9714bb8a8987cc8ca38ab356bec0d5cca3eeeceb6353c6",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 482280847,
+              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
+              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz"
+            }
+          },
+          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
+          "version": "0.1.0"
+        },
+        "zitadel": {
+          "artifacts": {
+            "artifact-zitadel-linux-x86_64": {
+              "bytes": 52407580,
+              "sha256": "3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3",
+              "uri": "https://dl.tryhamster.dev/releases/components/zitadel/local-linux-x86_64/4219ddc7ecfbedbe371b9e38064eb704608320e7/3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3/zitadel-linux-amd64.tar.gz"
+            },
+            "kubernetes-linux-x86_64": {
+              "bytes": 1609,
+              "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521"
+            },
+            "local-darwin-arm64": {
+              "bytes": 51137639,
+              "sha256": "d50829369721cae393c9af31b9f68b1510f1773d36d43e422aa0d88c47d290c3",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-zitadel-d50829369721cae3.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 52416602,
+              "sha256": "ed9187cde7353760474dc7d31c1b9f91ae5b68c168221b652c6d9fd2a920f718",
+              "uri": "https://dl.tryhamster.dev/releases/components/zitadel/local-linux-x86_64/4219ddc7ecfbedbe371b9e38064eb704608320e7/ed9187cde7353760474dc7d31c1b9f91ae5b68c168221b652c6d9fd2a920f718/system-native-local-linux-x86_64-zitadel-ed9187cde7353760.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 52424995,
+              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
+              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/zitadel-b83bbc3d5a5feb2d.tar.gz"
+            }
+          },
+          "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
+          "target_revisions": {
+            "artifact-zitadel-linux-x86_64": {
+              "source_commit": "4219ddc7ecfbedbe371b9e38064eb704608320e7",
+              "version": "4219ddc7ecfbedbe371b9e38064eb704608320e7"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "4219ddc7ecfbedbe371b9e38064eb704608320e7",
+              "version": "4219ddc7ecfbedbe371b9e38064eb704608320e7"
+            }
+          },
+          "version": "5212a7380abc0e8e8e50949b690bf16248267071"
+        }
+      },
+      "feature_flags": {
+        "studio.release-details": true
+      },
+      "generation": 224,
+      "release_id": "system-9fadc8373dbcbc4b58214860",
+      "targets": {
+        "artifact-adam-linux-x86_64": {
+          "components": [
+            "adam"
+          ],
+          "manifest": {
+            "bytes": 767,
+            "sha256": "be787c7702d532569b20fdfc80ce7cd75ab128f309b6050ed86b2bee742121c0",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/15ff4fce5f55c2a3821f45bd2f4a169c8394729c/f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df.json"
+          }
+        },
+        "artifact-agent-linux-x86_64": {
+          "components": [
+            "agent"
+          ],
+          "manifest": {
+            "bytes": 731,
+            "sha256": "e73be5d8da6156d776ba47279c24f041be04ba9bbc51aec597a4996753c36031",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/agent/f3171d74999420e4f8997f66354782317196b0e7/4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223.json"
+          }
+        },
+        "artifact-delivery-linux-x86_64": {
+          "components": [
+            "delivery"
+          ],
+          "manifest": {
+            "bytes": 755,
+            "sha256": "fa4a70033033190e261751dec821f0e0bd3509959a2341160fd93fdd76b12649",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/delivery/a3b919a1ab226eef19cbe443dddf6d9911313d18/07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa.json"
+          }
+        },
+        "artifact-model-broker-linux-x86_64": {
+          "components": [
+            "model-broker"
+          ],
+          "manifest": {
+            "bytes": 759,
+            "sha256": "4c8685e139c7e906a44f633ff241155bf0e083ad0948412596ed1dddae5899e1",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/model-broker/f3171d74999420e4f8997f66354782317196b0e7/0a4a6b5aab3db4ee745512491a42d20ee6a8a0666b501fa6b7a6f9fe5e734ae6.json"
+          }
+        },
+        "artifact-openshell-kata-linux-x86_64": {
+          "components": [
+            "openshell-kata"
+          ],
+          "manifest": {
+            "bytes": 779,
+            "sha256": "27463d652856390e5d16aa7bf99bc65c52bd3b8e22fcb4ea2f9354b3908cc3e2",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/openshell-kata/3c5663358f717b13f0cef5e09a3079b911eb7f7e/3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394.json"
+          }
+        },
+        "artifact-openshell-linux-x86_64": {
+          "components": [
+            "openshell"
+          ],
+          "manifest": {
+            "bytes": 787,
+            "sha256": "7d208a9b9de019eec573f7190e5ed6198febd1e6ae161bad2b21618b61190133",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/openshell/a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7/7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5.json"
+          }
+        },
+        "artifact-platform-linux-x86_64": {
+          "components": [
+            "platform"
+          ],
+          "manifest": {
+            "bytes": 751,
+            "sha256": "ff8a7579edb7237c80615165e3f89fbd37aab1dfe978e4b6dd46094f222904e7",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/platform/e702ddbb91ac061c6e3d48ec4aaeb5e716856a64/d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5.json"
+          }
+        },
+        "artifact-releases-linux-x86_64": {
+          "components": [
+            "releases"
+          ],
+          "manifest": {
+            "bytes": 755,
+            "sha256": "c39413a32020bd97b757d06b674c08c5510943eadec21915064df777f8923392",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/releases/2a63646a856e4f5cfe87551992e654e2a90fbfda/e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512.json"
+          }
+        },
+        "artifact-sandbox-access-linux-x86_64": {
+          "components": [
+            "sandbox-access"
+          ],
+          "manifest": {
+            "bytes": 787,
+            "sha256": "bec8425d0f4537d0fcb8e52a34836a2894cb0e43c90b0bee71c01c23027e16f0",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/sandbox-access/75db21aff1dd4f83df8e50e2d8ff9987132b6c5c/a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003.json"
+          }
+        },
+        "artifact-sandbox-preview-linux-x86_64": {
+          "components": [
+            "sandbox-preview"
+          ],
+          "manifest": {
+            "bytes": 791,
+            "sha256": "f0c036ae9f3c21584a7599edbe8bedeaa45445d1d796219298ac967917636dfd",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/sandbox-preview/f3248c6232112600131cf7c67cbc52194c3a8649/49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0.json"
+          }
+        },
+        "artifact-signals-linux-x86_64": {
+          "components": [
+            "signals"
+          ],
+          "manifest": {
+            "bytes": 751,
+            "sha256": "7d7cc814771102da8bf8fd8a4df90e33e1d5b1e9b2c0587219ab0d394dfff9c4",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/signals/3c132c9d50eee8bc66eee2f2ab56f0722893225f/cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464.json"
+          }
+        },
+        "artifact-studio-linux-x86_64": {
+          "components": [
+            "studio"
+          ],
+          "manifest": {
+            "bytes": 759,
+            "sha256": "8873cd91871dfb5c26b585d644a9cc4699c8231892db85a4bf4a3013c191169e",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/studio/f3248c6232112600131cf7c67cbc52194c3a8649/291b4fe4e4bb2524f2345b3fa57a8f51f09b3945e7e8d7363b653b62e09fc169.json"
+          }
+        },
+        "artifact-system-helper-linux-x86_64": {
+          "components": [
+            "system-helper"
+          ],
+          "manifest": {
+            "bytes": 775,
+            "sha256": "034f28255f811b0d3e791259324a5077b9409fe0f4727bac423f688bf771fc83",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/system-helper/da2380be30a32d667f6e1bb6f37a1ddd0af6dea8/01fb10f20c717d350aa897c86a6d11aa0ec1d240b84c10a716121efbe9abfe42.json"
+          }
+        },
+        "artifact-verdict-linux-x86_64": {
+          "components": [
+            "verdict"
+          ],
+          "manifest": {
+            "bytes": 751,
+            "sha256": "bc478d41175f33edac08b4aa363ae1646cf30c97b177a916d9dd28200b20f90c",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/verdict/12dc5ffde515cf34a34a9349adf1fb3141d8e558/a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5.json"
+          }
+        },
+        "artifact-zitadel-linux-x86_64": {
+          "components": [
+            "zitadel"
+          ],
+          "manifest": {
+            "bytes": 751,
+            "sha256": "9181e4febb035fe1e32935883c7bfed9a027d2e6759588e48c51fc15ce9dd313",
+            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/zitadel/4219ddc7ecfbedbe371b9e38064eb704608320e7/3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3.json"
+          }
+        },
+        "kubernetes-linux-x86_64": {
+          "components": [
+            "agent",
+            "nginx",
+            "postgres",
+            "sandbox-preview",
+            "studio",
+            "zitadel"
+          ],
+          "manifest": {
+            "uri": "https://dl.tryhamster.dev/releases/component-targets/26bcc4f92d9e69e5c264d44e37df2850fbcd8c201c1094bdf0db2e9eddbe9d60/system-kubernetes-linux-x86_64.json",
+            "sha256": "26bcc4f92d9e69e5c264d44e37df2850fbcd8c201c1094bdf0db2e9eddbe9d60",
+            "bytes": 1727
+          }
+        },
+        "local-darwin-arm64": {
+          "components": [
+            "agent",
+            "clickhouse",
+            "clickstack",
+            "go",
+            "local-sandbox-access",
+            "mongodb",
+            "openshell",
+            "postgres",
+            "releases",
+            "rust",
+            "rustfs",
+            "sandbox-images",
+            "signals",
+            "studio",
+            "system-helper",
+            "walgit",
+            "zitadel"
+          ],
+          "manifest": {
+            "bytes": 9199,
+            "sha256": "0dc2f0b50c0356d089557ffb5109f98122465715361ca158dd0ff4b32c0ddcf9",
+            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-update-local-darwin-arm64.json"
+          }
+        },
+        "local-linux-x86_64": {
+          "components": [
+            "agent",
+            "clickhouse",
+            "clickstack",
+            "go",
+            "minio-client",
+            "mongodb",
+            "native-tools",
+            "node",
+            "postgres",
+            "releases",
+            "rust",
+            "rustfs",
+            "signals",
+            "studio",
+            "system-helper",
+            "walgit",
+            "zitadel"
+          ],
+          "manifest": {
+            "bytes": 10195,
+            "sha256": "91326ffe3b327bcd58ff75f78d40550835086d4aa3045e72228725acf7fb82c6",
+            "uri": "https://dl.tryhamster.dev/releases/foundry-e16d87d90a94ab9b134ffd2c-e6d7b32c6db19f39-linux/system-update-local-linux-x86_64.json"
+          }
+        },
+        "standalone-linux-x86_64": {
+          "components": [
+            "agent",
+            "model-broker",
+            "openshell",
+            "openshell-kata",
+            "sandbox-access",
+            "sandbox-preview",
+            "studio",
+            "zitadel"
+          ],
+          "manifest": {
+            "bytes": 12059,
+            "sha256": "f55eb197ffc591620c68988ff97d66b2713eba7c726993e60f019ff49faf3496",
+            "uri": "https://dl.tryhamster.dev/releases/standalone-v0.1.84/manifest.json"
+          }
+        }
+      }
+    },
+    "early-release": {
+      "components": {
+        "adam": {
+          "artifacts": {
+            "artifact-adam-linux-x86_64": {
+              "bytes": 22366880,
+              "sha256": "f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df",
+              "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/15ff4fce5f55c2a3821f45bd2f4a169c8394729c/f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+            }
+          },
+          "source_commit": "15ff4fce5f55c2a3821f45bd2f4a169c8394729c",
+          "version": "15ff4fce5f55c2a3821f45bd2f4a169c8394729c"
+        },
+        "agent": {
+          "artifacts": {
+            "artifact-agent-linux-x86_64": {
+              "bytes": 83090432,
+              "sha256": "4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223",
+              "uri": "https://dl.tryhamster.dev/releases/components/agent/local-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223/agent.oci.tar"
+            },
+            "kubernetes-linux-x86_64": {
+              "bytes": 868,
+              "sha256": "b4e39a63ff782db934640fe4b722106c9bb5567f137a5144a45779dca5dc0658",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/agent@sha256:b4e39a63ff782db934640fe4b722106c9bb5567f137a5144a45779dca5dc0658"
+            },
+            "local-darwin-arm64": {
+              "bytes": 35576370,
+              "sha256": "6c703fb4a38c0532a60663b73beebc022250a89aeb18eeb512fd6fa6d006fff6",
+              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.2/system-native-local-darwin-arm64-agent-6c703fb4a38c0532.tar.gz"
+            },
+            "local-linux-x86_64": {
+              "bytes": 36960267,
+              "sha256": "259fda21622c000fd80b63c4a79bbb734652e691c5994dbac2c2bba715e58b80",
+              "uri": "https://dl.tryhamster.dev/releases/components/agent/local-linux-x86_64/82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7/259fda21622c000fd80b63c4a79bbb734652e691c5994dbac2c2bba715e58b80/system-native-local-linux-x86_64-agent-259fda21622c000f.tar.gz"
+            },
+            "standalone-linux-x86_64": {
+              "bytes": 37143394,
+              "sha256": "6f71dd228d1f73ec33eeda0d980628f760f5bda1dca24bf0b603dfcb53ffa76f",
+              "uri": "https://dl.tryhamster.dev/releases/components/agent/standalone-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/6f71dd228d1f73ec33eeda0d980628f760f5bda1dca24bf0b603dfcb53ffa76f/agent-6f71dd228d1f73ec.tar.gz"
+            }
+          },
+          "source_commit": "e71aedb5c15b73653eca377e5f93ff8590bfb942",
+          "target_revisions": {
+            "artifact-agent-linux-x86_64": {
+              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
+              "version": "f3171d74999420e4f8997f66354782317196b0e7"
+            },
+            "kubernetes-linux-x86_64": {
+              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
+              "version": "f3171d74999420e4f8997f66354782317196b0e7"
+            },
+            "local-linux-x86_64": {
+              "source_commit": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7",
+              "version": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7"
+            },
+            "standalone-linux-x86_64": {
+              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
+              "version": "f3171d74999420e4f8997f66354782317196b0e7"
             }
           },
           "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
@@ -407,15 +1263,15 @@
               "sha256": "49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0",
               "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/local-linux-x86_64/f3248c6232112600131cf7c67cbc52194c3a8649/49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0/sandbox-preview-native-linux-amd64.tar.gz"
             },
+            "kubernetes-linux-x86_64": {
+              "bytes": 4273,
+              "sha256": "069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e",
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/sandbox-preview@sha256:069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e"
+            },
             "standalone-linux-x86_64": {
               "bytes": 4378634,
               "sha256": "9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5",
               "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/standalone-linux-x86_64/f3248c6232112600131cf7c67cbc52194c3a8649/9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5/sandbox-preview-9ac1811196749964.tar.gz"
-            },
-            "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/sandbox-preview@sha256:069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e",
-              "sha256": "069de246f0df521ff196bb0e79e75576092ce97e8eb8f3aa0824939a08a24e7e",
-              "bytes": 4273
             }
           },
           "source_commit": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c",
@@ -424,13 +1280,13 @@
               "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
               "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
             },
-            "standalone-linux-x86_64": {
+            "kubernetes-linux-x86_64": {
               "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
               "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
             },
-            "kubernetes-linux-x86_64": {
-              "version": "f3248c6232112600131cf7c67cbc52194c3a8649",
-              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            "standalone-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
             }
           },
           "version": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c"
@@ -474,9 +1330,9 @@
               "uri": "https://dl.tryhamster.dev/releases/components/studio/local-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/b72d3eba0e0ea127285e6b851bdd93c5834396131a8c8f75d4b6bbe78efa9b6a/studio-native-linux-amd64.tar.gz"
             },
             "kubernetes-linux-x86_64": {
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/studio@sha256:bf2b571ede79e9c4579043f1f2cac39f6eaad29c91e5fc5c09602ecd8fc3a383",
+              "bytes": 1248,
               "sha256": "bf2b571ede79e9c4579043f1f2cac39f6eaad29c91e5fc5c09602ecd8fc3a383",
-              "bytes": 1248
+              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/oss-releases/studio@sha256:bf2b571ede79e9c4579043f1f2cac39f6eaad29c91e5fc5c09602ecd8fc3a383"
             },
             "local-darwin-arm64": {
               "bytes": 25948642,
@@ -500,6 +1356,10 @@
               "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
               "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
             },
+            "kubernetes-linux-x86_64": {
+              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649",
+              "version": "f3248c6232112600131cf7c67cbc52194c3a8649"
+            },
             "local-linux-x86_64": {
               "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
               "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
@@ -507,10 +1367,6 @@
             "standalone-linux-x86_64": {
               "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
               "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
-            },
-            "kubernetes-linux-x86_64": {
-              "version": "f3248c6232112600131cf7c67cbc52194c3a8649",
-              "source_commit": "f3248c6232112600131cf7c67cbc52194c3a8649"
             }
           },
           "version": "fd73ce5a768de15808ff3ea61ea71be1b95821d5"
@@ -616,9 +1472,9 @@
         }
       },
       "feature_flags": {
-        "studio.release-details": true
+        "studio.release-details": false
       },
-      "generation": 216,
+      "generation": 217,
       "release_id": "system-54ea059abbaeaaa8da9e6289",
       "targets": {
         "artifact-adam-linux-x86_64": {
@@ -781,9 +1637,9 @@
             "zitadel"
           ],
           "manifest": {
-            "uri": "https://dl.tryhamster.dev/releases/component-targets/df134f26a0c7f3b1408330ed99a213166ffdf86f7d154c41f6fe66e37d07676b/system-kubernetes-linux-x86_64.json",
+            "bytes": 1707,
             "sha256": "df134f26a0c7f3b1408330ed99a213166ffdf86f7d154c41f6fe66e37d07676b",
-            "bytes": 1707
+            "uri": "https://dl.tryhamster.dev/releases/component-targets/df134f26a0c7f3b1408330ed99a213166ffdf86f7d154c41f6fe66e37d07676b/system-kubernetes-linux-x86_64.json"
           }
         },
         "local-darwin-arm64": {
@@ -853,844 +1709,6 @@
             "bytes": 12059,
             "sha256": "f55eb197ffc591620c68988ff97d66b2713eba7c726993e60f019ff49faf3496",
             "uri": "https://dl.tryhamster.dev/releases/standalone-v0.1.84/manifest.json"
-          }
-        }
-      }
-    },
-    "early-release": {
-      "components": {
-        "adam": {
-          "artifacts": {
-            "artifact-adam-linux-x86_64": {
-              "bytes": 22366880,
-              "sha256": "f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df",
-              "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/15ff4fce5f55c2a3821f45bd2f4a169c8394729c/f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
-            }
-          },
-          "source_commit": "15ff4fce5f55c2a3821f45bd2f4a169c8394729c",
-          "version": "15ff4fce5f55c2a3821f45bd2f4a169c8394729c"
-        },
-        "agent": {
-          "artifacts": {
-            "artifact-agent-linux-x86_64": {
-              "bytes": 83090432,
-              "sha256": "4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223",
-              "uri": "https://dl.tryhamster.dev/releases/components/agent/local-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223/agent.oci.tar"
-            },
-            "kubernetes-linux-x86_64": {
-              "bytes": 953,
-              "sha256": "654657fe576e517dc9d181f0b4bd8aba48054da954fc298b95daeb04a0948a63",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/native-agent@sha256:654657fe576e517dc9d181f0b4bd8aba48054da954fc298b95daeb04a0948a63"
-            },
-            "local-darwin-arm64": {
-              "bytes": 35576370,
-              "sha256": "6c703fb4a38c0532a60663b73beebc022250a89aeb18eeb512fd6fa6d006fff6",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.41-normal.2/system-native-local-darwin-arm64-agent-6c703fb4a38c0532.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 36960267,
-              "sha256": "259fda21622c000fd80b63c4a79bbb734652e691c5994dbac2c2bba715e58b80",
-              "uri": "https://dl.tryhamster.dev/releases/components/agent/local-linux-x86_64/82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7/259fda21622c000fd80b63c4a79bbb734652e691c5994dbac2c2bba715e58b80/system-native-local-linux-x86_64-agent-259fda21622c000f.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 37143394,
-              "sha256": "6f71dd228d1f73ec33eeda0d980628f760f5bda1dca24bf0b603dfcb53ffa76f",
-              "uri": "https://dl.tryhamster.dev/releases/components/agent/standalone-linux-x86_64/f3171d74999420e4f8997f66354782317196b0e7/6f71dd228d1f73ec33eeda0d980628f760f5bda1dca24bf0b603dfcb53ffa76f/agent-6f71dd228d1f73ec.tar.gz"
-            }
-          },
-          "source_commit": "e71aedb5c15b73653eca377e5f93ff8590bfb942",
-          "target_revisions": {
-            "artifact-agent-linux-x86_64": {
-              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
-              "version": "f3171d74999420e4f8997f66354782317196b0e7"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7",
-              "version": "82d61e2b1cfd5190209c0feb2d7c6de5dc21fef7"
-            },
-            "standalone-linux-x86_64": {
-              "source_commit": "f3171d74999420e4f8997f66354782317196b0e7",
-              "version": "f3171d74999420e4f8997f66354782317196b0e7"
-            }
-          },
-          "version": "e71aedb5c15b73653eca377e5f93ff8590bfb942"
-        },
-        "clickhouse": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 215557788,
-              "sha256": "eac8f7b924db5fbfdd6c75fee73339c7c656827c0914dd60ed90136d9425ef13",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickhouse-eac8f7b924db5fbf.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 234584736,
-              "sha256": "14bc5b5dc7da27578f5d3914f423590843465e08769081de6761f01f252145f1",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickhouse-14bc5b5dc7da2757.tar.gz"
-            }
-          },
-          "source_commit": "20fcd0f7eb7ec2fdb7419f1c3c0f1d9b6669b8c9",
-          "version": "26.8.17.4"
-        },
-        "clickstack": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 137215323,
-              "sha256": "b2005f9b41f26d0d3f8c070d0103478b41aa293d3f94d292bd0b2b14d68bdfdf",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-clickstack-b2005f9b41f26d0d.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 95986588,
-              "sha256": "93f469f258ef79ebd4c6630c090f8eef710a95ca642bed5876f52935f51a0157",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-clickstack-93f469f258ef79eb.tar.gz"
-            }
-          },
-          "source_commit": "b52adf7189445882d73d1f769259b7ad6047b2d1",
-          "version": "2.40.0"
-        },
-        "delivery": {
-          "artifacts": {
-            "artifact-delivery-linux-x86_64": {
-              "bytes": 3001245,
-              "sha256": "07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa",
-              "uri": "https://dl.tryhamster.dev/releases/components/delivery/local-linux-x86_64/a3b919a1ab226eef19cbe443dddf6d9911313d18/07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa/delivery-linux-amd64.tar.gz"
-            }
-          },
-          "source_commit": "a3b919a1ab226eef19cbe443dddf6d9911313d18",
-          "version": "a3b919a1ab226eef19cbe443dddf6d9911313d18"
-        },
-        "go": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 47348392,
-              "sha256": "89715959376efe613e8c7a3d4151d41698c741193f3c9b4800f88ef4622070f8",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-go-89715959376efe61.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 51761655,
-              "sha256": "103d349e6413fc1975c5571501db510088aa41bf78c7a815b8899a75f8d878d9",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-go-103d349e6413fc19.tar.gz"
-            }
-          },
-          "source_commit": "4e8c85f5319d999bfd7617fdc191631e5634e3c5",
-          "version": "1.26.10"
-        },
-        "local-sandbox-access": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 5513840,
-              "sha256": "7f59d8db81ec0f37ae7167bc8eba3f4aca747827e9d656ba2e548cfa04ac3016",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.43-local-sandbox.1/system-native-local-darwin-arm64-local-sandbox-access-7f59d8db81ec0f37.tar.gz"
-            }
-          },
-          "source_commit": "827f941922d989debd4d18ee4e852adc502b2fe1",
-          "version": "827f941922d989debd4d18ee4e852adc502b2fe1"
-        },
-        "minio-client": {
-          "artifacts": {
-            "local-linux-x86_64": {
-              "bytes": 10917112,
-              "sha256": "b26370236553f5e6511db066b494e4f069e360eb5c03e4a269026cbfcfb55658",
-              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-minio-client-b26370236553f5e6.tar.gz"
-            }
-          },
-          "source_commit": "7394ce0dd2a80935aded936b09fa12cbb3cb8096",
-          "version": "git-7394ce0dd2a8-b26370236553"
-        },
-        "model-broker": {
-          "artifacts": {
-            "artifact-model-broker-linux-x86_64": {
-              "bytes": 11873792,
-              "sha256": "0c359ae0a092f6403736e99a79024a10352e23a03ec596a445519d44c8b2cb8f",
-              "uri": "https://dl.tryhamster.dev/releases/components/model-broker/local-linux-x86_64/19d35c13b7fb70b800ef1557e8a4a636eed3ac71/0c359ae0a092f6403736e99a79024a10352e23a03ec596a445519d44c8b2cb8f/model-broker.oci.tar"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 2575029,
-              "sha256": "94c4309b2cc1042078775447f1020647d817cf03246259e6ea8461a1a408c84d",
-              "uri": "https://dl.tryhamster.dev/releases/components/model-broker/standalone-linux-x86_64/19d35c13b7fb70b800ef1557e8a4a636eed3ac71/94c4309b2cc1042078775447f1020647d817cf03246259e6ea8461a1a408c84d/model-broker-94c4309b2cc10420.tar.gz"
-            }
-          },
-          "source_commit": "163981a6376ea79a3233ef4563caba9d7c256063",
-          "target_revisions": {
-            "artifact-model-broker-linux-x86_64": {
-              "source_commit": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71",
-              "version": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71"
-            },
-            "standalone-linux-x86_64": {
-              "source_commit": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71",
-              "version": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71"
-            }
-          },
-          "version": "163981a6376ea79a3233ef4563caba9d7c256063"
-        },
-        "mongodb": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 45854171,
-              "sha256": "d9f171f7c05ea5364b7714254ede65f210acfdf65e4fe35416f8ee3457fb4a3e",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-mongodb-d9f171f7c05ea536.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 110047723,
-              "sha256": "fd5941f7451e12fc288223ba056711a0c1b8c66821b2ef7064e61b54bc9bb215",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-mongodb-fd5941f7451e12fc.tar.gz"
-            }
-          },
-          "source_commit": "ba70b6a13fda907977110bf46e6c8137f5de48f6",
-          "version": "8.0.16"
-        },
-        "native-tools": {
-          "artifacts": {
-            "local-linux-x86_64": {
-              "bytes": 754261,
-              "sha256": "d465ab6c5161fede07e35cfc2cd2e2270cbb513139f992662c43895298ca456b",
-              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-native-tools-d465ab6c5161fede.tar.gz"
-            }
-          },
-          "source_commit": "67d8c828e7bdc01ba93f8ff79765dd424da0c9d7",
-          "version": "git-67d8c828e7bd-d465ab6c5161"
-        },
-        "nginx": {
-          "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 6791,
-              "sha256": "7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8",
-              "uri": "oci://docker.io/nginxinc/nginx-unprivileged@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8"
-            }
-          },
-          "source_commit": "61141700fbe3bb03ee7379fd0a5cba5c9c5fc885",
-          "version": "1.28.2-alpine"
-        },
-        "node": {
-          "artifacts": {
-            "local-linux-x86_64": {
-              "bytes": 59137925,
-              "sha256": "b9f78106a5a5e602b5a50d1e2d0d01d7907e49a74718483526fbd717ec398050",
-              "uri": "https://dl.tryhamster.dev/releases/system-v0.1.12-native.2-small.1/system-native-local-linux-x86_64-node-b9f78106a5a5e602.tar.gz"
-            }
-          },
-          "source_commit": "ce7aaf1cee78b8cf0ce17364260535c418d3ed26",
-          "version": "git-ce7aaf1cee78-b9f78106a5a5"
-        },
-        "openshell": {
-          "artifacts": {
-            "artifact-openshell-linux-x86_64": {
-              "bytes": 44290372,
-              "sha256": "7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5",
-              "uri": "https://dl.tryhamster.dev/releases/components/openshell/local-linux-x86_64/a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7/7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5/openshell-gateway-x86_64-unknown-linux-gnu.tar.gz"
-            },
-            "local-darwin-arm64": {
-              "bytes": 46557995,
-              "sha256": "f5618f7b4a79d114773104f44b1e386e81612a7ddb53d54457759b7a066333d6",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.45-openshell.2/system-native-local-darwin-arm64-openshell-f5618f7b4a79d114.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 55550876,
-              "sha256": "1c65cafac740c43ee9ed6a071e168336868d337c35111771664f6efc0d6e5030",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.56/openshell-1c65cafac740c43e.tar.gz"
-            }
-          },
-          "source_commit": "7aec4f71df49a957884d95378fd4647de6151043",
-          "target_revisions": {
-            "artifact-openshell-linux-x86_64": {
-              "source_commit": "a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7",
-              "version": "a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7"
-            }
-          },
-          "version": "0.1.6-system.6"
-        },
-        "openshell-kata": {
-          "artifacts": {
-            "artifact-openshell-kata-linux-x86_64": {
-              "bytes": 34023792,
-              "sha256": "3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394",
-              "uri": "https://dl.tryhamster.dev/releases/components/openshell-kata/local-linux-x86_64/3c5663358f717b13f0cef5e09a3079b911eb7f7e/3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394/openshell-kata-linux-amd64.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 17545938,
-              "sha256": "6a8906b92e8a0e5a6c39ca85a500c0a64d44976171d9f23f1e3ed853646f52de",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.50/openshell-kata-6a8906b92e8a0e5a.tar.gz"
-            }
-          },
-          "source_commit": "0184b502634357df526263eda02fff11969f9845",
-          "target_revisions": {
-            "artifact-openshell-kata-linux-x86_64": {
-              "source_commit": "3c5663358f717b13f0cef5e09a3079b911eb7f7e",
-              "version": "3c5663358f717b13f0cef5e09a3079b911eb7f7e"
-            }
-          },
-          "version": "0184b502634357df526263eda02fff11969f9845"
-        },
-        "platform": {
-          "artifacts": {
-            "artifact-platform-linux-x86_64": {
-              "bytes": 4343,
-              "sha256": "d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5",
-              "uri": "https://dl.tryhamster.dev/releases/components/platform/local-linux-x86_64/e702ddbb91ac061c6e3d48ec4aaeb5e716856a64/d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5/platform-linux-amd64.tar.gz"
-            }
-          },
-          "source_commit": "e702ddbb91ac061c6e3d48ec4aaeb5e716856a64",
-          "version": "e702ddbb91ac061c6e3d48ec4aaeb5e716856a64"
-        },
-        "postgres": {
-          "artifacts": {
-            "kubernetes-linux-x86_64": {
-              "bytes": 6496,
-              "sha256": "839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5",
-              "uri": "oci://docker.io/library/postgres@sha256:839fbb5a4942a7758dd93e18b42ea5649807491a0545b5eeeb8f0b8bb11857a5"
-            },
-            "local-darwin-arm64": {
-              "bytes": 37654762,
-              "sha256": "ac5304c3c4b5798bfa8651286fcacb6d88e47c74c7e36c6b1d358cd60a728c2b",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-postgres-ac5304c3c4b5798b.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 29244059,
-              "sha256": "409296c0d85e1a16d17c500bf596ed99e7007bea0c9ddb2587ec0c45bc8d34b0",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-postgresql-409296c0d85e1a16.tar.gz"
-            }
-          },
-          "source_commit": "083ac033419f690758508e08c1736089384bbee8",
-          "version": "17.11"
-        },
-        "releases": {
-          "artifacts": {
-            "artifact-releases-linux-x86_64": {
-              "bytes": 7902403,
-              "sha256": "e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512",
-              "uri": "https://dl.tryhamster.dev/releases/components/releases/local-linux-x86_64/2a63646a856e4f5cfe87551992e654e2a90fbfda/e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512/releases-linux-amd64.tar.gz"
-            },
-            "local-darwin-arm64": {
-              "bytes": 5529288,
-              "sha256": "650e813b12db8c78b1959d786d10f5a432e0557c38796315e63a2476c1a035db",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.42-source.2/system-native-local-darwin-arm64-releases-650e813b12db8c78.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 7844799,
-              "sha256": "7ad622d7b65da34e4c4ca777ea80d144ca0904139d5d09d0c7dcfdc1d3ec1acb",
-              "uri": "https://dl.tryhamster.dev/releases/components/releases/local-linux-x86_64/2a63646a856e4f5cfe87551992e654e2a90fbfda/7ad622d7b65da34e4c4ca777ea80d144ca0904139d5d09d0c7dcfdc1d3ec1acb/system-native-local-linux-x86_64-releases-7ad622d7b65da34e.tar.gz"
-            }
-          },
-          "source_commit": "5b177edb13dc81f9d8640aea48cd359f8c5a5ead",
-          "target_revisions": {
-            "artifact-releases-linux-x86_64": {
-              "source_commit": "2a63646a856e4f5cfe87551992e654e2a90fbfda",
-              "version": "2a63646a856e4f5cfe87551992e654e2a90fbfda"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "2a63646a856e4f5cfe87551992e654e2a90fbfda",
-              "version": "2a63646a856e4f5cfe87551992e654e2a90fbfda"
-            }
-          },
-          "version": "0.1.8"
-        },
-        "rust": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 139157936,
-              "sha256": "6a5d340266c2ef997726f6280bc64b06f3161af3d4faca5d8056b887a43b8870",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rust-6a5d340266c2ef99.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 199189377,
-              "sha256": "b8925a2f76444fdf38f595e4730907fcf00a1968bcfa4da7bda6cda02d1e5785",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rust-b8925a2f76444fdf.tar.gz"
-            }
-          },
-          "source_commit": "88d9e12ae178fab0fb5cc050a94da85685d449ea",
-          "version": "1.98.0"
-        },
-        "rustfs": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 88099360,
-              "sha256": "50c3d2ee29568624eca058caac41005c8ceabad47d1d1481688673afe97b5007",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-rustfs-50c3d2ee29568624.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 105793697,
-              "sha256": "42186008cadd4b4f20ab9a5a2c0a892bc1a5b4f0028da4f4afb6ed54a7c239fb",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-rustfs-42186008cadd4b4f.tar.gz"
-            }
-          },
-          "source_commit": "6de965ae3c965a78ff819fbcd7acd4aa44177d92",
-          "version": "1.0.1"
-        },
-        "sandbox-access": {
-          "artifacts": {
-            "artifact-sandbox-access-linux-x86_64": {
-              "bytes": 8795293,
-              "sha256": "a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003",
-              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-access/local-linux-x86_64/29a99d13cbad3b3495626d2aed3baca900c19909/a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003/sandbox-access-native-linux-amd64.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 8729773,
-              "sha256": "6593301d57745685d1028aaef8e3e6cc6428fd2f6a029d28399479a0c7fc10e9",
-              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-access/standalone-linux-x86_64/7b23acd6f078e94919f636e3288a129f4e3fd41d/6593301d57745685d1028aaef8e3e6cc6428fd2f6a029d28399479a0c7fc10e9/sandbox-access-6593301d57745685.tar.gz"
-            }
-          },
-          "source_commit": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1",
-          "target_revisions": {
-            "artifact-sandbox-access-linux-x86_64": {
-              "source_commit": "29a99d13cbad3b3495626d2aed3baca900c19909",
-              "version": "29a99d13cbad3b3495626d2aed3baca900c19909"
-            },
-            "standalone-linux-x86_64": {
-              "source_commit": "7b23acd6f078e94919f636e3288a129f4e3fd41d",
-              "version": "7b23acd6f078e94919f636e3288a129f4e3fd41d"
-            }
-          },
-          "version": "abbb9f99d284782b3b3a777a1efdad68d3cb4eb1"
-        },
-        "sandbox-images": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 568368476,
-              "sha256": "efe8e670d3be74fea7bcc471e65904f3208f6a3744520f6e3c3387d4dd51ea82",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.43-local-sandbox.1/system-native-local-darwin-arm64-sandbox-images-efe8e670d3be74fe.tar.gz"
-            }
-          },
-          "source_commit": "827f941922d989debd4d18ee4e852adc502b2fe1",
-          "version": "827f941922d989debd4d18ee4e852adc502b2fe1"
-        },
-        "sandbox-preview": {
-          "artifacts": {
-            "artifact-sandbox-preview-linux-x86_64": {
-              "bytes": 4413767,
-              "sha256": "49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0",
-              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/local-linux-x86_64/7b23acd6f078e94919f636e3288a129f4e3fd41d/49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0/sandbox-preview-native-linux-amd64.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 4378634,
-              "sha256": "9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5",
-              "uri": "https://dl.tryhamster.dev/releases/components/sandbox-preview/standalone-linux-x86_64/19d35c13b7fb70b800ef1557e8a4a636eed3ac71/9ac1811196749964a7e803b604e5c3caf82f44b5e1cb6ba735f761b21a8debf5/sandbox-preview-9ac1811196749964.tar.gz"
-            }
-          },
-          "source_commit": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c",
-          "target_revisions": {
-            "artifact-sandbox-preview-linux-x86_64": {
-              "source_commit": "7b23acd6f078e94919f636e3288a129f4e3fd41d",
-              "version": "7b23acd6f078e94919f636e3288a129f4e3fd41d"
-            },
-            "standalone-linux-x86_64": {
-              "source_commit": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71",
-              "version": "19d35c13b7fb70b800ef1557e8a4a636eed3ac71"
-            }
-          },
-          "version": "8e84c45fd94ad0d6567ccbd4a6075166faee0d6c"
-        },
-        "signals": {
-          "artifacts": {
-            "artifact-signals-linux-x86_64": {
-              "bytes": 6811314,
-              "sha256": "cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464",
-              "uri": "https://dl.tryhamster.dev/releases/components/signals/local-linux-x86_64/3c132c9d50eee8bc66eee2f2ab56f0722893225f/cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464/signals-linux-amd64.tar.gz"
-            },
-            "local-darwin-arm64": {
-              "bytes": 4518440,
-              "sha256": "d75bdf13426d74825eb510a442557672c6eaa644389c30230bba2a019a066aea",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.18-naming.1-mac/system-native-local-darwin-arm64-signals-d75bdf13426d7482.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 6810940,
-              "sha256": "ecbdb3ba155e1a1c8e95bdfc56dda5a91f6c8283468789a29fbae31f9bcd72ab",
-              "uri": "https://dl.tryhamster.dev/releases/components/signals/local-linux-x86_64/3c132c9d50eee8bc66eee2f2ab56f0722893225f/ecbdb3ba155e1a1c8e95bdfc56dda5a91f6c8283468789a29fbae31f9bcd72ab/system-native-local-linux-x86_64-signals-ecbdb3ba155e1a1c.tar.gz"
-            }
-          },
-          "source_commit": "689a6330d5780e770efd4cdef166b0b87dea5d92",
-          "target_revisions": {
-            "artifact-signals-linux-x86_64": {
-              "source_commit": "3c132c9d50eee8bc66eee2f2ab56f0722893225f",
-              "version": "3c132c9d50eee8bc66eee2f2ab56f0722893225f"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "3c132c9d50eee8bc66eee2f2ab56f0722893225f",
-              "version": "3c132c9d50eee8bc66eee2f2ab56f0722893225f"
-            }
-          },
-          "version": "0.1.9"
-        },
-        "studio": {
-          "artifacts": {
-            "artifact-studio-linux-x86_64": {
-              "bytes": 29852583,
-              "sha256": "b72d3eba0e0ea127285e6b851bdd93c5834396131a8c8f75d4b6bbe78efa9b6a",
-              "uri": "https://dl.tryhamster.dev/releases/components/studio/local-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/b72d3eba0e0ea127285e6b851bdd93c5834396131a8c8f75d4b6bbe78efa9b6a/studio-native-linux-amd64.tar.gz"
-            },
-            "kubernetes-linux-x86_64": {
-              "bytes": 1371,
-              "sha256": "b99a0f661a60d3259424c2abf3aa982032459a35ad0ee254b442b3bece1fb131",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/platform-studio@sha256:b99a0f661a60d3259424c2abf3aa982032459a35ad0ee254b442b3bece1fb131"
-            },
-            "local-darwin-arm64": {
-              "bytes": 25948642,
-              "sha256": "d1bc68a63fa24e8341f7d8c53dee9f0a00eae3eb022c9e065d297d7372fa8d4b",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-native-local-darwin-arm64-studio-d1bc68a63fa24e83.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 29523793,
-              "sha256": "379ee592ee696759981c96584a679496ac1a455b785d7a2d2323881b86cf50d7",
-              "uri": "https://dl.tryhamster.dev/releases/components/studio/local-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/379ee592ee696759981c96584a679496ac1a455b785d7a2d2323881b86cf50d7/system-native-local-linux-x86_64-studio-379ee592ee696759.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 281817595,
-              "sha256": "5157e3ade986cdc94d99b715cf44db978c6b689d318795a915586e42be66c660",
-              "uri": "https://dl.tryhamster.dev/releases/components/studio/standalone-linux-x86_64/a41cc22011b22497d7d1af1439a2018802d9253c/5157e3ade986cdc94d99b715cf44db978c6b689d318795a915586e42be66c660/studio-5157e3ade986cdc9.tar.gz"
-            }
-          },
-          "source_commit": "fd73ce5a768de15808ff3ea61ea71be1b95821d5",
-          "target_revisions": {
-            "artifact-studio-linux-x86_64": {
-              "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
-              "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
-              "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
-            },
-            "standalone-linux-x86_64": {
-              "source_commit": "a41cc22011b22497d7d1af1439a2018802d9253c",
-              "version": "a41cc22011b22497d7d1af1439a2018802d9253c"
-            }
-          },
-          "version": "fd73ce5a768de15808ff3ea61ea71be1b95821d5"
-        },
-        "system-helper": {
-          "artifacts": {
-            "artifact-system-helper-linux-x86_64": {
-              "bytes": 5881574,
-              "sha256": "a209deb1224bd755f61a3660f33ec01c79c1c3e06d9d2c84bd3ea2b9080c0659",
-              "uri": "https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/aedb1ef783a999c87153a254c6aa31a005b0ab6c/a209deb1224bd755f61a3660f33ec01c79c1c3e06d9d2c84bd3ea2b9080c0659/system-helper-linux-amd64.tar.gz"
-            },
-            "local-darwin-arm64": {
-              "bytes": 5228493,
-              "sha256": "b390bdbf030a353c1324d12489b33ab300837a12316fad94b0630e5deccc2219",
-              "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390bdbf030a353c.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 5881849,
-              "sha256": "fc06bd7b0651bf8ac6dbea7976d4cf81b0399e112f868fdd503c556d6e4d60c5",
-              "uri": "https://dl.tryhamster.dev/releases/components/system-helper/local-linux-x86_64/aedb1ef783a999c87153a254c6aa31a005b0ab6c/fc06bd7b0651bf8ac6dbea7976d4cf81b0399e112f868fdd503c556d6e4d60c5/system-native-local-linux-x86_64-system-helper-fc06bd7b0651bf8a.tar.gz"
-            }
-          },
-          "source_commit": "29b80ea64b07724e33ec03bbb6a9f6d7649e96b5",
-          "target_revisions": {
-            "artifact-system-helper-linux-x86_64": {
-              "source_commit": "aedb1ef783a999c87153a254c6aa31a005b0ab6c",
-              "version": "aedb1ef783a999c87153a254c6aa31a005b0ab6c"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "aedb1ef783a999c87153a254c6aa31a005b0ab6c",
-              "version": "aedb1ef783a999c87153a254c6aa31a005b0ab6c"
-            }
-          },
-          "version": "0.1.13"
-        },
-        "verdict": {
-          "artifacts": {
-            "artifact-verdict-linux-x86_64": {
-              "bytes": 4673889,
-              "sha256": "a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5",
-              "uri": "https://dl.tryhamster.dev/releases/components/verdict/local-linux-x86_64/12dc5ffde515cf34a34a9349adf1fb3141d8e558/a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5/verdict-linux-amd64.tar.gz"
-            }
-          },
-          "source_commit": "12dc5ffde515cf34a34a9349adf1fb3141d8e558",
-          "version": "12dc5ffde515cf34a34a9349adf1fb3141d8e558"
-        },
-        "walgit": {
-          "artifacts": {
-            "local-darwin-arm64": {
-              "bytes": 73581194,
-              "sha256": "10643b2e762a96598e9714bb8a8987cc8ca38ab356bec0d5cca3eeeceb6353c6",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-walgit-10643b2e762a9659.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 482280847,
-              "sha256": "a857d0d187f4c282a0ea49196b85a75e99b1900d2340b975db21bf4235e5aff3",
-              "uri": "https://dl.tryhamster.dev/releases/v0.1.14-tracks.1/system-native-local-linux-x86_64-walgit-a857d0d187f4c282.tar.gz"
-            }
-          },
-          "source_commit": "80e9a20b29e29aefd16a4dae6f8e274cce85cca5",
-          "version": "0.1.0"
-        },
-        "zitadel": {
-          "artifacts": {
-            "artifact-zitadel-linux-x86_64": {
-              "bytes": 52407580,
-              "sha256": "3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3",
-              "uri": "https://dl.tryhamster.dev/releases/components/zitadel/local-linux-x86_64/4219ddc7ecfbedbe371b9e38064eb704608320e7/3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3/zitadel-linux-amd64.tar.gz"
-            },
-            "kubernetes-linux-x86_64": {
-              "bytes": 1609,
-              "sha256": "d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521",
-              "uri": "oci://us-central1-docker.pkg.dev/${SYSTEM_PROJECT_ID}/dashboard/zitadel@sha256:d9bdccf3ae352a456a475ad5adef921e1287a3cfd5f488b86c767f91ea32d521"
-            },
-            "local-darwin-arm64": {
-              "bytes": 51137639,
-              "sha256": "d50829369721cae393c9af31b9f68b1510f1773d36d43e422aa0d88c47d290c3",
-              "uri": "https://github.com/gethamster/system/releases/download/v0.1.14-tracks.1/system-native-local-darwin-arm64-zitadel-d50829369721cae3.tar.gz"
-            },
-            "local-linux-x86_64": {
-              "bytes": 52416602,
-              "sha256": "ed9187cde7353760474dc7d31c1b9f91ae5b68c168221b652c6d9fd2a920f718",
-              "uri": "https://dl.tryhamster.dev/releases/components/zitadel/local-linux-x86_64/4219ddc7ecfbedbe371b9e38064eb704608320e7/ed9187cde7353760474dc7d31c1b9f91ae5b68c168221b652c6d9fd2a920f718/system-native-local-linux-x86_64-zitadel-ed9187cde7353760.tar.gz"
-            },
-            "standalone-linux-x86_64": {
-              "bytes": 52424995,
-              "sha256": "b83bbc3d5a5feb2d2305d5937c7d13d2287eeb9bc6003db067452143d96b72d4",
-              "uri": "gs://${SYSTEM_ARTIFACT_BUCKET}/releases/standalone-v0.1.15/zitadel-b83bbc3d5a5feb2d.tar.gz"
-            }
-          },
-          "source_commit": "5212a7380abc0e8e8e50949b690bf16248267071",
-          "target_revisions": {
-            "artifact-zitadel-linux-x86_64": {
-              "source_commit": "4219ddc7ecfbedbe371b9e38064eb704608320e7",
-              "version": "4219ddc7ecfbedbe371b9e38064eb704608320e7"
-            },
-            "local-linux-x86_64": {
-              "source_commit": "4219ddc7ecfbedbe371b9e38064eb704608320e7",
-              "version": "4219ddc7ecfbedbe371b9e38064eb704608320e7"
-            }
-          },
-          "version": "5212a7380abc0e8e8e50949b690bf16248267071"
-        }
-      },
-      "feature_flags": {
-        "studio.release-details": false
-      },
-      "generation": 202,
-      "release_id": "system-9e9ce74add6e7159b085408e",
-      "targets": {
-        "artifact-adam-linux-x86_64": {
-          "components": [
-            "adam"
-          ],
-          "manifest": {
-            "bytes": 767,
-            "sha256": "be787c7702d532569b20fdfc80ce7cd75ab128f309b6050ed86b2bee742121c0",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/15ff4fce5f55c2a3821f45bd2f4a169c8394729c/f3a1be5bf4dbea4c286cbd6eda39aeeaa8c0c12e148306a27dd7201b0ec666df.json"
-          }
-        },
-        "artifact-agent-linux-x86_64": {
-          "components": [
-            "agent"
-          ],
-          "manifest": {
-            "bytes": 731,
-            "sha256": "e73be5d8da6156d776ba47279c24f041be04ba9bbc51aec597a4996753c36031",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/agent/f3171d74999420e4f8997f66354782317196b0e7/4d412bed5d11d9efcd93e47a5370bd99f45e58df846e7111754c449a1935d223.json"
-          }
-        },
-        "artifact-delivery-linux-x86_64": {
-          "components": [
-            "delivery"
-          ],
-          "manifest": {
-            "bytes": 755,
-            "sha256": "fa4a70033033190e261751dec821f0e0bd3509959a2341160fd93fdd76b12649",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/delivery/a3b919a1ab226eef19cbe443dddf6d9911313d18/07d3c722ccdf5177156ce3669bb5c59895d3402423cd08315db3fa72494c37fa.json"
-          }
-        },
-        "artifact-model-broker-linux-x86_64": {
-          "components": [
-            "model-broker"
-          ],
-          "manifest": {
-            "bytes": 759,
-            "sha256": "537acea8403b04ec0b581ea0bde593c1f2b1633cdf033ce4477a02b2aafc17c9",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/model-broker/19d35c13b7fb70b800ef1557e8a4a636eed3ac71/0c359ae0a092f6403736e99a79024a10352e23a03ec596a445519d44c8b2cb8f.json"
-          }
-        },
-        "artifact-openshell-kata-linux-x86_64": {
-          "components": [
-            "openshell-kata"
-          ],
-          "manifest": {
-            "bytes": 779,
-            "sha256": "27463d652856390e5d16aa7bf99bc65c52bd3b8e22fcb4ea2f9354b3908cc3e2",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/openshell-kata/3c5663358f717b13f0cef5e09a3079b911eb7f7e/3d646791c3082710eecf75ec9d7f832853982a7b57f82d015bd0d6ec1b84e394.json"
-          }
-        },
-        "artifact-openshell-linux-x86_64": {
-          "components": [
-            "openshell"
-          ],
-          "manifest": {
-            "bytes": 787,
-            "sha256": "7d208a9b9de019eec573f7190e5ed6198febd1e6ae161bad2b21618b61190133",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/openshell/a5cbb38c4582f5ea3b8fea3aef330e9fbdc5d6c7/7989e3f50c08cb49227bc97b264b27bcb04b400f252ae35c0f97b2a02cc9b1a5.json"
-          }
-        },
-        "artifact-platform-linux-x86_64": {
-          "components": [
-            "platform"
-          ],
-          "manifest": {
-            "bytes": 751,
-            "sha256": "ff8a7579edb7237c80615165e3f89fbd37aab1dfe978e4b6dd46094f222904e7",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/platform/e702ddbb91ac061c6e3d48ec4aaeb5e716856a64/d18f58b9d451a3c69954f021bd593fc1982648c386e1cda39c7bc471ee8590a5.json"
-          }
-        },
-        "artifact-releases-linux-x86_64": {
-          "components": [
-            "releases"
-          ],
-          "manifest": {
-            "bytes": 755,
-            "sha256": "c39413a32020bd97b757d06b674c08c5510943eadec21915064df777f8923392",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/releases/2a63646a856e4f5cfe87551992e654e2a90fbfda/e96f1a341840fab97a39155ff9829477ff1b04d9341f18dae72da243c68e9512.json"
-          }
-        },
-        "artifact-sandbox-access-linux-x86_64": {
-          "components": [
-            "sandbox-access"
-          ],
-          "manifest": {
-            "bytes": 787,
-            "sha256": "8a7a5d68d3b2f133a0a05ea1e3ff27b641931c54ad165d1b567f76a1d059151a",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/sandbox-access/29a99d13cbad3b3495626d2aed3baca900c19909/a0a1d63ee5ae6a447252deacea79875161b7aaf9447055901125cb8cc5713003.json"
-          }
-        },
-        "artifact-sandbox-preview-linux-x86_64": {
-          "components": [
-            "sandbox-preview"
-          ],
-          "manifest": {
-            "bytes": 791,
-            "sha256": "28ca7fbd2d48800af2f907e58091d31ff033b8beeaa6d2dd2e384ec219a1ebb6",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/sandbox-preview/7b23acd6f078e94919f636e3288a129f4e3fd41d/49533ecfcde13cbd427d1304e1b59755b26bb9921e05e7cde3eed450472df2c0.json"
-          }
-        },
-        "artifact-signals-linux-x86_64": {
-          "components": [
-            "signals"
-          ],
-          "manifest": {
-            "bytes": 751,
-            "sha256": "7d7cc814771102da8bf8fd8a4df90e33e1d5b1e9b2c0587219ab0d394dfff9c4",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/signals/3c132c9d50eee8bc66eee2f2ab56f0722893225f/cff079b3e6ccec1c2904dc21d8d87df5db3ddc3886cd26467d0c317b0f24c464.json"
-          }
-        },
-        "artifact-studio-linux-x86_64": {
-          "components": [
-            "studio"
-          ],
-          "manifest": {
-            "bytes": 759,
-            "sha256": "6fbf72769ac920d55c655317d7e34ed6d637d6fe3de0cba8d223b5e1db5be015",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/studio/a41cc22011b22497d7d1af1439a2018802d9253c/b72d3eba0e0ea127285e6b851bdd93c5834396131a8c8f75d4b6bbe78efa9b6a.json"
-          }
-        },
-        "artifact-system-helper-linux-x86_64": {
-          "components": [
-            "system-helper"
-          ],
-          "manifest": {
-            "bytes": 775,
-            "sha256": "68a2a43f982989d2dca5ae62c64c64e67532d8f79174dbe2d33d0ee4580eb3ac",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/system-helper/aedb1ef783a999c87153a254c6aa31a005b0ab6c/a209deb1224bd755f61a3660f33ec01c79c1c3e06d9d2c84bd3ea2b9080c0659.json"
-          }
-        },
-        "artifact-verdict-linux-x86_64": {
-          "components": [
-            "verdict"
-          ],
-          "manifest": {
-            "bytes": 751,
-            "sha256": "bc478d41175f33edac08b4aa363ae1646cf30c97b177a916d9dd28200b20f90c",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/verdict/12dc5ffde515cf34a34a9349adf1fb3141d8e558/a798778c20e36e38f78261e63834761d250841b62180e29e3dbde087a5b16aa5.json"
-          }
-        },
-        "artifact-zitadel-linux-x86_64": {
-          "components": [
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 751,
-            "sha256": "9181e4febb035fe1e32935883c7bfed9a027d2e6759588e48c51fc15ce9dd313",
-            "uri": "https://dl.tryhamster.dev/releases/artifact-targets/zitadel/4219ddc7ecfbedbe371b9e38064eb704608320e7/3ca73413c271f3b128dd8724c28d16d78c1b01855e9d168570a889fc865c81b3.json"
-          }
-        },
-        "kubernetes-linux-x86_64": {
-          "components": [
-            "agent",
-            "nginx",
-            "postgres",
-            "studio",
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 1435,
-            "sha256": "f831265cf48916fe303377da81c7962c0a34544751d6b707c6834f6339712e56",
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-kubernetes-linux-x86_64.json"
-          }
-        },
-        "local-darwin-arm64": {
-          "components": [
-            "agent",
-            "clickhouse",
-            "clickstack",
-            "go",
-            "local-sandbox-access",
-            "mongodb",
-            "openshell",
-            "postgres",
-            "releases",
-            "rust",
-            "rustfs",
-            "sandbox-images",
-            "signals",
-            "studio",
-            "system-helper",
-            "walgit",
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 9199,
-            "sha256": "0dc2f0b50c0356d089557ffb5109f98122465715361ca158dd0ff4b32c0ddcf9",
-            "uri": "https://github.com/gethamster/oss-system/releases/download/v0.1.46-studio.1/system-update-local-darwin-arm64.json"
-          }
-        },
-        "local-linux-x86_64": {
-          "components": [
-            "agent",
-            "clickhouse",
-            "clickstack",
-            "go",
-            "minio-client",
-            "mongodb",
-            "native-tools",
-            "node",
-            "postgres",
-            "releases",
-            "rust",
-            "rustfs",
-            "signals",
-            "studio",
-            "system-helper",
-            "walgit",
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 10195,
-            "sha256": "9e0727b7f98e7087e215b721bb1f9b0ab88b1d2b6080866d701218d3bee7dc6b",
-            "uri": "https://dl.tryhamster.dev/releases/foundry-c3b1bb52341a50095fc1dc93-65a9f969ba2a02e7-linux/system-update-local-linux-x86_64.json"
-          }
-        },
-        "standalone-linux-x86_64": {
-          "components": [
-            "agent",
-            "model-broker",
-            "openshell",
-            "openshell-kata",
-            "sandbox-access",
-            "sandbox-preview",
-            "studio",
-            "zitadel"
-          ],
-          "manifest": {
-            "bytes": 12059,
-            "sha256": "0538ec081effd94994f7018eab054e45ed09c7599ae3b54f15e37b852834c24a",
-            "uri": "https://dl.tryhamster.dev/releases/standalone-v0.1.83/manifest.json"
           }
         }
       }
