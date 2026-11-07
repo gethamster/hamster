@@ -163,7 +163,7 @@ async fn fail(http: &reqwest::Client, base: &str, id: uuid::Uuid, failure: Failu
         Failure::Uncertain(error) => (
             502,
             "Model request outcome unknown",
-            Some(crate::model_relay::OUTCOME_UNKNOWN),
+            Some(crate::model_broker::OUTCOME_UNKNOWN),
             error,
         ),
     };
@@ -524,7 +524,7 @@ mod tests {
         for (url, expected) in [
             (
                 silent,
-                (502, serde_json::json!(crate::model_relay::OUTCOME_UNKNOWN)),
+                (502, serde_json::json!(crate::model_broker::OUTCOME_UNKNOWN)),
             ),
             (closed_port(), (503, serde_json::Value::Null)),
         ] {

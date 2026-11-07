@@ -365,19 +365,26 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
     }
 }
 
+/// The error type of a 502 whose request may have reached the provider without a
+/// response: the broker's own unknown upstream outcome, or the sandbox owner's relay
+/// failing after the broker may have received the request. Such a call is never sent
+/// again (`packages/model-broker` `contract::OUTCOME_UNKNOWN` emits the same value).
+pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
+
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
 /// not admit the call, and the owner's relay only when it could not reach Studio or the
 /// broker. Like an unavailable reservation, it fails without that status once the wait
-/// runs out. Every other failure is final here, and a relayed request the broker may have
-/// received (the relay's 502 marked [`crate::model_relay::OUTCOME_UNKNOWN`]) also drops
-/// its status, so Adam's harness, which retries a 5xx, does not send it again either.
+/// runs out. Every other failure is final here, and a 502 marked [`OUTCOME_UNKNOWN`] also
+/// drops its status, so Adam's harness, which retries a 5xx, does not send it again
+/// either. Any other 502 (a provider error with a known status, such as a 429 or an
+/// overload) keeps its status and stays retryable.
 fn broker_error(error: ModelError) -> Attempt {
     let outcome_unknown = match &error {
         ModelError::ApiCall {
             status: 502,
             data: Some(data),
             ..
-        } => data["error"]["type"] == crate::model_relay::OUTCOME_UNKNOWN,
+        } => data["error"]["type"] == OUTCOME_UNKNOWN,
         _ => false,
     };
     if error.status_code() == Some(503) {
@@ -779,7 +786,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
         // The owner's relay answers 502 marked `OUTCOME_UNKNOWN` once the broker may have
         // the request, and 403 for a revoked or stale binding (`minion_owner::model_relay`).
-        let unknown = json!({"error":{"message":"Model request outcome unknown","type":crate::model_relay::OUTCOME_UNKNOWN}});
+        let unknown =
+            json!({"error":{"message":"Model request outcome unknown","type":OUTCOME_UNKNOWN}});
         for (status, data) in [(502, Some(unknown)), (403, None)] {
             let attempts = std::cell::Cell::new(0);
             let started = tokio::time::Instant::now();
@@ -807,6 +815,44 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
                 ModelCallErrorClass::Retry,
                 "{status}: {error}"
             );
+        }
+    }
+    /// On the direct transport the broker's own bodies reach Adam's provider client. Only
+    /// its unknown upstream outcome stops a retry; a provider error stays retryable.
+    #[tokio::test]
+    async fn a_direct_broker_call_with_an_unknown_outcome_is_not_sent_again() {
+        use adam::model::LanguageModel;
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        // `packages/model-broker` `proxy::execute` bodies.
+        for (error_type, retryable) in [(OUTCOME_UNKNOWN, false), ("model_broker_error", true)] {
+            let broker = MockServer::start().await;
+            Mock::given(path("/openai/v1/responses"))
+                .respond_with(ResponseTemplate::new(502).set_body_json(
+                    json!({"error":{"message":"Model request outcome unknown.","type":error_type}}),
+                ))
+                .expect(1)
+                .mount(&broker)
+                .await;
+            let model = OpenAiResponsesModel::new(
+                "gpt-test",
+                ModelAuth::Source(Arc::new(PermitSource("opaque-real-call-permit".into()))),
+            )
+            .with_base_url(format!("{}/openai/v1", broker.uri()))
+            .with_http_client(reqwest::Client::new());
+            let Err(error) = model.stream(ModelRequest::default()).await else {
+                panic!("a 502 streamed");
+            };
+            let Attempt::Failed(error) = broker_error(error) else {
+                panic!("{error_type} was waited out");
+            };
+            let error = adam_harness::HarnessError::from(error);
+            assert_eq!(
+                classify_model_call_error(&error) == ModelCallErrorClass::Retry,
+                retryable,
+                "{error_type}: {error}"
+            );
+            broker.verify().await;
         }
     }
     #[test]

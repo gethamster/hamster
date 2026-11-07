@@ -16,9 +16,6 @@ use uuid::Uuid;
 
 pub(crate) const INPUT_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) const OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
-/// The error type the owner's relay gives a request the broker may have received, so the
-/// model client can tell it from the broker's own 502 and never send it again.
-pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

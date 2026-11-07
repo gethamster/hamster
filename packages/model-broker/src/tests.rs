@@ -429,6 +429,89 @@ async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
     assert_eq!(receipt["outcome"], "failed");
 }
 
+/// A provider that answers, even with a 429 or an overload, gives a known outcome: a plain
+/// 502 a client may retry. A request the provider may have received without answering is
+/// marked `OUTCOME_UNKNOWN`, so no client replays a possibly paid call. A connection never
+/// made reached nobody and stays plain.
+#[tokio::test]
+async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() {
+    use tokio::io::AsyncReadExt;
+    enum Provider {
+        Answers(u16),
+        DropsTheRequest,
+        RefusesConnection,
+    }
+    // Reads each request, then closes the connection without a response.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+    let dropper = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _ = socket.read(&mut [0u8; 8192]).await;
+        }
+    });
+    for (provider, error_type, outcome) in [
+        (Provider::Answers(429), "model_broker_error", "failed"),
+        (Provider::Answers(529), "model_broker_error", "failed"),
+        (Provider::Answers(503), "model_broker_error", "failed"),
+        (
+            Provider::DropsTheRequest,
+            super::contract::OUTCOME_UNKNOWN,
+            "unknown",
+        ),
+        (Provider::RefusesConnection, "model_broker_error", "unknown"),
+    ] {
+        let mut f = Fixture::new().await;
+        f.claim(f.lease()).await;
+        f.completion().await;
+        let case = match provider {
+            Provider::Answers(status) => {
+                Mock::given(path("/v1/responses"))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&f.upstream)
+                    .await;
+                format!("provider answers {status}")
+            }
+            Provider::DropsTheRequest => {
+                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
+                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint = silent.clone();
+                "provider drops the request".to_owned()
+            }
+            Provider::RefusesConnection => {
+                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = closed.local_addr().unwrap();
+                drop(closed);
+                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
+                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint =
+                    format!("http://{address}/v1/responses");
+                "provider refuses the connection".to_owned()
+            }
+        };
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY, "{case}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["type"], error_type, "{case}");
+        let requests = f.studio.received_requests().await.unwrap();
+        let receipt: serde_json::Value = serde_json::from_slice(
+            &requests
+                .iter()
+                .find(|r| r.url.path() == "/internal/models/complete")
+                .unwrap()
+                .body,
+        )
+        .unwrap();
+        assert_eq!(receipt["outcome"], outcome, "{case}");
+    }
+    dropper.abort();
+}
+
 #[tokio::test]
 async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
     let f = Fixture::new().await;

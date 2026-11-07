@@ -84,9 +84,33 @@ async fn execute(
     bytes: Bytes,
     model: Option<&str>,
 ) -> Response {
-    match admit(broker,route,headers,bytes,model).await {
-        Ok(response)=>response,
-        Err(status)=>(status,axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}}))).into_response(),
+    match admit(broker, route, headers, bytes, model).await {
+        Ok(response) => response,
+        Err(Denied::Status(status)) => (
+            status,
+            axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}})),
+        )
+            .into_response(),
+        Err(Denied::OutcomeUnknown) => (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error":{"message":"Model request outcome unknown.","type":crate::contract::OUTCOME_UNKNOWN}})),
+        )
+            .into_response(),
+    }
+}
+/// Why the broker streamed no provider response.
+enum Denied {
+    /// Refused, unavailable, or answered by the provider with an error: the status says
+    /// which, and the caller may retry what its status allows.
+    Status(StatusCode),
+    /// The request may have reached the provider, but no response arrived: a send that
+    /// failed or was cancelled after the connection was made. A 502 marked
+    /// [`crate::contract::OUTCOME_UNKNOWN`] so no client replays a possibly paid call.
+    OutcomeUnknown,
+}
+impl From<StatusCode> for Denied {
+    fn from(status: StatusCode) -> Self {
+        Self::Status(status)
     }
 }
 pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, StatusCode> {
@@ -106,14 +130,14 @@ async fn admit(
     headers: HeaderMap,
     bytes: Bytes,
     model: Option<&str>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Denied> {
     let mut timing = broker.telemetry.request();
     timing.inherit(headers.get("traceparent").and_then(|v| v.to_str().ok()));
     let traceparent = timing.context_header();
     let admission_started = std::time::Instant::now();
     let service = bearer(&headers, "x-model-service-authorization")?;
     if service.len() != 64 || !service.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(StatusCode::UNAUTHORIZED.into());
     }
     let hash = hex::encode(Sha256::digest(service.as_bytes()));
     let tenant = broker
@@ -136,7 +160,7 @@ async fn admit(
             .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
             .collect();
         if recent.len() >= 60 {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
+            return Err(StatusCode::TOO_MANY_REQUESTS.into());
         }
         *rate = recent.into_iter().chain(std::iter::once(now)).collect();
     }
@@ -206,7 +230,7 @@ async fn admit(
         Ok(connection) => connection,
         Err(status) => {
             stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
-            return Err(status);
+            return Err(status.into());
         }
     };
     let cancel = CancellationToken::new();
@@ -221,6 +245,10 @@ async fn admit(
     } else {
         connection.endpoint.clone()
     };
+    // Set while a send is in flight: the provider may have the request until a response
+    // arrives, or the request is known never to have left (it could not be built, or no
+    // connection was made).
+    let in_flight = std::sync::atomic::AtomicBool::new(false);
     let upstream = async {
         let mut rejected: Option<Zeroizing<String>> = None;
         for _ in 0..2 {
@@ -230,6 +258,7 @@ async fn admit(
                 .await?;
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
+            in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
             let response = broker
                 .client
                 .post(&endpoint)
@@ -240,7 +269,14 @@ async fn admit(
                 .header("anthropic-version", "2023-06-01")
                 .body(bytes.clone())
                 .send()
-                .await?;
+                .await;
+            if response
+                .as_ref()
+                .map_or_else(|error| error.is_builder() || error.is_connect(), |_| true)
+            {
+                in_flight.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            let response = response?;
             timing.stage("model.upstream_headers", upstream_started);
             timing.number(
                 "http.response.status_code",
@@ -259,7 +295,11 @@ async fn admit(
         cancel.cancel();
         watchdog.abort();
         stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
-        return Err(StatusCode::BAD_GATEWAY);
+        return Err(if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            Denied::OutcomeUnknown
+        } else {
+            StatusCode::BAD_GATEWAY.into()
+        });
     };
     if !response.status().is_success()
         || response
@@ -272,7 +312,7 @@ async fn admit(
         watchdog.abort();
         drop(response);
         stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
-        return Err(StatusCode::BAD_GATEWAY);
+        return Err(StatusCode::BAD_GATEWAY.into());
     }
     cancel_guard.disarm();
     let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);
