@@ -324,7 +324,12 @@ async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
     // costs the owner about what it costs the newcomer. In the pre-0115 join form, under these
     // statistics, each check and each lineage check under it reads every grant the actor holds:
     // the owner's checks cost about 13 times the newcomer's. The bound sits between the two and
-    // compares them in one database, so a slow machine slows both sides.
+    // compares them in one database, so a slow machine slows both sides. The predicate is timed
+    // over many calls in one statement: a round trip added to both sides of one call would pull
+    // the ratio under the bound on a slow link to the database. An evaluation can't share a
+    // statement (it makes four round trips), so its bound holds only up to about a millisecond
+    // a round trip; the predicate reads the same `authz_scope_grants`, so it catches a lost
+    // fence on any link, and is asserted first.
     let (owner_evaluation, owner_predicate) =
         fastest_checks(&authz, &mut tx, owner, org, thread).await?;
     let (newcomer_evaluation, newcomer_predicate) =
@@ -333,19 +338,24 @@ async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
         "Owner with {grants} grants: every action={owner_evaluation:?}, authz_permission_valid={owner_predicate:?}; newcomer: every action={newcomer_evaluation:?}, authz_permission_valid={newcomer_predicate:?}"
     );
     assert!(
-        owner_evaluation < newcomer_evaluation * 6,
-        "every action for an owner of {grants} grants took {owner_evaluation:?}, against {newcomer_evaluation:?} for a newcomer"
-    );
-    assert!(
         owner_predicate < newcomer_predicate * 6,
         "authz_permission_valid for an owner of {grants} grants took {owner_predicate:?}, against {newcomer_predicate:?} for a newcomer"
+    );
+    assert!(
+        owner_evaluation < newcomer_evaluation * 6,
+        "every action for an owner of {grants} grants took {owner_evaluation:?}, against {newcomer_evaluation:?} for a newcomer"
     );
     tx.rollback().await?;
     Ok(())
 }
 
+/// How many `authz_permission_valid` calls `fastest_checks` times in one statement, so the round
+/// trip to the database is paid once and the time is the function's.
+const PREDICATE_CALLS: u32 = 50;
+
 /// The fastest of five runs, after one to warm the caches, of one evaluation of every action
-/// on the resource and of the SQL predicate for `release`, both of which the actor holds.
+/// on the resource and of the SQL predicate for `release` (per call, of `PREDICATE_CALLS` calls
+/// in one statement), both of which the actor holds.
 async fn fastest_checks(
     authz: &Authorization,
     conn: &mut PgConnection,
@@ -363,14 +373,15 @@ async fn fastest_checks(
         assert!(allowed[ACTIONS.iter().position(|a| *a == "release").unwrap()]);
         let start = Instant::now();
         let allowed: bool = sqlx::query_scalar(
-            "SELECT authz_permission_valid($1,$2,$3,'release',false,ARRAY[]::uuid[])",
+            "SELECT bool_and(authz_permission_valid($1,$2,$3,'release',false,ARRAY[]::uuid[])) FROM generate_series(1,$4)",
         )
         .bind(org)
         .bind(actor)
         .bind(resource)
+        .bind(PREDICATE_CALLS as i32)
         .fetch_one(&mut *conn)
         .await?;
-        let checked = start.elapsed();
+        let checked = start.elapsed() / PREDICATE_CALLS;
         assert!(allowed, "the creator may release the thread");
         if run > 0 {
             evaluation = evaluation.min(evaluated);
