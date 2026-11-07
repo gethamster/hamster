@@ -671,7 +671,7 @@ pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
 /// the project's name, the thread's words, its latest messages, its discussions, its team
-/// work, and its records' artifact titles, paths and reviews.
+/// work, its records' artifact titles, paths and reviews, and its prototypes' briefs.
 pub(crate) const THREAD_LIST_UNTRUSTED: [&str; 8] = [
     "project",
     "title",

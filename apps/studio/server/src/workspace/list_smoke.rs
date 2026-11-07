@@ -45,6 +45,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let [open_discussion, private_discussion] = [(); 2].map(|_| Uuid::new_v4());
     let [document, private_document] = [(); 2].map(|_| Uuid::new_v4());
     let [said, forwarded_hidden, forwarded_readable] = [(); 3].map(|_| Uuid::new_v4());
+    // Executions whose sources the member can read, can't read, and that don't name them; a
+    // thread asking the member a question; a thread with a visible and a restricted version.
+    let [sourced, restricted_run, garbled_run, asking, previewed] = [(); 5].map(|_| Uuid::new_v4());
     let mut tx = pool.begin().await?;
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member'),($2,'Teammate')")
         .bind(actor)
@@ -119,6 +122,52 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO workspace_reviews(id,thread_id,document_id,checkpoint_id,document_version,reviewer_id,requested_by) VALUES($1,$2,$3,$4,1,$5,$6)")
         .bind(Uuid::new_v4()).bind(reviewed).bind(document).bind(Uuid::new_v4()).bind(actor).bind(teammate)
         .execute(&mut *tx).await?;
+    // The detail's live refresh is unavailable here, so the stored execution status is one it
+    // doesn't change: running, while the phase is building.
+    let running = json!({"backend":{"summary":{"status":"running"}}});
+    let version = |number: i64, document: Uuid| json!({"id":format!("validation-{number}"),"number":number,"previewId":format!("preview-{number}"),"brief":format!("Brief {number}"),"commit":format!("commit-{number}"),"artifactVersions":[{"documentId":document,"version":1}]});
+    let versions = json!({"backendVersions":[version(1, document), version(2, private_document)]});
+    for (thread, phase, data) in [
+        (sourced, "building", &running),
+        (restricted_run, "building", &versions),
+        (garbled_run, "building", &running),
+        (asking, "prototype", &json!({})),
+        (previewed, "discovery", &versions),
+    ] {
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id,data) VALUES($1,$2,$3,$3,'thread',true,$4,$5)").bind(thread).bind(org).bind(project).bind(actor).bind(data).execute(&mut *tx).await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, thread, actor)
+            .await?;
+        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,phase) VALUES($1,'work','Execution','A brief',$2)").bind(thread).bind(phase).execute(&mut *tx).await?;
+    }
+    for (thread, evidence) in [
+        (
+            sourced,
+            json!({"artifactVersions":[{"documentId":document,"version":1}]}),
+        ),
+        (
+            restricted_run,
+            json!({"artifactVersions":[{"documentId":private_document,"version":1}]}),
+        ),
+        (
+            garbled_run,
+            json!({"artifactVersions":[{"documentId":"not-a-document","version":1}]}),
+        ),
+    ] {
+        sqlx::query("INSERT INTO backend_runs(thread_id,org_id,project_id,run_id,submission_operation,evidence) VALUES($1,$2,$3,$1::text,'submit',$4)")
+            .bind(thread)
+            .bind(org)
+            .bind(project)
+            .bind(evidence)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // Open questions for the member: one on a thread whose sources they can read, one on a
+    // thread whose sources they can't, which stays hidden.
+    sqlx::query("INSERT INTO workspace_questions(id,thread_id,text,assignee_id) VALUES($1,$2,'Which provider?',$3),($4,$5,'Hidden question',$3)")
+        .bind(Uuid::new_v4()).bind(asking).bind(actor).bind(Uuid::new_v4()).bind(restricted_run)
+        .execute(&mut *tx).await?;
     tx.commit().await?;
 
     let list = super::list_threads(&state, actor, Some(org), None).await?;
@@ -133,7 +182,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .map(|row| serde_json::from_value(row["id"].clone()).unwrap())
         .collect();
     listed.sort();
-    let mut readable = vec![work, reviewed, readable_parent];
+    let mut readable = vec![
+        work,
+        reviewed,
+        readable_parent,
+        sourced,
+        restricted_run,
+        garbled_run,
+        asking,
+        previewed,
+    ];
     readable.sort();
     assert_eq!(listed, readable, "only the threads the member can read");
 
@@ -220,5 +278,45 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(artifact["title"], "Checkout plan");
     assert_eq!(artifact["status"], "pending");
     assert_eq!(artifact["reviews"][0]["reviewerId"], json!(actor));
+
+    // An execution's source access, and the member's open question, decide stage and state
+    // alike in the list, the detail and the thread's status.
+    for (thread, stage, state_) in [
+        (sourced, "Execution in progress", "Working"),
+        (restricted_run, "Execution access restricted", "Needs you"),
+        (garbled_run, "Execution access restricted", "Needs you"),
+        (asking, "Question for you", "Needs you"),
+    ] {
+        let summary = row(thread);
+        let detail = super::project_thread(&state, actor, thread).await?;
+        let status = crate::team_work::status(&state, actor, org, thread).await?;
+        assert_eq!(
+            (summary["stage"].as_str(), summary["state"].as_str()),
+            (Some(stage), Some(state_)),
+            "{summary}"
+        );
+        for field in ["stage", "state"] {
+            assert_eq!(summary[field], detail[field], "detail {field} of {thread}");
+            assert_eq!(
+                summary[field], status["attention"][field],
+                "status {field} of {thread}"
+            );
+        }
+    }
+
+    // A summary's prototypes are the stored versions the detail shows the member: only with
+    // source access, and only those whose sources they can read.
+    assert_eq!(row(restricted_run)["records"]["prototypes"], json!([]));
+    let prototypes = row(previewed)["records"]["prototypes"].clone();
+    assert_eq!(
+        prototypes,
+        json!([{"id":"preview-1","threadId":previewed,"revision":1,"versionId":"validation-1","brief":"Brief 1"}])
+    );
+    let detail = super::project_thread(&state, actor, previewed).await?;
+    let shown = detail["records"]["prototypes"].as_array().unwrap();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    for field in ["id", "threadId", "revision", "versionId", "brief"] {
+        assert_eq!(prototypes[0][field], shown[0][field], "prototype {field}");
+    }
     Ok(())
 }

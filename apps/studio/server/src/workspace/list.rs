@@ -1,23 +1,33 @@
 //! The thread list: a summary of each thread, enough for a list row, read from stored state in
 //! a fixed number of batched statements however long the page. A thread's detail
 //! (`project_thread`) carries everything else, including the live execution refresh.
-use super::projection::{current_reviews, message, review, thread_attention};
+//!
+//! A summary's stage reads the execution status stored in `data.backend.summary.status`, and
+//! nothing keeps that fresh: the detail's live refresh doesn't write it back. That is honest
+//! only because no current path starts an execution (production stopped creating
+//! `backend_runs` in 16d480e4, "retire new Run builds"). Reviving executions requires the list
+//! to read a refreshed status.
+use super::projection::{current_reviews, message, open_questions, review, thread_attention};
+use super::visibility::{self, readable};
 use crate::{
     AppState,
     error::{AppError, AppResult},
 };
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{Row, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// Up to 500 threads, most recently updated first, each as a summary:
 /// - the thread's own fields, the parents the viewer can read, and whether the viewer pinned it;
-/// - `stage` and `state` from its stored execution status and team work, as `team.get` gives
-///   them (`teamWork` carries only that `attention`);
+/// - `stage` and `state` from its stored execution status, the viewer's open execution
+///   questions and team work, as `team.get` gives them (`teamWork` carries only that
+///   `attention`);
 /// - `lastMessage`, the latest message the viewer can read, for the thread and each discussion;
 /// - the discussions and artifacts the viewer can read, an artifact with its review status and
-///   its current version's reviews.
+///   its current version's reviews;
+/// - `records.prototypes`, the stored backend versions the viewer may see. Release and approval
+///   records come from the live refresh, so only the detail has them.
 pub async fn list_threads(
     state: &AppState,
     actor: Uuid,
@@ -34,8 +44,8 @@ pub async fn list_threads(
     }
     // These metadata reads share only the authorized page IDs. Run them together so a
     // list waits for the collections together instead of one round trip per collection.
-    let (threads, pins, parents, discussions, artifacts, runs, forwarded) = tokio::try_join!(
-        sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,t.thread_kind,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
+    let (threads, pins, parent_rows, discussions, artifacts, runs, forwarded) = tokio::try_join!(
+        sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.thread_kind,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
             .bind(&ids).fetch_all(pool),
         sqlx::query_as::<_, (Uuid, Uuid)>("SELECT thread_id,resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=ANY($2)")
             .bind(actor).bind(&ids).fetch_all(pool),
@@ -55,40 +65,67 @@ pub async fn list_threads(
         .map(|r| (r.get("id"), r.get("org_id")))
         .collect();
     let pins: HashSet<(Uuid, Uuid)> = pins.into_iter().collect();
-    let runs: HashMap<Uuid, Value> = runs.into_iter().collect();
+    let mut parents: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (child, parent) in parent_rows {
+        parents.entry(child).or_default().push(parent);
+    }
+    let by_thread = |rows: Vec<PgRow>| {
+        let mut grouped: HashMap<Uuid, Vec<PgRow>> = HashMap::new();
+        for r in rows {
+            grouped.entry(r.get("thread_id")).or_default().push(r);
+        }
+        grouped
+    };
+    let mut discussions = by_thread(discussions);
+    let mut artifacts = by_thread(artifacts);
     let run_sources: HashMap<Uuid, AppResult<Vec<Uuid>>> = runs
+        .into_iter()
+        .map(|(thread, evidence)| (thread, crate::integrations::source_resource_ids(&evidence)))
+        .collect();
+    let versions: HashMap<Uuid, Vec<Value>> = threads
         .iter()
-        .map(|(thread, evidence)| (*thread, crate::integrations::source_resource_ids(evidence)))
+        .filter_map(|r| {
+            let versions = r.get::<Option<Value>, _>("versions")?.as_array()?.clone();
+            Some((r.get("id"), versions))
+        })
         .collect();
 
     // Everything the summaries name is read-checked in one batch per organization, as each
     // thread's detail checks it: under the thread's organization, an artifact under its own.
-    let in_thread_org = |thread: &Uuid, id: Uuid| org_of.get(thread).map(|org| (*org, id));
     let mut named: Vec<(Uuid, Uuid)> = org_of.iter().map(|(id, org)| (*org, *id)).collect();
-    named.extend(
-        parents
-            .iter()
-            .filter_map(|(child, parent)| in_thread_org(child, *parent)),
-    );
-    named.extend(
-        discussions
-            .iter()
-            .filter_map(|r| in_thread_org(&r.get("thread_id"), r.get("id"))),
-    );
-    named.extend(
-        artifacts
-            .iter()
-            .map(|r| (r.get("org_id"), r.get("document_id"))),
-    );
-    for (thread, sources) in &run_sources {
-        if let Ok(sources) = sources {
-            named.extend(sources.iter().filter_map(|id| in_thread_org(thread, *id)));
+    for (thread, org) in &org_of {
+        let in_thread_org = |id: &Uuid| (*org, *id);
+        named.extend(parents.get(thread).into_iter().flatten().map(in_thread_org));
+        named.extend(
+            discussions
+                .get(thread)
+                .into_iter()
+                .flatten()
+                .map(|r| (*org, r.get("id"))),
+        );
+        if let Some(Ok(sources)) = run_sources.get(thread) {
+            named.extend(sources.iter().map(in_thread_org));
+        }
+        for version in versions.get(thread).into_iter().flatten() {
+            named.extend(
+                visibility::version_documents(version)
+                    .into_iter()
+                    .flatten()
+                    .map(|id| (*org, id)),
+            );
         }
     }
+    named.extend(
+        artifacts
+            .values()
+            .flatten()
+            .map(|r| (r.get("org_id"), r.get("document_id"))),
+    );
     named.extend(forwarded.iter().filter_map(|(thread, source)| {
-        Uuid::parse_str(source)
-            .ok()
-            .and_then(|id| in_thread_org(thread, id))
+        Some((
+            *org_of.get(thread)?,
+            visibility::forward_source(Some(source))?,
+        ))
     }));
     let readable = readable(state, actor, named).await?;
 
@@ -96,15 +133,17 @@ pub async fn list_threads(
     // the thread's detail, so the latest message is the latest one the viewer can read.
     let (hidden_in, hidden): (Vec<Uuid>, Vec<String>) = forwarded
         .into_iter()
-        .filter(|(_, source)| Uuid::parse_str(source).is_ok_and(|id| !readable.contains(&id)))
+        .filter(|(_, source)| visibility::forward_hidden(Some(source), &readable))
         .unzip();
     let conversations: Vec<Uuid> = discussions
-        .iter()
+        .values()
+        .flatten()
         .map(|r| r.get::<Uuid, _>("id"))
         .filter(|id| readable.contains(id))
         .collect();
     let documents: Vec<Uuid> = artifacts
-        .iter()
+        .values()
+        .flatten()
         .map(|r| r.get::<Uuid, _>("document_id"))
         .filter(|id| readable.contains(id))
         .collect();
@@ -113,7 +152,7 @@ pub async fn list_threads(
         .copied()
         .filter(|id| readable.contains(id))
         .collect();
-    let (latest, reviews, mut attention) = tokio::try_join!(
+    let (latest, review_rows, mut attention, asked) = tokio::try_join!(
         async {
             sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
                 .bind(&ids).bind(&conversations).bind(&hidden_in).bind(&hidden).fetch_all(pool).await.map_err(AppError::from)
@@ -123,19 +162,19 @@ pub async fn list_threads(
                 .bind(&documents).fetch_all(pool).await.map_err(AppError::from)
         },
         crate::team_work::attention::attentions(state, &listed, actor),
+        open_questions(state, actor, &listed),
     )?;
     let mut latest: HashMap<(Uuid, Option<Uuid>), Value> = latest
         .iter()
         .map(|r| ((r.get("thread_id"), r.get("context_id")), message(r)))
         .collect();
-    let mut grouped_reviews: HashMap<Uuid, Vec<Value>> = HashMap::new();
-    for row in reviews {
-        grouped_reviews
-            .entry(row.get("document_id"))
+    let mut reviews: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    for r in review_rows {
+        reviews
+            .entry(r.get("document_id"))
             .or_default()
-            .push(review(&row));
+            .push(review(&r));
     }
-    let mut reviews = grouped_reviews;
 
     let mut summaries: HashMap<Uuid, Value> = HashMap::with_capacity(threads.len());
     for r in &threads {
@@ -146,33 +185,35 @@ pub async fn list_threads(
         let phase: String = r.get("phase");
         let brief: String = r.get("brief");
         let revision: i32 = r.get("revision");
-        let source_access = match run_sources.get(&id) {
-            None => true,
-            Some(Ok(sources)) => sources.iter().all(|source| readable.contains(source)),
-            Some(Err(_)) => false,
-        };
+        let source_access = visibility::sources_readable(run_sources.get(&id), &readable);
         let attention = thread_attention(
             attention.remove(&id),
             &phase,
             r.get::<Option<&str>, _>("execution"),
             source_access,
+            asked.contains(&id),
         );
         let visible_parents: Vec<Uuid> = parents
-            .iter()
-            .filter(|(child, parent)| *child == id && readable.contains(parent))
-            .map(|(_, parent)| *parent)
+            .remove(&id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|parent| readable.contains(parent))
             .collect();
         let thread_discussions: Vec<Value> = discussions
+            .remove(&id)
+            .unwrap_or_default()
             .iter()
-            .filter(|d| d.get::<Uuid, _>("thread_id") == id && readable.contains(&d.get::<Uuid, _>("id")))
+            .filter(|d| readable.contains(&d.get::<Uuid, _>("id")))
             .map(|d| {
                 let discussion: Uuid = d.get("id");
                 json!({"id":discussion,"ownerId":id,"parentId":d.get::<Option<Uuid>,_>("parent_id"),"title":d.get::<String,_>("title"),"handoff":d.get::<String,_>("handoff"),"pinned":pins.contains(&(id,discussion)),"lastMessage":latest.remove(&(id,Some(discussion)))})
             })
             .collect();
         let thread_artifacts: Vec<Value> = artifacts
+            .remove(&id)
+            .unwrap_or_default()
             .iter()
-            .filter(|a| a.get::<Uuid, _>("thread_id") == id && readable.contains(&a.get::<Uuid, _>("document_id")))
+            .filter(|a| readable.contains(&a.get::<Uuid, _>("document_id")))
             .map(|a| {
                 let document: Uuid = a.get("document_id");
                 let data: Value = a.get("data");
@@ -182,42 +223,24 @@ pub async fn list_threads(
                 json!({"id":document,"documentId":document,"threadId":id,"kind":crate::knowledge_files::artifacts::kind_of(&a.get::<String,_>("kind")),"title":data["title"],"path":data["path"],"status":status,"reviews":reviews,"pinned":pins.contains(&(id,document)),"revision":revision,"version":version})
             })
             .collect();
-        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"threadKind":r.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts}}));
+        // The detail shows a thread's versions only with source access, each to its own
+        // source audience.
+        let prototypes: Vec<Value> = if source_access {
+            versions
+                .get(&id)
+                .into_iter()
+                .flatten()
+                .filter(|v| visibility::version_visible(v, &readable))
+                .map(|v| json!({"id":v["previewId"],"threadId":id,"revision":v["number"],"versionId":v["id"],"brief":v["brief"]}))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"threadKind":r.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
     }
     Ok(json!(
         ids.iter()
             .filter_map(|id| summaries.remove(id))
             .collect::<Vec<_>>()
     ))
-}
-
-/// The resources the actor may read, given with the organization each is checked under,
-/// through the policy's batch check (500 at a time). Under a grant scoped to another
-/// organization nothing there is readable.
-async fn readable(
-    state: &AppState,
-    actor: Uuid,
-    resources: Vec<(Uuid, Uuid)>,
-) -> AppResult<HashSet<Uuid>> {
-    let mut by_org: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
-    for (org, id) in resources {
-        by_org.entry(org).or_default().push(id);
-    }
-    let mut readable = HashSet::new();
-    for (org, mut ids) in by_org {
-        ids.sort_unstable();
-        ids.dedup();
-        for chunk in ids.chunks(500) {
-            match state
-                .authz
-                .filter_visible(actor, org, chunk.to_vec(), "read")
-                .await
-            {
-                Ok(visible) => readable.extend(visible),
-                Err(AppError::Forbidden) => break,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    Ok(readable)
 }

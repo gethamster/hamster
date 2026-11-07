@@ -122,6 +122,8 @@ pub(crate) async fn status(
     }
     // The thread's title, phase and last recorded execution status, as the thread list reads
     // them, so a status names its thread and gives the same stage and state the list does.
+    // Nothing refreshes that stored status; it holds only while no current path starts an
+    // execution (see `workspace::list`).
     let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
     )
@@ -133,12 +135,16 @@ pub(crate) async fn status(
         Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
         None => (None, "discovery", None),
     };
-    let (source_access, _) = crate::workspace::source_access(state, actor, org, thread).await?;
+    let source_access = crate::workspace::source_access(state, actor, org, thread).await?;
+    let asked = crate::workspace::open_questions(state, actor, &[thread])
+        .await?
+        .contains(&thread);
     let attention = crate::workspace::thread_attention(
         attention::attention(state, thread, actor).await?,
         phase,
         execution,
         source_access,
+        asked,
     );
     let progress = work.as_ref().map(|r| r.get::<String, _>("progress"));
     let pull_request = match &progress {

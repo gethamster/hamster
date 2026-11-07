@@ -1,3 +1,4 @@
+use super::visibility;
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -25,12 +26,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
-    let mut visible_parents = Vec::new();
-    for parent in parents {
-        if state.authz.check(actor, org, parent, "read").await.is_ok() {
-            visible_parents.push(parent)
-        }
-    }
     let members=sqlx::query("SELECT u.id,u.name,m.role FROM workspace_thread_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,u.name,u.id").bind(id).fetch_all(&state.pool).await?;
     let members=members.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"role":r.get::<String,_>("role")})).collect::<Vec<_>>();
     let links = sqlx::query(
@@ -43,15 +38,34 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let message_rows=sqlx::query("SELECT m.id,m.author_id,m.text,m.context_id,m.provenance,m.created_at,m.operation_id,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE thread_id=$1 ORDER BY m.created_at,m.id LIMIT 1000").bind(id).fetch_all(&state.pool).await?;
     let mut files = super::attachments::by_message(state, id).await?;
     let mut undelivered = undelivered_messages(state, org, actor, id).await?;
+    let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
+    let evidence: Option<Value> =
+        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let sources = evidence
+        .as_ref()
+        .map(crate::integrations::source_resource_ids);
+    // The parents, forwarded messages' sources, discussions and execution sources the detail
+    // names are read-checked together under the thread's organization, as the list checks them.
+    let mut named = parents.clone();
+    named.extend(message_rows.iter().filter_map(|r| {
+        visibility::forward_source(r.get::<Value, _>("provenance")["sourceId"].as_str())
+    }));
+    named.extend(discussion_rows.iter().map(|r| r.get::<Uuid, _>("id")));
+    named.extend(sources.iter().flatten().flatten());
+    let readable =
+        visibility::readable(state, actor, named.into_iter().map(|named| (org, named))).await?;
+    let visible_parents: Vec<Uuid> = parents
+        .into_iter()
+        .filter(|parent| readable.contains(parent))
+        .collect();
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
         let provenance = r.get::<Value, _>("provenance");
-        if let Some(source) = provenance["sourceId"]
-            .as_str()
-            .and_then(|value| Uuid::parse_str(value).ok())
-            && state.authz.check(actor, org, source, "read").await.is_err()
-        {
+        if visibility::forward_hidden(provenance["sourceId"].as_str(), &readable) {
             continue;
         }
         let mut item = message(&r);
@@ -126,11 +140,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             Err(error) => return Err(error),
         }
     }
-    let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
     let mut discussions = Vec::new();
     for r in discussion_rows {
         let context: Uuid = r.get("id");
-        if state.authz.check(actor, org, context, "read").await.is_ok() {
+        if readable.contains(&context) {
             let conversation: Option<Uuid> =
                 sqlx::query_scalar("SELECT id FROM agent_conversations WHERE thread_id=$1")
                     .bind(context)
@@ -158,7 +171,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         )
         .await?;
     let policy: String = row.get("release_policy");
-    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"stage":match phase.as_str(){"building"=>"Execution in progress","prototype"=>"Review the preview","review"=>"Release review","released"=>"Released",_=>"Shape the idea"},"state":match phase.as_str(){"building"=>"Working","released"=>"Done",_=>"Needs you"},"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
+    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);
@@ -166,10 +179,13 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
     }
-    let (source_access, source_versions) = source_access(state, actor, org, id).await?;
+    let source_access = visibility::sources_readable(sources.as_ref(), &readable);
     // External availability must not prevent access to durable human work.
     if source_access {
-        result["executionArtifactVersions"] = source_versions;
+        result["executionArtifactVersions"] = evidence.as_ref().map_or_else(
+            || json!([]),
+            |evidence| evidence["artifactVersions"].clone(),
+        );
         match crate::integrations::project_thread(state, actor, id).await {
             Ok(patch) => {
                 if let Some(object) = patch.as_object() {
@@ -213,11 +229,20 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     }
     let team_work = crate::team_work::status(state, actor, org, id).await?;
     let phase = result["phase"].as_str().unwrap_or("discovery");
+    // The questions projected above, so none without source access.
+    let asked = result["lifecycle"]["questions"]
+        .as_array()
+        .is_some_and(|questions| {
+            questions
+                .iter()
+                .any(|q| q["status"] == "open" && q["assigneeId"] == json!(actor))
+        });
     let (stage, status) = lifecycle(
         phase,
         result["backend"]["summary"]["status"].as_str(),
         &team_work["attention"],
         source_access,
+        asked,
     );
     result["stage"] = json!(stage);
     result["state"] = json!(status);
@@ -378,39 +403,18 @@ async fn project_delivery(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut versions = Vec::new();
-    let mut restricted_versions = Vec::new();
-    // Every historical revision retains its own source audience after later edits.
-    for version in stored_versions {
-        let Some(sources) = version["artifactVersions"].as_array() else {
-            restricted_versions.push(version);
-            continue;
-        };
-        let mut visible = true;
-        for source in sources {
-            let Some(document) = source["documentId"]
-                .as_str()
-                .and_then(|value| Uuid::parse_str(value).ok())
-            else {
-                visible = false;
-                break;
-            };
-            if state
-                .authz
-                .check(actor, org, document, "read")
-                .await
-                .is_err()
-            {
-                visible = false;
-                break;
-            }
-        }
-        if visible {
-            versions.push(version);
-        } else {
-            restricted_versions.push(version);
-        }
-    }
+    // Every historical revision retains its own source audience after later edits. These are
+    // read after the live refresh above may have appended one, and checked then, so a source
+    // that became unreadable during that slow read hides its versions in this response.
+    let documents = stored_versions
+        .iter()
+        .filter_map(visibility::version_documents)
+        .flatten()
+        .map(|document| (org, document));
+    let readable = visibility::readable(state, actor, documents).await?;
+    let (mut versions, restricted_versions): (Vec<Value>, Vec<Value>) = stored_versions
+        .into_iter()
+        .partition(|version| visibility::version_visible(version, &readable));
     for version in &mut versions {
         if version["commit"] == backend["changes"]["head_sha"] {
             version["changes"] = backend["changes"]["files"].clone();
@@ -581,37 +585,6 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     Ok(())
 }
 
-/// Whether this viewer may read every source artifact of the thread's execution, and those
-/// artifacts' versions. A thread with no execution has nothing to hide.
-pub(crate) async fn source_access(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    id: Uuid,
-) -> AppResult<(bool, Value)> {
-    let sources: Option<Value> =
-        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let versions = sources
-        .as_ref()
-        .map(|e| e["artifactVersions"].clone())
-        .unwrap_or_else(|| json!([]));
-    let Some(evidence) = sources else {
-        return Ok((true, versions));
-    };
-    let Ok(sources) = crate::integrations::source_resource_ids(&evidence) else {
-        return Ok((false, versions));
-    };
-    for source in sources {
-        if state.authz.check(actor, org, source, "read").await.is_err() {
-            return Ok((false, versions));
-        }
-    }
-    Ok((true, versions))
-}
-
 /// A thread message as people read it: its identity, author, text and time, with its
 /// provenance (a forward's source, destination and delivery) as fields of its own.
 pub(super) fn message(row: &sqlx::postgres::PgRow) -> Value {
@@ -650,6 +623,18 @@ pub(super) fn current_reviews(reviews: Vec<Value>, current: i64) -> (Vec<Value>,
     (reviews, status)
 }
 
+/// The threads among `threads` with an open execution question assigned to `viewer`, read in
+/// one statement for any number of threads. A thread's detail decides the same from the
+/// questions it projects.
+pub(crate) async fn open_questions(
+    state: &AppState,
+    viewer: Uuid,
+    threads: &[Uuid],
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT DISTINCT thread_id FROM workspace_questions WHERE thread_id=ANY($1) AND status='open' AND assignee_id=$2")
+        .bind(threads).bind(viewer).fetch_all(&state.pool).await?.into_iter().collect())
+}
+
 /// A thread's team-work attention (none without team work) with the stage and state a person
 /// sees for the thread, from `lifecycle`. A thread's status and the thread list both give this.
 pub(crate) fn thread_attention(
@@ -657,27 +642,33 @@ pub(crate) fn thread_attention(
     phase: &str,
     execution: Option<&str>,
     source_access: bool,
+    asked: bool,
 ) -> Value {
     let mut attention = attention.unwrap_or_else(|| json!({"waitingFor": null}));
-    let (stage, state) = lifecycle(phase, execution, &attention, source_access);
+    let (stage, state) = lifecycle(phase, execution, &attention, source_access, asked);
     let (stage, state) = (stage.to_owned(), state.to_owned());
     attention["stage"] = json!(stage);
     attention["state"] = json!(state);
     attention
 }
 
-/// The stage and state a person sees for a thread, from its phase, its execution's status and
-/// its team work's attention. A viewer who can't read the execution's sources sees neither its
-/// outcome nor its progress. The thread list and a thread's status both use it, so one thread
-/// gives one answer to every viewer.
+/// The stage and state a person sees for a thread, from its phase, its execution's status, its
+/// team work's attention and whether an open execution question is assigned to the viewer
+/// (`asked`). A viewer who can't read the execution's sources sees neither its outcome, its
+/// progress nor its questions. The thread list and a thread's status both use it, so one
+/// thread gives one answer to every viewer.
 pub(crate) fn lifecycle<'a>(
     phase: &str,
     execution: Option<&str>,
     attention: &'a Value,
     source_access: bool,
+    asked: bool,
 ) -> (&'a str, &'a str) {
     if !source_access {
         return ("Execution access restricted", "Needs you");
+    }
+    if asked {
+        return ("Question for you", "Needs you");
     }
     match execution {
         Some("failed") => ("Execution failed", "Needs you"),
@@ -704,39 +695,37 @@ mod lifecycle_tests {
     use super::*;
 
     #[test]
-    fn lifecycle_orders_access_then_execution_then_phase_then_team_work() {
+    fn lifecycle_orders_access_then_question_then_execution_then_phase_then_team_work() {
         let waiting = json!({"stage":"Waiting on you: answer a question","state":"Needs you"});
         let none = Value::Null;
-        // Phase, execution status, team work's attention and source access, then the answer.
+        let restricted = ("Execution access restricted", "Needs you");
+        let question = ("Question for you", "Needs you");
+        // Phase, execution status, team work's attention, source access and whether an open
+        // question is the viewer's, then the answer.
         type Case<'a> = (
             &'a str,
             Option<&'a str>,
             &'a Value,
             bool,
+            bool,
             (&'a str, &'a str),
         );
         let cases: &[Case] = &[
-            // A viewer without source access sees neither outcome nor progress.
-            (
-                "building",
-                Some("failed"),
-                &none,
-                false,
-                ("Execution access restricted", "Needs you"),
-            ),
-            (
-                "discovery",
-                None,
-                &waiting,
-                false,
-                ("Execution access restricted", "Needs you"),
-            ),
+            // A viewer without source access sees neither outcome, progress nor questions.
+            ("building", Some("failed"), &none, false, false, restricted),
+            ("discovery", None, &waiting, false, false, restricted),
+            ("prototype", None, &none, false, true, restricted),
+            // The viewer's open question comes before the execution's outcome and the phase.
+            ("building", Some("failed"), &none, true, true, question),
+            ("prototype", Some("running"), &none, true, true, question),
+            ("discovery", None, &waiting, true, true, question),
             // An execution's outcome comes before the phase.
             (
                 "building",
                 Some("failed"),
                 &none,
                 true,
+                false,
                 ("Execution failed", "Needs you"),
             ),
             (
@@ -744,6 +733,7 @@ mod lifecycle_tests {
                 Some("paused"),
                 &none,
                 true,
+                false,
                 ("Execution paused", "Needs you"),
             ),
             (
@@ -751,6 +741,7 @@ mod lifecycle_tests {
                 Some("cancelled"),
                 &none,
                 true,
+                false,
                 ("Execution cancelled", "Needs you"),
             ),
             (
@@ -758,6 +749,7 @@ mod lifecycle_tests {
                 Some("blocked"),
                 &none,
                 true,
+                false,
                 ("Execution needs attention", "Needs you"),
             ),
             (
@@ -765,6 +757,7 @@ mod lifecycle_tests {
                 Some("uncertain"),
                 &none,
                 true,
+                false,
                 ("Execution needs attention", "Needs you"),
             ),
             // A running or finished execution leaves the phase to decide.
@@ -773,6 +766,7 @@ mod lifecycle_tests {
                 Some("running"),
                 &waiting,
                 true,
+                false,
                 ("Execution in progress", "Working"),
             ),
             (
@@ -780,14 +774,23 @@ mod lifecycle_tests {
                 None,
                 &none,
                 true,
+                false,
                 ("Review the preview", "Needs you"),
             ),
-            ("review", None, &none, true, ("Release review", "Needs you")),
+            (
+                "review",
+                None,
+                &none,
+                true,
+                false,
+                ("Release review", "Needs you"),
+            ),
             (
                 "released",
                 Some("succeeded"),
                 &none,
                 true,
+                false,
                 ("Released", "Done"),
             ),
             // In discovery, team work's attention decides; without it the idea is being shaped.
@@ -796,6 +799,7 @@ mod lifecycle_tests {
                 None,
                 &waiting,
                 true,
+                false,
                 ("Waiting on you: answer a question", "Needs you"),
             ),
             (
@@ -803,6 +807,7 @@ mod lifecycle_tests {
                 None,
                 &none,
                 true,
+                false,
                 ("Shape the idea", "Needs you"),
             ),
             (
@@ -810,14 +815,15 @@ mod lifecycle_tests {
                 None,
                 &json!({"stage":"Working"}),
                 true,
+                false,
                 ("Shape the idea", "Needs you"),
             ),
         ];
-        for (phase, execution, attention, access, expected) in cases {
+        for (phase, execution, attention, access, asked, expected) in cases {
             assert_eq!(
-                lifecycle(phase, *execution, attention, *access),
+                lifecycle(phase, *execution, attention, *access, *asked),
                 *expected,
-                "{phase} {execution:?} {attention} access={access}"
+                "{phase} {execution:?} {attention} access={access} asked={asked}"
             );
         }
     }

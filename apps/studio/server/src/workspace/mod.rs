@@ -11,6 +11,7 @@ mod projection;
 mod reviews;
 #[cfg(test)]
 mod undelivered_message_smoke;
+mod visibility;
 
 use crate::{
     AppState,
@@ -23,13 +24,14 @@ use axum::{
     routing::{get, post},
 };
 pub use list::list_threads;
+pub(crate) use projection::{open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
-pub(crate) use projection::{source_access, thread_attention};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
+pub(crate) use visibility::source_access;
 
 pub fn router() -> Router<AppState> {
     Router::new()
