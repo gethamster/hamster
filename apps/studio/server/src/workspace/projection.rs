@@ -80,21 +80,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         let doc_id: Uuid = reference.get("document_id");
         match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
             Ok(mut doc) => {
-                let mut document_permissions = serde_json::Map::new();
-                document_permissions.insert("read".into(), json!(true));
-                // Content is agent-authored through files; Studio never edits it.
-                document_permissions.insert("edit".into(), json!(false));
-                document_permissions.insert(
-                    "requestReview".into(),
-                    json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok()),
-                );
-                for action in ["comment", "review", "approve"] {
-                    document_permissions.insert(
-                        action.into(),
-                        json!(state.authz.check(actor, org, doc_id, action).await.is_ok()),
-                    );
-                }
-                doc["permissions"] = json!(document_permissions);
+                // Content is agent-authored through files; Studio never edits it, so the
+                // artifact's edit permission is what lets this viewer request a review.
+                doc["permissions"]["requestReview"] =
+                    json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok());
                 let reviews=sqlx::query("SELECT id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=$1 ORDER BY created_at,id").bind(doc_id).fetch_all(&state.pool).await?;
                 let current = doc["version"].as_i64().unwrap_or(1);
                 let reviews=reviews.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"reviewerId":r.get::<Uuid,_>("reviewer_id"),"requestedBy":r.get::<Uuid,_>("requested_by"),"checkpointId":r.get::<Uuid,_>("checkpoint_id"),"version":r.get::<i64,_>("document_version"),"status":r.get::<String,_>("status"),"comment":r.get::<String,_>("comment"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"decidedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("decided_at")})).collect::<Vec<_>>();
@@ -170,22 +159,24 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             discussions.push(json!({"id":context,"ownerId":id,"parentId":r.get::<Option<Uuid>,_>("parent_id"),"title":r.get::<String,_>("title"),"handoff":r.get::<String,_>("handoff"),"object":null,"recordIds":[],"messages":context_messages.remove(&context).unwrap_or_default(),"conversationId":conversation,"pinned":pins.contains(&context)}));
         }
     }
-    let mut permissions = serde_json::Map::new();
-    for action in [
-        "read",
-        "edit",
-        "comment",
-        "manage_access",
-        "review",
-        "approve",
-        "execute",
-        "release",
-    ] {
-        permissions.insert(
-            action.into(),
-            json!(state.authz.check(actor, org, id, action).await.is_ok()),
-        );
-    }
+    let permissions = state
+        .authz
+        .permissions(
+            actor,
+            org,
+            id,
+            &[
+                "read",
+                "edit",
+                "comment",
+                "manage_access",
+                "review",
+                "approve",
+                "execute",
+                "release",
+            ],
+        )
+        .await?;
     let policy: String = row.get("release_policy");
     let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"stage":match phase.as_str(){"building"=>"Execution in progress","prototype"=>"Review the preview","review"=>"Release review","released"=>"Released",_=>"Shape the idea"},"state":match phase.as_str(){"building"=>"Working","released"=>"Done",_=>"Needs you"},"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);

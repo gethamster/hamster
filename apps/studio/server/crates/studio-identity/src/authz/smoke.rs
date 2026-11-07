@@ -474,6 +474,55 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
             .await,
         Err(AppError::Forbidden)
     ));
+    // One evaluation of many actions decides each exactly as its own check would, across
+    // owners, guests, delegated lineage, a deny, a private subtree and every scope view; an
+    // unscoped view also agrees with the canonical SQL predicate.
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(doc).bind(editor).execute(&mut *tx).await?;
+    let views = [
+        authz.clone(),
+        authz.within_resource(org, private),
+        authz
+            .within_resource(org, private)
+            .within_approved_read_sources(org, vec![(doc, 1)])?,
+        authz.within_project(org, private, Uuid::new_v4()),
+    ];
+    for (index, view) in views.iter().enumerate() {
+        for actor in [owner, editor, issuer, recipient, guest] {
+            for resource in [org, other_org, private, doc] {
+                for delegation in [false, true] {
+                    let batch = view
+                        .evaluate_all(&mut tx, actor, org, resource, ACTIONS, delegation)
+                        .await?;
+                    for (action, allowed) in ACTIONS.iter().zip(batch) {
+                        let single = view
+                            .evaluate(&mut tx, actor, org, resource, action, delegation)
+                            .await
+                            .is_ok();
+                        assert_eq!(
+                            allowed, single,
+                            "{action} on {resource} for {actor}, delegation {delegation}"
+                        );
+                        if index == 0 {
+                            let canonical: bool = sqlx::query_scalar(
+                                "SELECT authz_permission_valid($1,$2,$3,$4,$5,ARRAY[]::uuid[])",
+                            )
+                            .bind(org)
+                            .bind(actor)
+                            .bind(resource)
+                            .bind(action)
+                            .bind(delegation)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                            assert_eq!(
+                                allowed, canonical,
+                                "{action} on {resource} for {actor}, delegation {delegation}, against the SQL predicate"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     tx.rollback().await?;
     Ok(())
 }

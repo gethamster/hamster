@@ -172,11 +172,10 @@ pub async fn project(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value
     value["sequence"] = json!(version);
     value["body"] = json!(body_of(&content));
     value["content"] = json!(content);
-    let mut permissions = serde_json::Map::new();
-    for action in ["read", "comment", "review", "approve"] {
-        let allowed = state.authz.check(actor, org, id, action).await.is_ok();
-        permissions.insert(action.to_owned(), json!(allowed));
-    }
+    let mut permissions = state
+        .authz
+        .permissions(actor, org, id, &["read", "comment", "review", "approve"])
+        .await?;
     // Content changes only through agent-authored files and publication.
     permissions.insert("edit".into(), json!(false));
     value["permissions"] = Value::Object(permissions);
