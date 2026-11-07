@@ -608,14 +608,20 @@ pub(crate) async fn native(
 ) -> AppResult<Value> {
     let mut current = context.clone();
     scope(state, &mut current).await?;
-    let row = sqlx::query(
+    let Some(row) = sqlx::query(
         "SELECT thread_id,actor_id FROM team_work WHERE conversation_id=$1 AND org_id=$2",
     )
     .bind(context.conversation_id)
     .bind(context.organization_id)
     .fetch_optional(&state.pool)
     .await?
-    .ok_or(AppError::Forbidden)?;
+    else {
+        // Chief's conversation is no thread's own work; it follows what it delegated.
+        if operation == "team.get" {
+            return delegated(state, context).await;
+        }
+        return Err(AppError::Forbidden);
+    };
     if row.get::<Uuid, _>("actor_id") != context.actor_id {
         return Err(AppError::Forbidden);
     }
@@ -858,6 +864,26 @@ pub(crate) async fn native(
     }
     status(state, context.actor_id, context.organization_id, thread).await
 }
+/// `team.get` from Chief: the status of each thread this conversation delegated, newest
+/// first. A thread the member can no longer read is left out.
+async fn delegated(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
+    let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let threads: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT thread_id FROM team_delegations WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 20",
+    )
+    .bind(conversation)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut statuses = Vec::with_capacity(threads.len());
+    for thread in threads {
+        match status(state, context.actor_id, context.organization_id, thread).await {
+            Ok(status) => statuses.push(status),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!({ "threads": statuses }))
+}
 /// `team.delegate`: Chief starts thread work for its member, bound at one exact
 /// revision to an accepted scope, every applicable accepted decision and the
 /// accepted method (ADR 0007). Without scopeId the request becomes the scope.
@@ -914,7 +940,12 @@ pub(crate) async fn delegate_in(
                 .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
             match grants.as_slice() {
                 [only] => *only,
-                [] => return Err(AppError::Forbidden),
+                [] => {
+                    return Err(AppError::Conflict(
+                        "Delegated threads run under your own agent connection; connect an agent to this project in Settings > Agents, then delegate again."
+                            .into(),
+                    ));
+                }
                 _ => {
                     return Err(AppError::Conflict(
                         "Select one connected client to delegate under; several grants are active."

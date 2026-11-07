@@ -69,6 +69,29 @@ async fn member(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> anyh
     Ok(Member { context, grant })
 }
 
+/// A member's Chief conversation started in Studio's browser: no session grant.
+async fn browser_chief(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+) -> anyhow::Result<ExecutionContext> {
+    let conversation = conversations::ensure_isolated(
+        state,
+        actor,
+        org,
+        None,
+        Some(project),
+        &format!("browser-chief:{actor}"),
+    )
+    .await?;
+    let mut context =
+        crate::intelligence::browser_context(state, actor, org, Some(project)).await?;
+    context.conversation_id = Some(conversation);
+    context.audience = vec![actor];
+    Ok(context)
+}
+
 /// Native dispatch narrows Chief to its member's grant before delegating.
 async fn delegate_as(state: &AppState, who: &Member, args: Value) -> AppResult<Value> {
     let scoped = AppState {
@@ -136,6 +159,34 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Add a short README section that describes what the project is and who it is for.",
     });
 
+    // Chief follows what its conversation delegated: nothing yet, and never a refusal.
+    let none = native(&state, &approver.context, "team.get", json!({})).await?;
+    assert_eq!(none, json!({"threads": []}));
+
+    // A browser-only member with no agent connection is told how to delegate.
+    let visitor = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Browser only')")
+        .bind(visitor)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(org)
+        .bind(visitor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, visitor)
+        .await?;
+    tx.commit().await?;
+    let unconnected = browser_chief(&state, visitor, org, project).await?;
+    let refused = delegate(&state, &unconnected, &request).await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected a connect-an-agent conflict, got {refused:?}");
+    };
+    assert!(message.contains("Settings > Agents"), "{message}");
+
     // An approving member: the request becomes an accepted scope and the thread binds it.
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
@@ -178,6 +229,15 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(bound.as_ref(), Some(binding));
+
+    // Chief's conversation now reads the thread it started.
+    let followed = native(&state, &approver.context, "team.get", json!({})).await?;
+    assert_eq!(
+        followed["threads"][0]["threadId"],
+        json!(thread),
+        "{followed}"
+    );
+    assert_eq!(followed["threads"].as_array().map(Vec::len), Some(1));
 
     // A replay returns the same thread and drafts no second scope.
     let replay = delegate_as(&state, &approver, request.clone()).await?;
