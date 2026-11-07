@@ -627,10 +627,13 @@ impl Owner {
                 Vec::new(),
             )
             .await;
-        let reason = format!(
-            "the agent serves binding {} of generation {}, not this boot's {binding}",
-            served["bindingId"], served["generation"]
-        );
+        let served_binding = served["bindingId"].as_str().unwrap_or("none");
+        let reason = match served["generation"].as_i64() {
+            Some(served_generation) => format!(
+                "the agent serves binding {served_binding} of generation {served_generation}, not this boot's {binding}"
+            ),
+            None => format!("the agent serves binding {served_binding}, not this boot's {binding}"),
+        };
         let record = self.store.get(key)?.clone();
         self.report_lost(key, &record, generation, &reason).await;
         cleared.context("clearing the unconsumed boot")?;
@@ -1174,7 +1177,7 @@ impl Owner {
         // The ready marker is uploaded last; the entry consumes this boot once.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
-            let remote = format!("/sandbox/.system-minion/boot/{file}");
+            let remote = format!("{BOOT}/{file}");
             self.placement
                 .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
@@ -1203,7 +1206,7 @@ impl Owner {
                         name,
                         id,
                         &files.path("knowledge"),
-                        "/sandbox/.system-minion/boot/knowledge",
+                        &format!("{BOOT}/knowledge"),
                     )
                     .await?;
             }
@@ -1218,7 +1221,7 @@ impl Owner {
                 name,
                 id,
                 &files.path(ready),
-                &format!("/sandbox/.system-minion/boot/{ready}"),
+                &format!("{BOOT}/{ready}"),
             )
             .await?;
         Ok(())
@@ -1263,7 +1266,7 @@ impl Owner {
                 name,
                 id,
                 &files.path("code"),
-                "/sandbox/.system-minion/boot/code",
+                &format!("{BOOT}/code"),
             )
             .await?;
         self.store.record(
@@ -1295,7 +1298,7 @@ impl Owner {
                 name,
                 id,
                 &files.path(file),
-                &format!("/sandbox/.system-minion/boot/{file}"),
+                &format!("{BOOT}/{file}"),
             )
             .await?;
         self.store

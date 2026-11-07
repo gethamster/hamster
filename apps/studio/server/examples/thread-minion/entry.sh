@@ -1,7 +1,9 @@
 #!/bin/sh
 # Boot exactly one owner-prepared generation of the thread minion.
-# The external lifecycle owner uploads boot/ after each provider start. A consumed
-# boot is never reused, so a restarted sandbox waits for its new generation binding.
+# The external lifecycle owner uploads boot/ after each provider start, and this
+# entry consumes whichever ready boot it finds, which can be an earlier upload that
+# boot/ kept across a restart. The owner refuses such a generation: before reporting
+# ready it checks the consumed binding (`ensure_served` in apps/agent/src/minion_owner).
 set -eu
 umask 077
 agent=${1:-/usr/local/bin/system-agent}

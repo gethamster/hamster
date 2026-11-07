@@ -2064,8 +2064,10 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
         let reports = h.sent(lost).await;
         assert_eq!(reports.len(), 1, "{lost}");
         assert_eq!(reports[0]["generation"], 4);
-        let reason = reports[0]["reason"].as_str().unwrap();
-        assert!(reason.contains("binding-3"), "{reason}");
+        assert_eq!(
+            reports[0]["reason"],
+            "the agent serves binding binding-3 of generation 3, not this boot's binding-4"
+        );
         // The unconsumed upload is cleared, so the next start waits for its own boot.
         assert_eq!(h.placement.calls(), [format!("clear boot {NAME}")]);
         assert!(!h.owner.backoff.ready(subject, Instant::now()));

@@ -1,5 +1,5 @@
 //! Verified preparation files travel with an owner-authorized thread boot.
-use super::{Owner, boot, placement::Authority};
+use super::{BOOT, Owner, boot, placement::Authority};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -154,13 +154,7 @@ impl Owner {
         }
         // Upload data without a commit marker. Interrupted uploads cannot restore.
         self.placement
-            .upload_tree(
-                authority,
-                name,
-                id,
-                &root,
-                "/sandbox/.system-minion/boot/dependencies",
-            )
+            .upload_tree(authority, name, id, &root, &format!("{BOOT}/dependencies"))
             .await?;
         // Reserve one second for committing the two small metadata files. Clone
         // and checkpoint time is unrelated to the bounded dependency transfer.
@@ -179,7 +173,7 @@ impl Owner {
                         name,
                         id,
                         &root.join(file),
-                        &format!("/sandbox/.system-minion/boot/dependencies/{file}"),
+                        &format!("{BOOT}/dependencies/{file}"),
                     )
                     .await?;
             }
