@@ -195,6 +195,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     readable.sort();
     assert_eq!(listed, readable, "only the threads the member can read");
 
+    // Pages of three, walked by cursor, give the whole list.
+    let mut paged = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let (page, next) =
+            super::list::list_thread_page(&state, actor, Some(org), None, cursor.as_deref(), 3)
+                .await?;
+        paged.extend(page.into_iter().map(|row| row["id"].clone()));
+        let Some(next) = next else { break };
+        cursor = Some(next);
+    }
+    // The first page repeats pinned threads from later pages; the client keeps the first copy.
+    let mut seen = std::collections::HashSet::new();
+    paged.retain(|id| seen.insert(id.to_string()));
+    let mut all: Vec<String> = rows.iter().map(|row| row["id"].to_string()).collect();
+    let mut walked: Vec<String> = paged.iter().map(Value::to_string).collect();
+    all.sort();
+    walked.sort();
+    assert_eq!(walked, all);
+    // Every pinned thread arrives with the first page, however far down it sits.
+    let (first, _) = super::list::list_thread_page(&state, actor, Some(org), None, None, 1).await?;
+    let pinned: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["pinned"] == json!(true))
+        .collect();
+    assert!(!pinned.is_empty(), "the fixture pins a thread");
+    for row in pinned {
+        assert!(
+            first.iter().any(|item| item["id"] == row["id"]),
+            "pinned {}",
+            row["id"]
+        );
+    }
+
     // The summary agrees with the thread's detail for the same viewer.
     let summary = row(work);
     let detail = super::project_thread(&state, actor, work).await?;

@@ -43,3 +43,5 @@
   /* The mobile top bar already carries New thread. */
   .thread-inbox .page-actions { display: none; }
 }
+/* Rows off screen skip layout and paint, so a long loaded list stays cheap without windowing. */
+.thread-list-group > .list-row { content-visibility: auto; contain-intrinsic-size: auto 56px; }
