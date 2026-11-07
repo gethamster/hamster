@@ -14,6 +14,10 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
         .build()
 });
 
+/// What a person signing in is told when Zitadel could not complete it for now.
+const SIGN_IN_TRY_AGAIN: &str =
+    "The identity service could not complete sign-in. Please try again.";
+
 #[derive(Clone)]
 pub struct IdentityConfig {
     pub api_url: String,
@@ -227,8 +231,8 @@ impl ZitadelClient {
                 .send()
                 .await
                 .map_err(|error| {
-                    token_failure(
-                        system_identity::Error::from_transport(error),
+                    token_transport_failure(
+                        error,
                         AppError::Unauthorized,
                         token_for,
                         "Identity token service unavailable.",
@@ -243,14 +247,23 @@ impl ZitadelClient {
                 ));
             }
             let response: Value = r.json().await.map_err(|error| {
-                token_failure(
-                    system_identity::Error::from_transport(error),
+                token_transport_failure(
+                    error,
                     AppError::Unauthorized,
                     token_for,
                     "Identity token service unavailable.",
                 )
             })?;
-            let token = value_string(&response, "/access_token")?.to_owned();
+            let token = value_string(&response, "/access_token")
+                .map_err(|_| {
+                    token_failure(
+                        system_identity::Error::Failed,
+                        AppError::Unauthorized,
+                        token_for,
+                        "Identity token service unavailable.",
+                    )
+                })?
+                .to_owned();
             let expires = now + response["expires_in"].as_i64().unwrap_or(300);
             cache
                 .write()
@@ -513,9 +526,7 @@ impl ZitadelClient {
                     400 | 403 | 404 => {
                         AppError::Invalid("The email or password is incorrect.".into())
                     }
-                    _ => AppError::Unavailable(
-                        "The identity service could not complete sign-in. Please try again.".into(),
-                    ),
+                    _ => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
                 });
             }
             return Err(match status.as_u16() {
@@ -673,8 +684,8 @@ impl ZitadelClient {
             .send()
             .await
             .map_err(|error| {
-                token_failure(
-                    system_identity::Error::from_transport(error),
+                token_transport_failure(
+                    error,
                     AppError::Forbidden,
                     TokenFor::Agent,
                     "Token exchange is unavailable.",
@@ -688,9 +699,17 @@ impl ZitadelClient {
                 "Token exchange is unavailable.",
             ));
         }
-        let value: Value = response.json().await.map_err(|error| {
+        let unusable = || {
             token_failure(
-                system_identity::Error::from_transport(error),
+                system_identity::Error::Failed,
+                AppError::Forbidden,
+                TokenFor::Agent,
+                "Token exchange is unavailable.",
+            )
+        };
+        let value: Value = response.json().await.map_err(|error| {
+            token_transport_failure(
+                error,
                 AppError::Forbidden,
                 TokenFor::Agent,
                 "Token exchange is unavailable.",
@@ -699,11 +718,9 @@ impl ZitadelClient {
         if value["token_type"] != "Bearer"
             || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt"
         {
-            return Err(AppError::Unauthorized);
+            return Err(unusable());
         }
-        let token = value["access_token"]
-            .as_str()
-            .ok_or(AppError::Unauthorized)?;
+        let token = value["access_token"].as_str().ok_or_else(unusable)?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let verified = system_identity::verify(
             token,
@@ -722,6 +739,58 @@ impl ZitadelClient {
         Ok((token.to_owned(), verified.expires_at))
     }
 
+    /// Redeem a sign-in's authorization code for its ID token. Zitadel refusing the code
+    /// (a 4xx: replayed, expired or not this client's) is unauthorized; a Zitadel that did
+    /// not answer or answered without a usable reply asks the person to try again. Either
+    /// way the sign-in attempt is spent, so trying again starts a new sign-in.
+    async fn code_token(&self, form: &[(String, String)]) -> AppResult<String> {
+        let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
+        let r = self
+            .client
+            .post(format!("{}/oauth/v2/token", self.config.api_url))
+            .header(
+                "Host",
+                issuer[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
+            )
+            .form(form)
+            .send()
+            .await
+            .map_err(|error| {
+                token_transport_failure(
+                    error,
+                    AppError::Unauthorized,
+                    TokenFor::Studio,
+                    SIGN_IN_TRY_AGAIN,
+                )
+            })?;
+        if !r.status().is_success() {
+            return Err(token_failure(
+                system_identity::Error::from_status(r.status()),
+                AppError::Unauthorized,
+                TokenFor::Studio,
+                SIGN_IN_TRY_AGAIN,
+            ));
+        }
+        let v: Value = r.json().await.map_err(|error| {
+            token_transport_failure(
+                error,
+                AppError::Unauthorized,
+                TokenFor::Studio,
+                SIGN_IN_TRY_AGAIN,
+            )
+        })?;
+        Ok(value_string(&v, "/id_token")
+            .map_err(|_| {
+                token_failure(
+                    system_identity::Error::Failed,
+                    AppError::Unauthorized,
+                    TokenFor::Studio,
+                    SIGN_IN_TRY_AGAIN,
+                )
+            })?
+            .to_owned())
+    }
+
     pub async fn get_session(&self, id: &str) -> AppResult<Value> {
         self.request(
             HttpMethod::GET,
@@ -734,9 +803,9 @@ impl ZitadelClient {
 /// Whom a Zitadel token request serves, which decides how a failed TLS handshake reads.
 #[derive(Clone, Copy)]
 enum TokenFor {
-    /// Studio's own calls for signed-in users: a failed handshake is unavailable (503),
-    /// like Studio's other installation faults (an unreadable signing key), not a 401
-    /// that would make users look signed out.
+    /// Studio's own calls, for signed-in users and people signing in: a failed handshake
+    /// is unavailable (503), like Studio's other installation faults (an unreadable signing
+    /// key), not a 401 that would make users look signed out.
     Studio,
     /// A sandbox agent's exchange: its owner waits out a 503 and fails a 4xx at once, so a
     /// failed handshake, which waiting will not cure, is the refusal.
@@ -763,6 +832,26 @@ fn token_failure(
         }
         _ => refused,
     }
+}
+/// [`token_failure`] for a request error, read with
+/// [`system_identity::Error::from_transport`]. The answer drops the cause, so a failed TLS
+/// handshake (an untrusted or mismatched certificate), which waiting will not cure, is
+/// logged with it.
+fn token_transport_failure(
+    error: reqwest::Error,
+    refused: AppError,
+    token_for: TokenFor,
+    message: &str,
+) -> AppError {
+    if system_identity::tls_handshake_failed(&error) {
+        tracing::warn!(error = ?error, "TLS handshake with the identity service failed");
+    }
+    token_failure(
+        system_identity::Error::from_transport(error),
+        refused,
+        token_for,
+        message,
+    )
 }
 fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
     system_identity::verification_key(jwks, kid, algorithm).map_err(|_| AppError::Unauthorized)
@@ -1516,24 +1605,8 @@ pub async fn oidc_callback(
                 .into(),
         ));
     }
-    let issuer = url::Url::parse(&z.config.issuer).map_err(|_| AppError::Unauthorized)?;
-    let r = z
-        .client
-        .post(format!("{}/oauth/v2/token", z.config.api_url))
-        .header(
-            "Host",
-            issuer[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
-        )
-        .form(&form)
-        .send()
-        .await
-        .map_err(|_| AppError::Unavailable("Identity service unavailable.".into()))?;
-    if !r.status().is_success() {
-        return Err(AppError::Unauthorized);
-    }
-    let v: Value = r.json().await.map_err(|_| AppError::Unauthorized)?;
     let claims = z
-        .verify_jwt(value_string(&v, "/id_token")?, &z.config.client_id)
+        .verify_jwt(&z.code_token(&form).await?, &z.config.client_id)
         .await?;
     if claims["nonce"].as_str() != Some(row.get::<String, _>("nonce").as_str()) {
         return Err(AppError::Unauthorized);
@@ -2017,16 +2090,23 @@ async fn mfa_enroll(
 mod local_account_tests;
 
 #[cfg(test)]
-mod agent_exchange_tests {
+mod token_request_tests {
     use super::*;
 
-    /// A Zitadel whose token endpoint answers every exchange with `status`.
+    /// A Zitadel whose token endpoint answers every request with `status` and no body.
     async fn zitadel(status: u16) -> ZitadelClient {
+        replying(status, "").await
+    }
+
+    /// A Zitadel whose token endpoint answers every request with `status` and `body`.
+    async fn replying(status: u16, body: &'static str) -> ZitadelClient {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let app = axum::Router::new().route(
             "/oauth/v2/token",
-            axum::routing::post(move || async move { StatusCode::from_u16(status).unwrap() }),
+            axum::routing::post(
+                move || async move { (StatusCode::from_u16(status).unwrap(), body) },
+            ),
         );
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         ZitadelClient::new(IdentityConfig {
@@ -2095,6 +2175,79 @@ mod agent_exchange_tests {
             )
             .await
             .unwrap_err();
+        assert!(matches!(error, AppError::Unavailable(_)), "{error:?}");
+    }
+
+    /// A 200 whose JSON lacks the token, or names another token type, is a reply the agent
+    /// cannot use, as an undecodable one is: unavailable, which the owner waits out.
+    #[tokio::test]
+    async fn a_token_exchange_reply_of_the_wrong_shape_is_unavailable() {
+        let principal = system_identity::Principal::new("http://identity.test", "agent").unwrap();
+        for body in [
+            r#"{"token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
+            r#"{"access_token":"token","token_type":"N_A","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
+            r#"{"access_token":"token","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}"#,
+        ] {
+            let error = replying(200, body)
+                .await
+                .exchange(
+                    "actor-token",
+                    "exchange-client",
+                    "secret",
+                    &principal,
+                    "project",
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, AppError::Unavailable(_)),
+                "{body}: {error:?}"
+            );
+        }
+    }
+
+    /// Someone finishing sign-in while Zitadel restarts (502-504), fails (500) or answers
+    /// with no usable reply is told to try again, not that they are unauthorized. Zitadel's
+    /// refusal of the code (a 4xx, such as a replayed or expired code) stays a refusal.
+    #[tokio::test]
+    async fn a_sign_in_code_exchange_during_an_outage_is_unavailable_and_a_refusal_unauthorized() {
+        let form = [("code".to_owned(), "code".to_owned())];
+        for (status, body, unavailable) in [
+            (502, "", true),
+            (503, "", true),
+            (504, "", true),
+            (500, "", true),
+            (200, "", true),
+            (200, "{}", true),
+            (400, r#"{"error":"invalid_grant"}"#, false),
+            (401, "", false),
+        ] {
+            let error = replying(status, body)
+                .await
+                .code_token(&form)
+                .await
+                .unwrap_err();
+            if unavailable {
+                assert!(
+                    matches!(error, AppError::Unavailable(_)),
+                    "{status} {body}: {error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(error, AppError::Unauthorized),
+                    "{status} {body}: {error:?}"
+                );
+            }
+        }
+        let token = replying(200, r#"{"id_token":"id-token"}"#)
+            .await
+            .code_token(&form)
+            .await
+            .unwrap();
+        assert_eq!(token, "id-token");
+        let mut unreachable = zitadel(200).await;
+        unreachable.config.api_url = "http://127.0.0.1:1".into();
+        let error = unreachable.code_token(&form).await.unwrap_err();
         assert!(matches!(error, AppError::Unavailable(_)), "{error:?}");
     }
 
