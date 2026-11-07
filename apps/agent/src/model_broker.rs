@@ -368,12 +368,26 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
 /// not admit the call, and the owner's relay only when it could not reach Studio or the
 /// broker. Like an unavailable reservation, it fails without that status once the wait
-/// runs out. Every other failure is final here: the relay answers 502 for a request the
-/// broker may have received, and 403 for a revoked or stale binding.
+/// runs out. Every other failure is final here, and a relayed request the broker may have
+/// received (the relay's 502 marked [`crate::model_relay::OUTCOME_UNKNOWN`]) also drops
+/// its status, so Adam's harness, which retries a 5xx, does not send it again either.
 fn broker_error(error: ModelError) -> Attempt {
+    let outcome_unknown = match &error {
+        ModelError::ApiCall {
+            status: 502,
+            data: Some(data),
+            ..
+        } => data["error"]["type"] == crate::model_relay::OUTCOME_UNKNOWN,
+        _ => false,
+    };
     if error.status_code() == Some(503) {
         tracing::warn!(%error, "hosted model call not sent");
         Attempt::Unavailable(budgets::error("Hosted model broker is unavailable."))
+    } else if outcome_unknown {
+        tracing::warn!(%error, "hosted model call outcome unknown");
+        Attempt::Failed(budgets::error(
+            "Hosted model call outcome is unknown, so it was not sent again.",
+        ))
     } else {
         Attempt::Failed(error)
     }
@@ -761,29 +775,38 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert!(started.elapsed() <= UNAVAILABLE_WAIT);
     }
     #[tokio::test(start_paused = true)]
-    async fn a_call_the_broker_may_have_received_or_a_refused_binding_is_not_reserved_again() {
-        // The owner's relay answers 502 once the broker may have the request and 403 for a
-        // revoked or stale binding (`minion_owner::model_relay`).
-        for status in [502, 403] {
+    async fn a_call_the_broker_may_have_received_or_a_refused_binding_is_not_sent_again() {
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        // The owner's relay answers 502 marked `OUTCOME_UNKNOWN` once the broker may have
+        // the request, and 403 for a revoked or stale binding (`minion_owner::model_relay`).
+        let unknown = json!({"error":{"message":"Model request outcome unknown","type":crate::model_relay::OUTCOME_UNKNOWN}});
+        for (status, data) in [(502, Some(unknown)), (403, None)] {
             let attempts = std::cell::Cell::new(0);
             let started = tokio::time::Instant::now();
             let result: ModelResult<()> = wait_out_unavailability(None, || {
                 attempts.set(attempts.get() + 1);
+                let data = data.clone();
                 async move {
                     Err(broker_error(ModelError::ApiCall {
                         provider: "openai.responses".into(),
                         status,
-                        message: "Model request denied or unavailable.".into(),
+                        message: "Model request outcome unknown".into(),
                         body: String::new(),
-                        data: None,
+                        data,
                         retryable: None,
                     }))
                 }
             })
             .await;
-            assert_eq!(attempts.get(), 1, "{status} was sent again");
-            assert_eq!(result.unwrap_err().status_code(), Some(status));
+            assert_eq!(attempts.get(), 1, "{status} was reserved again");
             assert_eq!(started.elapsed(), Duration::ZERO, "{status} waited");
+            // Nor does Adam's tool loop retry it with a fresh reservation.
+            let error = adam_harness::HarnessError::from(result.unwrap_err());
+            assert_ne!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Retry,
+                "{status}: {error}"
+            );
         }
     }
     #[test]

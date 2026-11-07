@@ -209,9 +209,10 @@ The owner's reply status says whether the broker may have the request. It answer
 502-504) while issuing the binding token or authorizing the permit, or no connection
 to the broker was made. A revoked or stale binding, a refused permit or an invalid
 request gets 403 at once. Once the broker may have received the request, a failure
-gets 502 and the native client does not reserve it again: there is no replay of an
-uncertain model send. Sandbox callbacks follow the same split: a refused binding
-gets 403, and Studio unreachable gets 503.
+gets 502 with the error type `model_relay_outcome_unknown`. The native client fails
+that call without an HTTP status, so neither its wait nor the harness retry sends it
+again: there is no replay of an uncertain model send. Sandbox callbacks follow the
+same split: a refused binding gets 403, and Studio unreachable gets 503.
 
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
 this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker

@@ -152,17 +152,27 @@ async fn authorize(
 
 /// Answers the guest only if it still has this exact pending request.
 async fn fail(http: &reqwest::Client, base: &str, id: uuid::Uuid, failure: Failure) {
-    let (status, message, error) = match failure {
-        Failure::NotSent(error) => (503, "Model request not sent; service unavailable", error),
-        Failure::Refused(error) => (403, "Model request refused for this sandbox", error),
-        Failure::Uncertain(error) => (502, "Model request outcome unknown", error),
+    let (status, message, kind, error) = match failure {
+        Failure::NotSent(error) => (
+            503,
+            "Model request not sent; service unavailable",
+            None,
+            error,
+        ),
+        Failure::Refused(error) => (403, "Model request refused for this sandbox", None, error),
+        Failure::Uncertain(error) => (
+            502,
+            "Model request outcome unknown",
+            Some(crate::model_relay::OUTCOME_UNKNOWN),
+            error,
+        ),
     };
     tracing::warn!(error = %format!("{error:#}"), status, "model relay request failed");
     let _ = http
         .post(format!("{base}/_model/reply/{id}"))
         .header("x-model-status", status.to_string())
         .header("content-type", "application/json")
-        .body(serde_json::json!({ "error": { "message": message } }).to_string())
+        .body(serde_json::json!({ "error": { "message": message, "type": kind } }).to_string())
         .timeout(Duration::from_secs(5))
         .send()
         .await;
@@ -386,11 +396,11 @@ mod tests {
     }
 
     /// A real guest model relay with one consumer request pending on it. The consumer
-    /// task resolves to the status the guest's model client receives.
+    /// task resolves to the status and error type the guest's model client receives.
     struct Guest {
         url: String,
         serve: tokio::task::JoinHandle<()>,
-        consumer: tokio::task::JoinHandle<u16>,
+        consumer: tokio::task::JoinHandle<(u16, serde_json::Value)>,
     }
     async fn guest_with_pending_request() -> Guest {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -403,15 +413,16 @@ mod tests {
         let consumer = tokio::spawn({
             let url = url.clone();
             async move {
-                reqwest::Client::new()
+                let response = reqwest::Client::new()
                     .post(format!("{url}/openai/v1/responses"))
                     .bearer_auth("p".repeat(64))
                     .json(&serde_json::json!({}))
                     .send()
                     .await
-                    .unwrap()
-                    .status()
-                    .as_u16()
+                    .unwrap();
+                let status = response.status().as_u16();
+                let body: serde_json::Value = response.json().await.unwrap();
+                (status, body["error"]["type"].clone())
             }
         });
         Guest {
@@ -480,7 +491,7 @@ mod tests {
                     worker(&url, &config, &studio, &identity, binding, 1, &http).await;
                 }
             });
-            let status = tokio::time::timeout(Duration::from_secs(10), guest.consumer)
+            let (status, _) = tokio::time::timeout(Duration::from_secs(10), guest.consumer)
                 .await
                 .expect("the guest was answered at once")
                 .unwrap();
@@ -510,7 +521,13 @@ mod tests {
                 }
             }
         });
-        for (url, expected) in [(silent, 502), (closed_port(), 503)] {
+        for (url, expected) in [
+            (
+                silent,
+                (502, serde_json::json!(crate::model_relay::OUTCOME_UNKNOWN)),
+            ),
+            (closed_port(), (503, serde_json::Value::Null)),
+        ] {
             let guest = guest_with_pending_request().await;
             let http = reqwest::Client::new();
             let request: Request = http
