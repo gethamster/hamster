@@ -36,6 +36,7 @@ pub(super) async fn start() -> AppResult<NativeLogin> {
     Ok(NativeLogin {
         authorization_url: authorization.into(),
         user_code: None,
+        code_entry: None,
         completion: Box::pin(async move {
             let mut failures = 0;
             for attempt in 0..150 {

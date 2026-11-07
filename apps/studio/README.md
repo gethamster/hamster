@@ -15,6 +15,8 @@ The server is a standalone Cargo project in `server/`, with its original lockfil
 
 Subscription sign-in (Settings → Providers) runs the providers' official `codex` and `claude` clients. `provider-clients.json` pins each client's version, release URL and SHA-256 per Linux platform; the image build places them at `/usr/local/bin/{codex,claude}` with `scripts/provider-clients.mjs`, which refuses any artifact or executable that differs from its pin, and the native Studio payload carries them as `studio/bin/{codex,claude}`. Bump a version, its URLs and every digest together; the next Studio build carries the new clients.
 
+Claude's client returns a sign-in to a loopback listener on the Studio host, which only a browser on that host can reach. When Studio's public origin is not loopback, Studio sends the member to the client's paste-code sign-in instead, and the member pastes the code from Claude's page into Settings → Providers. Local installations keep the loopback sign-in.
+
 
 
 Managed build setup and private service wiring: [Managed Releases](docs/managed-releases.md).

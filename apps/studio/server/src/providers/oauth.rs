@@ -41,6 +41,7 @@ struct Attempt {
     expires: Instant,
     phase: Mutex<Phase>,
     task: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
+    code_entry: OnceLock<super::oauth_native::CodeEntry>,
 }
 impl Drop for Attempt {
     fn drop(&mut self) {
@@ -144,6 +145,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/v1/providers/oauth/start", post(start))
         .route("/api/v1/providers/oauth/{id}", get(status))
         .route("/api/v1/providers/oauth/{id}/cancel", post(cancel))
+        .route("/api/v1/providers/oauth/{id}/code", post(code))
         .route("/api/v1/providers/oauth/callback", get(callback))
 }
 async fn start(
@@ -189,6 +191,7 @@ async fn start(
         expires: Instant::now() + LIFETIME,
         phase: Mutex::new(Phase::Pending),
         task: std::sync::Mutex::new(None),
+        code_entry: OnceLock::new(),
     });
     let mut registry = attempts().lock().await;
     registry.retain(|_, item| {
@@ -219,12 +222,12 @@ async fn start(
     }
     registry.insert(id, attempt.clone());
     drop(registry);
-    let (authorization_url, user_code) = if attempt.request.library_id == "openrouter" {
-        (authorization.to_string(), None)
+    let (authorization_url, user_code, code_entry) = if attempt.request.library_id == "openrouter" {
+        (authorization.to_string(), None, false)
     } else {
         let login = match attempt.request.library_id.as_str() {
             "codex" | "claude-code" => {
-                super::oauth_native::start(&attempt.request.library_id).await
+                super::oauth_native::start(&attempt.request.library_id, !local).await
             }
             "cursor" => super::oauth_cursor::start().await,
             _ => Err(AppError::NotFound),
@@ -238,6 +241,9 @@ async fn start(
         };
         let url = login.authorization_url;
         let user_code = login.user_code;
+        let code_entry = login
+            .code_entry
+            .is_some_and(|entry| attempt.code_entry.set(entry).is_ok());
         let completion_state = state.clone();
         let completion_attempt = attempt.clone();
         let task = tokio::spawn(async move {
@@ -248,10 +254,10 @@ async fn start(
             finish_native(completion_state, completion_attempt, result).await;
         });
         *attempt.task.lock().expect("OAuth task lock poisoned") = Some(task.abort_handle());
-        (url, user_code)
+        (url, user_code, code_entry)
     };
     Ok(routes::response(
-        json!({"attemptId":id,"authorizationUrl":authorization_url,"userCode":user_code}),
+        json!({"attemptId":id,"authorizationUrl":authorization_url,"userCode":user_code,"codeEntry":code_entry}),
     ))
 }
 async fn status(
@@ -286,6 +292,38 @@ async fn cancel(user: CurrentUser, Path(id): Path<Uuid>) -> AppResult<Response> 
     Ok(routes::response(
         json!({"status":if matches!(*phase,Phase::Connected) {"connected"} else {"cancelled"}}),
     ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PastedCode {
+    code: String,
+}
+/// Hands a code the member pasted from the provider's page to the attempt's sign-in client.
+async fn code(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(request): Json<PastedCode>,
+) -> AppResult<Response> {
+    active_session(&state, &user).await?;
+    let attempt = find(id, &user).await?;
+    if !matches!(*attempt.phase.lock().await, Phase::Pending) {
+        return Err(AppError::Conflict(
+            "This sign-in has finished. Start again.".into(),
+        ));
+    }
+    let entry = attempt
+        .code_entry
+        .get()
+        .ok_or_else(|| invalid("This sign-in does not take a code."))?;
+    Ok(routes::response(match entry.submit(request.code).await? {
+        super::oauth_native::CodeOutcome::Submitted => json!({"status":"pending"}),
+        super::oauth_native::CodeOutcome::Retry(url) => json!({
+            "status":"retry",
+            "authorizationUrl":url,
+            "message":"Claude didn't accept that code. Open sign-in again and paste the new code.",
+        }),
+    }))
 }
 #[derive(Deserialize)]
 struct Callback {

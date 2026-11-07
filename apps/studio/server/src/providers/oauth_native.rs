@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     future::Future,
-    io::Read,
+    io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
@@ -21,10 +21,15 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, unix::AsyncFd},
     process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot},
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a pasted code waits for the client to accept or reject it before
+/// the member's status poll takes over.
+const CODE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CODE: usize = 4096;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_AUTH: usize = 65_536;
 
@@ -35,15 +40,46 @@ type LoginCompletion = Pin<Box<dyn Future<Output = AppResult<BTreeMap<String, St
 pub(super) struct NativeLogin {
     pub authorization_url: String,
     pub user_code: Option<String>,
+    /// Set when the member pastes a code from the provider's page back into Studio.
+    pub code_entry: Option<CodeEntry>,
     pub completion: LoginCompletion,
 }
 
+/// What became of a pasted code once the sign-in client read it.
+pub(super) enum CodeOutcome {
+    /// The client took the code; the attempt's status reports the result.
+    Submitted,
+    /// The client rejected the code and restarted; sign in again at this URL.
+    Retry(String),
+}
+
+type CodeRequest = (String, oneshot::Sender<AppResult<CodeOutcome>>);
+
+/// Delivers pasted codes to the sign-in client that owns the attempt.
+pub(super) struct CodeEntry(mpsc::Sender<CodeRequest>);
+
+impl CodeEntry {
+    pub(super) async fn submit(&self, code: String) -> AppResult<CodeOutcome> {
+        let (reply, outcome) = oneshot::channel();
+        self.0
+            .send((code, reply))
+            .await
+            .map_err(|_| unavailable("This sign-in has stopped. Start again."))?;
+        match tokio::time::timeout(CODE_TIMEOUT, outcome).await {
+            Ok(Ok(result)) => result,
+            // The client closed or is still working; the status poll reports the result.
+            _ => Ok(CodeOutcome::Submitted),
+        }
+    }
+}
+
 /// Start a browser login without reading or changing the user's existing CLI login.
-pub(super) async fn start(library: &str) -> AppResult<NativeLogin> {
+/// `hosted` means the member's browser cannot reach a loopback listener on this host.
+pub(super) async fn start(library: &str, hosted: bool) -> AppResult<NativeLogin> {
     tokio::time::timeout(START_TIMEOUT, async {
         match library {
             "codex" => codex().await,
-            "claude-code" => claude().await,
+            "claude-code" => claude(executable("SYSTEM_CLAUDE_BINARY", "claude")?, hosted).await,
             _ => Err(AppError::Invalid(
                 "This provider has no native sign-in flow.".into(),
             )),
@@ -386,20 +422,13 @@ async fn codex() -> AppResult<NativeLogin> {
     Ok(NativeLogin {
         authorization_url,
         user_code: Some(user_code),
+        code_entry: None,
         completion,
     })
 }
 
-/// Owns a capture task so cancellation also closes its pipe or PTY master.
+/// Owns a capture task so cancellation also closes its pipe.
 struct PrivateOutput(tokio::task::JoinHandle<AppResult<Vec<u8>>>);
-
-impl PrivateOutput {
-    async fn finish(&mut self) -> AppResult<Vec<u8>> {
-        (&mut self.0)
-            .await
-            .map_err(|_| unavailable("The sign-in client stopped unexpectedly."))?
-    }
-}
 
 impl Drop for PrivateOutput {
     fn drop(&mut self) {
@@ -496,31 +525,223 @@ fn async_terminal(master: File) -> AppResult<AsyncFd<File>> {
         .map_err(|_| unavailable("Could not read Claude sign-in progress."))
 }
 
-async fn capture_terminal(master: File) -> AppResult<Vec<u8>> {
-    let terminal = async_terminal(master)?;
-    let mut bytes = Vec::new();
-    let mut buffer = [0_u8; 4096];
-    loop {
-        let mut ready = terminal
-            .readable()
-            .await
-            .map_err(|_| unavailable("Could not read Claude sign-in progress."))?;
-        match ready.try_io(|fd| fd.get_ref().read(&mut buffer)) {
-            Ok(Ok(0)) => return Ok(bytes),
-            // Linux PTYs report EIO after the last slave closes.
-            Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Ok(bytes),
-            Ok(Ok(count)) if bytes.len() + count <= MAX_OUTPUT => {
-                bytes.extend_from_slice(&buffer[..count])
+/// The client's PTY master and everything the client has printed so far.
+struct Terminal {
+    master: AsyncFd<File>,
+    output: Vec<u8>,
+}
+
+impl Terminal {
+    /// Appends the next output; `false` once the client has closed its terminal.
+    /// Cancel-safe: bytes are read and appended in the same poll.
+    async fn read(&mut self) -> AppResult<bool> {
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let mut ready = self
+                .master
+                .readable()
+                .await
+                .map_err(|_| unavailable("Could not read Claude sign-in progress."))?;
+            match ready.try_io(|fd| fd.get_ref().read(&mut buffer)) {
+                Ok(Ok(0)) => return Ok(false),
+                // Linux PTYs report EIO after the last slave closes.
+                Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => return Ok(false),
+                Ok(Ok(count)) if self.output.len() + count <= MAX_OUTPUT => {
+                    self.output.extend_from_slice(&buffer[..count]);
+                    return Ok(true);
+                }
+                Ok(Ok(_)) => {
+                    return Err(unavailable("The sign-in client returned too much output."));
+                }
+                Ok(Err(_)) => return Err(unavailable("Could not read Claude sign-in progress.")),
+                Err(_) => continue,
             }
-            Ok(Ok(_)) => return Err(unavailable("The sign-in client returned too much output.")),
-            Ok(Err(_)) => return Err(unavailable("Could not read Claude sign-in progress.")),
-            Err(_) => continue,
         }
+    }
+
+    /// Types `bytes` into the client's terminal.
+    async fn write(&self, mut bytes: &[u8]) -> AppResult<()> {
+        while !bytes.is_empty() {
+            let mut ready = self
+                .master
+                .writable()
+                .await
+                .map_err(|_| unavailable("Could not send the code to Claude."))?;
+            match ready.try_io(|fd| fd.get_ref().write(bytes)) {
+                Ok(Ok(count)) if count > 0 => bytes = &bytes[count..],
+                Ok(_) => return Err(unavailable("Could not send the code to Claude.")),
+                Err(_) => continue,
+            }
+        }
+        Ok(())
     }
 }
 
-async fn claude() -> AppResult<NativeLogin> {
-    let binary = executable("SYSTEM_CLAUDE_BINARY", "claude")?;
+/// Where `claude setup-token` sends the member when it can also read a pasted
+/// code: Claude's page shows `<code>#<state>` instead of redirecting to a
+/// loopback listener this host's members may not reach.
+#[derive(Debug, PartialEq)]
+struct ManualLink {
+    url: String,
+    state: String,
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The client hands its loopback link to `BROWSER` and prints the paste-code
+/// link as an OSC 8 terminal hyperlink; returns the last such link printed.
+fn claude_manual_link(output: &[u8]) -> Option<ManualLink> {
+    let mut found = None;
+    let mut rest = output;
+    while let Some(start) = find(rest, b"\x1b]8;") {
+        rest = &rest[start + 4..];
+        let Some(parameters) = rest.iter().position(|byte| *byte == b';') else {
+            break;
+        };
+        rest = &rest[parameters + 1..];
+        let Some(end) = rest.iter().position(|byte| matches!(byte, 0x07 | 0x1b)) else {
+            break;
+        };
+        if let Some(link) = std::str::from_utf8(&rest[..end]).ok().and_then(manual_link) {
+            found = Some(link);
+        }
+        rest = &rest[end..];
+    }
+    found
+}
+
+fn manual_link(value: &str) -> Option<ManualLink> {
+    let url = authorization_url(value, CLAUDE_AUTHORIZATION_HOSTS).ok()?;
+    let parsed = url::Url::parse(&url).ok()?;
+    let query = |name: &str| {
+        parsed
+            .query_pairs()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.into_owned())
+    };
+    let redirect = url::Url::parse(&query("redirect_uri")?).ok()?;
+    let state = query("state").filter(|state| !state.is_empty())?;
+    (redirect.scheme() == "https").then_some(ManualLink { url, state })
+}
+
+/// Claude's page shows `<code>#<state>`; the state must match this attempt's link.
+fn claude_code(value: &str, state: &str) -> AppResult<String> {
+    let value = value.trim();
+    let parts = value
+        .split_once('#')
+        .filter(|(code, pasted)| !code.is_empty() && !pasted.is_empty() && !pasted.contains('#'));
+    let Some((_, pasted)) = parts
+        .filter(|_| value.len() <= MAX_CODE && value.bytes().all(|byte| byte.is_ascii_graphic()))
+    else {
+        return Err(AppError::Invalid(
+            "Paste the whole code from Claude.".into(),
+        ));
+    };
+    if pasted != state {
+        return Err(AppError::Invalid(
+            "That code is from an earlier sign-in. Open sign-in again and paste the new code."
+                .into(),
+        ));
+    }
+    Ok(value.to_owned())
+}
+
+/// What the client printed after it read a pasted code.
+enum Verdict {
+    Waiting,
+    Token,
+    /// It rejected the code and now waits for Enter before starting over.
+    Rejected,
+    /// It started over with a new link.
+    Restarted(ManualLink),
+}
+
+/// The client's words as a member would read them. It places words with cursor
+/// movement instead of spaces and styles them inline, so raw bytes rarely contain
+/// a phrase verbatim.
+fn visible_text(output: &[u8]) -> String {
+    let mut text = Vec::with_capacity(output.len());
+    let mut index = 0;
+    while index < output.len() {
+        match (output[index], output.get(index + 1)) {
+            (0x1b, Some(b'[')) => {
+                let end = output[index + 2..]
+                    .iter()
+                    .position(|byte| (0x40..=0x7e).contains(byte))
+                    .map_or(output.len(), |end| index + 2 + end);
+                // Styling sits inside words; any other control sequence separates them.
+                if output.get(end) != Some(&b'm') {
+                    text.push(b' ');
+                }
+                index = end + 1;
+            }
+            (0x1b, Some(b']')) => {
+                // Ends at BEL or at ESC \.
+                index = output[index + 2..]
+                    .iter()
+                    .position(|byte| matches!(byte, 0x07 | 0x1b))
+                    .map_or(output.len(), |end| {
+                        index
+                            + 2
+                            + end
+                            + if output[index + 2 + end] == 0x1b {
+                                2
+                            } else {
+                                1
+                            }
+                    });
+            }
+            (0x1b, _) => index += 2,
+            (byte, _) => {
+                text.push(if byte.is_ascii_graphic() { byte } else { b' ' });
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn verdict(output: &[u8], restarting: bool) -> Verdict {
+    let text = visible_text(output);
+    if restarting {
+        return match claude_manual_link(output) {
+            Some(link) if text.contains("Paste code here") => Verdict::Restarted(link),
+            _ => Verdict::Waiting,
+        };
+    }
+    if claude_token(output).is_some() {
+        Verdict::Token
+    } else if text.contains("OAuth error") && text.contains("Press Enter") {
+        Verdict::Rejected
+    } else {
+        Verdict::Waiting
+    }
+}
+
+/// A pasted code waiting for the client's verdict; `from` is where its output starts.
+struct Pending {
+    reply: oneshot::Sender<AppResult<CodeOutcome>>,
+    from: usize,
+    restarting: bool,
+}
+
+async fn next_code(
+    paste: &mut Option<(ManualLink, mpsc::Receiver<CodeRequest>)>,
+) -> Option<CodeRequest> {
+    match paste {
+        Some((_, requests)) => requests.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
     let directory = private_directory()?;
     let url_path = directory.path().join("authorization-url");
     let browser = private_script(directory.path(), "browser", b"#!/bin/sh\n[ \"$#\" -eq 1 ] || exit 1\nprintf '%s' \"$1\" > \"$SYSTEM_PROVIDER_AUTH_URL_FILE.tmp\" && mv \"$SYSTEM_PROVIDER_AUTH_URL_FILE.tmp\" \"$SYSTEM_PROVIDER_AUTH_URL_FILE\"\n")?;
@@ -536,24 +757,88 @@ async fn claude() -> AppResult<NativeLogin> {
         .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env_remove("CLAUDE_CODE_OAUTH_TOKEN");
     let (mut process, master) = spawn_terminal(command, directory)?;
-    let mut output = PrivateOutput(tokio::spawn(capture_terminal(master)));
-    let authorization_url = loop {
-        if let Ok(value) = tokio::fs::read_to_string(&url_path).await
-            && !value.is_empty()
-        {
-            break authorization_url(&value, CLAUDE_AUTHORIZATION_HOSTS)?;
-        }
-        if output.0.is_finished() {
-            return Err(unavailable(
-                "Claude could not open its sign-in flow. Try again.",
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut terminal = Terminal {
+        master: async_terminal(master)?,
+        output: Vec::new(),
+    };
+    let closed = || unavailable("Claude could not open its sign-in flow. Try again.");
+    let (authorization_url, mut paste, code_entry) = if hosted {
+        let link = loop {
+            if let Some(link) = claude_manual_link(&terminal.output) {
+                break link;
+            }
+            if !terminal.read().await? {
+                return Err(closed());
+            }
+        };
+        let (codes, requests) = mpsc::channel(1);
+        (
+            link.url.clone(),
+            Some((link, requests)),
+            Some(CodeEntry(codes)),
+        )
+    } else {
+        let url = loop {
+            if let Ok(value) = tokio::fs::read_to_string(&url_path).await
+                && !value.is_empty()
+            {
+                break authorization_url(&value, CLAUDE_AUTHORIZATION_HOSTS)?;
+            }
+            if let Ok(more) =
+                tokio::time::timeout(Duration::from_millis(100), terminal.read()).await
+                && !more?
+            {
+                return Err(closed());
+            }
+        };
+        (url, None, None)
     };
     let completion = Box::pin(async move {
         let complete = async {
-            let bytes = output.finish().await?;
-            let token = claude_token(&bytes)
+            let mut pending: Option<Pending> = None;
+            loop {
+                tokio::select! {
+                    more = terminal.read() => {
+                        if !more? {
+                            break;
+                        }
+                        let Some(waiting) = pending.as_mut() else { continue };
+                        match verdict(&terminal.output[waiting.from..], waiting.restarting) {
+                            Verdict::Waiting => {}
+                            Verdict::Token => {
+                                if let Some(waiting) = pending.take() {
+                                    let _ = waiting.reply.send(Ok(CodeOutcome::Submitted));
+                                }
+                            }
+                            Verdict::Rejected => {
+                                waiting.from = terminal.output.len();
+                                waiting.restarting = true;
+                                terminal.write(b"\r").await?;
+                            }
+                            Verdict::Restarted(next) => {
+                                if let (Some(waiting), Some((link, _))) = (pending.take(), paste.as_mut()) {
+                                    *link = next;
+                                    let _ = waiting.reply.send(Ok(CodeOutcome::Retry(link.url.clone())));
+                                }
+                            }
+                        }
+                    }
+                    Some((code, reply)) = next_code(&mut paste), if pending.is_none() => {
+                        let Some((link, _)) = paste.as_ref() else { continue };
+                        match claude_code(&code, &link.state) {
+                            Ok(code) => {
+                                let from = terminal.output.len();
+                                terminal.write(format!("{code}\r").as_bytes()).await?;
+                                pending = Some(Pending { reply, from, restarting: false });
+                            }
+                            Err(error) => {
+                                let _ = reply.send(Err(error));
+                            }
+                        }
+                    }
+                }
+            }
+            let token = claude_token(&terminal.output)
                 .ok_or_else(|| unavailable("Claude sign-in was not completed. Try again."))?;
             process.finish().await?;
             Ok(BTreeMap::from([("token".to_owned(), token)]))
@@ -565,6 +850,7 @@ async fn claude() -> AppResult<NativeLogin> {
     Ok(NativeLogin {
         authorization_url,
         user_code: None,
+        code_entry,
         completion,
     })
 }
@@ -604,5 +890,158 @@ mod authorization_url_tests {
                 "{url}"
             );
         }
+    }
+}
+
+/// Writes a stand-in for `claude setup-token` that draws like 2.1.311 on a PTY: it
+/// hands the loopback link to `BROWSER`, prints the paste-code link as an OSC 8
+/// hyperlink and places words with cursor movement, accepts `good#<state>`, and
+/// answers anything else with an OAuth error, then waits for Enter and starts over
+/// with state `two`.
+#[cfg(test)]
+pub(super) fn fake_claude(directory: &Path) -> PathBuf {
+    let path = directory.join("claude");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+link() {
+  "$BROWSER" "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A40000%2Fcallback&state=$1"
+  manual="https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=$1"
+  printf "Browser didn't open? Use the url below to sign in\r\n\033]8;id=a;%s\007%s\033]8;;\007\r\nPaste\033[8Gcode\033[13Ghere\033[18Gif\033[21Gprompted > " "$manual" "$manual"
+}
+state=one
+link "$state"
+while read -r line; do
+  case "$line" in
+    "good#$state") printf '\r\nsk-ant-oat01-fake_token\r\n'; exit 0 ;;
+    *) printf '\r\nOAuth error: Request failed with status code 400\r\n\033[38;5;153mPress \033[1mEnter\033[22m to retry.\033[39m\r\n'; read -r _; state=two; link "$state" ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[cfg(test)]
+mod claude_tests {
+    use super::*;
+
+    const MANUAL: &str = "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=s1";
+
+    #[test]
+    fn manual_link_is_the_clients_https_redirect_hyperlink() {
+        // Shaped like 2.1.311's output: a wrapped link repeats one hyperlink target.
+        let output = format!(
+            "Browser didn't open?\r\n\x1b]8;id=m4;{MANUAL}\x07https://claude.com/cai\x1b]8;;\x07\r\n\x1b]8;id=m4;{MANUAL}\x07/oauth\x1b]8;;\x07\r\nPaste code here if prompted > "
+        );
+        assert_eq!(
+            claude_manual_link(output.as_bytes()),
+            Some(ManualLink {
+                url: MANUAL.into(),
+                state: "s1".into()
+            })
+        );
+        for target in [
+            "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A37009%2Fcallback&state=s1",
+            "https://claude.com.example/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=s1",
+            "https://claude.com/cai/oauth/authorize?redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback",
+        ] {
+            let output = format!("\x1b]8;id=a;{target}\x07link\x1b]8;;\x07");
+            assert_eq!(claude_manual_link(output.as_bytes()), None, "{target}");
+        }
+    }
+
+    #[test]
+    fn client_text_is_read_through_its_cursor_movement_and_styling() {
+        let rejected = b"\x1b[2KOAuth error: Invalid code\r\n\x1b[38;5;153mPress \x1b[1mEnter\x1b[22m to retry.\x1b[39m\x1b[K";
+        assert!(matches!(verdict(rejected, false), Verdict::Rejected));
+        assert!(matches!(
+            verdict(b"OAuth error: still deciding", false),
+            Verdict::Waiting
+        ));
+        assert!(matches!(
+            verdict(b"\r\nsk-ant-oat01-abc_123\r\n", false),
+            Verdict::Token
+        ));
+        let restarted = format!(
+            "Retrying…\r\n\x1b]8;id=b;{MANUAL}\x07link\x1b]8;;\x07\r\nPaste\x1b[8Gcode\x1b[13Ghere\x1b[18Gif\x1b[21Gprompted > "
+        );
+        assert!(matches!(
+            verdict(restarted.as_bytes(), true),
+            Verdict::Restarted(link) if link.state == "s1"
+        ));
+        assert!(matches!(
+            verdict(&restarted.as_bytes()[..restarted.len() - 40], true),
+            Verdict::Waiting
+        ));
+    }
+
+    #[test]
+    fn pasted_code_must_be_whole_printable_and_for_this_attempt() {
+        assert_eq!(
+            claude_code("  abc_-.123#s1\n", "s1").unwrap(),
+            "abc_-.123#s1"
+        );
+        for pasted in [
+            "abc",
+            "#s1",
+            "abc#",
+            "a#b#s1",
+            "abc\r#s1",
+            "a\x1b[0m#s1",
+            "a b#s1",
+        ] {
+            assert!(claude_code(pasted, "s1").is_err(), "{pasted:?}");
+        }
+        assert!(claude_code(&format!("{}#s1", "a".repeat(MAX_CODE)), "s1").is_err());
+        let stale = claude_code("abc#s0", "s1").unwrap_err();
+        assert!(matches!(stale, AppError::Invalid(message) if message.contains("earlier sign-in")));
+    }
+
+    #[tokio::test]
+    async fn hosted_sign_in_types_the_pasted_code_into_the_client() {
+        let directory = tempfile::tempdir().unwrap();
+        let login = claude(fake_claude(directory.path()), true).await.unwrap();
+        assert!(
+            login
+                .authorization_url
+                .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
+                && login.authorization_url.ends_with("state=one"),
+            "{}",
+            login.authorization_url
+        );
+        let entry = login.code_entry.unwrap();
+        let completion = tokio::spawn(login.completion);
+        assert!(matches!(
+            entry.submit("good#stale".into()).await,
+            Err(AppError::Invalid(_))
+        ));
+        // A rejected code restarts the client; the member signs in again at its new link.
+        let CodeOutcome::Retry(url) = entry.submit("bad#one".into()).await.unwrap() else {
+            panic!("a rejected code must offer the client's new link");
+        };
+        assert!(url.ends_with("state=two"), "{url}");
+        assert!(matches!(
+            entry.submit("good#two".into()).await.unwrap(),
+            CodeOutcome::Submitted
+        ));
+        let values = completion.await.unwrap().unwrap();
+        assert_eq!(values["token"], "sk-ant-oat01-fake_token");
+    }
+
+    #[tokio::test]
+    async fn local_sign_in_keeps_the_loopback_link() {
+        let directory = tempfile::tempdir().unwrap();
+        let login = claude(fake_claude(directory.path()), false).await.unwrap();
+        assert!(
+            login
+                .authorization_url
+                .contains("redirect_uri=http%3A%2F%2Flocalhost%3A40000"),
+            "{}",
+            login.authorization_url
+        );
+        assert!(login.code_entry.is_none());
     }
 }

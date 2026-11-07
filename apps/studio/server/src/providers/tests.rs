@@ -356,3 +356,255 @@ async fn insert(
         .bind(id).bind(scope).bind(owner).bind(label).bind(system_provider_library::connection_name(&id.simple().to_string())).bind(system_provider_library::profile_name(&id.simple().to_string())).execute(pool).await?;
     Ok(id)
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_claude_sign_in_takes_a_pasted_code() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("provider_claude_code", 8).await?;
+    let result = exercise_pasted_code(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::body::Body;
+    use tower::ServiceExt;
+    studio_db::migrate(&pool).await?;
+    let client = tempfile::tempdir()?;
+    // This database test runs alone in the repository's existing test runner.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
+        std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
+        std::env::set_var(
+            "SYSTEM_CLAUDE_BINARY",
+            super::oauth_native::fake_claude(client.path()),
+        );
+    }
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    let csrf = session["csrfToken"].as_str().unwrap();
+    let send = |app: axum::Router,
+                origin: &'static str,
+                path: String,
+                data: Value,
+                cookie: String| async move {
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json")
+            .header("origin", origin)
+            .header("cookie", cookie)
+            .header("x-studio-csrf", csrf)
+            .body(Body::from(data.to_string()))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        (response.status(), body(response).await)
+    };
+    let start = |operation: Uuid| json!({"libraryId":"claude-code","method":"subscription","scope":"personal","name":"Claude","operationId":operation});
+
+    // A local installation keeps the client's loopback sign-in.
+    let local_origin = "http://localhost:18782";
+    let local = router().with_state(state.clone());
+    let (status, attempt) = send(
+        local.clone(),
+        local_origin,
+        "/api/v1/providers/oauth/start".into(),
+        start(Uuid::new_v4()),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{attempt}");
+    assert!(
+        attempt["authorizationUrl"]
+            .as_str()
+            .unwrap()
+            .contains("redirect_uri=http%3A%2F%2Flocalhost")
+    );
+    assert_eq!(attempt["codeEntry"], false);
+    let path = format!(
+        "/api/v1/providers/oauth/{}/code",
+        attempt["attemptId"].as_str().unwrap()
+    );
+    let (status, _) = send(
+        local.clone(),
+        local_origin,
+        path,
+        json!({"code":"good#one"}),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "a loopback sign-in takes no code"
+    );
+
+    // A hosted installation sends the member to Claude's code page and takes the code back.
+    let hosted_origin = "https://studio.example";
+    let mut config = (*state.config).clone();
+    config.public_origin = hosted_origin.into();
+    let hosted = router().with_state(crate::AppState {
+        config: std::sync::Arc::new(config),
+        ..state.clone()
+    });
+    // Sessions are the same; an HTTPS origin names its session cookie differently.
+    let hosted_cookie = |cookie: &str| {
+        use sha2::Digest;
+        let token = cookie.split_once('=').unwrap().1;
+        let digest = hex::encode(sha2::Sha256::digest(hosted_origin.as_bytes()));
+        format!("__Host-studio-session-{}={token}", &digest[..12])
+    };
+    let cookie = hosted_cookie(&cookie);
+    let operation = Uuid::new_v4();
+    let (status, attempt) = send(
+        hosted.clone(),
+        hosted_origin,
+        "/api/v1/providers/oauth/start".into(),
+        start(operation),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{attempt}");
+    assert!(
+        attempt["authorizationUrl"]
+            .as_str()
+            .unwrap()
+            .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
+    );
+    assert_eq!(attempt["codeEntry"], true);
+    let id = attempt["attemptId"].as_str().unwrap().to_owned();
+    let path = format!("/api/v1/providers/oauth/{id}/code");
+
+    // Only the member and session that started the sign-in can hand it a code.
+    let other = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/auth/smoke")
+                .header("content-type", "application/json")
+                .header(
+                    "x-studio-smoke-token",
+                    "isolated-smoke-identity-token-0000000000",
+                )
+                .body(Body::from(
+                    json!({"identity":"provider-other-member"}).to_string(),
+                ))?,
+        )
+        .await?;
+    let other_cookie = other
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .find_map(|value| {
+            value
+                .to_str()
+                .ok()?
+                .split(';')
+                .next()
+                .filter(|pair| pair.starts_with("studio-session-"))
+                .map(str::to_owned)
+        })
+        .unwrap();
+    let other_csrf = body(get(&app, "/auth/session", &other_cookie).await).await["csrfToken"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("content-type", "application/json")
+        .header("origin", hosted_origin)
+        .header("cookie", hosted_cookie(&other_cookie))
+        .header("x-studio-csrf", other_csrf)
+        .body(Body::from(json!({"code":"good#one"}).to_string()))?;
+    assert_eq!(
+        hosted.clone().oneshot(request).await?.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    for (code, message) in [
+        ("one", "Paste the whole code from Claude."),
+        ("good\u{3}#one", "Paste the whole code from Claude."),
+        (
+            "good#stale",
+            "That code is from an earlier sign-in. Open sign-in again and paste the new code.",
+        ),
+    ] {
+        let (status, reply) = send(
+            hosted.clone(),
+            hosted_origin,
+            path.clone(),
+            json!({"code":code}),
+            cookie.clone(),
+        )
+        .await;
+        assert_eq!(
+            (status, reply["error"].as_str()),
+            (StatusCode::BAD_REQUEST, Some(message)),
+            "{code:?}"
+        );
+    }
+    let (status, reply) = send(
+        hosted.clone(),
+        hosted_origin,
+        path.clone(),
+        json!({"code":"bad#one"}),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["status"].as_str()),
+        (StatusCode::OK, Some("retry")),
+        "{reply}"
+    );
+    assert!(
+        reply["authorizationUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("state=two")
+    );
+    let (status, reply) = send(
+        hosted.clone(),
+        hosted_origin,
+        path.clone(),
+        json!({"code":"good#two"}),
+        cookie.clone(),
+    )
+    .await;
+    assert_eq!(
+        (status, reply["status"].as_str()),
+        (StatusCode::OK, Some("pending")),
+        "{reply}"
+    );
+
+    // The client's token reaches the provider save: this fixture has no gateway, so the
+    // connection stays pending and the attempt reports the gateway's refusal.
+    let mut result = Value::Null;
+    for _ in 0..100 {
+        result = body(get(&hosted, &format!("/api/v1/providers/oauth/{id}"), &cookie).await).await;
+        if result["status"] != "pending" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(result["status"], "error", "{result}");
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT state FROM provider_connections WHERE id=$1")
+            .bind(operation)
+            .fetch_optional(&pool)
+            .await?;
+    assert_eq!(saved.as_deref(), Some("pending"));
+    let (status, _) = send(
+        hosted,
+        hosted_origin,
+        path,
+        json!({"code":"good#two"}),
+        cookie,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a finished sign-in takes no more codes"
+    );
+    Ok(())
+}
