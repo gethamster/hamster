@@ -223,3 +223,51 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn configured_transports_reuse_connections() {
+    use axum::extract::ConnectInfo;
+    use std::{
+        collections::HashSet,
+        net::SocketAddr,
+        sync::{Arc, Mutex},
+    };
+
+    let peers = Arc::new(Mutex::new(HashSet::new()));
+    let observed = peers.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/",
+        get(move |ConnectInfo(peer): ConnectInfo<SocketAddr>| {
+            let observed = observed.clone();
+            async move {
+                observed.lock().unwrap().insert(peer);
+                "ok"
+            }
+        }),
+    );
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    for _ in 0..2 {
+        let client = super::HTTP.as_ref().unwrap().clone();
+        let response = client
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "ok");
+    }
+    assert_eq!(
+        peers.lock().unwrap().len(),
+        1,
+        "transport clones must share their keep-alive pool"
+    );
+    server.abort();
+}

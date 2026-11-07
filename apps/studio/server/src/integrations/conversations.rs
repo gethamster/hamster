@@ -706,24 +706,24 @@ async fn send_scoped(
     .await;
     operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     if result.is_ok() && source_kind == "human" && provenance.is_none() {
-        crate::intelligence::memory::evidence::capture_message(
-            state,
-            conversation.org,
-            actor,
-            id,
-            operation,
-            text,
-        )
-        .await;
-        crate::vocabulary::evidence::capture_message(
-            state,
-            conversation.org,
-            actor,
-            id,
-            operation,
-            text,
-        )
-        .await;
+        tokio::join!(
+            crate::intelligence::memory::evidence::capture_message(
+                state,
+                conversation.org,
+                actor,
+                id,
+                operation,
+                text,
+            ),
+            crate::vocabulary::evidence::capture_message(
+                state,
+                conversation.org,
+                actor,
+                id,
+                operation,
+                text,
+            ),
+        );
     }
     result
 }
@@ -1084,7 +1084,8 @@ enum Freshness {
     /// Copy the harness's latest events first; fail if it cannot be read. Callers infer live
     /// state (turn completion, lifecycle) from these events.
     Required,
-    /// Serve the stored transcript when the harness cannot be read, e.g. a sleeping workspace.
+    /// Serve Studio's stored transcript immediately. Live streams and the background
+    /// transcript copier bring new events into the view without delaying this read.
     BestEffort,
 }
 
@@ -1101,25 +1102,13 @@ async fn history_with(
     freshness: Freshness,
     before: Option<&str>,
 ) -> AppResult<Value> {
-    // A team workspace that is starting, recovering or asleep cannot be routed to; a
-    // best-effort read then serves the stored transcript without asking the harness.
-    let (conversation, routed) = match load(state, actor, id, "read").await {
-        Ok(conversation) => (conversation, true),
-        Err(AppError::Unavailable(error)) if freshness == Freshness::BestEffort => {
-            tracing::warn!(conversation = %id, %error, "serving history from the stored transcript");
-            (authorized(state, actor, id, "read").await?, false)
-        }
-        Err(error) => return Err(error),
+    let conversation = match freshness {
+        Freshness::Required => load(state, actor, id, "read").await?,
+        Freshness::BestEffort => authorized(state, actor, id, "read").await?,
     };
     let mut projection = conversation.projection();
-    if routed && conversation.session.is_some() && before.is_none() {
-        match transcripts::sync(state, &conversation, actor).await {
-            Ok(_) => {}
-            Err(error) if freshness == Freshness::BestEffort => {
-                tracing::warn!(conversation = %id, %error, "serving history from the stored transcript");
-            }
-            Err(error) => return Err(error),
-        }
+    if freshness == Freshness::Required && conversation.session.is_some() && before.is_none() {
+        transcripts::sync(state, &conversation, actor).await?;
     }
     // Read the cursor before history, so concurrent syncing can only cause harmless replay.
     if let Some(generation) = transcripts::active(&state.pool, id).await? {
@@ -1137,6 +1126,16 @@ async fn history_with(
     authorized(state, actor, id, "read").await?;
     Ok(projection)
 }
+// A stream stays with the binding that opened it. Checking its liveness is read-only
+// so arriving chunks cannot contend on the workspace's activity row.
+async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResult<bool> {
+    let Some(binding) = binding else {
+        return Ok(true);
+    };
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')) OR EXISTS(SELECT 1 FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase='active')")
+        .bind(binding).fetch_one(&state.pool).await?)
+}
+
 async fn stream(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -1180,8 +1179,10 @@ async fn stream(
             "Agent stream could not be opened.".into(),
         ));
     }
-    // Reauthorize each outgoing batch. Reading already-ready chunks together prevents the
-    // database checks from throttling token delivery; ready_chunks never waits to fill a batch.
+    let route_binding = conversation.minion.as_ref().map(|route| route.binding);
+    // Reauthorize each outgoing batch without resolving or touching the workspace
+    // route again. Reading already-ready chunks together avoids per-token checks.
+    // ready_chunks never waits to fill a batch.
     let stream = response
         .bytes_stream()
         .ready_chunks(16)
@@ -1191,7 +1192,12 @@ async fn stream(
                 let active = crate::auth::session_active(&state, user.session_id, user.user_id)
                     .await
                     .map_err(std::io::Error::other)?;
-                if !active || load(&state, user.user_id, id, "read").await.is_err() {
+                if !active
+                    || !active_stream_route(&state, route_binding)
+                        .await
+                        .map_err(std::io::Error::other)?
+                    || authorized(&state, user.user_id, id, "read").await.is_err()
+                {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Access revoked",

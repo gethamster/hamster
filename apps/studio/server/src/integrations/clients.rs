@@ -1,13 +1,23 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 use uuid::Uuid;
 mod retained_transport;
 #[cfg(test)]
 mod tests;
 
 pub use studio_core::credentials::Credentials;
+
+// The transport carries no credentials. Every request still resolves its current
+// organization and signed identity, while clones share DNS and keep-alive pools.
+static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(75))
+        .build()
+});
 pub struct Clients {
     pub http: reqwest::Client,
     pub harness: url::Url,
@@ -55,12 +65,7 @@ impl Clients {
         .map_err(|_| AppError::Unavailable("Backend credentials are unavailable.".into()))?;
         credentials.retain(|_, grant| grant.organization_id == organization);
         Ok(Self {
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(75))
-                .build()
-                .map_err(|_| unavailable())?,
+            http: HTTP.as_ref().map_err(|_| unavailable())?.clone(),
             harness: base(
                 &studio_core::env::var("STUDIO_HARNESS_URL").map_err(|_| unavailable())?,
             )?,

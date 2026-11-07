@@ -142,6 +142,37 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
                 "{phase}: a read that must be current still needs the workspace"
             );
         }
+        // Even a routed workspace must not put a remote request on a page read.
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = reads.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let runtime = format!("http://{}", listener.local_addr()?);
+        let app = Router::new().fallback(move || {
+            let observed = observed.clone();
+            async move {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        let binding = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'sandbox','sandbox',$3)")
+            .bind(binding).bind(project).bind(runtime).execute(&pool).await?;
+        let snapshot = history_with(&state, actor, chief, Freshness::BestEffort, None).await?;
+        assert_eq!(snapshot["events"][0]["meta"]["id"], "stored");
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0,
+            "page history must not wait for the active harness");
+        assert!(history_with(&state, actor, chief, Freshness::Required, None).await.is_err());
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1,
+            "a required-fresh read must still consult the active harness");
+        assert!(active_stream_route(&state, Some(binding)).await?);
+        sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE id=$1")
+            .bind(binding).execute(&pool).await?;
+        assert!(!active_stream_route(&state, Some(binding)).await?,
+            "revoking a workspace binding must stop its existing streams");
+        server.abort();
         Ok(())
     })
     .await
