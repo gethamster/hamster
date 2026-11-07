@@ -256,7 +256,7 @@ test("show_thread reads team status, and the threads list", () => {
     title: "CSV export for reports",
     attention: { stage: "Question for you", state: "Needs you", waitingFor: { kind: "question", message: "Which provider?", actionRequired: true } },
     questions: [{ id: "q1", question: "Which provider?", answer: null }, { id: "q2", question: "Old", answer: "Yes" }],
-    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }],
+    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }, { id: "ds", sequence: 1, state: "withdrawn", failureCode: "stopped" }],
     studioUrl: `${ORIGIN}/#thread=${DOC}`,
   }));
   assert.equal(thread.kind, "thread");
@@ -265,7 +265,7 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice"]);
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");
@@ -396,6 +396,8 @@ test("the composer follows Studio's: an open thread's agent takes a message, a f
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
   assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
   assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
+  // A member stopped it for good: it takes no messages, and it isn't a thread that hasn't started.
+  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped. It takes no more messages." });
   assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
 });
 

@@ -47,7 +47,7 @@ export type ThreadCard = {
   title: string;
   state: string;
   stage: string;
-  /** The thread's work state as Studio stores it: queued, running, waiting, ready, blocked, completed or failed. */
+  /** The thread's work state as Studio stores it: queued, running, waiting, ready, blocked, completed, failed or stopped. */
   work: string;
   waiting: string;
   actionRequired: boolean;
@@ -131,7 +131,7 @@ export const THREAD_WORDS: {
   walkthrough: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
   send: string; sending: string; sent: string; asked: string;
-  closed: { blocked: string; failed: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
+  closed: { blocked: string; failed: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
 };
 export const DELIVERY_LABELS: Record<string, string>;
 export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
