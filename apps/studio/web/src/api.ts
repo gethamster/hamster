@@ -1,4 +1,3 @@
-import { setCurrentUserId } from "./approval-identity.mjs";
 import { NetworkError } from "./api-errors.mjs";
 export { isTransientError } from "./api-errors.mjs";
 export type Session = {
@@ -13,7 +12,7 @@ export type Session = {
 };
 export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
 let session: Session | null = null;
-export function setApiSession(value: Session | null) { session = value; setCurrentUserId(value?.user.id); }
+export function setApiSession(value: Session | null) { session = value; }
 export function apiSession() { return session; }
 export class ApiError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }

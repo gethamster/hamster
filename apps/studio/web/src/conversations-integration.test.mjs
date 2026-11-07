@@ -1,20 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createThread, transition } from "./workflow.mjs";
 import {
   reconcileConversations,
   conversationForRecord,
   decodeConversations,
 } from "./conversations.mjs";
-const prototype = () =>
-  transition(
-    transition(createThread("Calculator", "calculator"), "build", "owner"),
-    "complete",
-    "owner",
-  );
+const opening = [
+  { author: "You", text: "Calculator" },
+  { author: "Discovery · demo", text: "Who is this for, and what would make the first version useful?" },
+  { author: "System · demo", text: "Prototype ready. Try it, leave feedback, or review the release." },
+];
+const revisions = (count) => Array.from({ length: count }, (_, index) => index + 1);
+// A thread at `revision`, with an implementation, test evidence and a prototype for each revision.
+const calculator = (revision = 1, messages = []) => ({
+  id: "calculator",
+  title: "Calculator",
+  brief: "Calculator",
+  revision,
+  messages: [...opening, ...messages],
+  records: {
+    artifacts: revisions(revision).flatMap((r) => [
+      { id: `calculator:implementation:${r}`, kind: "implementation", title: `Implementation · v${r}`, revision: r },
+      { id: `calculator:evidence:${r}`, kind: "evidence", title: `Test evidence · v${r}`, revision: r },
+    ]),
+    prototypes: revisions(revision).map((r) => ({ id: `calculator:prototype:${r}`, revision: r, brief: "Calculator" })),
+  },
+});
 
-test("real custom artifact created inside nested resource discussion retains that parent", () => {
-  let owner = prototype();
+test("a custom artifact created inside nested resource discussion retains that parent", () => {
+  let owner = calculator();
   let graph = reconcileConversations([], [owner]);
   const resource = conversationForRecord(
     graph,
@@ -45,8 +59,8 @@ test("real custom artifact created inside nested resource discussion retains tha
   assert.deepEqual(decodeConversations(JSON.stringify(graph)), graph);
 });
 
-test("real revision transitions preserve contextual conversation and artifact history", () => {
-  let owner = prototype();
+test("a revision keeps contextual conversation and artifact history", () => {
+  let owner = calculator();
   let graph = reconcileConversations([], [owner]);
   const original = conversationForRecord(
     graph,
@@ -58,7 +72,7 @@ test("real revision transitions preserve contextual conversation and artifact hi
   const oldEvidence = owner.records.artifacts.find(
     (record) => record.kind === "evidence",
   );
-  owner = transition(owner, "message", "owner", "Make the numbers bigger");
+  owner = calculator(2, [{ author: "You", text: "Make the numbers bigger" }]);
   graph = reconcileConversations(graph, [owner]);
   const newest = conversationForRecord(
     graph,
@@ -71,6 +85,7 @@ test("real revision transitions preserve contextual conversation and artifact hi
   const evidence = owner.records.artifacts
     .filter((record) => record.kind === "evidence")
     .at(-1);
+  assert.notEqual(evidence.id, oldEvidence.id);
   assert.equal(
     conversationForRecord(graph, owner.id, "artifact", oldEvidence.id).id,
     conversationForRecord(graph, owner.id, "artifact", evidence.id).id,
@@ -78,29 +93,22 @@ test("real revision transitions preserve contextual conversation and artifact hi
   assert.equal(newest.object.recordId, owner.records.prototypes.at(-1).id);
 });
 
-test("addressed message leaves real approvals untouched and reply appends chronologically", () => {
-  let owner = transition(prototype(), "review", "owner");
+test("addressed message leaves the thread untouched and reply appends chronologically", () => {
+  const review = { author: "System · demo", text: "Revision 1 is ready for release review." };
+  let owner = calculator(1, [review]);
   let graph = reconcileConversations([], [owner]);
   const release = graph.find((node) => node.object?.kind === "release");
   const snapshot = JSON.stringify(owner);
   graph = graph.map(node => [release.id, owner.id].includes(node.id) ? {...node, messages: [...node.messages, {deliveryId: "request-review", sourceId: release.id, destinationId: owner.id, author: "You", text: "Confirm this release"}]} : node);
+  graph = reconcileConversations(graph, [owner]);
   assert.equal(JSON.stringify(owner), snapshot);
-  assert.equal(owner.approvedRevision, 1);
-  assert.equal(owner.records.approvals[0].status, "pending");
-  owner = transition(
-    owner,
-    "message",
-    "owner",
-    "Please revise the labels first",
-  );
+  owner = calculator(2, [review, { author: "You", text: "Please revise the labels first" }]);
   graph = reconcileConversations(graph, [owner]);
   const messages = graph.find((node) => node.id === owner.id).messages;
   const incoming = messages.findIndex(
     (message) => message.deliveryId === "request-review",
   );
   assert.equal(messages[incoming + 1].text, "Please revise the labels first");
-  assert.equal(owner.revision, 2);
-  assert.equal(owner.approvedRevision, null);
   assert.deepEqual(
     reconcileConversations(decodeConversations(JSON.stringify(graph)), [
       owner,

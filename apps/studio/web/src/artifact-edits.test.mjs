@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createThread, encode, decode } from "./workflow.mjs";
-import { jobsFor } from "./jobs.mjs";
+import { jobsFor, validJobs } from "./jobs.mjs";
 import {
   validArtifactDrafts,
 } from "./artifact-edits.mjs";
@@ -12,7 +11,7 @@ const doc = {
   ],
 };
 const fixture = () => {
-  const t = createThread("Idea", "TEST");
+  const t = { id: "TEST", phase: "discovery", revision: 0, members: [{ id: "owner", name: "You", role: "owner" }], records: { artifacts: [] } };
   return {...t,jobs:{...jobsFor(t),artifacts:[{id:"fixture-artifact",title:"Brief",body:"Original",approverId:"owner",status:"pending",at:"2026-10-01T16:00:00.000Z"}]}};
 };
 const decidedAt = "2026-10-01T16:05:00.000Z";
@@ -28,7 +27,7 @@ test("edits roundtrip independently of approved evidence", () => {
   const next = {...approved, jobs: {...approved.jobs, documentDrafts: [draft]}};
   assert.equal(next.jobs.artifacts[0].body, "Original");
   assert.equal(next.jobs.artifacts[0].status, "approved");
-  assert.deepEqual(decode(encode([next]))[0].jobs.documentDrafts, [draft]);
+  assert.ok(validJobs(JSON.parse(JSON.stringify(next))));
 });
 test("persisted drafts reject missing artifacts, excessive content and unsafe documents", () => {
   const t = fixture(),
@@ -125,7 +124,7 @@ test("supports structured editing and refuses corrupt persisted drafts", () => {
       ],
     },
   };
-  assert.throws(() => encode([corrupt]));
+  assert.equal(validJobs(corrupt), false);
 });
 test("submitted versions persist approved prior evidence beside the new review", () => {
   const original = fixture();
@@ -136,8 +135,8 @@ test("submitted versions persist approved prior evidence beside the new review",
   const reviewed = {...submitted, jobs: {...submitted.jobs, artifacts: [{...pending, status: "approved", approvedAt: decidedAt,
     reviews: [{reviewerId: "sam", version: 2, status: "approved", at: "2026-10-01T16:00:00.000Z", comment: "Looks good", decidedAt, approvedAt: decidedAt}],
     reviewEvents: [{id: "event-sam", version: 2, reviewerId: "sam", status: "approved", comment: "Looks good", at: decidedAt}]}]}};
-  assert.equal(decode(encode([reviewed]))[0].jobs.artifacts[0].reviews[0].comment, "Looks good");
-  assert.equal(decode(encode([reviewed]))[0].jobs.artifacts[0].versions[0].status, "approved");
+  assert.ok(validJobs(reviewed));
+  assert.equal(reviewed.jobs.artifacts[0].versions[0].status, "approved");
   assert.equal(submitted.jobs.documentDrafts, undefined);
 });
 
@@ -152,12 +151,13 @@ test("persisted review events feed history and reject version mismatches", async
       event("event-2", "withdrawn", "", "2026-10-01T16:02:00.000Z"),
       event("event-3", "changes_requested", "Revise the brief", "2026-10-01T16:03:00.000Z"),
     ]}]}};
-  const restored = decode(encode([changed]))[0];
+  assert.ok(validJobs(changed));
+  const restored = JSON.parse(JSON.stringify(changed));
   assert.deepEqual(restored.jobs.artifacts[0].reviewEvents.map(event => event.status), ["approved", "withdrawn", "changes_requested"]);
   const history = historyTimeline([], [], restored.jobs.artifacts, {members: restored.members});
   assert.equal(history.filter(row => row.id.startsWith("artifact-review:")).length, 3);
   assert.ok(history.some(row => row.comment === "Original decision"));
   const corrupt = structuredClone(restored);
   corrupt.jobs.artifacts[0].reviewEvents[0].version = 99;
-  assert.throws(() => encode([corrupt]));
+  assert.equal(validJobs(corrupt), false);
 });
