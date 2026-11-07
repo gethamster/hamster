@@ -1,5 +1,6 @@
 //! Request-scoped hosted inference. Provider and cloud credentials remain in the trusted broker.
 #![allow(clippy::result_large_err)]
+use crate::budgets;
 use adam::model::{
     ModelError, ModelRequest, ModelResult, ModelStream, SharedModel,
     model_auth::{
@@ -32,9 +33,8 @@ impl ModelCredentialSource for NoDirectProvider {
         _: Option<&'a str>,
         _: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
-        // Not `Config`: Adam renders that as a missing provider key.
         Box::pin(async {
-            Err(ModelError::other(
+            Err(budgets::error(
                 "Hosted models are served through the model broker; direct providers are disabled.",
             ))
         })
@@ -302,14 +302,12 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || receipt.output_tokens == 0
         || receipt.output_tokens > 64_000
     {
-        return Err(ModelError::other("Invalid hosted model reservation."));
+        return Err(budgets::error("Invalid hosted model reservation."));
     }
     Ok(())
 }
-/// Adam labels `Config` as a missing provider key, so the hosted broker reports its
-/// own faults as `Other`: terminal, with this message shown as written.
 fn broker_unavailable() -> ModelError {
-    ModelError::other("Model broker is unavailable.")
+    budgets::error("Model broker is unavailable.")
 }
 /// Studio runs one replica rolled with `Recreate`, so every rollout or restart leaves it
 /// unreachable for several seconds. A hosted call that failed only because Studio could
@@ -328,23 +326,20 @@ enum Attempt {
 }
 
 /// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
-/// keeps Studio's own reason, like `budgets::error`; any other failure is final and says
-/// so, apart from a wait that ran out. The cause is logged first: the returned messages
-/// do not carry it.
+/// keeps Studio's own reason; any other failure is final and says so, apart from a wait
+/// that ran out. The cause is logged first: the returned messages do not carry it.
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
-        return Attempt::Unavailable(ModelError::other(
-            "Hosted model reservation is unavailable.",
-        ));
+        return Attempt::Unavailable(budgets::error("Hosted model reservation is unavailable."));
     }
     Attempt::Failed(
         match error.downcast_ref::<crate::client::CapabilityError>() {
-            Some(denied) => ModelError::other(format!(
+            Some(denied) => budgets::error(format!(
                 "Hosted model reservation denied: {}",
                 denied.message
             )),
-            None => ModelError::other("Hosted model reservation failed."),
+            None => budgets::error("Hosted model reservation failed."),
         },
     )
 }
@@ -378,7 +373,7 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
 fn broker_error(error: ModelError) -> Attempt {
     if error.status_code() == Some(503) {
         tracing::warn!(%error, "hosted model call not sent");
-        Attempt::Unavailable(ModelError::other("Hosted model broker is unavailable."))
+        Attempt::Unavailable(budgets::error("Hosted model broker is unavailable."))
     } else {
         Attempt::Failed(error)
     }
@@ -430,7 +425,7 @@ pub(crate) async fn stream(
         "openai.responses" | "anthropic.messages" | "google.vertex.chat"
     ) || !request.headers.is_empty()
     {
-        return Err(ModelError::other(
+        return Err(budgets::error(
             "Hosted inference requires supported stateless transport and host-owned headers.",
         ));
     }
@@ -456,11 +451,11 @@ async fn reserve_and_send(
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
-    let reserved = crate::budgets::execute("budget.reserve", args)
+    let reserved = budgets::execute("budget.reserve", args)
         .await
         .map_err(reservation_error)?;
     let receipt: Receipt = serde_json::from_value(reserved)
-        .map_err(|_| Attempt::Failed(ModelError::other("Invalid hosted model reservation.")))?;
+        .map_err(|_| Attempt::Failed(budgets::error("Invalid hosted model reservation.")))?;
     validate_receipt(&receipt, &call, bytes.len()).map_err(Attempt::Failed)?;
     observation.admitted(&call);
     // Sending consumes the request, and a broker 503 sends again with a fresh permit, so

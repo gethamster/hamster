@@ -90,9 +90,10 @@ struct Policy {
     #[serde(default)]
     deadline_unix_ms: u64,
 }
-fn error(value: impl std::fmt::Display) -> ModelError {
-    // Adam labels Config as a missing provider key. Admission and accounting
-    // failures must retain their own actionable message and remain terminal.
+/// Adam labels `ModelError::Config` as a missing provider key, so admission, accounting
+/// and hosted broker failures use `Other`: terminal, with their own actionable message
+/// shown as written.
+pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
 fn now_ms() -> u64 {
