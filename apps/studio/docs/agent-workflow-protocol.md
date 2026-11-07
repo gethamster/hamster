@@ -171,7 +171,8 @@ this document from the ledger Studio's document page reads, by name and never by
 id, each with the `channel` it was made through (`studio`, `mcp-app` from an MCP App,
 or `system`). Receipts are the current ledger whatever `revision` is read, and leave out a
 replacement's acceptance, which decides another document the reader may not see. A
-proposal also names `proposedBy`: who published its current bytes, from the project's
+proposal also names `proposedBy`: who published its current bytes (`actor`, `actorId`
+and `at`; receipts and event payloads carry names only), from the project's
 latest 100 publications, or null when that window can't tell. Reading a proposal
 therefore reads up to 100 publication manifests, and a failure to read them fails the
 read. A list or search `snippet` skips a leading H1 that repeats the title, as Studio's
@@ -259,7 +260,7 @@ are served at `/mcp` with the same grant as the tools.
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
 | `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
-| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time, as `read knowledge/<documentId>` reports it; only while it is proposed and Studio can tell) and `studioUrl`. |
+| `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
 
 Every payload also carries `summary`, one line Studio writes from the change and IDs only,
 and, as data, the System calls for it: `readWith`, the read that returns the current state,
