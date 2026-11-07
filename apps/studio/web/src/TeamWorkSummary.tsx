@@ -21,7 +21,7 @@ type SharedWork = {
   workspace?: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
   deliveries?: { id: string; state: string; attempts: number }[];
   questions: { id: string; question: string; respondentId: string; answer?: string | null; answeredBy?: string | null }[];
-  recovery?: { restarted: boolean; replaces: number[]; filesLost: boolean; captureWindowSeconds: number | null; captureBoundSeconds: number; withinBound: boolean; reconciledAt: string | null; checkpointSavedAt: string | null; lostAt: string } | null;
+  recovery?: { restarted: boolean; replaces: number[]; filesLost: boolean; captureWindowSeconds: number | null; captureBoundSeconds: number; withinBound: boolean; reconciledAt: string | null; checkpointSavedAt: string | null; restoreLostAt: string | null; lostAt: string } | null;
   scopeBinding?: { revision: string; scope: { title: string; path: string }; decisions: { title: string; path: string }[]; method: { title: string; path: string }[] } | null;
 };
 /** An accepted record derived from the published files at the current head. */

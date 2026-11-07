@@ -359,11 +359,18 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let member = Uuid::new_v4();
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id,state,attempts) VALUES($1,$2,'member follow-up',$3,$4,'follow-up-1','delivered',1)")
         .bind(member).bind(recovered).bind(actor).bind(grant.id).execute(pool).await?;
+    // Each continuation names the recovery it reports, as Studio writes them.
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',3,'sandbox-b','tm-recovered')")
+        .bind(recovered).execute(pool).await?;
+    for (generation, sandbox) in [(2_i64, "sandbox-a"), (3, "sandbox-b")] {
+        sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,sandbox_id,restarted,lost_at,capture_window_seconds,capture_bound_seconds,within_bound) VALUES($1,$2,$3,$4,false,now(),0,120,true)")
+            .bind(recovered).bind(generation).bind(generation - 1).bind(sandbox).execute(pool).await?;
+    }
     let lost = Uuid::new_v4();
-    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id,state,attempts,failure_code) VALUES($1,$2,'System replaced this thread''s environment after generation 1','replacement:1:sandbox-a','blocked',1,'authority_or_session')")
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,recovery_generation,state,attempts,failure_code) VALUES($1,$2,'System replaced this thread''s environment after generation 1',2,'blocked',1,'authority_or_session')")
         .bind(lost).bind(recovered).execute(pool).await?;
     let pending = Uuid::new_v4();
-    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) VALUES($1,$2,'System restarted this thread''s environment after generation 2','replacement:2:sandbox-b')")
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,recovery_generation) VALUES($1,$2,'System restarted this thread''s environment after generation 2',3)")
         .bind(pending).bind(recovered).execute(pool).await?;
     let conversation: Uuid = sqlx::query_scalar(
         "UPDATE team_work SET state='failed' WHERE thread_id=$1 RETURNING conversation_id",

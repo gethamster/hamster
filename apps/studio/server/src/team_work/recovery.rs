@@ -79,14 +79,17 @@ pub(super) struct Reported {
     pub checkpoint_id: Option<Uuid>,
     pub checkpoint_saved_at: Option<At>,
     pub checkpoint_generation: Option<i64>,
+    pub lost_at: At,
     pub window: Option<i64>,
 }
 
-/// The code checkpoint a fold's latest replacement restored.
+/// The code checkpoint a fold's latest replacement restored, and when the environment
+/// it replaced was lost: work after the checkpoint and before that loss is gone.
 pub(super) struct Restore {
     pub id: Option<Uuid>,
     pub saved_at: At,
     pub generation: Option<i64>,
+    pub lost_at: At,
 }
 
 /// What one continuation reports: the newest recovery, and every earlier one whose
@@ -117,6 +120,7 @@ impl Fold {
                 id: r.checkpoint_id,
                 saved_at,
                 generation: r.checkpoint_generation,
+                lost_at: r.lost_at,
             })
         });
         let newest = reported.pop()?;
@@ -263,7 +267,7 @@ pub(super) async fn folded<'e>(
     thread: Uuid,
     generation: i64,
 ) -> AppResult<Option<Fold>> {
-    let rows = sqlx::query("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation")
+    let rows = sqlx::query("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation")
         .bind(thread)
         .bind(generation)
         .fetch_all(db)
@@ -278,6 +282,7 @@ pub(super) async fn folded<'e>(
                 checkpoint_id: r.get("checkpoint_id"),
                 checkpoint_saved_at: r.get("checkpoint_saved_at"),
                 checkpoint_generation: r.get("checkpoint_generation"),
+                lost_at: r.get("lost_at"),
                 window: r.get("capture_window_seconds"),
             })
             .collect(),
@@ -326,6 +331,8 @@ pub(super) async fn record(
         replacement.lost_at,
         saved_at,
     );
+    // The row keeps this one recovery's own verdict against the bound (a CHECK ties
+    // it to the window); what the agent and `team.get` report is the fold's.
     let within_bound = Recovery { window }.within_bound();
     sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,checkpoint_id,checkpoint_saved_at,capture_window_seconds,capture_bound_seconds,within_bound) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (thread_id,generation) DO NOTHING")
         .bind(replacement.thread)
@@ -376,11 +383,69 @@ pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
         "filesLost": fold.unrecovered(),
         "checkpointId": restored.and_then(|c| c.id),
         "checkpointSavedAt": restored.map(|c| c.saved_at),
+        "restoreLostAt": restored.map(|c| c.lost_at),
         "captureWindowSeconds": fold.window().window,
         "captureBoundSeconds": r.get::<i64, _>("capture_bound_seconds"),
         "withinBound": fold.window().within_bound(),
         "reconciledAt": r.get::<Option<At>, _>("reconciled_at"),
     }))
+}
+
+/// What `studio continuations backfill` did: threads it linked continuations on, the
+/// continuations it linked, those it left because a dispatch was sending them (`held`;
+/// a re-run links them), and System deliveries with a continuation key whose recovery
+/// was never recorded (`unmatched`; nothing will link them).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ContinuationBackfill {
+    pub threads: u64,
+    pub linked: u64,
+    pub held: u64,
+    pub unmatched: u64,
+}
+
+/// A System delivery from before migration 0117 written as a continuation: its key was
+/// `replacement:<lost generation>:<sandbox>`, and it names no recovery yet.
+const UNLINKED: &str = "d.recovery_generation IS NULL AND d.origin_actor_id IS NULL AND d.operation_id LIKE 'replacement:%'";
+
+/// Links continuations from before migration 0117, and retry copies of them, to the
+/// recovery they report, by the key they were written with, one thread per
+/// transaction. It runs beside a live Studio: each thread's work row is locked first,
+/// as a replacement locks it before superseding and folding, and a delivery a
+/// dispatch holds is skipped (dispatch locks the delivery, then the work row) and
+/// counted held. Member deliveries are never touched, and only unlinked rows change,
+/// so a run with nothing held left links nothing new.
+pub async fn backfill_continuations(pool: &sqlx::PgPool) -> AppResult<ContinuationBackfill> {
+    let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT DISTINCT d.thread_id FROM team_deliveries d WHERE {UNLINKED}"
+    ))
+    .fetch_all(pool)
+    .await?;
+    let mut report = ContinuationBackfill::default();
+    for thread in threads {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
+        let linked = sqlx::query(&format!("UPDATE team_deliveries d SET recovery_generation=r.generation FROM team_delivery_recoveries r WHERE d.id IN (SELECT d.id FROM team_deliveries d WHERE d.thread_id=$1 AND {UNLINKED} FOR UPDATE SKIP LOCKED) AND r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id"))
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        // What is still unlinked: held if its recovery exists, otherwise unmatched.
+        let (held, unmatched): (i64, i64) = sqlx::query_as(&format!(
+            "SELECT count(*) FILTER (WHERE EXISTS(SELECT 1 FROM team_delivery_recoveries r WHERE r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)),count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM team_delivery_recoveries r WHERE r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)) FROM team_deliveries d WHERE d.thread_id=$1 AND {UNLINKED}"
+        ))
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        report.threads += u64::from(linked > 0);
+        report.linked += linked;
+        report.held += held.unsigned_abs();
+        report.unmatched += unmatched.unsigned_abs();
+    }
+    Ok(report)
 }
 
 /// After a recovery, a completion must cite at least one passing run recorded
@@ -460,6 +525,7 @@ mod tests {
             checkpoint_id: saved.map(|_| Uuid::nil()),
             checkpoint_saved_at: saved,
             checkpoint_generation: saved.map(|_| lost_generation),
+            lost_at: "2026-11-07T15:05:00Z".parse().unwrap(),
             window,
         }
     }

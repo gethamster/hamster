@@ -27,8 +27,11 @@ test('divider sits at the first message after the checkpoint and not after the l
   const messages = [at('05'), at('20'), at('40'), at('58')];
   assert.equal(recoveryDividerIndex(messages, base), 1);
   assert.equal(recoveryDividerIndex([at('05'), at('58')], base), -1);
-  // A restart that folds in an earlier restore marks the work lost since that checkpoint.
-  assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true }), 1);
+  // A restart that folds in an earlier restore marks the work lost since that checkpoint,
+  // up to the loss the restore recovered from, not the restart: work after it was kept.
+  const folded = { ...base, restarted: true, restoreLostAt: '2026-01-01T00:00:30Z' };
+  assert.equal(recoveryDividerIndex(messages, folded), 1);
+  assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], folded), -1);
   assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true, checkpointSavedAt: null }), -1);
   assert.equal(recoveryDividerIndex(messages, { ...base, checkpointSavedAt: null }), -1);
   assert.equal(recoveryDividerIndex([{}, at('20')], base), 1);
