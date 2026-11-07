@@ -135,6 +135,7 @@ export const THREAD_WORDS: {
 };
 export const DELIVERY_LABELS: Record<string, string>;
 export function changeStep(change: SourceChange | null): { act: "" | "submit" | "approve"; note: string };
+export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
 export function threadComposer(card: ThreadCard): ThreadComposer;

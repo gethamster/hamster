@@ -6,7 +6,7 @@ import {
   cardMeta, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
+  changeAct, changeStep, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -310,13 +310,15 @@ const change = (state, extra = {}) => ({
   files: [{ path: "src/Button.tsx", additions: 3, deletions: 1 }], fileCount: 1, additions: 3, deletions: 1, project: "OSS SRE",
   studioUrl: CHANGE_URL(state === "available" ? `thread:${DOC}` : `submission:${OTHER}`), ...extra,
 });
-const delivered = (sourceChange, extra = {}) => cardModel("thread", {
+// As show_thread hands them to the card: the approval for each step the card may offer.
+const STEP_APPROVALS = { submit_change: "submit-approval", approve_change: "approve-approval" };
+const delivered = (sourceChange, extra = {}, approvals = STEP_APPROVALS) => cardModel("thread", {
   structuredContent: {
     threadId: DOC, title: "Green button", state: "completed", attention: { state: "Done", stage: "Execution complete" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,
     previews: [{ port: 3000, url: `${ORIGIN}/sandbox-previews/open/${DOC}/3000` }], sourceChange,
     scopeBinding: { scope: { title: "Green Get started button", fileId: DOC } }, ...extra,
   },
-  _meta: { "supabuild/walkthrough": [
+  _meta: { "supabuild/approval": approvals, "supabuild/walkthrough": [
     // As Studio sends them: each caption already shown with its side.
     { caption: "Before · Home page", side: "before", src: JPEG }, { caption: "After · Home page", side: "after", src: JPEG },
     { caption: "On a phone", side: null, src: JPEG }, { caption: "Linked", src: "https://evil.example/x.png" },
@@ -377,7 +379,15 @@ test("the change's one-time approval comes only from widget-only data, for the t
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
   assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });
   assert.deepEqual(withApproval(undefined).approvals, { submit: "", approve: "", ask: "" });
-  assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "", ask: "" });
+  assert.deepEqual(delivered(change("available"), {}, {}).approvals, { submit: "", approve: "", ask: "" });
+});
+
+test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
+  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(delivered(change("pending"), {}, { approve_change: "approve-approval" })), ["*Approve and merge", "Open preview"]);
+  assert.equal(changeAct(delivered(change("available"), {}, {})), "");
+  assert.equal(changeAct(delivered(change("available"))), "submit");
 });
 
 test("the composer follows Studio's: an open thread's agent takes a message, a finished one sends Chief the request", () => {

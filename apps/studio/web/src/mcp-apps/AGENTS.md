@@ -55,7 +55,9 @@ pins), then its configured provider, then its registered name (`registered_kind`
   ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
   who clicked, so each also spends a one-time approval that `show_thread` mints and hands only to the card in
   widget-only `_meta`: submit and approve for the change's open step only, bound to the person, change and head; ask
-  for changes for a completed thread (`mcp_apps/approvals.rs` `for_card`, `APPROVAL_META`). Never give the model a path
+  for changes for a completed thread (`mcp_apps/approvals.rs` `for_card`, `APPROVAL_META`). The card draws Submit or
+  Approve only while it holds that step's approval (`../mcp-apps-cards.mjs` `changeAct`), so a failed mint or a host
+  that drops `_meta` shows the change's Studio page, never a button Studio refuses. Never give the model a path
   to these.
 - **One card anatomy, at most two actions, one vocabulary.** `Actions` in [`cards/shared.tsx`](cards/shared.tsx)
   shows two by default (`max = 2`), primary first; Capture's question options allow three (`MAX_OPTION_BUTTONS`),

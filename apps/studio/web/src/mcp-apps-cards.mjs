@@ -523,10 +523,19 @@ export function changeStep(change) {
   }
 }
 
+/** The change step the card can run: `changeStep`'s `act` while the card holds that step's one-time approval, else
+ * "". Studio refuses a step without one, so a card with no approval for it (one couldn't be made, or the host dropped
+ * widget `_meta`) offers the change's Studio page instead of a button that would be refused. */
+export function changeAct(card) {
+  const { act } = changeStep(card.change);
+  return act && card.approvals[act] ? act : "";
+}
+
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
  * preview, change: the change in Studio's Releases, studio: the thread in Studio). A change offers its next step and
  * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
- * delivered thread offers its pull request and preview, any other thread Studio. Never a button its person can't use. */
+ * delivered thread offers its pull request and preview, any other thread Studio. Never a button its person can't use:
+ * Submit and Approve need their approval (`changeAct`). */
 export function threadActionPlan(card) {
   const preview = card.previewUrl ? [{ key: "preview", label: THREAD_WORDS.openPreview }] : [];
   const change = card.change;
@@ -540,7 +549,7 @@ export function threadActionPlan(card) {
     const releases = review => change.studioUrl
       ? [{ key: "change", label: review ? THREAD_WORDS.reviewInReleases : THREAD_WORDS.openInReleases }]
       : [{ key: "studio", label: review ? THREAD_WORDS.reviewInStudio : THREAD_WORDS.openInStudio }];
-    const { act } = changeStep(change);
+    const act = changeAct(card);
     if (act === "submit") return [{ key: "submit", label: THREAD_WORDS.submit }, ...preview];
     if (act === "approve") return [{ key: "approve", label: THREAD_WORDS.approve }, ...preview];
     switch (change.state) {

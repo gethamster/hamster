@@ -120,8 +120,8 @@ pub fn ask_binding(thread: &str) -> String {
 /// the change's step the card offers its person, as the card picks it (`changeStep`):
 /// submitting an available change they may review, or approving a pending one they may
 /// approve; and for a finished thread, asking it for changes (`ask_for_changes`). None for any
-/// other card, or when one can't be made: the card then offers the step, which is refused,
-/// and its re-read tries again.
+/// other card, or when one can't be made: the card then offers the change's Studio page
+/// instead of the step (`changeAct`), and the next read of the card tries again.
 pub async fn for_card(pool: &PgPool, grant: &Grant, result: &mut Value) {
     if !result["_meta"].is_object() {
         return;
