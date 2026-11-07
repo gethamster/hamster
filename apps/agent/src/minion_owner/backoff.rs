@@ -35,15 +35,11 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
 /// the sandbox. Such a failure is retried under backoff and is never evidence that the
 /// sandbox cannot serve (see `Owner::unanswered`).
 pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
-    // `downcast_ref` also finds the marker attached as context; `chain` finds statuses.
+    // Every OpenShell refusal carries the marker (`openshell::rpc::status_error`), and
+    // `downcast_ref` also finds it attached as context.
     error
         .downcast_ref::<crate::openshell::rpc::CallerRefused>()
         .is_some()
-        || error.chain().any(|cause| {
-            cause
-                .downcast_ref::<tonic::Status>()
-                .is_some_and(crate::openshell::rpc::refused_by_caller)
-        })
 }
 
 impl Backoff {
@@ -138,18 +134,19 @@ mod tests {
 
     #[test]
     fn a_permanent_failure_parks_until_the_desired_state_changes() {
-        let refused = anyhow::Error::new(tonic::Status::permission_denied("policy refused"))
-            .context("OpenShell access returned PermissionDenied");
-        assert!(permanent(&refused));
-        assert!(permanent(&anyhow::Error::new(
-            tonic::Status::invalid_argument("bad")
-        )));
+        let returned = |status: tonic::Status| {
+            crate::openshell::rpc::status_error("OpenShell access returned", &status)
+        };
+        assert!(permanent(&returned(tonic::Status::permission_denied(
+            "policy refused"
+        ))));
+        assert!(permanent(&returned(tonic::Status::invalid_argument("bad"))));
         for transient in [
             tonic::Status::resource_exhausted("429"),
             tonic::Status::unavailable("down"),
             tonic::Status::failed_precondition("replay"),
         ] {
-            assert!(!permanent(&anyhow::Error::new(transient)));
+            assert!(!permanent(&returned(transient)));
         }
         assert!(!permanent(&anyhow::anyhow!("sandbox did not start")));
 

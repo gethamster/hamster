@@ -164,7 +164,10 @@ mod tests {
             _: adam::BoxStream<'static, bytes::Bytes>,
         ) -> Result<Inbound> {
             if self.refuse.load(Ordering::SeqCst) {
-                return Err(tonic::Status::resource_exhausted("admission limit").into());
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell forward returned",
+                    &tonic::Status::resource_exhausted("admission limit"),
+                ));
             }
             self.open.fetch_add(1, Ordering::SeqCst);
             let guard = Guard(self.open.clone());

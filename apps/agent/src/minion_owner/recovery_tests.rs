@@ -83,10 +83,16 @@ impl Scripted {
 impl Placement for Scripted {
     async fn docker_requests(&self, _: &Authority, _: &str, _: &str) -> Result<Vec<String>> {
         if *self.exec_refused.lock().unwrap() {
-            return Err(tonic::Status::resource_exhausted("admission limit reached").into());
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell execution returned",
+                &tonic::Status::resource_exhausted("admission limit reached"),
+            ));
         }
         if *self.exec_unauthenticated.lock().unwrap() {
-            return Err(tonic::Status::unauthenticated("supervisor token rejected").into());
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell execution returned",
+                &tonic::Status::unauthenticated("supervisor token rejected"),
+            ));
         }
         Ok(self.docker_requests.lock().unwrap().clone())
     }
@@ -173,10 +179,12 @@ impl Placement for Scripted {
             "ambiguous create response"
         );
         if *self.create_refused.lock().unwrap() {
-            return Err(tonic::Status::failed_precondition(
-                "request is admitted but has no confirmed replayable success",
-            )
-            .into());
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(
+                    "request is admitted but has no confirmed replayable success",
+                ),
+            ));
         }
         let id = format!("{}-id", spec.name);
         let mut sandboxes = self.sandboxes.lock().unwrap();
@@ -260,7 +268,10 @@ impl Placement for Scripted {
         }
         if *self.delete_rejected.lock().unwrap() {
             self.log(format!("delete {name}"));
-            return Err(tonic::Status::failed_precondition("REQUEST_OUTCOME_UNCERTAIN").into());
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition("REQUEST_OUTCOME_UNCERTAIN"),
+            ));
         }
         if *self.delete_pending.lock().unwrap() {
             self.log(format!("delete {name}"));

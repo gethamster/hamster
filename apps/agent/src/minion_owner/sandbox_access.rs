@@ -485,11 +485,12 @@ impl Placement for SandboxAccess {
                 .sandbox
                 .context("OpenShell response omitted sandbox")?,
             Err(status) if status.code() == tonic::Code::NotFound => return Ok(None),
-            Err(status) => bail!(
-                "OpenShell lookup returned {}: {}",
-                status.code(),
-                status.message().chars().take(160).collect::<String>()
-            ),
+            Err(status) => {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell lookup returned",
+                    &status,
+                ));
+            }
         };
         let id = found
             .metadata
@@ -544,11 +545,7 @@ impl Placement for SandboxAccess {
             )
             .await?
             .map_err(|status| {
-                let message = format!(
-                    "OpenShell access returned {}",
-                    crate::openshell::rpc::describe(&status)
-                );
-                anyhow::Error::new(status).context(message)
+                crate::openshell::rpc::status_error("OpenShell access returned", &status)
             })?;
         let start_image = start_image(created.metadata());
         let id = created
@@ -628,7 +625,9 @@ impl Placement for SandboxAccess {
                 &operation,
             )
             .await?;
-        result.map_err(anyhow::Error::new)?;
+        result.map_err(|status| {
+            crate::openshell::rpc::status_error("OpenShell access returned", &status)
+        })?;
         Ok(())
     }
 

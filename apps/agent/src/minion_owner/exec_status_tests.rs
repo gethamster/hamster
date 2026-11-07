@@ -1,6 +1,8 @@
-//! An exec stream refused mid-flight keeps the gateway's explanation.
+//! A gateway refusal keeps the gateway's explanation, and every OpenShell call reports
+//! it in one shape (`openshell::rpc::status_error`).
 use super::{
-    placement::{Authority, Placement},
+    backoff,
+    placement::{Authority, Create, Placement},
     sandbox_access::SandboxAccess,
 };
 use crate::openshell::{runtime::Runtime, wire};
@@ -14,8 +16,9 @@ use tonic::{Request, Response, Status};
 
 const REFUSAL: &str = "caller has reached the durable mutation admission limit; unresolved requests require reconciliation";
 
+/// Refuses lookups and creates with its code; streams part of an exec, then refuses it.
 #[derive(Clone)]
-struct Gateway;
+struct Gateway(tonic::Code);
 impl tonic::server::NamedService for Gateway {
     const NAME: &'static str = "openshell.v1.OpenShell";
 }
@@ -28,11 +31,19 @@ impl tower::Service<http::Request<tonic::body::Body>> for Gateway {
     }
     fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
         let path = request.uri().path().to_owned();
+        let code = self.0;
         Box::pin(async move {
-            assert_eq!(path, "/openshell.v1.OpenShell/ExecSandboxInteractive");
-            Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
-                .streaming(Exec, request)
-                .await)
+            match path.as_str() {
+                "/openshell.v1.OpenShell/ExecSandboxInteractive" => {
+                    Ok(tonic::server::Grpc::new(tonic_prost::ProstCodec::default())
+                        .streaming(Exec, request)
+                        .await)
+                }
+                "/openshell.v1.OpenShell/GetSandbox" | "/openshell.v1.OpenShell/CreateSandbox" => {
+                    Ok(Status::new(code, REFUSAL).into_http())
+                }
+                other => panic!("unexpected call {other}"),
+            }
         })
     }
 }
@@ -57,40 +68,104 @@ impl tonic::server::StreamingService<wire::Input> for Exec {
     }
 }
 
+struct Fixture {
+    adapter: SandboxAccess,
+    authority: Authority,
+    server: tokio::task::JoinHandle<()>,
+    _identity: system_identity::test_util::IdentityFixture,
+}
+
+impl Fixture {
+    async fn start(code: tonic::Code) -> Self {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let incoming = futures::stream::unfold(listener, |listener| async move {
+            Some((listener.accept().await.map(|(stream, _)| stream), listener))
+        });
+        let server = tokio::spawn(async move {
+            tonic::transport::Server::builder()
+                .add_service(Gateway(code))
+                .serve_with_incoming(incoming)
+                .await
+                .unwrap();
+        });
+        let adapter = SandboxAccess::connect(
+            format!("http://{address}"),
+            "tenant".into(),
+            identity.path.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+        Self {
+            adapter,
+            authority: Authority {
+                runtime: Runtime::Docker,
+                actor: "actor".into(),
+                organization: "org".into(),
+                conversation: "conversation".into(),
+            },
+            server,
+            _identity: identity,
+        }
+    }
+}
+
 #[tokio::test]
 async fn exec_stream_errors_keep_the_gateway_message() {
-    let identity = system_identity::test_util::IdentityFixture::start().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let incoming = futures::stream::unfold(listener, |listener| async move {
-        Some((listener.accept().await.map(|(stream, _)| stream), listener))
-    });
-    let server = tokio::spawn(async move {
-        tonic::transport::Server::builder()
-            .add_service(Gateway)
-            .serve_with_incoming(incoming)
-            .await
-            .unwrap();
-    });
-    let adapter = SandboxAccess::connect(
-        format!("http://{address}"),
-        "tenant".into(),
-        identity.path.clone(),
-        None,
-    )
-    .await
-    .unwrap();
-    let authority = Authority {
-        runtime: Runtime::Docker,
-        actor: "actor".into(),
-        organization: "org".into(),
-        conversation: "conversation".into(),
-    };
-    let error = adapter
-        .capture(&authority, "target", "target-id", vec!["true".into()])
+    let f = Fixture::start(tonic::Code::ResourceExhausted).await;
+    let error = f
+        .adapter
+        .capture(&f.authority, "target", "target-id", vec!["true".into()])
         .await
         .unwrap_err();
     let text = format!("{error:#}");
     assert!(text.contains(REFUSAL), "{text}");
-    server.abort();
+    f.server.abort();
+}
+
+/// A lookup or create the gateway refused reads like any other OpenShell refusal: an
+/// admission limit is the caller side's and retried, a permission refusal is permanent,
+/// and both keep the gateway's explanation.
+#[tokio::test]
+async fn lookup_and_create_refusals_are_classified_like_every_other_call() {
+    let policy = system_sandbox_placement_policy::SandboxPolicy::default();
+    for (code, caller, permanent) in [
+        (tonic::Code::ResourceExhausted, true, false),
+        (tonic::Code::PermissionDenied, false, true),
+    ] {
+        let f = Fixture::start(code).await;
+        let lookup = f.adapter.sandbox(&f.authority, "target").await.unwrap_err();
+        let create = f
+            .adapter
+            .create(
+                &f.authority,
+                &Create {
+                    request_id: None,
+                    name: "target",
+                    template: "",
+                    policy: &policy,
+                    providers: &[],
+                    command: &["true"],
+                },
+            )
+            .await
+            .unwrap_err();
+        for (call, error) in [("lookup", lookup), ("create", create)] {
+            let text = format!("{error:#}");
+            assert!(text.contains(REFUSAL), "{call} {code:?}: {text}");
+            assert_eq!(
+                backoff::refused_by_caller(&error),
+                caller,
+                "{call} {code:?}: {text}"
+            );
+            assert_eq!(
+                backoff::permanent(&error),
+                permanent,
+                "{call} {code:?}: {text}"
+            );
+        }
+        f.server.abort();
+    }
 }

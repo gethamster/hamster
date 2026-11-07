@@ -55,14 +55,17 @@ pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
     }
 }
 
-/// A refused call as an error carrying `describe`'s explanation after `context`, marked
-/// [`CallerRefused`] when the refusal is the caller side's.
+/// A refused call as one error shape: `describe`'s explanation after `context`, marked
+/// [`CallerRefused`] when the refusal is the caller side's, over a source status with the
+/// same code so callers can still read it. The source drops the message, metadata and
+/// details, which the explanation already bounds.
 pub(crate) fn status_error(context: &str, status: &tonic::Status) -> anyhow::Error {
     let message = format!("{context} {}", describe(status));
+    let source = anyhow::Error::new(tonic::Status::new(status.code(), ""));
     if refused_by_caller(status) {
-        anyhow::Error::new(CallerRefused).context(message)
+        source.context(CallerRefused).context(message)
     } else {
-        anyhow::anyhow!(message)
+        source.context(message)
     }
 }
 
