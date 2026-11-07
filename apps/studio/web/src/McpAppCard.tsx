@@ -11,6 +11,8 @@ import shell from "./mcp-apps/view-shell.html?raw";
 const fixtures = import.meta.glob<string>("./mcp-apps/fixtures/*.json", { query: "?raw", import: "default", eager: true });
 /** decide_proposal's results, as the server test pins them (`mcp_apps::tests`). */
 const decided = JSON.parse(decidedText) as Record<string, CallToolResult>;
+/** The thread fixtures' shared walkthrough, put in place by `shapedResult`. */
+const walkthrough = JSON.parse(fixtures["./mcp-apps/fixtures/walkthrough.json"]);
 /** The project the fixtures' Studio links name; the index never opens them. */
 const PROJECT = "11111111-1111-4111-8111-111111111111";
 /** How long the host waits for a button it was asked to click. */
@@ -19,7 +21,6 @@ const ACT_WAIT_MS = 5_000;
 function fixture(name: string): CallToolResult {
   const text = fixtures[`./mcp-apps/fixtures/${name}.json`];
   if (!text) throw new Error(`No MCP Apps fixture named ${name}`);
-  const walkthrough = JSON.parse(fixtures["./mcp-apps/fixtures/walkthrough.json"]);
   return shapedResult(text, { origin: window.location.origin, project: PROJECT, walkthrough });
 }
 
