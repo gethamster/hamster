@@ -1,9 +1,15 @@
+// @ts-check
+/** @import { ThreadDetail, ThreadSummary } from "./thread-shapes" */
 // A delivery thread's team work (state, progress, questions, results) changes without bumping
 // the thread's version, so a poll must compare it too or an open page never sees work finish.
+/** @param {ThreadSummary} item */
 const teamWorkKey = item => JSON.stringify(item.teamWork ?? null);
 
 /** The thread to keep when a response arrives: the one the page holds unless the response is at
- * least as new, so a slow, older response never replaces a newer thread. */
+ * least as new, so a slow, older response never replaces a newer thread.
+ * @template {{ version: number }} T
+ * @param {T} previous
+ * @param {T} incoming */
 export function newerThread(previous, incoming) {
   return previous.version > incoming.version ? previous : incoming;
 }
@@ -11,7 +17,10 @@ export function newerThread(previous, incoming) {
 /** The thread list after a poll: the incoming threads, except one the page already holds at a
  * newer version, and the previous list itself when nothing changed (so nothing re-renders).
  * `createdSince` names threads this page created after the poll was issued: the poll's snapshot
- * predates them, so their absence from it is not a removal and they stay at the top. */
+ * predates them, so their absence from it is not a removal and they stay at the top.
+ * @param {ThreadSummary[]} previous
+ * @param {ThreadSummary[]} incoming
+ * @param {string[]} [createdSince] */
 export function mergeThreadList(previous, incoming, createdSince = []) {
   const polled = incoming.map(item => {
     const current = previous.find(value => value.id === item.id);
@@ -24,4 +33,30 @@ export function mergeThreadList(previous, incoming, createdSince = []) {
     && item.version === previous[index].version
     && teamWorkKey(item) === teamWorkKey(previous[index]));
   return unchanged ? previous : next;
+}
+
+/** A thread's detail (a command's or a create's response) as the list's summary of it, which the
+ * next list poll replaces. Its statuses (stage, state, phase and team work) stay the listed ones,
+ * read from stored state as every row's are, so a command does not change its row's status until
+ * the list says so; a thread not listed yet takes them from its detail.
+ * @param {ThreadDetail} detail
+ * @param {ThreadSummary} [listed]
+ * @returns {ThreadSummary} */
+export function summaryOf(detail, listed) {
+  const { id, orgId, projectId, project, version, runId, threadKind, parentThreadIds, title, summary, brief, revision, pinned, viewerId } = detail;
+  return {
+    id, orgId, projectId, project, version, runId, threadKind, parentThreadIds, title, summary, brief, revision, pinned, viewerId,
+    phase: listed ? listed.phase : detail.phase,
+    stage: listed ? listed.stage : detail.stage,
+    state: listed ? listed.state : detail.state,
+    teamWork: listed ? listed.teamWork : { attention: detail.teamWork.attention },
+    lastMessage: detail.messages.at(-1) ?? null,
+    discussions: detail.discussions.map(({ id, ownerId, parentId, title, handoff, pinned, messages }) =>
+      ({ id, ownerId, parentId, title, handoff, pinned, lastMessage: messages.at(-1) ?? null })),
+    records: {
+      artifacts: detail.records.artifacts.map(({ id, documentId, threadId, kind, title, path, status, reviews, pinned, revision, version }) =>
+        ({ id, documentId, threadId, kind, title, path, status, reviews, pinned, revision, version })),
+      prototypes: detail.records.prototypes.map(({ id, threadId, revision, versionId, brief }) => ({ id, threadId, revision, versionId, brief })),
+    },
+  };
 }

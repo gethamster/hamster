@@ -1,3 +1,5 @@
+// @ts-check
+/** @import { ConversationRow } from "./thread-shapes" */
 /** Stable illustrative threads; no live service data. */
 export const threads = [
  {id:'SYS-142', title:'Bring the first customer workspace online', project:'System', state:'Needs you', age:'4m', owner:'Andrew', stage:'Waiting for your decision', summary:'Choose the workspace to use for the first live canary.', goal:'Take one customer workspace from installation to a verified, usable environment.', now:'The installation checks passed. The team needs a workspace for the live canary before it can verify the customer experience.', next:'Choose a test workspace and confirm who can run the canary.', events:[['4m ago','A decision is needed','Ready for a live canary. A successful rollout alone does not verify the customer experience.'],['18m ago','Installation checks passed','Private endpoints and the sign-in route passed the demo checks.'],['46m ago','Verification started','Prepared the environment and collected the installation evidence.']]},
@@ -7,9 +9,15 @@ export const threads = [
  {id:'SYS-128', title:'Find the evidence behind an alert', project:'Signals', state:'Done', age:'2h', owner:'Delivery', stage:'Completed', summary:'Alerts now carry the relevant evidence and originating thread.', goal:'Let people understand an alert and return to the work that caused it.', now:'The demo change is complete. Alerts include the supporting evidence and a reference to the originating thread.', next:'No next step. This thread is complete.', events:[['2h ago','Completed','The evidence link and thread reference passed verification.'],['3h ago','Checked the full flow','Followed an alert back to its evidence and originating work.'],['Yesterday','Implementation started','Added evidence references to alert records.']]},
  {id:'SYS-124', title:'Recover safely from an interrupted task', project:'Delivery', state:'Done', age:'Yesterday', owner:'Delivery', stage:'Completed', summary:'A resumed task picks up from its last saved checkpoint.', goal:'Resume useful work after an interruption without repeating completed steps.', now:'The demo change is complete. Recovery preserves finished steps and resumes at the last saved checkpoint.', next:'No next step. This thread is complete.', events:[['Yesterday','Completed','Verified recovery after interruption at each checkpoint.'],['Yesterday','Recovery checks passed','Completed steps were preserved on every resume.']]}
 ];
+/** The rows a status filter and a search keep.
+ * @template {ConversationRow & { description: string, pinned: boolean }} Row
+ * @param {Row[]} items
+ * @param {string | string[]} filter
+ * @param {string} query */
 export function filterThreads(items, filter, query) {
  const search = query.trim().toLowerCase();
  const filters = Array.isArray(filter) ? filter : filter === 'All' ? [] : [filter];
  return items.filter(item => (!filters.length || filters.some(value => value === 'Pinned' ? item.pinned : item.state === value)) && [item.title,item.project,item.summary,item.description,item.id,item.stage].join(' ').toLowerCase().includes(search));
 }
+/** @template {{ id: string }} T @param {T[]} items @param {string} id */
 export function selectedThread(items, id) { return items.find(item => item.id === id) ?? items[0] ?? null; }

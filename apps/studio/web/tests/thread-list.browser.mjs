@@ -21,18 +21,23 @@ async function until(condition,message,timeout=5000){
 }
 
 const at='2026-11-07T10:00:00Z';
-const summary=(id,title,extra={})=>({id,orgId:'org-1',projectId:'project-1',project:'Studio',version:2,runId:null,threadKind:'work',parentThreadIds:[],title,brief:`${title} brief`,summary:'',phase:'discovery',revision:0,stage:'Working',state:'Working',pinned:false,viewerId:'owner',teamWork:{attention:{}},lastMessage:null,discussions:[],records:{artifacts:[]},...extra});
+const summary=(id,title,extra={})=>({id,orgId:'org-1',projectId:'project-1',project:'Studio',version:2,runId:null,threadKind:'work',parentThreadIds:[],title,brief:`${title} brief`,summary:'',phase:'discovery',revision:0,stage:'Working',state:'Working',pinned:false,viewerId:'owner',teamWork:{attention:{stage:'Working',state:'Working',waitingFor:null}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]},...extra});
 const quiet=summary('thread-quiet','Quiet thread');
 const forwarded=summary('thread-forwarded','Forwarded thread',{
  lastMessage:{id:'m-forwarded',authorId:'owner',author:'Owner',text:'Please look at the pricing',at,sourceId:'discussion-pricing',destinationId:'thread-forwarded',deliveryId:'delivery-1'},
  discussions:[{id:'discussion-pricing',ownerId:'thread-forwarded',parentId:null,title:'Pricing talk',handoff:'',pinned:false,lastMessage:null}],
 });
+// An execution's question for the viewer and its stored prototype version come with the summary, so its rows show them unopened.
+const question=summary('thread-question','Question thread',{phase:'building',revision:1,stage:'Question for you',state:'Needs you',records:{artifacts:[],prototypes:[{id:'preview-1',threadId:'thread-question',revision:1,versionId:'version-1',brief:'Question thread brief'}]}});
 const detailText='Only the full thread carries this message';
 const {lastMessage:_,...quietFields}=quiet;
 const quietDetail={...quietFields,teamWork:undefined,messages:[{id:'m-detail',authorId:'owner',author:'Owner',text:detailText,at}],members:[{id:'owner',name:'Owner'}],permissions:{},records:{artifacts:[],prototypes:[],releases:[],approvals:[]},discussions:[],knowledgeProposals:[],acceptedKnowledge:[],conversationId:null};
-for(const value of [quiet,forwarded])assert.ok(!JSON.stringify(value).includes(detailText),'the detail-only message is in no summary');
+// A command's response is the thread's detail, whose statuses come from a live refresh: here they differ from the list's.
+const sent={id:'m-sent',authorId:'owner',author:'Owner',text:'Ship it',at};
+const commandDetail={...quietDetail,version:3,phase:'released',stage:'Released',state:'Done',teamWork:{attention:{stage:'Released',state:'Done',waitingFor:null}},lifecycle:{currentVersionId:'version-1',versions:[],questions:[],reviews:[],findings:[],release:{versionId:'version-1',policy:'manual',status:'verified',requiredReviewerIds:[]},events:[]},messages:[...quietDetail.messages,sent]};
+for(const value of [quiet,forwarded,question])assert.ok(!JSON.stringify(value).includes(detailText),'the detail-only message is in no summary');
 
-const reads={list:0,detail:0,presentation:0};
+const reads={list:0,detail:0,presentation:0,commands:0};
 let listGate=null, detailGate=null, presentationGate=null;
 await page.route('**/api/**',route=>reply(route,[]));
 await page.route('**/api/v1/intelligence/presentation**',async route=>{
@@ -45,9 +50,10 @@ await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
  if(route.request().method()!=='GET')return reply(route,[]);
  reads.list++;
  const gate=listGate;if(gate)await gate.promise;
- return reply(route,[quiet,forwarded]);
+ return reply(route,[quiet,forwarded,question]);
 });
 await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
+ if(route.request().method()==='POST'&&route.request().url().endsWith(`/api/v1/threads/${quiet.id}/commands`)){reads.commands++;return reply(route,commandDetail);}
  if(route.request().method()!=='GET')return reply(route,[]);
  assert.equal(new URL(route.request().url()).pathname,`/api/v1/threads/${quiet.id}`,'only the open thread is read in full');
  reads.detail++;
@@ -62,6 +68,12 @@ try {
  await page.getByRole('button',{name:/Pricing talk/}).waitFor();
  assert.equal(await forwardedRow.locator('.list-row-trailing').innerText(),'New message','a summary’s forwarded latest message marks its row');
  assert.equal(reads.detail,0,'the list reads no thread detail');
+ const questionRow=page.getByRole('button',{name:/^Question thread/});
+ assert.equal(await questionRow.locator('.list-row-trailing').innerText(),'Question for you','an unopened thread’s summary gives its row the question for the viewer');
+ assert.equal(await page.getByRole('button',{name:/^Prototype/}).count(),1,'an unopened thread’s stored prototype version gives it a prototype row');
+ assert.equal(await page.getByRole('button',{name:/^Release/}).count(),1,'a thread with a revision has a release row');
+ const quietRow=page.getByRole('button',{name:/^Quiet thread/});
+ assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress');
 
  listGate=deferred();presentationGate=deferred();
  const beforeHold=reads.list, presentationBeforeHold=reads.presentation;
@@ -85,6 +97,19 @@ try {
  await page.getByText(detailText).first().waitFor();
  await until(()=>reads.detail>1,'the detail poll resumes once the pending request answers');
  console.log('Detail poll: 1 request across 7 seconds while it was pending; the full thread rendered after it answered.');
+
+ // Rows read summaries only: the open thread's detail, and a command's response with live statuses, leave its row as listed.
+ await page.getByRole('combobox',{name:'Message the thread'}).fill(sent.text);
+ await page.getByRole('button',{name:'Send message'}).click();
+ await until(()=>reads.commands===1,'the message is sent as a command');
+ await page.getByText(sent.text,{exact:true}).first().waitFor();
+ await page.goBack();
+ await quietRow.waitFor();
+ await page.waitForTimeout(3500);
+ assert.equal(await quietRow.locator('.list-row-trailing').innerText(),'In progress','opening a thread and a command’s response do not change its row’s status');
+ assert.equal(await questionRow.locator('.list-row-trailing').innerText(),'Question for you');
+ assert.equal(await page.getByRole('button',{name:/^Prototype/}).count(),1,'the command’s detail adds no rows');
+ console.log('Rows: an unopened thread showed its question and prototype; opening a thread and a command left its row as listed.');
 
  await page.waitForTimeout(500);
  assert.deepEqual(errors,[]);

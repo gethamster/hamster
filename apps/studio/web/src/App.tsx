@@ -6,9 +6,10 @@ import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
-import { conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
+import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList, newerThread } from "./thread-list-merge.mjs";
+import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
+import type { ConversationNode, ThreadDetail, ThreadKind, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -27,7 +28,7 @@ import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { filterThreads } from "./threads.mjs";
-import { request, post, command as apiCommand, resendCommand, operationId } from "./api";
+import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -46,10 +47,8 @@ import { HostedDashboard } from "./auth/HostedDashboard";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
-type Thread = any;
-type ThreadKind = "goal" | "initiative" | "work";
 
-function conversationResource(node: any): string {
+function conversationResource(node: ConversationNode | undefined): string {
   if (!node) throw new Error("This thread is no longer available.");
   if (node.object?.kind === "artifact") return node.object.recordId;
   if (node.object) return node.ownerId;
@@ -91,10 +90,10 @@ function WorkspaceApp() {
 
   const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === (releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash()))?.orgId || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
-  const [items,setItems] = useState<Thread[]>([]);
+  const [items,setItems] = useState<ThreadSummary[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
   // The list holds summaries; the open thread's full detail (messages, members, records) is read on its own.
-  const [detail,setDetail] = useState<Thread|null>(null);
+  const [detail,setDetail] = useState<ThreadDetail|null>(null);
   const detailRef = useRef(detail); detailRef.current = detail;
   const listPending = useRef(false), listGeneration = useRef(0);
   const detailPending = useRef(false), detailGeneration = useRef(0);
@@ -180,23 +179,20 @@ function WorkspaceApp() {
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
-  // Everything the page derives from threads sees the open thread's full detail in place of its summary.
-  const threads = useMemo(()=>detail?items.map(item=>item.id===detail.id?detail:item):items,[items,detail]);
+  // Rows, navigation and pins read the summaries only, so a row is the same whether or not its thread is open.
   const conversations = useMemo(()=>{
-    const graph:any[]=reconcileConversations([],threads);
-    for(const node of graph){
-      const owner=threads.find(item=>item.id===node.ownerId);
-      if(node.object){const record=[...(owner?.records?.artifacts||[]),...(owner?.jobs?.artifacts||[])].find(record=>record.id===node.object.recordId);node.messages=node.object.kind==="artifact"?record?.messages||[]:owner?.messages||[];}
-    }
-    for(const item of threads)for(const discussion of item.discussions||[]) graph.push({...discussion,ownerId:item.id,parentId:graph.find(node=>node.object?.recordId===discussion.parentId)?.id||discussion.parentId||item.id,object:null,recordIds:[],handoff:discussion.handoff||"",messages:conversationMessages(discussion)});
+    const graph=reconcileConversations([],items);
+    for(const item of items)for(const discussion of item.discussions) graph.push({id:discussion.id,ownerId:item.id,parentId:graph.find(node=>node.object?.recordId===discussion.parentId)?.id||discussion.parentId||item.id,title:discussion.title,object:null,recordIds:[],handoff:discussion.handoff,messages:conversationMessages(discussion)});
     return graph;
-  },[threads]);
-  const conversation=conversations.find(node=>node.id===selected);
-  const openId:string|null=conversation?.ownerId??null;
+  },[items]);
+  const node=conversations.find(node=>node.id===selected);
+  const openId:string|null=node?.ownerId??null;
   // A detail read for another thread (or none open) is dropped before it is shown.
   if(detail&&detail.id!==openId)setDetail(null);
-  const listed=threads.find(item=>item.id===openId);
+  const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
+  // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
+  const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
   useEffect(()=>{
     if(!openId)return;
@@ -206,7 +202,7 @@ function WorkspaceApp() {
       if(detailPending.current)return;detailPending.current=true;const current=++detailGeneration.current;
       try {
         const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(current===detailGeneration.current&&!controller.signal.aborted)setDetail((previous:Thread|null)=>previous?.id===next.id?newerThread(previous,next):next);
+        if(current===detailGeneration.current&&!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
       } catch(error){if(current===detailGeneration.current&&!controller.signal.aborted)setNotice((error as Error).message);}
       finally{if(current===detailGeneration.current)detailPending.current=false;}
     };
@@ -215,7 +211,7 @@ function WorkspaceApp() {
     return ()=>{detailGeneration.current++;detailPending.current=false;controller.abort();window.clearInterval(timer);};
   },[openId]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
-  const actualConversationId=conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records?.artifacts?.find((record:any)=>record.id===conversation.object.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined);
+  const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
   const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,section==="Threads"&&!!thread);
   const visibleNativeRecords=intelligence.records.filter(record=>{
@@ -229,20 +225,20 @@ function WorkspaceApp() {
   function backToThreads(){setNativeRecordId(null);setSelected(null);setCreating(false);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
   function openIntelligenceSource(id:string){
     if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
-    const owner=threads.find(item=>item.id===id||item.records.artifacts.some((record:any)=>record.id===id||record.documentId===id));
-    if(owner){const artifact=owner.records.artifacts.find((record:any)=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
+    const owner=items.find(item=>item.id===id||item.records.artifacts.some(record=>record.id===id||record.documentId===id));
+    if(owner){const artifact=owner.records.artifacts.find(record=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
     else window.location.hash=new URLSearchParams({document:id}).toString();
   }
-  const navigationNodes=hierarchyNavigation(conversations,threads);
-  const pins:PinTarget[]=threads.flatMap(item=>[
+  const navigationNodes=hierarchyNavigation(conversations,items);
+  const pins:PinTarget[]=items.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
-    ...(item.records.artifacts||[]).filter((record:any)=>record.pinned).map((record:any)=>record.id).flatMap((id:string)=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
-    ,...(item.discussions||[]).filter((discussion:any)=>discussion.pinned).map((discussion:any)=>({section:"Threads" as const,threadId:item.id,id:discussion.id,title:discussion.title}))
+    ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
+    ,...item.discussions.filter(discussion=>discussion.pinned).map(discussion=>({section:"Threads" as const,threadId:item.id,id:discussion.id,title:discussion.title}))
   ]);
   const availablePins=pins.filter(target=>target.section==="Threads"&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
   function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
-  function openRecord(ownerId:string,kind:string,id:string,_updated?:Thread){
+  function openRecord(ownerId:string,kind:string,id:string){
     const node=conversationForRecord(conversations,ownerId,kind,id);
     if(!node){setNotice("This object is not available.");return;}
     openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
@@ -254,32 +250,33 @@ function WorkspaceApp() {
     catch(error){setNotice((error as Error).message);}
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
-  /** A full thread from a command, a re-read or a create: the list shows it, and so does the open
-   * thread (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
-  function applyThread(next:Thread,opening=false){
-    const place=(list:Thread[])=>list.some(item=>item.id===next.id)?list.map(item=>item.id===next.id?newerThread(item,next):item):[next,...list];
+  /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
+   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
+  function applyThread(next:ThreadDetail,opening=false){
+    const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
-    setDetail((previous:Thread|null)=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
+    setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
   }
-  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}){
+  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
     const listedThread=itemsRef.current.find(item=>item.id===id);
     const open=detailRef.current?.id===id?detailRef.current:undefined;
-    const current=open&&listedThread?newerThread(listedThread,open):open||listedThread;
+    const current=open&&listedThread?newerThread<{version:number}>(listedThread,open):open||listedThread;
     try{
-      const next=await apiCommand(id,current?.version,action,payload);
+      const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
       applyThread(next);return next;
     }catch(error){
-      if((error as any).status===409)applyThread(await request(`/api/v1/threads/${encodeURIComponent(id)}`));
+      if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
       throw error;
     }
   }
-  const listItems:any[]=conversationRows(conversations,threads,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,threads.find(item=>item.id===row.ownerId)!)}));
-  const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
-  const visible:any[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:any)=>entry.row);
-  const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
+  const listItems=conversationRows(conversations,items,session.user.id).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
+  type ListItem=typeof listItems[number];
+  const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
+  const visible:ListItem[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:{row:ListItem})=>entry.row);
+  const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   // Goals and initiatives join the chosen groups (their type, or their status); otherwise they follow the threads.
   const recordGroup=group==="Type"?recordTypeGroup:group==="Status"?recordStatusGroup:null;
-  const statusRanking=new Map(grouped);
+  const statusRanking=new Map<string,{state?:string}[]>(grouped);
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
@@ -291,7 +288,7 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
@@ -333,7 +330,7 @@ function WorkspaceApp() {
         knowledgeActive={section === "Knowledge"}
         pins={availablePins.map((target) => {
           const node = conversations.find((node) => node.id === target.id);
-          const thread = threads.find(
+          const thread = items.find(
             (item) => item.id === (node?.ownerId || target.threadId),
           )!;
           return {
@@ -406,7 +403,7 @@ function WorkspaceApp() {
             <div className="thread-list">
               {groupLabels.map(label => [label, grouped.get(label) || []] as [string, typeof visible]).map(([label, rows]) => <section key={label} className="thread-list-group">
               {label && <h2>{label}</h2>}
-              {rows.map((t: Thread & { object?: { kind: string }; description: string; status: string }) => {
+              {rows.map(t => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
                 return (
@@ -453,8 +450,8 @@ function WorkspaceApp() {
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
-                  conversation!.recordIds.includes(recordTarget?.id)
-                    ? recordTarget?.id
+                  recordTarget && conversation!.recordIds.includes(recordTarget.id)
+                    ? recordTarget.id
                     : undefined
                 }
                 navigationKey={navigationKey}
@@ -462,8 +459,8 @@ function WorkspaceApp() {
                 conversations={conversations}
                 navigationNodes={navigationNodes}
                 onOpenThread={openThread}
-                onOpenRecord={(kind, id, updated) =>
-                  openRecord(thread.id, kind, id, updated)
+                onOpenRecord={(kind, id) =>
+                  openRecord(thread.id, kind, id)
                 }
                 onCreateChild={async (title, handoff) => {
                   const next = await dispatch(thread.id, "create_discussion", {title,handoff,parentId:conversationResource(conversation)});

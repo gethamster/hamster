@@ -1,13 +1,17 @@
-import { lifecycleFor } from "./lifecycle.mjs";
-import { lifecycleAttention } from "./lifecycle-attention.mjs";
+// @ts-check
+/** @import { ConversationMessage, ConversationNode, ConversationObject, ConversationRow, AttentionState, ThreadDetail, ThreadSummary } from "./thread-shapes" */
 import { displayTitle } from "./display-title.mjs";
 /** Conversation ancestry is independent of workflow ownership and approvals. */
+/** @param {unknown} value @returns {value is string} */
 const text = (value, limit = 20000) =>
   typeof value === "string" && value.length <= limit;
+/** @param {unknown} value @returns {value is string} */
 const identifier = (value) => text(value, 4000) && value.trim().length > 0;
+/** @param {string} ownerId @param {string} kind @param {string} key */
 const resourceId = (ownerId, kind, key) =>
   `conversation:${JSON.stringify([ownerId, kind, key])}`;
-/** A sent message's files as the thread projection lists them. */
+/** A sent message's files as the thread projection lists them.
+ * @param {any} value */
 const attachmentsOf = (value) => {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > 8 || !value.every((file) => file && identifier(file.id)
@@ -17,7 +21,8 @@ const attachmentsOf = (value) => {
 };
 
 /** The original command of a message Chief did not receive; resending it unchanged
- * (same operation ID) retries the delivery. */
+ * (same operation ID) retries the delivery.
+ * @param {any} value */
 const undeliveredOf = (value) => {
   if (value === undefined) return undefined;
   if (!value || !identifier(value.operationId) || !identifier(value.action) || typeof value.payload !== "object")
@@ -26,6 +31,9 @@ const undeliveredOf = (value) => {
   return { operationId, expectedVersion: expectedVersion ?? null, action, payload };
 };
 
+/** A stored conversation graph, or null when it is not a valid one.
+ * @param {unknown} raw
+ * @returns {ConversationNode[] | null} */
 export function decodeConversations(raw) {
   try {
     const input = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -57,7 +65,7 @@ export function decodeConversations(raw) {
           !identifier(object.recordId))
       )
         throw Error("Invalid object");
-      const messages = node.messages.map((message) => {
+      const messages = node.messages.map((/** @type {any} */ message) => {
         const attachments = message ? attachmentsOf(message.attachments) : undefined;
         if (
           !message ||
@@ -66,8 +74,9 @@ export function decodeConversations(raw) {
           (!message.text.trim() && !attachments?.length)
         )
           throw Error("Invalid message");
+        /** @type {ConversationMessage} */
         const result = { author: message.author, text: message.text };
-        for (const key of ["id", "authorId", "at", "sourceId", "destinationId", "deliveryId"]) {
+        for (const key of /** @type {const} */ (["id", "authorId", "at", "sourceId", "destinationId", "deliveryId"])) {
           if (message[key] !== undefined) {
             if (!identifier(message[key])) throw Error("Invalid message field");
             result[key] = message[key];
@@ -105,8 +114,7 @@ export function decodeConversations(raw) {
     if (nodes.size !== graph.length) return null;
     for (const node of graph) {
       if (
-        !nodes.has(node.ownerId) ||
-        nodes.get(node.ownerId).parentId !== null ||
+        nodes.get(node.ownerId)?.parentId !== null ||
         (node.parentId === null && node.id !== node.ownerId)
       )
         return null;
@@ -141,46 +149,40 @@ export function decodeConversations(raw) {
     return null;
   }
 }
+/** The conversations a thread's records start, from its summary: one per artifact kind, the
+ * prototype's (over its stored versions) and, once the thread has a revision, the release's.
+ * Release and approval records are read live with the thread's detail, so no row names them;
+ * `conversationForRecord` finds the release's conversation by its kind.
+ * @param {ThreadSummary} item */
 function resourceSpecs(item) {
-  const records = item.records ?? {};
-  const artifacts = (records.artifacts ?? []).map((record) => ({
-    kind: "artifact",
-    key: record.kind || record.id,
-    record,
-    title: record.title,
-    handoff: record.body ?? "",
-  }));
-  const custom = (item.jobs?.artifacts ?? []).map((record) => ({
-    kind: "artifact",
-    key: `custom:${record.id}`,
-    record,
-    title: record.title,
-    handoff: record.body ?? "",
-  }));
-  const prototypes = (records.prototypes ?? []).map((record) => ({
-    kind: "prototype",
-    key: "prototype",
-    record,
-    title: "Prototype",
-    handoff: record.brief ?? item.brief ?? "",
-  }));
-  const releases = [
-    ...(item.revision > 0 ? [{ id: "release", revision: -1 }] : []),
-    ...(records.approvals ?? []),
-    ...(records.releases ?? []),
-  ].map((record) => ({
-    kind: "release",
-    key: "release",
-    record,
-    title: "Release",
-    handoff: item.brief ?? "",
-  }));
-  return [...artifacts, ...custom, ...prototypes, ...releases].sort(
+  /** @type {{ kind: ConversationObject["kind"], key: string, record: { id: string, revision?: number, path?: string | null }, title: string | null, handoff: string }[]} */
+  const specs = [
+    ...item.records.artifacts.map((record) => ({
+      kind: /** @type {const} */ ("artifact"),
+      key: record.kind || record.id,
+      record,
+      title: record.title,
+      handoff: "",
+    })),
+    ...item.records.prototypes.map((record) => ({
+      kind: /** @type {const} */ ("prototype"),
+      key: "prototype",
+      record,
+      title: "Prototype",
+      handoff: record.brief ?? item.brief,
+    })),
+    ...(item.revision > 0
+      ? [{ kind: /** @type {const} */ ("release"), key: "release", record: { id: "release", revision: -1 }, title: "Release", handoff: item.brief }]
+      : []),
+  ];
+  return specs.sort(
     (left, right) => (left.record.revision ?? 0) - (right.record.revision ?? 0),
   );
 }
 /** A server thread message keeps its identity, author id and time (for keys,
- * alignment and order), its forwarding address (for the "From …" link) and its files. */
+ * alignment and order), its forwarding address (for the "From …" link) and its files.
+ * @param {ConversationMessage} message
+ * @returns {ConversationMessage} */
 function workflowMessage({ id, authorId, author, text, at, sourceId, destinationId, deliveryId, attachments, undelivered }) {
   return {
     ...(id ? { id } : {}),
@@ -194,18 +196,25 @@ function workflowMessage({ id, authorId, author, text, at, sourceId, destination
   };
 }
 /** A thread's or discussion's messages: the full transcript of a thread detail, or just the
- * latest message of a list summary (enough for its row's "Needs you" and "New message"). */
+ * latest message of a list summary (enough for its row's "Needs you" and "New message").
+ * @param {{ messages?: ConversationMessage[], lastMessage?: ConversationMessage | null }} value
+ * @returns {ConversationMessage[]} */
 export function conversationMessages(value) {
   return value.messages ?? (value.lastMessage ? [value.lastMessage] : []);
 }
-/** @param {string | null} [parentId] */
+/** The list's conversations, from the threads' summaries, added to an existing graph.
+ * @param {unknown} existingGraph
+ * @param {ThreadSummary[]} workflowItems
+ * @param {string | null} [parentId]
+ * @returns {ConversationNode[]} */
 export function reconcileConversations(
   existingGraph,
   workflowItems,
   parentId = null,
 ) {
-  let graph = decodeConversations(existingGraph);
-  if (!graph) throw Error("Invalid conversation graph");
+  const decoded = decodeConversations(existingGraph);
+  if (!decoded) throw Error("Invalid conversation graph");
+  let graph = decoded;
   for (const item of workflowItems) {
     if (!graph.some((node) => node.id === item.id))
       graph = [
@@ -286,28 +295,60 @@ export function reconcileConversations(
   }
   return graph;
 }
+/** The conversation a record belongs to. A thread has at most one prototype and one release
+ * conversation, so those are found by kind: the detail's release and approval records, which
+ * the list's graph does not name, open the release's conversation.
+ * @param {ConversationNode[]} graph
+ * @param {string} ownerId
+ * @param {string} kind
+ * @param {string} recordId */
 export function conversationForRecord(graph, ownerId, kind, recordId) {
   return graph.find(
     (node) =>
       node.ownerId === ownerId &&
       node.object?.kind === kind &&
-      (node.object.recordId === recordId || node.recordIds?.includes(recordId)),
+      (kind !== "artifact" || node.object.recordId === recordId || node.recordIds.includes(recordId)),
   );
 }
+/** The open conversation with its content from its thread's detail: the thread's full
+ * transcript (its prototype's and release's conversations show it too), an artifact's own
+ * messages and body, a discussion's messages and agent conversation, and every record of a
+ * prototype's or release's kind, so a record the detail opens is the one selected.
+ * @param {ConversationNode} node
+ * @param {ThreadDetail} detail
+ * @returns {ConversationNode} */
+export function conversationContent(node, detail) {
+  const object = node.object;
+  if (object?.kind === "artifact") {
+    const record = detail.records.artifacts.find((item) => item.id === object.recordId);
+    return { ...node, messages: record?.messages ?? [], handoff: record?.body ?? node.handoff };
+  }
+  const transcript = detail.messages.map(workflowMessage);
+  if (object) {
+    const records = object.kind === "prototype" ? detail.records.prototypes : [...detail.records.approvals, ...detail.records.releases];
+    return { ...node, messages: transcript, recordIds: [...new Set([...node.recordIds, ...records.map((record) => record.id)])] };
+  }
+  if (node.id === detail.id) return { ...node, messages: transcript };
+  const discussion = detail.discussions.find((item) => item.id === node.id);
+  return discussion ? { ...node, messages: discussion.messages, conversationId: discussion.conversationId } : node;
+}
+/** A row's attention state, from its thread's summary.
+ * @param {ConversationNode} node
+ * @param {ThreadSummary} owner
+ * @param {string} [actorId]
+ * @returns {AttentionState} */
 function conversationState(node, owner, actorId) {
   const latest = node.messages.at(-1);
   if (latest?.destinationId === node.id && latest.sourceId !== node.id)
     return "Needs you";
-  const attention = lifecycleAttention(owner.lifecycle || (owner.id === "DEMO-CALCULATOR" ? lifecycleFor(owner) : null), node.object?.kind,actorId);
-  if (attention) return attention.state;
   if (node.parentId === null) return owner.state;
   if (node.object?.kind === "artifact") {
-    const artifact = [...(owner.records?.artifacts||[]),...(owner.jobs?.artifacts||[])].find((item) =>
+    const artifact = owner.records.artifacts.find((item) =>
       node.recordIds.includes(item.id),
     );
-    return artifact?.status === "pending" && (!actorId || artifact.reviews?.some(review=>review.reviewerId===actorId&&review.status==="pending") || !artifact.reviews && artifact.approverId===actorId)
+    return artifact?.status === "pending" && (!actorId || artifact.reviews.some(review=>review.reviewerId===actorId&&review.status==="pending"))
       ? "Needs you"
-      : ["approved", "draft"].includes(artifact?.status)
+      : artifact?.status === "approved" || artifact?.status === "draft"
         ? "Done"
         : "Working";
   }
@@ -325,17 +366,21 @@ function conversationState(node, owner, actorId) {
         : "Working";
   return "Working";
 }
+/** The list's rows, one per conversation, each with its thread's summary and its own status.
+ * Rows read summaries only, so a row looks the same whether or not its thread is open.
+ * @param {ConversationNode[]} graph
+ * @param {ThreadSummary[]} items
+ * @param {string} [actorId]
+ * @returns {ConversationRow[]} */
 export function conversationRows(graph, items, actorId) {
   return graph.flatMap((node) => {
     const owner = items.find((item) => item.id === node.ownerId);
     if (!owner) return [];
     const parent = graph.find((item) => item.id === node.parentId);
+    const object = node.object;
     const artifact =
-      node.object?.kind === "artifact"
-        ? [
-            ...(owner.records?.artifacts ?? []),
-            ...(owner.jobs?.artifacts ?? []),
-          ].find((item) => item.id === node.object.recordId)
+      object?.kind === "artifact"
+        ? owner.records.artifacts.find((item) => item.id === object.recordId)
         : null;
     const title = (artifact ? displayTitle(artifact, node.title) : node.title).replace(
       /\s*·\s*v\d+\s*$/i,
@@ -347,21 +392,20 @@ export function conversationRows(graph, items, actorId) {
         id: node.id,
         ownerId: node.ownerId,
         parentId: node.parentId,
-        object: node.object,
+        object,
         title,
-        state: conversationState(node, owner,actorId),
-        stage: lifecycleAttention(owner.lifecycle || (owner.id === "DEMO-CALCULATOR" ? lifecycleFor(owner) : null), node.object?.kind,actorId)?.stage ?? (
-          node.messages.at(-1)?.destinationId === node.id
-            ? "New message"
-            : node.parentId === null
-              ? owner.stage
-              : node.object?.kind === "artifact"
-                ? "Artifact"
-                : node.object?.kind === "prototype"
-                  ? "Prototype"
-                  : node.object?.kind === "release"
-                    ? "Release"
-                    : "Discussion"),
+        state: conversationState(node, owner, actorId),
+        stage: node.messages.at(-1)?.destinationId === node.id
+          ? "New message"
+          : node.parentId === null
+            ? owner.stage
+            : object?.kind === "artifact"
+              ? "Artifact"
+              : object?.kind === "prototype"
+                ? "Prototype"
+                : object?.kind === "release"
+                  ? "Release"
+                  : "Discussion",
         summary: parent?.title ?? owner.summary,
       },
     ];
