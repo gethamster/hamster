@@ -51,7 +51,7 @@ try {
   await page.goto(`${base}tests/source-branches.html#settings/projects/project-1/source`);
   await page.getByRole('combobox',{name:'Source provider settings',exact:true}).click();
   await page.getByRole('option',{name:'Our Git',exact:true}).click();
-  await page.getByText('fixture/repo',{exact:true}).waitFor();
+  await page.getByText('fixture/repo: main',{exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'Review and merge',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Review imported revision',exact:true}).count(),0);
@@ -60,7 +60,7 @@ try {
   await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
   assert.equal(submitted.length,0,'opening the discovered diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
-  await page.getByRole('button',{name:'Review this revision',exact:true}).click();
+  await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
   const approve=page.getByRole('button',{name:'Approve and merge',exact:true});
   await approve.waitFor();
   assert.match(page.url(),/change=submission%3Asubmission-1/);
@@ -75,7 +75,7 @@ try {
   assert.deepEqual(approvals[0],approvals[1],'uncertain source approval reuses the same operation and reviewed head');
   assert.equal(approvals[0].headSha,available.headSha);
   assert.equal(approvals[0].baseSha,available.baseSha);
-  await page.getByRole('button',{name:'All changes',exact:true}).click();
+  await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();
   await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
   await page.getByText('Pinned dependency change',{exact:true}).waitFor();

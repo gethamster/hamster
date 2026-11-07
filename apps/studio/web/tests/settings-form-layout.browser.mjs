@@ -35,9 +35,7 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/project-1/access
   resource: { id: 'project-1', name: 'Example project', kind: 'project', private: false }, grants: [], effectiveActions: ['manage_access'],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/variables', route => reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } }));
-await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/releases', route => reply(route, { available: true, configuration: { mode: 'build_only', revision: 1, recipe: 'release.json', platform: 'linux/amd64', requiredChecks: ['test'], source: { provider: 'github', repositoryId: 'example/app', branch: 'main' } }, builds: [] }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, { provider: 'our_git', ourGitAvailable: true, ourGitCreationAvailable: true, ourGitRepositories: [], repositories: [] }));
-await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/submissions', route => reply(route, { submissions: [], threads: [] }));
 const destination = process.env.SETTINGS_FORM_SCREENSHOTS;
 if (destination) await mkdir(destination, { recursive: true });
 const open = name => page.goto(`${server.resolvedUrls.local[0]}#settings/${name}`);
@@ -73,8 +71,6 @@ try {
   });
   await open('projects/project-1/variables');
   await check('variables', 'Name', () => page.getByRole('button', { name: 'Add variable', exact: true }).click());
-  await open('projects/project-1/releases');
-  await check('releases', 'Recipe');
   await open('projects/project-1/source');
   await check('source', 'Delivery access token', async () => {
     await page.getByRole('combobox', { name: 'Source provider settings', exact: true }).click();
@@ -86,7 +82,7 @@ try {
   await open('access');
   await check('access', 'Expires (optional)', () => page.getByRole('button', { name: 'Add access', exact: true }).click());
   assert.deepEqual(errors, []);
-  console.log('Settings form rows, labels, and narrow layouts passed for identity, security, providers, variables, releases, source, roles and access.');
+  console.log('Settings form rows, labels, and narrow layouts passed for identity, security, providers, variables, source, roles and access.');
 } finally {
   await browser.close();
   await server.close();

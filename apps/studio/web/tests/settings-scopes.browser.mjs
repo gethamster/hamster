@@ -27,9 +27,9 @@ await page.route('**/api/v1/admin/organizations/*/projects/*/variables', route =
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } });
 });
-await page.route('**/api/v1/organizations/org-1/projects/*/snapshots**', route => {
+await page.route('**/api/v1/organizations/org-1/projects/*/dependency-preparations', route => {
   reads.push(new URL(route.request().url()).pathname);
-  return reply(route, route.request().url().endsWith('/repositories') ? { repositories: [] } : { snapshots: [], runtimes: ['standard'], permissions: { rebuild: false } });
+  return reply(route, { preparations: [], available: false, permissions: { retry: false } });
 });
 try {
   const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
@@ -52,7 +52,7 @@ try {
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
-  for (const name of ['Source', 'Sandbox snapshot', 'Variables and secrets']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
+  for (const name of ['Source', 'Dependencies', 'Variables and secrets']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
   assert.equal(await project.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Source', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'First project');
@@ -105,23 +105,23 @@ try {
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await project.count(), 0);
-  // A member who cannot manage the organization keeps the project section with only the sandbox snapshot.
+  // A member who cannot manage the organization keeps the project section with only Dependencies.
   session = { ...session, projects, organizations: [{ ...session.organizations[0], canManageOrganization: false }] };
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project']);
-  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Sandbox snapshot']);
+  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Dependencies']);
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 1);
   await choose(switcher, 'Second project');
-  await page.getByRole('heading', { name: 'Sandbox snapshot', exact: true }).waitFor();
-  await page.waitForURL(/#settings\/projects\/project-2\/snapshots$/);
-  assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/snapshots'));
+  await page.getByRole('heading', { name: 'Dependencies', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-2\/dependencies$/);
+  assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/dependency-preparations'));
   // A link to a page the member cannot use falls back to Appearance.
   const readsBefore = reads.length;
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/variables`);
   await page.reload();
-  await project.getByRole('button', { name: 'Sandbox snapshot', exact: true }).waitFor();
+  await project.getByRole('button', { name: 'Dependencies', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Appearance', exact: true }).getAttribute('aria-current'), 'page');
   await page.waitForURL(/#settings\/appearance$/);
