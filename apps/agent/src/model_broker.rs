@@ -610,6 +610,10 @@ async fn reserve_and_send(
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
+    // Built before reserving, so a client that cannot be built spends no permit.
+    let connected = Arc::new(AtomicBool::new(false));
+    let client = call_client(&config.roots, connected.clone())
+        .map_err(|_| Attempt::Failed(broker_unavailable()))?;
     let reserved = budgets::execute("budget.reserve", args)
         .await
         .map_err(reservation_error)?;
@@ -623,9 +627,6 @@ async fn reserve_and_send(
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
-    let connected = Arc::new(AtomicBool::new(false));
-    let client = call_client(&config.roots, connected.clone())
-        .map_err(|_| Attempt::Failed(broker_unavailable()))?;
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let remote: SharedModel = match model.provider() {
         "openai.responses" => {
