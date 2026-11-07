@@ -16,7 +16,7 @@ mod code_checkpoint;
 mod completion;
 pub(crate) mod preview;
 mod recovery;
-pub use recovery::{ContinuationBackfill, backfill_continuations};
+pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod start_image;
 mod validation;
@@ -411,7 +411,7 @@ pub(crate) async fn external(
                     // continuation still names its recovery, so a later replacement
                     // supersedes the copy if it is not sent first. A System delivery's
                     // operation ID is copied too: a continuation from before migration
-                    // 0117 has only that key, which the backfill links it by.
+                    // 0117 has only that key, which `link_continuations` links it by.
                     Some(true) => {
                         sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id,recovery_generation) SELECT $2,thread_id,text,CASE WHEN origin_actor_id IS NULL THEN operation_id END,recovery_generation FROM team_deliveries WHERE id=$1")
                             .bind(delivery).bind(Uuid::new_v4()).execute(&mut *tx).await?;
@@ -1832,7 +1832,7 @@ mod tests {
 #[cfg(test)]
 mod browser_message_tests;
 #[cfg(test)]
-mod continuation_backfill_tests;
+mod continuation_link_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]

@@ -391,36 +391,70 @@ pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
     }))
 }
 
-/// What `studio continuations backfill` did: threads it linked continuations on, the
-/// continuations it linked, those it left because a dispatch was sending them (`held`;
-/// a re-run links them), and System deliveries with a continuation key whose recovery
-/// was never recorded (`unmatched`; nothing will link them).
+/// One pass of linking continuations from before migration 0117: threads it linked
+/// continuations on, the continuations it linked, and those it left because a dispatch
+/// was sending them (`held`; the next pass links them).
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct ContinuationBackfill {
-    pub threads: u64,
-    pub linked: u64,
-    pub held: u64,
-    pub unmatched: u64,
+pub(super) struct ContinuationLinks {
+    pub(super) threads: u64,
+    pub(super) linked: u64,
+    pub(super) held: u64,
 }
 
 /// A System delivery from before migration 0117 written as a continuation: its key was
-/// `replacement:<lost generation>:<sandbox>`, and it names no recovery yet.
+/// `replacement:<lost generation>:<sandbox>`, and it names no recovery yet. Migration
+/// 0119's partial index `team_delivery_unlinked_continuation` holds exactly these rows.
 const UNLINKED: &str = "d.recovery_generation IS NULL AND d.origin_actor_id IS NULL AND d.operation_id LIKE 'replacement:%'";
+/// The recovery an unlinked continuation's key names is recorded, so it can be linked.
+/// One whose recovery was never recorded is never linked and stays inert.
+const RECORDED: &str = "EXISTS(SELECT 1 FROM team_delivery_recoveries r WHERE r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)";
+/// How long a pass waits before linking continuations a dispatch was sending.
+const LINK_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Links continuations from before migration 0117, and retry copies of them, to the
-/// recovery they report, by the key they were written with, one thread per
-/// transaction. It runs beside a live Studio: each thread's work row is locked first,
-/// as a replacement locks it before superseding and folding, and a delivery a
-/// dispatch holds is skipped (dispatch locks the delivery, then the work row) and
-/// counted held. Member deliveries are never touched, and only unlinked rows change,
-/// so a run with nothing held left links nothing new.
-pub async fn backfill_continuations(pool: &sqlx::PgPool) -> AppResult<ContinuationBackfill> {
+/// recovery they report, so a later replacement supersedes and folds them. Studio runs
+/// this after it starts, beside its other work, until a pass leaves nothing held; then
+/// it stops, because nothing can become linkable again: `team.retry` copies an old key
+/// only from an unlinked continuation, and Studio writes no others. Once every
+/// continuation is linked, a start costs one existence check on the partial index.
+pub async fn link_continuations(state: AppState) {
+    let mut interval = tokio::time::interval(LINK_RETRY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        match link_pass(&state.pool).await {
+            Ok(pass) => {
+                if pass.linked > 0 || pass.held > 0 {
+                    tracing::info!(
+                        threads = pass.threads,
+                        linked = pass.linked,
+                        held = pass.held,
+                        "Linked recovery continuations from before migration 0117"
+                    );
+                }
+                if pass.held == 0 {
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Linking recovery continuations from before migration 0117 pending");
+            }
+        }
+    }
+}
+
+/// One pass, one thread per transaction. It runs beside a live Studio: each thread's
+/// work row is locked first, as a replacement locks it before superseding and folding,
+/// and a delivery a dispatch holds is skipped (dispatch locks the delivery, then the
+/// work row) and counted held. Member deliveries are never touched, and only unlinked
+/// rows change, so a pass with nothing held left links nothing new.
+pub(super) async fn link_pass(pool: &sqlx::PgPool) -> AppResult<ContinuationLinks> {
     let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT DISTINCT d.thread_id FROM team_deliveries d WHERE {UNLINKED}"
+        "SELECT DISTINCT d.thread_id FROM team_deliveries d WHERE {UNLINKED} AND {RECORDED}"
     ))
     .fetch_all(pool)
     .await?;
-    let mut report = ContinuationBackfill::default();
+    let mut pass = ContinuationLinks::default();
     for thread in threads {
         let mut tx = pool.begin().await?;
         sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
@@ -432,20 +466,18 @@ pub async fn backfill_continuations(pool: &sqlx::PgPool) -> AppResult<Continuati
             .execute(&mut *tx)
             .await?
             .rows_affected();
-        // What is still unlinked: held if its recovery exists, otherwise unmatched.
-        let (held, unmatched): (i64, i64) = sqlx::query_as(&format!(
-            "SELECT count(*) FILTER (WHERE EXISTS(SELECT 1 FROM team_delivery_recoveries r WHERE r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)),count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM team_delivery_recoveries r WHERE r.thread_id=d.thread_id AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)) FROM team_deliveries d WHERE d.thread_id=$1 AND {UNLINKED}"
+        let held: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM team_deliveries d WHERE d.thread_id=$1 AND {UNLINKED} AND {RECORDED}"
         ))
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        report.threads += u64::from(linked > 0);
-        report.linked += linked;
-        report.held += held.unsigned_abs();
-        report.unmatched += unmatched.unsigned_abs();
+        pass.threads += u64::from(linked > 0);
+        pass.linked += linked;
+        pass.held += held.unsigned_abs();
     }
-    Ok(report)
+    Ok(pass)
 }
 
 /// After a recovery, a completion must cite at least one passing run recorded

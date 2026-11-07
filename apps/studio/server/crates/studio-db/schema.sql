@@ -4999,6 +4999,12 @@ CREATE UNIQUE INDEX team_delivery_operation ON public.team_deliveries USING btre
 CREATE INDEX team_delivery_order ON public.team_deliveries USING btree (thread_id, sequence) WHERE (state <> 'delivered'::text);
 
 --
+-- Name: team_delivery_unlinked_continuation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_delivery_unlinked_continuation ON public.team_deliveries USING btree (thread_id) WHERE ((recovery_generation IS NULL) AND (origin_actor_id IS NULL) AND (operation_id ~~ 'replacement:%'::text));
+
+--
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
 --
 

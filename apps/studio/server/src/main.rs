@@ -4,7 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | continuations backfill]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,7 +38,6 @@ async fn main() -> anyhow::Result<()> {
         }
         ["transcripts", "backfill"] => backfill().await,
         ["memory", "reindex"] => reindex_memory().await,
-        ["continuations", "backfill"] => backfill_continuations().await,
         _ => anyhow::bail!(USAGE),
     }
 }
@@ -61,25 +60,6 @@ async fn reindex_memory() -> anyhow::Result<()> {
     let (owners, facts) =
         studio::intelligence::memory::store::reindex_all(&state, &storage).await?;
     tracing::info!(owners, facts, "Private memory recall projection rebuilt");
-    Ok(())
-}
-
-/// Links recovery continuations from before migration 0117 to their recovery, once per
-/// installation; safe to run again and beside a live Studio.
-async fn backfill_continuations() -> anyhow::Result<()> {
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&std::env::var("DATABASE_URL")?)
-        .await?;
-    studio_db::prepare(&pool, MigrateMode::Verify).await?;
-    let report = studio::team_work::backfill_continuations(&pool).await?;
-    tracing::info!(
-        threads = report.threads,
-        linked = report.linked,
-        held = report.held,
-        unmatched = report.unmatched,
-        "Continuation backfill complete"
-    );
     Ok(())
 }
 
@@ -190,6 +170,9 @@ async fn serve() -> anyhow::Result<()> {
     let dependency_preparations = tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, for term anchors.
     let vocabulary_watch = tokio::spawn(studio::vocabulary::watch(state.clone()));
+    // Continuations from before migration 0117 are linked to their recovery; the task
+    // stops once none is left.
+    let continuation_links = tokio::spawn(studio::team_work::link_continuations(state.clone()));
     let update_poller = studio::system_updates::start_poller();
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
@@ -210,6 +193,7 @@ async fn serve() -> anyhow::Result<()> {
     source_merges.abort();
     dependency_preparations.abort();
     vocabulary_watch.abort();
+    continuation_links.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }
