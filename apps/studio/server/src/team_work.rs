@@ -68,12 +68,30 @@ pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) ->
     }
     Ok(())
 }
+/// What a thread's detail already decided about its viewer and the thread's execution, so its
+/// status reuses that instead of reading the same evidence and questions again.
+pub(crate) struct ExecutionView {
+    /// Whether the viewer may read every source artifact of the execution (`source_access`).
+    pub(crate) source_access: bool,
+    /// Whether an open execution question is assigned to the viewer.
+    pub(crate) asked: bool,
+}
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
+) -> AppResult<Value> {
+    status_with(state, actor, org, thread, None).await
+}
+/// `status`, taking the viewer's execution view from a thread's detail when it gives one.
+pub(crate) async fn status_with(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    view: Option<ExecutionView>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
     // previewHeld: Studio is holding the runtime's suspension while a member uses
@@ -123,8 +141,9 @@ pub(crate) async fn status(
     }
     // The thread's title, phase and last recorded execution status, as the thread list reads
     // them, so a status names its thread and gives the same stage and state the list does.
-    // Nothing refreshes that stored status; it holds only while no current path starts an
-    // execution (see `workspace::list`).
+    // No current path writes that stored status: commands store only their receipts' keys and
+    // the detail's live refresh doesn't write back, so it goes stale once an execution started
+    // before Run builds were retired moves (see `workspace::list`).
     let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
     )
@@ -136,10 +155,18 @@ pub(crate) async fn status(
         Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
         None => (None, "discovery", None),
     };
-    let source_access = crate::workspace::source_access(state, actor, org, thread).await?;
-    let asked = crate::workspace::open_questions(state, actor, &[thread])
-        .await?
-        .contains(&thread);
+    let ExecutionView {
+        source_access,
+        asked,
+    } = match view {
+        Some(view) => view,
+        None => ExecutionView {
+            source_access: crate::workspace::source_access(state, actor, org, thread).await?,
+            asked: crate::workspace::open_questions(state, actor, &[thread])
+                .await?
+                .contains(&thread),
+        },
+    };
     let attention = crate::workspace::thread_attention(
         attention::attention(state, thread, actor).await?,
         phase,

@@ -1,6 +1,14 @@
-//! What a viewer sees of a thread. The thread list and a thread's detail both read-check every
-//! resource a thread names through `readable`, then decide with the rules here over its answer,
-//! so a summary and the detail give one viewer one answer.
+//! What a viewer sees of a thread. The thread list and a thread's detail both read-check a
+//! thread's parents, forwarded messages' sources, discussions, execution sources and stored
+//! versions through `readable`, then decide with the rules here over its answer, so a summary
+//! and the detail give one viewer one answer for them. The detail checks stored versions in a
+//! second batch, after its live refresh, which may append one.
+//!
+//! The detail checks the rest one at a time, on purpose. An artifact goes through
+//! `knowledge_files::artifacts::project`, whose one evaluation gives both its read gate and the
+//! permissions the detail shows on it; the list needs only its read, so it checks it in its
+//! batch. The refresh's `contextAgent` and the project behind `acceptedKnowledge` appear only in
+//! the detail, so the list has no answer to agree with there.
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -86,15 +94,12 @@ pub(super) fn version_visible(version: &Value, readable: &HashSet<Uuid>) -> bool
         .is_some_and(|documents| documents.iter().all(|document| readable.contains(document)))
 }
 
-/// Whether this viewer may read every source artifact of the thread's execution, as
-/// `sources_readable` decides it. A thread's status uses it; the list and the detail read the
-/// evidence along with everything else they check.
-pub(crate) async fn source_access(
+/// A thread's `backend_runs` evidence, `None` without an execution, and the source artifacts
+/// it names (`source_resource_ids`), for `sources_readable`.
+pub(super) async fn run_sources(
     state: &AppState,
-    actor: Uuid,
-    org: Uuid,
     id: Uuid,
-) -> AppResult<bool> {
+) -> AppResult<(Option<Value>, Option<AppResult<Vec<Uuid>>>)> {
     let evidence: Option<Value> =
         sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
             .bind(id)
@@ -103,6 +108,19 @@ pub(crate) async fn source_access(
     let sources = evidence
         .as_ref()
         .map(crate::integrations::source_resource_ids);
+    Ok((evidence, sources))
+}
+
+/// Whether this viewer may read every source artifact of the thread's execution, as
+/// `sources_readable` decides it. A thread's status uses it when it isn't part of a detail;
+/// the list and the detail check the sources along with everything else they check.
+pub(crate) async fn source_access(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+) -> AppResult<bool> {
+    let (_, sources) = run_sources(state, id).await?;
     let named = sources.iter().flatten().flatten().map(|id| (org, *id));
     let readable = readable(state, actor, named).await?;
     Ok(sources_readable(sources.as_ref(), &readable))

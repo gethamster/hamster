@@ -39,14 +39,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut files = super::attachments::by_message(state, id).await?;
     let mut undelivered = undelivered_messages(state, org, actor, id).await?;
     let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
-    let evidence: Option<Value> =
-        sqlx::query_scalar("SELECT evidence FROM backend_runs WHERE thread_id=$1")
-            .bind(id)
-            .fetch_optional(&state.pool)
-            .await?;
-    let sources = evidence
-        .as_ref()
-        .map(crate::integrations::source_resource_ids);
+    let (evidence, sources) = visibility::run_sources(state, id).await?;
     // The parents, forwarded messages' sources, discussions and execution sources the detail
     // names are read-checked together under the thread's organization, as the list checks them.
     let mut named = parents.clone();
@@ -223,7 +216,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         result["lifecycle"]["questions"] = project_questions(state, id).await?;
         project_delivery(state, actor, org, id, &mut result).await?;
     }
-    let team_work = crate::team_work::status(state, actor, org, id).await?;
     let phase = result["phase"].as_str().unwrap_or("discovery");
     // The questions projected above, so none without source access.
     let asked = result["lifecycle"]["questions"]
@@ -233,6 +225,14 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 .iter()
                 .any(|q| q["status"] == "open" && q["assigneeId"] == json!(actor))
         });
+    // The status takes this detail's source access and questions rather than reading them
+    // again. The refresh above can rewrite the evidence only by moving pending inputs' sources
+    // into its current ones (`prepare_inputs`), so the sources checked above still cover it.
+    let view = crate::team_work::ExecutionView {
+        source_access,
+        asked,
+    };
+    let team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
     let (stage, status) = lifecycle(
         phase,
         result["backend"]["summary"]["status"].as_str(),

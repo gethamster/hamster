@@ -3,10 +3,14 @@
 //! (`project_thread`) carries everything else, including the live execution refresh.
 //!
 //! A summary's stage reads the execution status stored in `data.backend.summary.status`, and
-//! nothing keeps that fresh: the detail's live refresh doesn't write it back. That is honest
-//! only because no current path starts an execution (production stopped creating
-//! `backend_runs` in 16d480e4, "retire new Run builds"). Reviving executions requires the list
-//! to read a refreshed status.
+//! no current path writes it. A command stores its receipt after dispatch
+//! (`record_backend_state`), but that merges only the `backend` keys the receipt names (`retry`,
+//! `stop`, `acceptance`, `release` and the like), and none names `summary`. Only the detail's
+//! live refresh produces `summary`, and it doesn't write it back. So a thread with no execution
+//! has no stored status, which is right. A thread whose execution predates 16d480e4 ("retire
+//! new Run builds", after which production stopped creating `backend_runs`) keeps whatever was
+//! stored before, stale once that execution moves (a stop, retry or feedback command, or the
+//! run finishing). Reviving executions requires the list to read a refreshed status.
 use super::projection::{current_reviews, message, open_questions, review, thread_attention};
 use super::visibility::{self, readable};
 use crate::{
