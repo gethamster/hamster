@@ -221,18 +221,20 @@ also recheck the recorded generation and underlying conversation/grant authority
 The owner's reply status says whether the broker may have the request. It answers
 503 only when nothing was sent: Studio or the identity service did not answer while
 the owner issued the binding token or authorized the permit (no connection, a 5xx, a
-timeout, a broken reply), or no connection to the broker was made. Neither step commits
-anything a retry would duplicate or strand: authorize only reads the permit, which
-stays unclaimed and expires on its own, and the token step records an expiring token.
-That differs from the broker's claim, where Studio's 500 or a late reply may follow a
-committed lease. A revoked or stale binding, a refused permit (a 4xx from Studio) or an
-invalid request gets 403 at once. Once the broker may have received the request, a
+timeout, a reply cut off mid-body), or no connection to the broker was made. Neither
+step commits anything a retry would duplicate or strand: authorize only reads the
+permit, which stays unclaimed and expires on its own, and the token step records an
+expiring token. That differs from the broker's claim, where Studio's 500 or a late reply
+may follow a committed lease. A revoked or stale binding, a refused permit (a 4xx from
+Studio), a complete reply the owner cannot read, or an invalid request gets 403 at
+once. Once the broker may have received the request, a
 failure gets 502 with the error type `model_relay_outcome_unknown`. The native client
 fails that call, and a body interrupted after headers, as final (without an HTTP status
 in a conversation, with 425 in a task run), so neither its wait nor the harness retry
-sends it again: there is no replay of an uncertain model send. Sandbox callbacks follow
-the same split for the binding: a refused binding gets 403, and Studio or the identity
-service unreachable gets 503. A callback Studio did not answer (no connection, a
+sends it again: there is no replay of an uncertain model send. Sandbox callbacks use
+the same rule for the binding token (`minion_owner::relay::authority_unanswered`): a
+refusal gets 403, and a token step Studio or the identity service did not answer gets
+503. A forwarded callback Studio did not answer (no connection, a
 timeout, a broken reply) also gets 503, because the owner cannot tell a restarting
 Studio from a lost reply; a relayed reservation can therefore be retried (see above).
 

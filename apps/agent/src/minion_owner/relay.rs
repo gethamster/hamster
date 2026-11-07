@@ -45,24 +45,24 @@ pub(super) async fn credential(
     Ok(value)
 }
 
-/// Studio or the identity service could not be reached: no connection, or a 502-504 from
-/// Studio's proxy while its single replica restarts, or the identity service unavailable
-/// while the binding's credential is issued or verified. Nothing was taken, so waiting
-/// may help. For callbacks, any other failure to act for the binding is final: a refusal
-/// (revoked, retired or stale binding), and also Studio's own 500 or a reply that never
-/// arrived. The model relay also waits those out before it sends anything, because its
-/// token and authorize steps commit nothing a retry would duplicate or strand
-/// (`model_relay::Failure::before_send`).
-pub(super) fn authority_unavailable(error: &anyhow::Error) -> bool {
+/// Studio or the identity service did not answer while the owner acted for the binding:
+/// no connection, a 5xx (Studio's proxy while its single replica restarts, or Studio's
+/// own 500), a timeout, a reply cut off mid-body, or the identity service unavailable.
+/// Waiting may help, and a retry is safe: issuing the binding's credential only records an
+/// expiring token and reconciles its principal once, and the model relay's authorize step
+/// only reads the permit. Unlike the broker's claim, neither commits anything a retry
+/// would duplicate or strand. Anything Studio did answer is final: its 4xx (a revoked or
+/// retired binding, a refused permit), a complete reply the owner cannot read, or a
+/// credential that fails its own checks (stale). Waiting would not change those.
+pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<system_identity::Error>(),
             Some(system_identity::Error::Unavailable)
         ) || cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
-            error.is_connect()
-                || error
-                    .status()
-                    .is_some_and(|s| matches!(s.as_u16(), 502..=504))
+            !error
+                .status()
+                .is_some_and(|status| status.is_client_error())
         })
     })
 }
@@ -172,8 +172,9 @@ impl Callbacks {
                 .await
                 .ok(),
             // A revoked or stale binding stays refused: the caller fails now instead of
-            // waiting for a Studio that is already up.
-            Err(error) if !authority_unavailable(&error) => {
+            // waiting for a Studio that is already up. A credential Studio did not issue
+            // in an answer (no connection, its own 500, a timeout) is waited out below.
+            Err(error) if !authority_unanswered(&error) => {
                 tracing::warn!(error = %format!("{error:#}"), "sandbox callback credential refused");
                 *self.cached.lock().await = None;
                 return refused("System refused this sandbox binding");
@@ -366,8 +367,9 @@ mod tests {
         serve.abort();
     }
 
-    /// A callback, such as a model reservation, waits for Studio only when Studio is down.
-    /// A revoked or stale binding answers 403 so the caller fails at once.
+    /// A callback, such as a model reservation, waits for Studio whenever Studio did not
+    /// answer the token step (no connection, its own 500, the identity service down). A
+    /// revoked or stale binding answers 403 so the caller fails at once.
     #[tokio::test]
     async fn a_refused_binding_fails_a_callback_at_once_and_studio_down_is_unavailable() {
         let binding = uuid::Uuid::new_v4();
@@ -376,6 +378,12 @@ mod tests {
             .and(path("/internal/agent-principals/token"))
             .respond_with(ResponseTemplate::new(403))
             .mount(&revoked)
+            .await;
+        let failing = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing)
             .await;
         let stale = MockServer::start().await;
         Mock::given(method("POST"))
@@ -389,6 +397,16 @@ mod tests {
             })))
             .mount(&stale)
             .await;
+        // A complete answer the owner cannot read: Studio answered, so waiting will not
+        // change it (a reply cut off mid-body is a transport error instead).
+        let unreadable = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"unexpected": true})),
+            )
+            .mount(&unreadable)
+            .await;
         let down = format!("http://{}", crate::model_broker::stream_fixture::REFUSED);
         let identity = system_identity::test_util::IdentityFixture::start().await;
         // An identity configuration whose issuer refuses every connection.
@@ -400,11 +418,18 @@ mod tests {
             (revoked.uri(), &identity.path, 403, "the binding is revoked"),
             (stale.uri(), &identity.path, 403, "the binding is stale"),
             (
+                unreadable.uri(),
+                &identity.path,
+                403,
+                "Studio's credential cannot be read",
+            ),
+            (
                 down.clone(),
                 &identity.path,
                 503,
                 "Studio refuses the connection",
             ),
+            (failing.uri(), &identity.path, 503, "Studio answers 500"),
             (
                 revoked.uri(),
                 &identity_down,

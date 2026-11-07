@@ -109,24 +109,11 @@ enum Failure {
 }
 
 impl Failure {
-    /// Unlike the broker's claim, where a Studio 500 or a late reply may follow a
-    /// committed lease that a retry would strand, neither step here commits anything a
-    /// retry duplicates or strands. Authorize only reads the permit, which stays
-    /// unclaimed and expires on its own; token issuance records an expiring token and
-    /// reconciles the binding's principal once. So any reply that did not arrive (no
-    /// connection, a 5xx, a timeout, a broken body) is not sent, as for the identity
-    /// service. Only Studio's refusal (a 4xx) or a credential that fails its checks is
-    /// refused.
+    /// Before forwarding, nothing reached the broker: a token or authorize step Studio or
+    /// the identity service did not answer is not sent, and only a refusal is refused
+    /// (see [`super::relay::authority_unanswered`]).
     fn before_send(error: anyhow::Error) -> Self {
-        let unanswered = super::relay::authority_unavailable(&error)
-            || error.chain().any(|cause| {
-                cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
-                    !error
-                        .status()
-                        .is_some_and(|status| status.is_client_error())
-                }) || cause.is::<serde_json::Error>()
-            });
-        if unanswered {
+        if super::relay::authority_unanswered(&error) {
             Self::NotSent(error)
         } else {
             Self::Refused(error)
@@ -554,6 +541,13 @@ mod tests {
         }
         let denied = Failure::before_send(anyhow::anyhow!("sandbox model authorization denied"));
         assert!(matches!(denied, Failure::Refused(_)), "{denied:?}");
+        // A complete reply the owner cannot read was answered: waiting will not change it.
+        let unreadable = Failure::before_send(
+            serde_json::from_slice::<serde_json::Value>(b"<html>maintenance</html>")
+                .unwrap_err()
+                .into(),
+        );
+        assert!(matches!(unreadable, Failure::Refused(_)), "{unreadable:?}");
     }
 
     /// A request the broker received but never answered has an unknown outcome: 502, and
