@@ -69,11 +69,11 @@ export function GitHubOrganization({ orgId, hideHeader = false }: { orgId: strin
 }
 
 /** Project: select repositories from the organization's connected installations. */
-export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: () => void }) {
+export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: () => Promise<unknown> }) {
   return <GitHubSettings orgId={orgId} projectId={projectId} hideHeader onSaved={onSaved} />;
 }
 
-function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: string; projectId?: string; hideHeader: boolean; onSaved?: () => void }) {
+function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: string; projectId?: string; hideHeader: boolean; onSaved?: () => Promise<unknown> }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const { busy, error, notice, setError, setNotice, act, mounted } = useAction();
@@ -104,9 +104,9 @@ function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: stri
       return {installationId,repositoryId:repository.id,baseBranch:branch};
     });
     await selectProjectRepositories(orgId, project, repositories);
+    // The picker stays open until the saved selection is loaded, so nothing shows the one before it.
+    await Promise.all([refresh(), onSaved?.()]);
     setEditing(null);
-    await refresh();
-    onSaved?.();
   }
 
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
