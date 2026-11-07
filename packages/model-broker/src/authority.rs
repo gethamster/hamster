@@ -4,6 +4,17 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+/// Studio gave no answer: no connection, no reply in time, or a 5xx from its proxy while
+/// it restarts. Distinct from a refusal, so a caller may wait for Studio and try again.
+#[derive(Debug)]
+pub(crate) struct Unavailable;
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Studio authority unavailable")
+    }
+}
+impl std::error::Error for Unavailable {}
+
 pub(crate) struct Authority {
     pub client: reqwest::Client,
     pub base: String,
@@ -58,12 +69,16 @@ impl Authority {
                 .bearer_auth(self.token.as_str())
                 .json(body)
                 .send()
-                .await?;
+                .await
+                .map_err(|_| Unavailable)?;
+            if response.status().is_server_error() {
+                return Err(Unavailable.into());
+            }
             ensure!(response.status().is_success(), "Studio denied model access");
             let mut bytes = Vec::new();
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
+                let chunk = chunk.map_err(|_| Unavailable)?;
                 ensure!(
                     bytes.len() + chunk.len() <= 16_384,
                     "oversized authority reply"
@@ -73,6 +88,6 @@ impl Authority {
             Ok(serde_json::from_slice(&bytes)?)
         })
         .await
-        .map_err(|_| anyhow::anyhow!("Studio authority timeout"))?
+        .map_err(|_| Unavailable)?
     }
 }

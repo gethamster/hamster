@@ -155,11 +155,19 @@ async fn admit(
         input_bytes: bytes.len() as u64,
         max_output_tokens: request.max_output,
     };
+    // Nothing has reached the provider yet, so Studio being down (it restarts its single
+    // replica on every rollout) is a retryable 503; only Studio's refusal denies.
     let lease: Lease = tenant
         .authority
         .post("/internal/models/claim", &claim)
         .await
-        .map_err(|_| StatusCode::FORBIDDEN)?;
+        .map_err(|error| {
+            if error.is::<crate::authority::Unavailable>() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        })?;
     timing.bind(&lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
