@@ -893,7 +893,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         for status in [502, 503, 504] {
             assert!(studio_unavailable(&refused(status)), "{status}");
             let Attempt::Unavailable(error) = reservation_error(refused(status)) else {
-                panic!("relay {status} was final");
+                panic!("relay {status} was not waited out");
             };
             assert_eq!(
                 error.to_string(),
@@ -910,7 +910,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             .await
             .unwrap_err();
         assert!(studio_unavailable(&refused_connection.into()));
-        // A direct request with no reply in time may already have been taken, so it is final.
+        // A direct request with no reply in time may already have been taken, so it is not
+        // waited out.
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let timed_out = reqwest::Client::builder()
             .timeout(Duration::from_millis(100))
@@ -942,7 +943,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         .await;
         assert_eq!(served.unwrap(), 4);
 
-        // A denial is final at once.
+        // A denial is not waited out.
         attempts.set(0);
         let denied: ModelResult<()> = wait_out_unavailability(None, || {
             attempts.set(attempts.get() + 1);
@@ -1085,11 +1086,12 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             broker.verify().await;
         }
     }
-    /// After response headers the broker has the call. A body that breaks off leaves its
-    /// outcome unknown, so the call is sent exactly once; a failure the provider reported
-    /// itself keeps the provider's classification.
+    /// Once the request was written the broker may have the call. A connection that
+    /// drops before headers, or a body that breaks off after them, leaves its outcome
+    /// unknown, so the call is sent exactly once; a failure the provider reported itself
+    /// keeps the provider's classification and is retried.
     #[tokio::test]
-    async fn a_direct_call_interrupted_after_headers_is_not_sent_again() {
+    async fn a_broken_off_direct_call_is_sent_once_and_a_provider_error_is_retried() {
         use super::stream_fixture::{Ending, assert_sent, broker};
         for ending in [
             Ending::DropsBeforeHeaders,
