@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { Button } from "@/components/ui/button";
 
@@ -9,6 +9,7 @@ export function PageTabs<T extends string>({
   ariaLabel = "Views",
   variant = "segmented",
   children,
+  panels,
 }: {
   items: { value: T; label: ReactNode; disabled?: boolean }[];
   value: T;
@@ -16,6 +17,7 @@ export function PageTabs<T extends string>({
   ariaLabel?: string;
   variant?: "segmented" | "tabs";
   children?: ReactNode;
+  panels?: Partial<Record<T, ReactNode>>;
 }) {
   if (variant === "tabs") {
     return (
@@ -31,9 +33,11 @@ export function PageTabs<T extends string>({
           ))}
         </Tabs.List>
         {items.map((item) => (
-          <Tabs.Panel key={item.value} value={item.value} className="grid gap-5 pt-5">
-            {item.value === value ? children : null}
-          </Tabs.Panel>
+          panels ? <RetainedPanel key={item.value} value={item.value} active={item.value === value}>
+            {panels[item.value]}
+          </RetainedPanel> : <Tabs.Panel key={item.value} value={item.value} className="grid gap-5 pt-5">
+              {item.value === value ? children : null}
+            </Tabs.Panel>
         ))}
       </Tabs.Root>
     );
@@ -54,4 +58,12 @@ export function PageTabs<T extends string>({
       ))}
     </div>
   );
+}
+
+function RetainedPanel({ value, active, children }: { value: string; active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return <Tabs.Panel value={value} keepMounted className="grid gap-5 pt-5">
+    {(active || visited) && children}
+  </Tabs.Panel>;
 }

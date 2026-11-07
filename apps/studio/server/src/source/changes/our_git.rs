@@ -1,7 +1,7 @@
 use super::{AppError, AppResult, Change};
 use crate::{
     AppState,
-    source::{git::Checkout, submissions},
+    source::{RepositoryBinding, git::Checkout, submissions},
 };
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -15,23 +15,13 @@ pub(super) async fn list(
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     let mut changes = rows.iter().map(project_submission).collect::<Vec<_>>();
-    let threads: Vec<Uuid> = sqlx::query_scalar("SELECT r.id FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 20")
+    let threads: Vec<(Uuid, String)> = sqlx::query_as("SELECT r.id,COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 20")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
-    let results = stream::iter(threads)
-        .map(|id| async move {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(12),
-                thread(state, org, project, id, false),
-            )
-            .await
-        })
-        .buffer_unordered(4)
-        .collect::<Vec<_>>()
-        .await;
+    let results = list_threads(state, org, project, threads).await;
     let mut errors = Vec::new();
     for result in results {
         match result {
-            Ok(Ok(item))
+            Ok(item)
                 if item.state != "merged"
                     && item.head_sha != item.base_sha.clone().unwrap_or_default() =>
             {
@@ -41,7 +31,7 @@ pub(super) async fn list(
                     changes.push(item);
                 }
             }
-            Ok(Ok(_)) | Ok(Err(AppError::NotFound)) => {}
+            Ok(_) | Err(AppError::NotFound) => {}
             _ => {
                 if errors.is_empty() {
                     errors.push(
@@ -52,6 +42,75 @@ pub(super) async fn list(
         }
     }
     Ok((changes, errors))
+}
+
+async fn list_threads(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    threads: Vec<(Uuid, String)>,
+) -> Vec<AppResult<Change>> {
+    // Keep each immutable source binding and its live authorization check. Only
+    // branches with the same validated binding share a request-scoped checkout.
+    let mut groups: Vec<(RepositoryBinding, Vec<(Uuid, String)>)> = Vec::new();
+    let mut results = Vec::new();
+    for (thread, title) in threads {
+        match submissions::repository(state, org, project, thread).await {
+            Ok(binding) => {
+                if let Some((_, threads)) = groups.iter_mut().find(|(value, _)| *value == binding) {
+                    threads.push((thread, title));
+                } else {
+                    groups.push((binding, vec![(thread, title)]));
+                }
+            }
+            Err(error) => results.push(Err(error)),
+        }
+    }
+    let fetched = stream::iter(groups)
+        .map(|(binding, threads)| async move {
+            tokio::time::timeout(std::time::Duration::from_secs(12), async {
+                let branches: Vec<_> = threads
+                    .iter()
+                    .map(|(id, _)| format!("threads/{id}"))
+                    .collect();
+                let (checkout, present) = Checkout::fetch_branches(
+                    binding.remote.as_deref().ok_or(AppError::Forbidden)?,
+                    &binding.base_branch,
+                    &branches,
+                )
+                .await?;
+                let mut changes = Vec::new();
+                for (thread, title) in threads {
+                    let reference = format!("refs/heads/threads/{thread}");
+                    if present.contains(&reference) {
+                        changes.push(
+                            read_thread(
+                                &checkout,
+                                binding.clone(),
+                                thread,
+                                title,
+                                &reference,
+                                false,
+                            )
+                            .await,
+                        );
+                    }
+                }
+                Ok::<_, AppError>(changes)
+            })
+            .await
+            .unwrap_or_else(|_| Err(AppError::Unavailable("Source listing timed out.".into())))
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+    for group in fetched {
+        match group {
+            Ok(changes) => results.extend(changes),
+            Err(error) => results.push(Err(error)),
+        }
+    }
+    results
 }
 
 fn project_submission(row: &Value) -> Change {
@@ -151,9 +210,27 @@ pub(super) async fn thread(
     )
     .await?
     .ok_or(AppError::NotFound)?;
-    let head = checkout
-        .run(&["rev-parse", "refs/heads/submission"], None, None)
-        .await?;
+    read_thread(
+        &checkout,
+        binding,
+        thread,
+        title,
+        "refs/heads/submission",
+        detail,
+    )
+    .await
+}
+
+async fn read_thread(
+    checkout: &Checkout,
+    binding: RepositoryBinding,
+    thread: Uuid,
+    title: String,
+    reference: &str,
+    detail: bool,
+) -> AppResult<Change> {
+    let branch = format!("threads/{thread}");
+    let head = checkout.run(&["rev-parse", reference], None, None).await?;
     let base = checkout
         .run(&["rev-parse", "refs/heads/base"], None, None)
         .await?;
@@ -217,7 +294,7 @@ pub(super) async fn thread(
         );
     }
     if detail {
-        attach_diff(&mut change, &checkout).await?;
+        attach_diff(&mut change, checkout).await?;
     }
     Ok(change)
 }

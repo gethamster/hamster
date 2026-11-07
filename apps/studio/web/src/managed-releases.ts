@@ -30,6 +30,6 @@ export type BuildSettings = { mode: 'disabled' | 'build_only' | 'publish' | 'dep
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases`;
 export const loadReleases = (org: string, project: string, signal?: AbortSignal) => request<ReleaseOverview>(path(org, project), { signal });
 export const saveReleaseSettings = (org: string, project: string, input: BuildSettings) => request<ReleaseConfiguration>(path(org, project), { method: 'PUT', body: JSON.stringify(input) });
-export const loadBuildDetails = (org: string, project: string, build: string) => request<BuildDetails>(`${path(org, project)}/builds/${encodeURIComponent(build)}`);
+export const loadBuildDetails = (org: string, project: string, build: string, signal?: AbortSignal) => request<BuildDetails>(`${path(org, project)}/builds/${encodeURIComponent(build)}`, { signal });
 
 export const artifactDownload = (org: string, project: string, build: string, digest: string) => `${path(org, project)}/builds/${encodeURIComponent(build)}/artifacts/${encodeURIComponent(digest)}`;

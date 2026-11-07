@@ -21,7 +21,7 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
   } : null;
 }
 
-export function ReleaseBuilds({ orgId, projectId, selected = null }: { orgId: string; projectId: string; selected?: string | null }) {
+export function ReleaseBuilds({ orgId, projectId, selected = null, active = true }: { orgId: string; projectId: string; selected?: string | null; active?: boolean }) {
   const [data, setData] = useState<ReleaseOverview | null>(null);
   const [form, setForm] = useState<BuildSettings | null>(null);
   const [checks, setChecks] = useState('');
@@ -34,68 +34,76 @@ export function ReleaseBuilds({ orgId, projectId, selected = null }: { orgId: st
   const [statuses, setStatuses] = useState<string[]>([]);
   const alive = useRef(true);
   const dirtyState = useRef(false);
+  const pending = useRef(false);
+  const generation = useRef(0);
+  const refreshed = useRef({ key: '', at: 0 });
+  const saving = useRef(false);
   function accept(value: ReleaseOverview, replaceForm = true) {
     const next = value.configurationEditable === false ? null : editable(value.available ? value.configuration : null, value.available && !!value.source);
     setData(value); if (replaceForm || value.configurationEditable === false) { setForm(next); setChecks(next?.requiredChecks.join(', ') ?? ''); }
   }
   useEffect(() => {
     alive.current = true;
-    const controller = new AbortController();
-    loadReleases(orgId, projectId, controller.signal).then(value => { if (alive.current && !controller.signal.aborted) accept(value); })
-      .catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
-    return () => { alive.current = false; controller.abort(); };
-  }, [orgId, projectId]);
-  async function refresh() {
-    if (busy) return;
-    setBusy(true); setError(''); setNotice('');
+    return () => { alive.current = false; };
+  }, []);
+  async function refresh(signal?: AbortSignal) {
+    if (pending.current || saving.current) return;
+    pending.current = true;
+    const current = generation.current;
     try {
-      const [value, refreshed] = await Promise.all([loadReleases(orgId, projectId), Promise.all(Object.keys(details).map(async id => [id, await loadBuildDetails(orgId, projectId, id)] as const))]);
-      if (alive.current) { accept(value, !dirty); setDetails(Object.fromEntries(refreshed)); }
+      if (selected) {
+        const detail = await loadBuildDetails(orgId, projectId, selected, signal);
+        if (signal?.aborted || !alive.current || current !== generation.current) return;
+        setDetails({ [selected]: detail });
+      } else {
+        const value = await loadReleases(orgId, projectId, signal);
+        if (signal?.aborted || !alive.current || current !== generation.current) return;
+        accept(value, !dirtyState.current);
+      }
+      refreshed.current = { key: selected ?? '', at: Date.now() };
+      setError('');
+    } catch (failure) {
+      if (!signal?.aborted && alive.current && current === generation.current) setError((failure as Error).message);
+    } finally {
+      if (current === generation.current) pending.current = false;
     }
-    catch (failure) { if (alive.current) setError((failure as Error).message); }
-    finally { if (alive.current) setBusy(false); }
   }
   const configuration = data?.configuration;
   const dirty = !!(form && (!configuration ? form.mode !== 'disabled' : (form.mode !== configuration.mode || form.recipe !== configuration.recipe || (form.publicationMethod ?? 'destination') !== (configuration.publicationMethod ?? 'destination') || form.platform !== configuration.platform || (form.environment ?? '') !== (configuration.environment ?? '') || (form.mode !== 'disabled' && data?.variablesChanged) || JSON.stringify(checks.split(',').map(value => value.trim()).filter(Boolean)) !== JSON.stringify(configuration.requiredChecks))));
   dirtyState.current = dirty;
-  const detailIds = Object.keys(details).join(',');
   useEffect(() => {
-    const control = new AbortController();
-    const poll = async () => {
-      if (document.hidden || busy) return;
-      try {
-        const [value, refreshed] = await Promise.all([
-          loadReleases(orgId, projectId, control.signal),
-          Promise.all(detailIds.split(',').filter(Boolean).map(async id => [id, await loadBuildDetails(orgId, projectId, id)] as const)),
-        ]);
-        if (!control.signal.aborted) { accept(value, !dirtyState.current); setDetails(Object.fromEntries(refreshed)); setError(''); }
-      } catch (failure) { if (!control.signal.aborted) setError((failure as Error).message); }
-    };
-    const timer = window.setInterval(() => void poll(), 5000);
+    if (!active) return;
+    const controller = new AbortController();
+    const poll = () => { if (!document.hidden) void refresh(controller.signal); };
+    if (refreshed.current.key !== (selected ?? '') || Date.now() - refreshed.current.at >= 5000) poll();
+    const timer = window.setInterval(poll, 5000);
     document.addEventListener('visibilitychange', poll);
-    return () => { control.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', poll); };
-  }, [orgId, projectId, busy, detailIds]);
+    return () => {
+      generation.current++;
+      pending.current = false;
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', poll);
+    };
+  }, [orgId, projectId, active, selected]);
   async function save() {
     if (!form || busy || !dirty) return;
+    generation.current++;
+    pending.current = false;
+    saving.current = true;
     setBusy(true); setError(''); setNotice('');
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) });
       if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
-    finally { if (alive.current) setBusy(false); }
+    finally { saving.current = false; if (alive.current) setBusy(false); }
   }
-  async function show(build: string) {
-    if (details[build]) return;
-    try { const result = await loadBuildDetails(orgId, projectId, build); if (alive.current) setDetails(current => ({ ...current, [build]: result })); }
-    catch (failure) { if (alive.current) setError((failure as Error).message); }
-  }
-  useEffect(() => { if (selected) void show(selected); }, [orgId, projectId, selected]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state]].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   const close = () => { setNotice(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
   const detail = selected ? details[selected] : null;
   return <section className="release-workspace" aria-label="Builds" aria-busy={busy}>
-    {error && <div className="release-notice" role="alert"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => { void refresh(); if (selected) void show(selected); }}>Try again</Button></div>}
+    {error && <div className="release-notice" role="alert"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh()}>Try again</Button></div>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {settingsOpen ? <>
       <header className="release-detail-header"><h2 className="text-lg font-semibold">Build settings</h2><Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X size={16} /></Button></header>

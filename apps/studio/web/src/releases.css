@@ -17,13 +17,10 @@
 .release-line-remove { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 7%, transparent); }
 .release-line-hunk { color: var(--text-muted); }
 .release-track-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
-.release-track-card { text-align: left; display: grid; gap: 12px; width: 100%; height: auto; white-space: normal; padding: 16px; border-radius: var(--radius); align-content: start; justify-content: stretch; }
+.release-track-card { text-align: left; display: grid; gap: 8px; width: 100%; height: auto; white-space: normal; padding: 16px; border-radius: var(--radius); align-content: start; justify-content: stretch; }
 .release-track-card[aria-pressed="true"] { border-color: var(--stroke-strong); background: var(--surface-selected); }
 .release-track-name { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .release-track-release { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
-.release-track-components { display: grid; gap: 7px; font-size: 12px; font-weight: 400; }
-.release-track-component { display: flex; justify-content: space-between; gap: 12px; }
-.release-track-component > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; color: var(--text-muted); }
 
 @media (max-width: 720px) {
  .release-track-grid { grid-template-columns: minmax(0,1fr); }
@@ -53,7 +50,8 @@
 .release-board-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-page); padding: 12px; }
 .release-board-card .list-row { align-items: start; padding: 0; margin: 0; width: 100%; }
 .release-board-card .list-row-title, .release-board-card .list-row-subtitle { white-space: normal; overflow-wrap: anywhere; }
-.release-board-card .list-row-title { font-size: 13px; }
+.release-board-card .list-row-title { font-size: 13px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.release-board-card .list-row-subtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .release-board-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .release-board-meta code { font-size: 11px; color: var(--text-muted); }
 .release-build-result { display: grid; gap: 24px; }
