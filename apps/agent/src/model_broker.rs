@@ -327,11 +327,13 @@ enum Attempt {
 }
 
 /// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
-/// keeps Studio's own reason, like `budgets::error`; any other failure is final.
+/// keeps Studio's own reason, like `budgets::error`; any other failure is final and says
+/// so, apart from a wait that ran out.
 fn reservation_error(error: anyhow::Error) -> Attempt {
-    let unavailable = || ModelError::other("Hosted model reservation is unavailable.");
     if studio_unavailable(&error) {
-        return Attempt::Unavailable(unavailable());
+        return Attempt::Unavailable(ModelError::other(
+            "Hosted model reservation is unavailable.",
+        ));
     }
     Attempt::Failed(
         match error.downcast_ref::<crate::client::CapabilityError>() {
@@ -339,14 +341,22 @@ fn reservation_error(error: anyhow::Error) -> Attempt {
                 "Hosted model reservation denied: {}",
                 denied.message
             )),
-            None => unavailable(),
+            None => ModelError::other("Hosted model reservation failed."),
         },
     )
 }
 
 /// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
-/// Studio's refusals (4xx), internal errors and local checks stay terminal, and so does a
-/// request that got no reply in time: Studio may already have issued that permit.
+/// Studio's refusals (4xx), internal errors and local checks stay terminal.
+///
+/// "A late reservation is final" holds only on the direct transport, where a request
+/// with no reply in time is a reqwest timeout, not a connect error. There the 75-second
+/// client timeout (`client_transport::scoped`) already outlasts the 60-second wait. On the
+/// relay transport the host relay turns its own 30-second upstream timeout into a 503
+/// (`minion_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
+/// (`system_relay`). Neither tells "not taken" from "taken, reply late", so a relayed late
+/// reservation is waited out and reserved again. The cost is bounded: an unclaimed permit
+/// stops holding bytes after 60 seconds (`permit_expires_at`) but still uses one call count.
 fn studio_unavailable(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused) => matches!(refused.status.as_u16(), 502..=504),
@@ -593,10 +603,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             matches!(unreachable, ModelError::Other(_)),
             "{unreachable:?}"
         );
-        assert_eq!(
-            unreachable.to_string(),
-            "Hosted model reservation is unavailable."
-        );
+        assert_eq!(unreachable.to_string(), "Hosted model reservation failed.");
     }
     #[tokio::test]
     async fn broker_deployment_faults_never_read_as_a_missing_key() {
@@ -662,7 +669,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             .await
             .unwrap_err();
         assert!(studio_unavailable(&refused_connection.into()));
-        // A request with no reply in time may already have been taken, so it is final.
+        // A direct request with no reply in time may already have been taken, so it is final.
         let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let timed_out = reqwest::Client::builder()
             .timeout(Duration::from_millis(100))
