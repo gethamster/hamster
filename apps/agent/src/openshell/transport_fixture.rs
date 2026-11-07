@@ -17,12 +17,14 @@ use tonic::{Request, Response, Status};
 /// The gateway's explanation for a refused exec stream, which errors must keep.
 pub(super) const REFUSAL: &str = "caller has reached the durable mutation admission limit";
 
-/// Which captured exec stream the gateway refuses after it has started.
+/// Which captured exec stream, or the preview's ForwardTcp stream, the gateway refuses
+/// after it has started.
 #[derive(Clone, Copy)]
 pub(super) enum Refusal {
     Helper,
     Command,
     Kill,
+    Forward,
 }
 
 #[derive(Clone)]
@@ -59,7 +61,8 @@ impl tower::Service<http::Request<tonic::body::Body>> for Fixture {
             }
             if request.uri().path().ends_with("/ForwardTcp") {
                 let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
-                return Ok(grpc.streaming(ForwardFixture, request).await);
+                let refuse = matches!(refusal, Some(Refusal::Forward));
+                return Ok(grpc.streaming(ForwardFixture { refuse }, request).await);
             }
             if request.uri().path().ends_with("/GetSandbox") {
                 let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::default());
@@ -150,7 +153,7 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
                     Some(Refusal::Helper) => is_protocol,
                     Some(Refusal::Command) => !is_protocol,
                     Some(Refusal::Kill) => start.command.get(1).is_some_and(|arg| arg == "kill"),
-                    None => false,
+                    Some(Refusal::Forward) | None => false,
                 };
                 capture.lock().unwrap().push(start);
                 let (sender, receiver) = tokio::sync::mpsc::channel(1);
@@ -296,13 +299,17 @@ fn local_guest_command(command: &[String], root: &std::path::Path) -> Vec<String
     }
 }
 
-struct ForwardFixture;
+struct ForwardFixture {
+    /// Answer the opened stream with the gateway's admission refusal.
+    refuse: bool,
+}
 impl tonic::server::StreamingService<wire::ForwardFrame> for ForwardFixture {
     type Response = wire::ForwardFrame;
     type ResponseStream = Pin<Box<dyn Stream<Item = Result<wire::ForwardFrame, Status>> + Send>>;
     type Future =
         Pin<Box<dyn Future<Output = Result<Response<Self::ResponseStream>, Status>> + Send>>;
     fn call(&mut self, request: Request<tonic::Streaming<wire::ForwardFrame>>) -> Self::Future {
+        let refuse = self.refuse;
         Box::pin(async move {
             if request.metadata().get("x-openshell-sandbox-id").is_none() {
                 return Err(Status::permission_denied("sandbox identity required"));
@@ -324,6 +331,11 @@ impl tonic::server::StreamingService<wire::ForwardFrame> for ForwardFixture {
                 || init.workspace != "test"
             {
                 return Err(Status::permission_denied("target denied"));
+            }
+            if refuse {
+                let refusal =
+                    futures::stream::once(async { Err(Status::resource_exhausted(REFUSAL)) });
+                return Ok(Response::new(Box::pin(refusal) as Self::ResponseStream));
             }
             let tcp = tokio::net::TcpStream::connect(("127.0.0.1", target.port as u16))
                 .await

@@ -408,10 +408,7 @@ impl Rpc {
             response
                 .into_inner()
                 .map_err(|status| {
-                    adam::BoxError::from(format!(
-                        "OpenShell preview stream returned {}",
-                        describe(&status)
-                    ))
+                    adam::BoxError::from(status_error("OpenShell preview stream returned", &status))
                 })
                 .and_then(|frame| async move {
                     match frame.payload {

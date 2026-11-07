@@ -244,6 +244,39 @@ async fn private_preview_forwards_tcp_through_gateway_with_immutable_identity() 
     server.abort();
 }
 
+/// A preview stream the gateway refuses after it has opened reports the refusal in the
+/// shape of every other OpenShell call (`rpc::status_error`): the gateway's explanation,
+/// over a source status with the gateway's code.
+#[tokio::test]
+async fn a_refused_preview_stream_keeps_the_gateway_status() {
+    use futures::StreamExt;
+    let (mut rpc, server) = fixture_options(
+        None,
+        None,
+        "openshell-kata-workspace/1\n",
+        Some(Refusal::Forward),
+    )
+    .await;
+    rpc.sandbox_id = Some("00000000-0000-4000-8000-000000000099".into());
+    let input = Box::pin(futures::stream::pending());
+    let error = rpc
+        .forward("system-test", 8080, input)
+        .await
+        .unwrap()
+        .next()
+        .await
+        .expect("the refusal")
+        .unwrap_err();
+    assert!(error.to_string().contains(REFUSAL), "{error}");
+    let code = std::iter::successors(Some(&*error as &(dyn std::error::Error + 'static)), |e| {
+        e.source()
+    })
+    .find_map(|cause| cause.downcast_ref::<tonic::Status>())
+    .map(tonic::Status::code);
+    assert_eq!(code, Some(tonic::Code::ResourceExhausted), "{error:?}");
+    server.abort();
+}
+
 #[tokio::test]
 async fn create_sends_versioned_vm_policy_without_overriding_workload_template() {
     let creation = Arc::new(AtomicBool::new(false));
