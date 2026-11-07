@@ -13,6 +13,8 @@ Runtime configuration, service credentials, model tokens, databases, image locks
 
 The server is a standalone Cargo project in `server/`, with its original lockfile and `studio` executable identity. Run `cargo build --manifest-path server/Cargo.toml --locked` from this directory. The Docker build context is `apps/studio`. Existing `STUDIO_*` configuration, cookies, storage keys, deployment names, and installation scopes remain compatible. System is now the development source for this application.
 
+Subscription sign-in (Settings → Providers) runs the providers' official `codex` and `claude` clients. `provider-clients.json` pins each client's version, release URL and SHA-256 per Linux platform; the image build places them at `/usr/local/bin/{codex,claude}` with `scripts/provider-clients.mjs`, which refuses any artifact or executable that differs from its pin, and the native Studio payload carries them as `studio/bin/{codex,claude}`. Bump a version, its URLs and every digest together; the next Studio build carries the new clients.
+
 
 
 Managed build setup and private service wiring: [Managed Releases](docs/managed-releases.md).

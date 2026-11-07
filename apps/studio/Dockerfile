@@ -6,6 +6,13 @@ RUN npm ci --no-audit --no-fund
 COPY apps/studio/web ./
 RUN npm run build
 
+# Studio's subscription sign-in clients (Settings → Providers), pinned in
+# apps/studio/provider-clients.json and verified against those pins.
+FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS provider-clients
+COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
+COPY apps/studio/scripts/provider-clients.mjs /src/apps/studio/scripts/provider-clients.mjs
+RUN node /src/apps/studio/scripts/provider-clients.mjs /clients
+
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /src/apps/studio/server
 COPY packages/identity /src/packages/identity
@@ -26,6 +33,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=web /src/web/dist /app/web
 COPY packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
+COPY --from=provider-clients /clients/ /usr/local/bin/
 COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 USER 10001:10001
 ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web
