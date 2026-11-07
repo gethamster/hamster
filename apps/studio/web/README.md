@@ -57,4 +57,6 @@ built (`npm run build`) for Studio to serve it.
 
 Only members of an organization listed in the server's
 `STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids) see it;
-unset, nobody does.
+unset, nobody does, and a malformed list stops the server at startup. The list
+only hides the page and is no access control: the page's bundle is public and
+carries fixtures only.
