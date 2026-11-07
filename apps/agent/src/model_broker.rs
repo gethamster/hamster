@@ -329,11 +329,9 @@ enum Attempt {
 
 /// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
 /// keeps Studio's own reason; any other failure is not waited out and says so, apart from
-/// a wait that ran out. None of these errors is terminal to Adam: they are `Other`, which
-/// it does not retry within the call but classifies `Recoverable`, so a conversation parks
-/// the turn and a task run's durable step retry reserves again. Nothing was sent, so that
-/// costs a permit, not a provider call. The cause is logged first: the returned messages
-/// do not carry it.
+/// a wait that ran out. Each is a [`budgets::error`], which says how Adam treats it.
+/// Nothing was sent, so a retry never repeats a provider call. The cause is logged first:
+/// the returned messages do not carry it.
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
