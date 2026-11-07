@@ -493,11 +493,13 @@ pub(crate) async fn external(
         } else {
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             // The question text travels with the answer: a replacement generation
-            // may not hold the turn that asked it.
+            // may not hold the turn that asked it. Members read this text in the
+            // conversation, so it quotes the question, as its card shows it; the id
+            // stays in the delivery's question_id.
             let message = format!(
-                "Shared question {question} (\"{}\") answered by {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                "{} answered the question \"{}\": {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                member_name(&mut tx, grant.actor_id).await?,
                 row.get::<String, _>("question"),
-                member_name(&mut tx, grant.actor_id).await?
             );
             sqlx::query(
                 "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",

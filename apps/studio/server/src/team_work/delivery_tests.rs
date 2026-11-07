@@ -446,7 +446,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "a replayed retry adds no delivery"
     );
     // An answer reaches the delivery agent's conversation, which members read, naming
-    // who answered by display name, never by id.
+    // who answered by display name and the question by its text, never by id.
     let question = Uuid::new_v4();
     sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-region','Which region ships first?',$3)")
         .bind(question).bind(recovered).bind(actor).execute(pool).await?;
@@ -457,10 +457,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .bind(question)
             .fetch_one(pool)
             .await?;
-    assert!(
-        answered.contains("answered by Delivery contract: EU")
-            && !answered.contains(&actor.to_string()),
-        "{answered}"
+    assert_eq!(
+        answered,
+        "Delivery contract answered the question \"Which region ships first?\": EU. Continue the same work; this answer is clarification, not product acceptance."
     );
     sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
         .bind(grant.id)
