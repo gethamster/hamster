@@ -107,7 +107,18 @@ impl Host {
         })
     }
     async fn json(&self, path: &str, token: &str) -> AppResult<Value> {
-        let mut response = self.request(Method::GET, path, token, None).await?;
+        let response = self.request(Method::GET, path, token, None).await?;
+        Self::body(response).await
+    }
+    /// The repository's policy, or `None` when the host has no such repository.
+    async fn policy(&self, path: &str) -> AppResult<Option<Value>> {
+        let response = self.request(Method::GET, path, &self.token, None).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Self::body(response).await.map(Some)
+    }
+    async fn body(mut response: reqwest::Response) -> AppResult<Value> {
         if response.status() != StatusCode::OK {
             return Err(AppError::Unavailable(
                 "Our Git could not authorize repository creation.".into(),
@@ -159,6 +170,20 @@ fn rules(branch: &str, principal: &str) -> Vec<Value> {
         json!({"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}}),
     ]
 }
+/// Whether `policy` holds exactly the rules creation set before
+/// `system-source-no-delete` existed: the base-branch rule also restricted deleting it,
+/// with the Source principal's bypass, and no other rule or group.
+fn legacy(policy: &Value, branch: &str, principal: &str) -> bool {
+    let legacy = [
+        json!({"name":"system-source-main","match":{"refs":[format!("refs/heads/{branch}")]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal]}}}),
+        json!({"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}}),
+    ];
+    protected(policy, &legacy)
+        && policy["rules"]
+            .as_array()
+            .is_some_and(|rules| rules.len() == legacy.len())
+        && policy["groups"].as_array().is_some_and(Vec::is_empty)
+}
 fn protected(policy: &Value, expected: &[Value]) -> bool {
     policy["version"] == 1
         && expected.iter().all(|wanted| {
@@ -177,6 +202,124 @@ fn protected(policy: &Value, expected: &[Value]) -> bool {
                     == wanted["effect"]["protect"]["restricts"]
                 && found["effect"]["protect"]["bypass"] == wanted["effect"]["protect"]["bypass"]
         })
+}
+/// Protects a Studio-created repository's base branch: a protected policy stays, and
+/// an empty one or the rules creation once set ([`legacy`]) get [`rules`]. Any other
+/// policy is preserved as a conflict. `false` when the host has no such repository.
+async fn protect(host: &Host, path: &str, branch: &str, principal: &str) -> AppResult<bool> {
+    let policy_path = format!("{path}/policy");
+    let required = rules(branch, principal);
+    let Some(policy) = host.policy(&policy_path).await? else {
+        return Ok(false);
+    };
+    if protected(&policy, &required) {
+        return Ok(true);
+    }
+    let empty = policy["rules"].as_array().is_some_and(Vec::is_empty)
+        && policy["groups"].as_array().is_some_and(Vec::is_empty);
+    if !empty && !legacy(&policy, branch, principal) {
+        return Err(AppError::Conflict(
+            "Repository policy changed. Existing rules were preserved.".into(),
+        ));
+    }
+    let response = host
+        .request(
+            Method::PUT,
+            &policy_path,
+            &host.token,
+            Some(&json!({"version":1,"groups":[],"rules":required})),
+        )
+        .await?;
+    if !response.status().is_success()
+        || !protected(&host.json(&policy_path, &host.token).await?, &required)
+    {
+        return Err(AppError::Unavailable(
+            "Could not protect the repository. Retry this operation.".into(),
+        ));
+    }
+    Ok(true)
+}
+
+/// How long a convergence pass waits before retrying repositories it could not reach.
+const CONVERGE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Gives repositories Studio created before migration 0120 the base-branch rules
+/// creation now sets, through [`protect`]: the legacy rule is replaced, and any policy
+/// an operator changed is preserved. Studio runs this after it starts, beside its other
+/// work, until a pass leaves no repository marked `legacy_policy`; then it stops,
+/// because nothing marks one again. Once every repository has converged, a start
+/// costs one query.
+pub async fn converge_policies(state: AppState) {
+    let mut interval = tokio::time::interval(CONVERGE_RETRY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        match converge_pass(&state.pool).await {
+            Ok(pass) => {
+                if pass != Convergence::default() {
+                    tracing::info!(
+                        protected = pass.protected,
+                        preserved = pass.preserved,
+                        absent = pass.absent,
+                        pending = pass.pending,
+                        "Checked the policies of Our Git repositories created before migration 0120"
+                    );
+                }
+                if pass.pending == 0 {
+                    return;
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Checking Our Git repository policies from before migration 0120 pending");
+            }
+        }
+    }
+}
+
+/// One pass over the marked repositories: those now protected, those whose changed
+/// policy was preserved, those the host no longer has, and those left marked because
+/// the host could not be reached (`pending`; the next pass retries them).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Convergence {
+    protected: u64,
+    preserved: u64,
+    absent: u64,
+    pending: u64,
+}
+
+async fn converge_pass(pool: &sqlx::PgPool) -> AppResult<Convergence> {
+    let repositories: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.id,r.full_name,r.base_branch,p.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.legacy_policy",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut pass = Convergence::default();
+    for (id, full_name, branch, remote) in repositories {
+        match converge_one(remote.as_deref().unwrap_or_default(), &full_name, &branch).await {
+            Ok(true) => pass.protected += 1,
+            Ok(false) => pass.absent += 1,
+            Err(AppError::Conflict(_)) => {
+                tracing::warn!(repository_id = %id, "Our Git repository policy was changed; Studio preserved it");
+                pass.preserved += 1;
+            }
+            Err(error) => {
+                tracing::warn!(repository_id = %id, %error, "Our Git repository policy check pending");
+                pass.pending += 1;
+                continue;
+            }
+        }
+        sqlx::query("UPDATE our_git_repositories SET legacy_policy=false WHERE id=$1")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(pass)
+}
+
+async fn converge_one(remote: &str, full_name: &str, branch: &str) -> AppResult<bool> {
+    let host = Host::new(remote)?;
+    let principal = host.principal(&host.token).await?;
+    protect(&host, &format!("/{full_name}/api"), branch, &principal).await
 }
 
 pub(super) async fn create(
@@ -287,32 +430,10 @@ pub(super) async fn create(
             "This creation operation found different repository contents.".into(),
         ));
     }
-    let policy_path = format!("{path}/policy");
-    let required = rules(&enrollment.base_branch, &principal);
-    let policy = host.json(&policy_path, &host.token).await?;
-    if !protected(&policy, &required) {
-        if !policy["rules"].as_array().is_some_and(Vec::is_empty)
-            || !policy["groups"].as_array().is_some_and(Vec::is_empty)
-        {
-            return Err(AppError::Conflict(
-                "Repository policy changed. Existing rules were preserved.".into(),
-            ));
-        }
-        let response = host
-            .request(
-                Method::PUT,
-                &policy_path,
-                &host.token,
-                Some(&json!({"version":1,"groups":[],"rules":required})),
-            )
-            .await?;
-        if !response.status().is_success()
-            || !protected(&host.json(&policy_path, &host.token).await?, &required)
-        {
-            return Err(AppError::Unavailable(
-                "Could not protect the new repository. Retry this creation operation.".into(),
-            ));
-        }
+    if !protect(&host, &path, &enrollment.base_branch, &principal).await? {
+        return Err(AppError::Unavailable(
+            "Our Git could not create the repository. Retry this operation.".into(),
+        ));
     }
     if refs.is_empty() {
         git.run(
@@ -371,5 +492,148 @@ mod tests {
             rule["match"]["refs"] == json!(["refs/heads/release/main"])
                 && rule["effect"]["protect"]["restricts"] == json!(["delete"])
         }));
+    }
+
+    /// A loopback Our Git that knows `team/app`, whose policy starts as `policy`, and
+    /// authenticates the Source token as `source-owner`; it records each policy PUT.
+    async fn policy_host(policy: Value) -> (Host, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use axum::{Router, routing::get};
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(policy));
+        let puts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (read, write, recorded) = (stored.clone(), stored, puts.clone());
+        let app = Router::new()
+            .route(
+                "/api/v1/me",
+                get(|| async {
+                    Json(json!({"principal":"source-owner","anonymous":false,"write":true}))
+                }),
+            )
+            .route(
+                "/team/app/api/policy",
+                get(move || {
+                    let policy = read.lock().unwrap().clone();
+                    async move { Json(policy) }
+                })
+                .put(move |Json(body): Json<Value>| {
+                    *write.lock().unwrap() = body.clone();
+                    recorded.lock().unwrap().push(body);
+                    async { axum::http::StatusCode::NO_CONTENT }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let host = Host {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            origin,
+            token: "source-token".into(),
+        };
+        (host, puts)
+    }
+
+    /// The rules creation set before `system-source-no-delete` existed.
+    fn legacy_policy(branch: &str, principal: &str) -> Value {
+        let base = format!("refs/heads/{branch}");
+        json!({"version":1,"groups":[],"rules":[
+            {"name":"system-source-main","match":{"refs":[base]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal]}}},
+            {"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}},
+        ]})
+    }
+
+    #[tokio::test]
+    async fn the_legacy_base_branch_rule_converges_and_other_policies_are_preserved() {
+        let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
+        assert!(
+            protect(&host, "/team/app/api", "trunk", "source-owner")
+                .await
+                .expect("the legacy rule is replaced")
+        );
+        assert_eq!(
+            *puts.lock().unwrap(),
+            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+        );
+        assert!(
+            protect(&host, "/team/app/api", "trunk", "source-owner")
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            puts.lock().unwrap().len(),
+            1,
+            "a converged policy is only read"
+        );
+        assert!(
+            !protect(&host, "/team/gone/api", "trunk", "source-owner")
+                .await
+                .unwrap(),
+            "a repository the host does not have is reported absent"
+        );
+
+        // An operator's own rules, or the legacy rule for another principal, are kept.
+        let mut stricter = legacy_policy("trunk", "source-owner");
+        stricter["rules"][1]["name"] = json!("operator-no-force");
+        for policy in [stricter, legacy_policy("trunk", "previous-owner")] {
+            let (host, puts) = policy_host(policy).await;
+            assert!(matches!(
+                protect(&host, "/team/app/api", "trunk", "source-owner").await,
+                Err(AppError::Conflict(_))
+            ));
+            assert!(puts.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema and a loopback Our Git"]
+    async fn postgres_created_repositories_converge_from_the_legacy_policy_once()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("our_git_policy", |pool| async move {
+            unsafe { std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-token") };
+            let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
+            let (owner, org, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')").bind(owner).execute(&pool).await?;
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Policy','policy')").bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Policy','policy')").bind(project).bind(org).execute(&pool).await?;
+            let repository = |full_name: &'static str, remote: String, marked: bool| {
+                let pool = pool.clone();
+                async move {
+                    let id = Uuid::new_v4();
+                    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token','source-create-'||$1::text,'organization',$2,$3,'Policy fixture',$1::text,'fixture',$4,'active')")
+                        .bind(id).bind(org).bind(owner).bind(json!({"remote":remote})).execute(&pool).await?;
+                    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,legacy_policy) VALUES($1,$2,$3,'trunk',$4)")
+                        .bind(id).bind(project).bind(full_name).bind(marked).execute(&pool).await?;
+                    anyhow::Ok(id)
+                }
+            };
+            let marked = || async {
+                sqlx::query_scalar::<_, Uuid>("SELECT id FROM our_git_repositories WHERE legacy_policy ORDER BY id")
+                    .fetch_all(&pool).await
+            };
+            repository("team/app", format!("{}/team/app.git", host.origin), true).await?;
+            repository("team/gone", format!("{}/team/gone.git", host.origin), true).await?;
+            // Created after migration 0120: creation protected it, and it is never read.
+            repository("team/new", format!("{}/team/new.git", host.origin), false).await?;
+            let unreachable = repository("team/away", "http://127.0.0.1:9/team/away.git".into(), true).await?;
+
+            let pass = converge_pass(&pool).await?;
+            assert_eq!(pass, Convergence { protected: 1, preserved: 0, absent: 1, pending: 1 });
+            assert_eq!(
+                *puts.lock().unwrap(),
+                vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+            );
+            assert_eq!(marked().await?, vec![unreachable], "an unreachable host is retried");
+
+            sqlx::query("UPDATE provider_connections SET public_config=$2 WHERE id=$1")
+                .bind(unreachable).bind(json!({"remote":format!("{}/team/app.git", host.origin)}))
+                .execute(&pool).await?;
+            sqlx::query("UPDATE our_git_repositories SET full_name='team/app' WHERE id=$1")
+                .bind(unreachable).execute(&pool).await?;
+            let pass = converge_pass(&pool).await?;
+            assert_eq!(pass, Convergence { protected: 1, ..Convergence::default() });
+            assert_eq!(puts.lock().unwrap().len(), 1, "an already protected policy is only read");
+            assert!(marked().await?.is_empty());
+            assert_eq!(converge_pass(&pool).await?, Convergence::default(), "once converged, a start reads no host");
+            Ok(())
+        })
+        .await
     }
 }

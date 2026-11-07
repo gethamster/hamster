@@ -3,6 +3,7 @@
 mod config;
 mod create;
 pub use config::{Provider, RepositoryBinding};
+pub use create::converge_policies;
 mod bindings;
 mod bundle;
 mod catalog;

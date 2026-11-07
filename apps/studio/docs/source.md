@@ -70,8 +70,12 @@ installation principals allowed to merge, not people. Keep the host's base-branc
 create and update rule restricted to those merger services, remove human bypass
 lists, and give no principal a bypass for deleting the base branch. Repositories
 Studio created before its `system-source-no-delete` rule existed carry a
-`system-source-main` rule that also lists `delete` with the merger bypass; replace
-it with the rules repository creation now sets.
+`system-source-main` rule that also lists `delete` with the merger bypass. After
+it starts, Studio replaces exactly that rule with the rules repository creation now
+sets, using `STUDIO_OUR_GIT_MERGE_TOKEN`. It preserves any policy an operator
+changed and logs the repository. A repository it cannot check, because the host is
+unreachable or refuses that credential, stays marked; Studio logs a warning and
+retries it every minute until the check succeeds.
 An authorized human base-branch push uses that merger credential only after the
 current Write Git and Merge Git checks. Studio records the human actor and ref
 commands as an authorized attempt; the Git receive result determines whether
