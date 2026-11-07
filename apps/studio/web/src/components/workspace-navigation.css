@@ -117,6 +117,7 @@
 }
 .nav-brand-compact { display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .desktop-navigation > :is(.nav-brand, .nav-brand-compact) { transform: translateY(calc(var(--space-2) + 2px)); }
+.workspace-nav .nav-project:not(.nav-project-compact) { margin-bottom: var(--space-4); }
 .workspace-nav .nav-resize-handle {
   position: absolute;
   top: 50%;

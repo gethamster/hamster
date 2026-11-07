@@ -1,5 +1,4 @@
-.nav-project { display: grid; gap: var(--space-1); margin-bottom: var(--space-4); min-width: 0; }
+.nav-project { display: grid; gap: var(--space-1); min-width: 0; }
 .nav-project .pill-picker-trigger { width: 100%; min-width: 0; justify-content: space-between; }
 .nav-project .pill-picker-trigger > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.nav-project-compact { margin: 0; }
 .nav-project-compact .pill-picker-trigger { width: var(--height-control); padding: 0; justify-content: center; }
