@@ -52,8 +52,11 @@ export function SystemUpdates() {
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
   const revision = useRef(0);
   useEffect(() => {
-    let alive = true;
+    let alive = true, pending = false;
+    // A status slower than the poll interval is not requested again until it answers.
     async function load() {
+      if (pending) return;
+      pending = true;
       const started = revision.current;
       try {
         const value = await request<Report>('/api/v1/system/updates');
@@ -66,7 +69,7 @@ export function SystemUpdates() {
           setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
         }
       } catch (e) { if (alive) setLoadError(e instanceof Error ? e.message : 'Update status is unavailable.'); }
-      finally { if (alive) setLoading(false); }
+      finally { pending = false; if (alive) setLoading(false); }
     }
     void load();
     const timer = window.setInterval(() => void load(), 3000);

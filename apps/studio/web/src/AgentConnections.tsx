@@ -56,12 +56,16 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
+    // A list slower than the poll interval is not requested again until it answers.
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       try {
         await refresh(controller.signal);
       } catch (failure) {
         if (!controller.signal.aborted) setError((failure as Error).message);
-      }
+      } finally { pending = false; }
     };
     void load();
     const timer = window.setInterval(() => { if (!document.hidden && !mutating.current) void load(); }, 10000);

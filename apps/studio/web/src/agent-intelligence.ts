@@ -24,9 +24,14 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     const params=new URLSearchParams({orgId});
     if(resourceId)params.set("resourceId",resourceId);
     if(conversationId)params.set("conversationId",conversationId);
+    // A presentation slower than the poll interval is not requested again until it answers: the
+    // browser holds a repeated GET behind the pending one and sends the held ones together.
+    let pending=false;
     const load=async()=>{
+      if(pending)return;pending=true;
       try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);}}
       catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);setLoaded(false);}}
+      finally{pending=false;}
     };
     void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
     return()=>{abort.abort();window.clearInterval(timer);};

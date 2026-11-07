@@ -23,14 +23,18 @@ export function ConnectionRequests({ conversationId, active }: { conversationId?
     setConnections([]); setError("");
     if (!active || !conversationId) return;
     const abort = new AbortController();
+    // A list slower than the poll interval is not requested again until it answers.
+    let pending = false;
     const load = async () => {
+      if (pending) return;
+      pending = true;
       try {
         const value = await request<{ requests: Connection[] }>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/outbound-connections`, { signal: abort.signal });
         if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
       } catch (cause) {
         // A failed poll keeps the last good list. Transient failures retry quietly on the next poll; others are shown.
         if (!abort.signal.aborted && !isTransientError(cause)) setError((cause as Error).message);
-      }
+      } finally { pending = false; }
     };
     void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 3000);
     return () => { abort.abort(); window.clearInterval(timer); };

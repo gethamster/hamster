@@ -36,8 +36,11 @@ export function Providers() {
   const busyRef = useRef(false);
   const loadGeneration = useRef(0);
   useEffect(()=>{ const controller=new AbortController(); mounted.current=true;
-    const load=()=>{if(!document.hidden && !busyRef.current)void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});};
-    void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);});
+    // Providers slower than the poll interval are not requested again until they answer.
+    let pending=false;
+    const poll=()=>{if(pending)return;pending=true;void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);}).finally(()=>{pending=false;});};
+    const load=()=>{if(!document.hidden && !busyRef.current)poll();};
+    poll();
     const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
     return()=>{mounted.current=false;controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};},[]);
   // Keyed by the attempt, not the object: a retry's new link keeps the same attempt.
