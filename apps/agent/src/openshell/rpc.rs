@@ -315,7 +315,7 @@ impl Rpc {
         )
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell execution start timed out"))?
-        .map_err(|status| anyhow::anyhow!("OpenShell execution returned {}", status.code()))?;
+        .map_err(|status| anyhow::anyhow!("OpenShell execution returned {}", describe(&status)))?;
         Ok((sender, response.into_inner()))
     }
     pub async fn forward(
@@ -358,14 +358,14 @@ impl Rpc {
         )
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell preview connection timed out"))?
-        .map_err(|status| anyhow::anyhow!("OpenShell preview returned {}", status.code()))?;
+        .map_err(|status| anyhow::anyhow!("OpenShell preview returned {}", describe(&status)))?;
         Ok(Box::pin(
             response
                 .into_inner()
                 .map_err(|status| {
                     adam::BoxError::from(format!(
                         "OpenShell preview stream returned {}",
-                        status.code()
+                        describe(&status)
                     ))
                 })
                 .and_then(|frame| async move {

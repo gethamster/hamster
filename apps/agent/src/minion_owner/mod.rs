@@ -11,6 +11,8 @@ mod cleanup;
 mod config;
 #[cfg(test)]
 mod deletion_tests;
+#[cfg(test)]
+mod exec_status_tests;
 mod ingress;
 mod model_relay;
 mod placement;
