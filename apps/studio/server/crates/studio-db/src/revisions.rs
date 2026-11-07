@@ -58,7 +58,8 @@ mod tests {
             assert_eq!(columns.len(), 3);
             assert_eq!(columns[1].len(), 96);
             assert_eq!(columns[2].len(), 96);
-            assert!(seen.insert(columns[0]));
+            // A file revised twice after two releases has a row per released receipt.
+            assert!(seen.insert((columns[0], columns[1])));
             let (history, file) = columns[0].split_once('/').unwrap();
             let version = file.split('_').next().unwrap().parse().unwrap();
             let source = std::fs::read_to_string(
