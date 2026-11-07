@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
+    sync::LazyLock,
     time::Duration,
 };
 use tokio::{
@@ -753,8 +754,56 @@ async fn next_code(
     }
 }
 
+/// The `claude` version Studio pins in `provider-clients.json`, which its image build and
+/// native payload place.
+fn claude_pin() -> &'static str {
+    static PIN: LazyLock<String> = LazyLock::new(|| {
+        let pins: Value = serde_json::from_str(include_str!("../../../provider-clients.json"))
+            .expect("provider-clients.json is JSON");
+        pins["clients"]["claude"]["version"]
+            .as_str()
+            .expect("provider-clients.json pins claude's version")
+            .to_owned()
+    });
+    &PIN
+}
+
+/// Hosted sign-in reads the pinned client's screen (its paste-code link, prompt and errors),
+/// so it refuses any other `claude`: another version would fail in ways no test catches.
+async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .current_dir(directory)
+        .env("CLAUDE_CONFIG_DIR", directory)
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env_remove("CLAUDE_CODE_OAUTH_TOKEN")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Could not ask the Claude sign-in client its version");
+            unavailable("Could not start the subscription sign-in client.")
+        })?;
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let version = reported.split_whitespace().next().unwrap_or_default();
+    let pin = claude_pin();
+    if output.status.success() && version == pin {
+        return Ok(());
+    }
+    tracing::warn!(binary = %binary.display(), version, pin, "Hosted Claude sign-in refused an unpinned client");
+    Err(AppError::Unavailable(format!(
+        "Hosted Claude sign-in needs Studio's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
+    )))
+}
+
 async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
     let directory = private_directory()?;
+    if hosted {
+        ensure_pinned_claude(&binary, directory.path()).await?;
+    }
     let url_path = directory.path().join("authorization-url");
     let browser = private_script(directory.path(), "browser", b"#!/bin/sh\n[ \"$#\" -eq 1 ] || exit 1\nprintf '%s' \"$1\" > \"$SYSTEM_PROVIDER_AUTH_URL_FILE.tmp\" && mv \"$SYSTEM_PROVIDER_AUTH_URL_FILE.tmp\" \"$SYSTEM_PROVIDER_AUTH_URL_FILE\"\n")?;
     let mut command = Command::new(binary);
@@ -915,7 +964,7 @@ mod authorization_url_tests {
 /// hands the loopback link to `BROWSER`, prints the paste-code link as an OSC 8
 /// hyperlink and places words with cursor movement, accepts `good#<state>`, and
 /// answers anything else with an OAuth error, then waits for Enter and starts over
-/// with state `two`.
+/// with state `two`. `--version` reports the pin, as the pinned client does.
 #[cfg(test)]
 pub(super) fn fake_claude(directory: &Path) -> PathBuf {
     fake_claude_slow(directory, 0, 0)
@@ -929,6 +978,7 @@ fn fake_claude_slow(directory: &Path, reject_after: u64, restart_after: u64) -> 
     std::fs::write(
         &path,
         r#"#!/bin/sh
+[ "${1-}" = --version ] && { echo 'CLAUDE_PIN (Claude Code)'; exit 0; }
 link() {
   "$BROWSER" "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=http%3A%2F%2Flocalhost%3A40000%2Fcallback&state=$1"
   manual="https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=$1"
@@ -943,6 +993,7 @@ while read -r line; do
   esac
 done
 "#
+        .replace("CLAUDE_PIN", claude_pin())
         .replace("REJECT_DELAY", &reject_after.to_string())
         .replace("RESTART_DELAY", &restart_after.to_string()),
     )
@@ -1110,5 +1161,22 @@ mod claude_tests {
             login.authorization_url
         );
         assert!(login.code_entry.is_none());
+    }
+
+    #[tokio::test]
+    async fn hosted_sign_in_refuses_a_client_other_than_the_pin() {
+        let directory = tempfile::tempdir().unwrap();
+        let fake = fake_claude(directory.path());
+        let script = std::fs::read_to_string(&fake).unwrap();
+        let pinned = format!("'{} (Claude Code)'", claude_pin());
+        assert!(script.contains(&pinned));
+        std::fs::write(&fake, script.replace(&pinned, "'0.0.0 (Claude Code)'")).unwrap();
+        let refused = claude(fake.clone(), true).await.err();
+        assert!(
+            matches!(&refused, Some(AppError::Unavailable(message)) if message.contains(claude_pin())),
+            "{refused:?}"
+        );
+        // A local sign-in takes the loopback link and reads no paste-code screen.
+        assert!(claude(fake, false).await.is_ok());
     }
 }
