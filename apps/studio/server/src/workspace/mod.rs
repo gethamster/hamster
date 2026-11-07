@@ -21,7 +21,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{StreamExt, stream};
 pub(crate) use projection::{lifecycle, source_access};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
@@ -102,10 +102,9 @@ async fn threads(
     ))
 }
 
-/// How many of a page's threads are projected at once. A projection runs its reads one
-/// after another on the server's 12-connection pool and, for a thread with a backend run,
-/// also reads Horde and Releases (75-second client timeout). Four keeps a page's share of
-/// the pool small while other requests run, and matches the other upstream fan-outs.
+/// How many of a page's threads are projected at once. Projections share the server's
+/// 12-connection pool with every other request, and a thread with a backend run also reads
+/// Horde and Releases (75-second client timeout), so a page keeps at most four in flight.
 const THREAD_PROJECTIONS: usize = 4;
 
 pub async fn list_threads(
@@ -122,28 +121,28 @@ pub async fn list_threads(
 }
 
 /// The page's threads, projected `THREAD_PROJECTIONS` at a time and listed in page order,
-/// without those the actor can no longer read. Any other failure fails the page.
+/// without those the actor can no longer read. Any other failure fails the page. A slow
+/// thread holds only its own slot: the others keep starting while it waits.
 async fn project_page<F, P>(ids: Vec<Uuid>, project: F) -> AppResult<Value>
 where
     F: Fn(Uuid) -> P,
     P: Future<Output = AppResult<Value>>,
 {
-    let items: Vec<Value> = stream::iter(ids)
-        .map(|id| {
+    let mut items: Vec<Option<Value>> = vec![None; ids.len()];
+    let mut projections = stream::iter(ids.into_iter().enumerate())
+        .map(|(index, id)| {
             let projection = project(id);
-            async move {
-                match projection.await {
-                    Ok(value) => Ok(Some(value)),
-                    Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-                    Err(error) => Err(error),
-                }
-            }
+            async move { (index, projection.await) }
         })
-        .buffered(THREAD_PROJECTIONS)
-        .try_filter_map(|item| async move { Ok(item) })
-        .try_collect()
-        .await?;
-    Ok(json!(items))
+        .buffer_unordered(THREAD_PROJECTIONS);
+    while let Some((index, projection)) = projections.next().await {
+        match projection {
+            Ok(value) => items[index] = Some(value),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(json!(items.into_iter().flatten().collect::<Vec<_>>()))
 }
 async fn thread(
     State(state): State<AppState>,

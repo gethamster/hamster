@@ -19,3 +19,14 @@ export function mergeThreadList(previous, incoming, createdSince = []) {
     && teamWorkKey(item) === teamWorkKey(previous[index]));
   return unchanged ? previous : next;
 }
+
+/** The list poll: a call while the previous one is still pending is skipped, so a list slower
+ * than the poll interval never stacks requests on the server. */
+export function singleFlight(work) {
+  let pending = false;
+  return async () => {
+    if (pending) return;
+    pending = true;
+    try { await work(); } finally { pending = false; }
+  };
+}

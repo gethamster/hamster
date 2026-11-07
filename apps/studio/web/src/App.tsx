@@ -8,7 +8,7 @@ import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, setti
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList } from "./thread-list-merge.mjs";
+import { mergeThreadList, singleFlight } from "./thread-list-merge.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -138,14 +138,14 @@ function WorkspaceApp() {
   useEffect(()=>{
     let disposed=false;
     setItems([]);setLoading(true);setLoaded(false);createdRef.current=[];
-    const refresh=async()=>{
+    const refresh=singleFlight(async()=>{
       if(!orgId){setLoading(false);return;}
       try {
         const issued=createdRef.current.length;
         const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
         if(!disposed){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[],createdRef.current.slice(issued)));setLoading(false);setLoaded(true);}
       } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
-    };
+    });
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
     return ()=>{disposed=true;window.clearInterval(timer);};
