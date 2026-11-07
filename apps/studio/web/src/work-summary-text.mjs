@@ -36,7 +36,7 @@ export function workspaceLine(work) {
 
 /**
  * The latest recovery's notice for the panel. A live one says the agent is redoing work, which
- * no longer happens once the work is stopped, so stopped work keeps only a quiet one.
+ * happens only while the work is active (`redoesLostWork`), so ended work keeps only a quiet one.
  */
 export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);

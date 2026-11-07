@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recoveryNotice, recoveryDividerIndex } from './recovery-notice.mjs';
+import { recoveryNotice, recoveryDividerIndex, recoveryDividerText, redoesLostWork } from './recovery-notice.mjs';
 
 // The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
 // so both are set or both are null.
@@ -40,10 +40,19 @@ test('divider sits at the first message after the checkpoint and not after the l
   assert.equal(recoveryDividerIndex([{}, at('20')], { recovery: base }), 1);
 });
 
-test('stopped work gets no divider, since nothing is being redone; running work keeps it', () => {
+test('only active work promises to redo lost work; ended work keeps the divider as a past fact', () => {
   const at = s => ({ at: `2026-01-01T00:00:${s}Z` });
   const messages = [at('05'), at('20'), at('40'), at('58')];
-  assert.equal(recoveryDividerIndex(messages, { state: 'running', recovery: base }), 1);
-  assert.equal(recoveryDividerIndex(messages, { state: 'stopped', recovery: base }), -1);
+  const redone = 'Work after this point was lost with the old environment and is being redone.';
+  const lost = 'Work after this point was lost with the old environment.';
+  for (const state of ['running', 'waiting', undefined]) {
+    assert.equal(redoesLostWork({ state }), true, state);
+    assert.equal(recoveryDividerText({ state, recovery: base }), redone, state);
+  }
+  for (const state of ['failed', 'completed', 'stopped']) {
+    assert.equal(redoesLostWork({ state }), false, state);
+    assert.equal(recoveryDividerIndex(messages, { state, recovery: base }), 1, state);
+    assert.equal(recoveryDividerText({ state, recovery: base }), lost, state);
+  }
   assert.equal(recoveryDividerIndex(messages, undefined), -1);
 });

@@ -29,14 +29,21 @@ export function recoveryNotice(recovery) {
 }
 
 /**
- * Whether the agent is still redoing lost work. Stopped work has no agent left to redo it, so
- * nothing about a recovery may promise that; the notice and the divider both ask this.
+ * Whether the agent may still be redoing lost work: only while the work is active. Ended work
+ * (failed, completed or stopped, the server's `ENDED` in `team_work.rs`) redoes nothing, so a
+ * recovery shown on it makes no promise: the shared-work panel shows only a quiet (reconciled)
+ * notice, and the divider states only what was lost. A retry of failed work makes it active again.
  */
 export function redoesLostWork(work) {
-  return work?.state !== 'stopped';
+  return !['failed', 'completed', 'stopped'].includes(work?.state);
 }
 
-export const recoveryDividerText = 'Work after this point was lost with the old environment and is being redone.';
+/** The divider's words: what was lost, and, while the work is active, that it is being redone. */
+export function recoveryDividerText(work) {
+  return redoesLostWork(work)
+    ? 'Work after this point was lost with the old environment and is being redone.'
+    : 'Work after this point was lost with the old environment.';
+}
 
 /**
  * Index of the first message newer than the restored code and not newer than the loss it
@@ -44,13 +51,12 @@ export const recoveryDividerText = 'Work after this point was lost with the old 
  * `restoreLostAt`: after a folded restore and a later restart, work done between the two
  * was kept. Messages carry `at`, not the environment generation (conversation and
  * environment generations are numbered apart), so placement is by time. Nothing is
- * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window),
- * or when the work is stopped, since the divider says the lost work is being redone.
+ * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window).
  * `work` is `thread.teamWork`.
  */
 export function recoveryDividerIndex(messages, work) {
   const recovery = work?.recovery;
-  if (!recovery?.checkpointSavedAt || !redoesLostWork(work)) return -1;
+  if (!recovery?.checkpointSavedAt) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
   const lost = Date.parse(recovery.restoreLostAt);
   if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;

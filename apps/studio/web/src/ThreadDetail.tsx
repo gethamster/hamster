@@ -419,7 +419,7 @@ export function Detail({
                   {startImagesAt(index)}
                   {previewsAt(index)}
                   {screenshotsAt(index)}
-                  {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText}</p>}
+                  {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
                     assistant={m.assistant}

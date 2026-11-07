@@ -37,8 +37,8 @@ const RETRYABLE: &str =
 /// is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
 /// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
-/// `workspaceLine` and the MCP card's `threadComposer`) needs a look whenever a state
-/// joins them.
+/// `workspaceLine`, `redoesLostWork` and the MCP card's `threadComposer`) needs a look
+/// whenever a state joins them.
 pub(crate) const ENDED: &str = "('failed','completed','stopped')";
 /// Whether `state` is one of `ENDED`.
 fn ended(state: &str) -> bool {
