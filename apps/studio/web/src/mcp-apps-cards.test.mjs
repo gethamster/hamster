@@ -380,7 +380,7 @@ test("the change's one-time approval comes only from widget-only data, for the t
   assert.deepEqual(delivered(change("available")).approvals, { submit: "", approve: "", ask: "" });
 });
 
-test("the composer follows Studio's: an open thread's agent takes a message, a finished one asks Chief for a follow-up", () => {
+test("the composer follows Studio's: an open thread's agent takes a message, a finished one sends Chief the request", () => {
   const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });

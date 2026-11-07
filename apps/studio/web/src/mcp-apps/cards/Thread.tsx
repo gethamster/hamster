@@ -163,8 +163,9 @@ function Changes({ card }: { card: ThreadCard }) {
 
 /** Fullscreen's composer, as Studio's thread composer routes it: an open thread's agent takes the message as its next
  * instruction (`message threads/<id>`); a finished thread's message goes to its Chief (`ask_for_changes`, with the
- * card's one-time approval), which starts a follow-up thread. A blocked or failed thread, or one waiting on an answer,
- * says so instead. A retry of the same words sends the same key; a refused ask re-reads the card for a new approval. */
+ * card's one-time approval), which may start a follow-up thread. A blocked or failed thread, or one waiting on an
+ * answer, says so instead. A retry of the same words sends the same key; a refused ask re-reads the card for a new
+ * approval. */
 function Composer({ card }: { card: ThreadCard }) {
   const { mode, note } = threadComposer(card);
   const [text, setText] = useState("");

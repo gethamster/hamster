@@ -492,7 +492,7 @@ export const THREAD_WORDS = {
   messageHelp: "The thread's agent takes this as its next instruction.",
   messagePlaceholder: "What should the agent do next?",
   ask: "Ask for changes",
-  askHelp: "Chief starts a follow-up thread with these changes.",
+  askHelp: "Sends your request to the thread's Chief.",
   askPlaceholder: "What should change?",
   send: "Send",
   sending: "Sending…",
@@ -578,8 +578,8 @@ export function threadMeta(card) {
 export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", blocked: "Blocked", exhausted: "Failed", withdrawn: "Withdrawn" };
 
 /** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
- * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, which
- * starts a follow-up thread, as Studio's composer does), `closed` (blocked or failed: Studio only, with `note`), or
+ * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
+ * composer sends it; Chief may decline the follow-up), `closed` (blocked or failed: Studio only, with `note`), or
  * none while a question waits for its answer or the thread hasn't started. */
 export function threadComposer(card) {
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
