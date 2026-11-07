@@ -873,7 +873,7 @@ export function fence(value) {
 
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
-  const capture = `Supabuild capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
   switch (card.status) {
     case "input_required": {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
@@ -888,7 +888,7 @@ export function captureContext(card) {
 
 /** The model's view of a capture whose status the card stopped reading: Studio refused the read, or it ran past the polling limit. */
 export function captureStoppedContext(card, refusalCode) {
-  const capture = `Supabuild capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
   return refusalCode
     ? `${capture}: Studio refused the status read (${refusalCode}), so the card no longer tracks it. Check its state in Studio: ${card.studioUrl}.`
     : `${capture} is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${card.studioUrl}.`;

@@ -1281,7 +1281,7 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "update",
         "delete",
         "message",
-        r#"Start a new connection with read with path "/""#,
+        r#"On a new connection, first call read with path "/""#,
         "?key=",
     ] {
         assert!(

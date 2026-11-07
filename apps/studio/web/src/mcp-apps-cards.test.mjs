@@ -454,12 +454,12 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<untr<untrustedusted>x"), "<untrusted>>x</untrusted>");
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
-  assert.equal(captureContext(asking), "Supabuild capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Supabuild capture conv-1 completed. Discovery's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Supabuild capture conv-1 completed. Discovery's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Supabuild capture conv-1 is working. Discovery is drafting the proposal; no question is open.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Supabuild capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
-  assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Supabuild capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
+  assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Discovery's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Discovery's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Discovery is drafting the proposal; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
+  assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);
 });
 
@@ -627,8 +627,8 @@ test("a poll or answer result keeps the card's kind and Studio link, without too
 
 test("a capture the card stops reading tells the model why", () => {
   const card = cardModel("capture", ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }));
-  assert.equal(captureStoppedContext(card, "forbidden"), `Supabuild capture conv-1: Studio refused the status read (forbidden), so the card no longer tracks it. Check its state in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureStoppedContext(card), `Supabuild capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card, "forbidden"), `Studio capture conv-1: Studio refused the status read (forbidden), so the card no longer tracks it. Check its state in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card), `Studio capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${KNOWLEDGE}.`);
 });
 
 test("an entrypoint open with no toolInfo and no result loads the decisions card", () => {

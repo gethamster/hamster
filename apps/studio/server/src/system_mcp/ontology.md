@@ -1,6 +1,6 @@
-# System ontology
+# Studio ontology
 
-Your team's System for one project. You have six tools: `create`, `read`, `update`,
+Your team's Studio for one project. You have six tools: `create`, `read`, `update`,
 `delete`, `search` and `message`. Each takes a `path` naming a thing; `create`, `update`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This file
 is the whole contract: every path that exists, what each verb does on it, and what comes
