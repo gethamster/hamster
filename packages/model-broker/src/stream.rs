@@ -50,6 +50,8 @@ pub(crate) fn relay(
         let mut upstream = response.bytes_stream();
         let mut bytes = 0_u64;
         let mut usage = Usage::default();
+        // Set once the provider's own failure event has reached the client.
+        let mut reported = false;
         let outcome = loop {
             let chunk = tokio::select! { biased; _=send.closed()=>break Outcome::Cancelled, _=cancel.cancelled()=>break Outcome::Cancelled,chunk=upstream.next()=>chunk, };
             let Some(chunk) = chunk else {
@@ -73,12 +75,20 @@ pub(crate) fn relay(
                 break Outcome::Cancelled;
             }
             timing.downstream(downstream_started.elapsed());
+            if usage.failed {
+                reported = true;
+                break Outcome::Failed;
+            }
         };
         cancel.cancel();
         watchdog.abort();
         // Close upstream before settlement: an accounting outage cannot extend execution.
         drop(upstream);
-        if !matches!(outcome, Outcome::Completed) {
+        // A body the provider ended with its own failure event finishes as the provider
+        // finished it, so the client reads that failure and classifies it as the provider
+        // reported it. Any other unfinished body is interrupted, which the client cannot
+        // tell from a dropped connection: its outcome is unknown and it is never replayed.
+        if !matches!(outcome, Outcome::Completed) && !reported {
             let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
         }
         timing.finish(
@@ -137,6 +147,9 @@ pub(crate) async fn complete(
 pub(crate) struct Usage {
     pending: Vec<u8>,
     pub terminal: bool,
+    /// The provider reported its own failure in an event (`error` or `response.failed`,
+    /// or a Google `error`). The chunk carrying it is still relayed.
+    pub failed: bool,
     pub first_content: bool,
     input: Option<u64>,
     output: Option<u64>,
@@ -190,8 +203,11 @@ impl Usage {
                         })
                     }),
                 };
+                if provider == crate::google::ROUTE && value.get("error").is_some() {
+                    self.failed = true;
+                    return Ok(());
+                }
                 if provider == crate::google::ROUTE {
-                    anyhow::ensure!(value.get("error").is_none(), "Google inference failed");
                     if let Some(usage) = value.get("usageMetadata") {
                         self.input = usage["promptTokenCount"].as_u64().and_then(|n| {
                             n.checked_add(usage["toolUsePromptTokenCount"].as_u64().unwrap_or(0))
@@ -241,9 +257,11 @@ impl Usage {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.terminal = true;
                     }
-                    (_, Some("error" | "response.failed" | "response.incomplete")) => {
-                        anyhow::bail!("provider execution failed")
+                    (_, Some("error" | "response.failed")) => {
+                        self.failed = true;
+                        return Ok(());
                     }
+                    (_, Some("response.incomplete")) => anyhow::bail!("provider execution failed"),
                     _ => {}
                 }
             }

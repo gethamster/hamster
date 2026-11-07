@@ -554,4 +554,53 @@ mod tests {
         assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
         broker.abort();
     }
+
+    /// After the broker's response headers the relayed call is under way. A body that
+    /// breaks off between the broker and the owner reaches the guest's model client as an
+    /// interrupted stream, which is final, so the call is sent exactly once. A failure the
+    /// provider reported itself crosses the relay unchanged and keeps its classification.
+    #[tokio::test]
+    async fn a_relayed_call_interrupted_after_headers_is_not_sent_again() {
+        use crate::model_broker::stream_fixture::{Ending, assert_sent, broker};
+        for ending in [Ending::Drops, Ending::ProviderError] {
+            let (url, received) = broker(ending).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let guest = format!("http://{}", listener.local_addr().unwrap());
+            let serve = tokio::spawn(async move {
+                axum::serve(listener, crate::model_relay::router())
+                    .await
+                    .unwrap()
+            });
+            // The owner's worker after authorization: forward each request, answer failures.
+            let owner = tokio::spawn({
+                let guest = guest.clone();
+                async move {
+                    let http = reqwest::Client::new();
+                    let config = Config {
+                        url,
+                        service: "a".repeat(64),
+                        client: reqwest::Client::new(),
+                    };
+                    loop {
+                        let next = http
+                            .get(format!("{guest}/_model/next"))
+                            .send()
+                            .await
+                            .unwrap();
+                        if next.status() == reqwest::StatusCode::NO_CONTENT {
+                            continue;
+                        }
+                        let request: Request = next.json().await.unwrap();
+                        let id = request.id;
+                        if let Err(failure) = forward(&http, &guest, &config, request).await {
+                            fail(&http, &guest, id, failure).await;
+                        }
+                    }
+                }
+            });
+            assert_sent(&guest, &received, ending).await;
+            owner.abort();
+            serve.abort();
+        }
+    }
 }

@@ -122,6 +122,8 @@ Broker requires exact enrolled connection UUID/revision, provider, model allowli
 
 A send the provider may have received without a response the broker can relay (a failure or cancellation after the connection was made, or a success without an event stream) gets 502 with the error type `model_relay_outcome_unknown` and settles `unknown`. The native client fails that call without an HTTP status, so neither its wait nor the harness retry sends it again. A provider error status (a 429, an overload, a 5xx), or a request that never left (no provider credential, not buildable, no connection), gets a plain 502 (`model_broker_error`) and settles `failed`; the harness may retry it with a fresh permit.
 
+After response headers the same rule holds for the body. A failure the provider reports in its own event (`error`, `response.failed`, or a Google `error`) is relayed as written, the body ends cleanly, and the call settles `failed`; the client classifies it as the provider reported it, so the harness may retry an overload. Any other unfinished body (the upstream breaks or ends without a terminal receipt, an output overrun, revocation, the deadline) is interrupted with a body error and settles `unknown`, `failed` or `cancelled`. The native client cannot tell that from a dropped connection, so it fails the call without a retryable error and never sends it again.
+
 A claim Studio cannot take (no connection, or a 502-504 while its single replica restarts) gets 503 and nothing is sent upstream. Any other claim failure gets 403, including Studio's own 500 and a claim with no reply within 5 seconds: Studio may already have committed that lease (a 500 can come from a failed commit), so a retry would strand its reservation. The native client waits up to 60 seconds for a 503, or for a reservation Studio did not take (no connection, or a 502-504 from the relay), and reserves a fresh permit for each attempt. It never reuses the earlier permit. When the wait runs out, the call fails without an HTTP status ("Hosted model reservation is unavailable."), so the harness does not retry it and start another wait. Any other reservation failure is final ("Hosted model reservation failed.").
 
 A platform-funded call then reserves payment with the billing authority. An unreachable billing authority (no connection, or a 502-504) also gets 503; a refusal or a late reply gets 402. Either way the claimed lease settles as failed and nothing is sent upstream.
@@ -213,10 +215,13 @@ or no connection to the broker was made. A revoked or stale binding, a refused p
 an invalid request, or Studio's own 500 or a late reply on those steps gets 403 at
 once. Once the broker may have received the request, a failure
 gets 502 with the error type `model_relay_outcome_unknown`. The native client fails
-that call without an HTTP status, so neither its wait nor the harness retry sends it
-again: there is no replay of an uncertain model send. Sandbox callbacks follow the
-same split: a refused binding gets 403, and Studio or the identity service unreachable
-gets 503.
+that call without an HTTP status, and fails a body interrupted after headers as final
+too, so neither its wait nor the harness retry sends it again: there is no replay of
+an uncertain model send. Sandbox callbacks follow the same split for the binding: a
+refused binding gets 403, and Studio or the identity service unreachable gets 503.
+Unlike model calls, a callback Studio did not answer (no connection, a timeout, a
+broken reply) also gets 503, because the owner cannot tell a restarting Studio from a
+lost reply; a relayed reservation can therefore be retried (see above).
 
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
 this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker

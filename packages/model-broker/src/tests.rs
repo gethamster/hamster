@@ -544,6 +544,40 @@ async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
     assert!(to_bytes(response.into_body(), 8192).await.is_err());
 }
 
+/// A failure the provider reports in its own event is a known outcome: the client
+/// receives that event and a cleanly finished body, so it classifies the failure as the
+/// provider reported it, and the call settles failed. Only a body this broker had to cut
+/// off is interrupted, because its outcome is unknown and the client must not replay it.
+#[tokio::test]
+async fn a_provider_failure_event_reaches_the_client_and_settles_failed() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    let failed = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"failed\"}}}\n\n";
+    f.upstream(failed).await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(to_bytes(response.into_body(), 8192).await.unwrap(), failed);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let requests = f.studio.received_requests().await.unwrap();
+    let receipt: serde_json::Value = serde_json::from_slice(
+        &requests
+            .iter()
+            .find(|r| r.url.path() == "/internal/models/complete")
+            .unwrap()
+            .body,
+    )
+    .unwrap();
+    assert_eq!(receipt["outcome"], "failed");
+    assert!(receipt["output_tokens"].is_null());
+}
+
 #[test]
 fn event_parser_handles_split_receipts_and_anthropic_cached_input() {
     let mut usage = super::stream::Usage::default();

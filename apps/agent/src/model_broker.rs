@@ -392,12 +392,15 @@ fn broker_error(error: ModelError) -> Attempt {
         Attempt::Unavailable(budgets::error("Hosted model broker is unavailable."))
     } else if outcome_unknown {
         tracing::warn!(%error, "hosted model call outcome unknown");
-        Attempt::Failed(budgets::error(
-            "Hosted model call outcome is unknown, so it was not sent again.",
-        ))
+        Attempt::Failed(outcome_unknown_error())
     } else {
         Attempt::Failed(error)
     }
+}
+
+/// Terminal: Adam neither retries nor names it a missing key (see [`budgets::error`]).
+fn outcome_unknown_error() -> ModelError {
+    budgets::error("Hosted model call outcome is unknown, so it was not sent again.")
 }
 
 /// Retries an attempt while it reports Studio unavailable, backing off from one second
@@ -526,11 +529,39 @@ async fn reserve_and_send(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    // No replay of this permit: the broker owns single admission and wire accounting.
-    let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
-        .map_err(broker_error)?;
+    let stream = send(remote, request, &abort, deadline).await?;
     observation.headers();
     Ok(observation.stream(stream))
+}
+
+/// Sends one admitted call. No replay of its permit: the broker owns single admission
+/// and wire accounting.
+///
+/// Once response headers arrive the broker has the call, so a body that breaks off (the
+/// connection drops, or the broker interrupts it: an unknown upstream outcome, a
+/// revocation, the deadline, an output overrun) leaves its outcome unknown here. Adam
+/// reads a broken body as a retryable network error; the stream makes it final, like
+/// the marked 502 in [`broker_error`], so the harness does not send the call again. A
+/// failure the provider reported itself arrives as its own event (the broker forwards
+/// it and ends the body cleanly) and keeps the provider's classification.
+async fn send(
+    remote: SharedModel,
+    request: ModelRequest,
+    abort: &CancelToken,
+    deadline: Duration,
+) -> Result<ModelStream, Attempt> {
+    use futures::StreamExt;
+    let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
+        .map_err(broker_error)?;
+    Ok(Box::pin(stream.map(|part| {
+        part.map_err(|error| match error {
+            ModelError::Network { .. } => {
+                tracing::warn!(%error, "hosted model stream interrupted");
+                outcome_unknown_error()
+            }
+            error => error,
+        })
+    })))
 }
 
 #[cfg(test)]
@@ -855,6 +886,17 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             broker.verify().await;
         }
     }
+    /// After response headers the broker has the call. A body that breaks off leaves its
+    /// outcome unknown, so the call is sent exactly once; a failure the provider reported
+    /// itself keeps the provider's classification.
+    #[tokio::test]
+    async fn a_direct_call_interrupted_after_headers_is_not_sent_again() {
+        use super::stream_fixture::{Ending, assert_sent, broker};
+        for ending in [Ending::Drops, Ending::ProviderError] {
+            let (url, received) = broker(ending).await;
+            assert_sent(&url, &received, ending).await;
+        }
+    }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
         let valid = json!({"callId":"call","callPermit":"a".repeat(64),"connectionId":uuid::Uuid::new_v4(),"connectionRevision":1,"outputTokens":512,"outputBytes":4096,"policy":{"kind":"bounded_calls","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":4096,"maxOutputBytes":4096}});
@@ -1084,6 +1126,185 @@ mod tls_tests {
                 config.service.is_empty(),
                 "no service credential in a sandbox"
             );
+        }
+    }
+}
+
+/// A hosted model call driven through Adam's model step and its retry rule, against a
+/// broker that answers with headers and the opening of a stream and then ends it.
+#[cfg(test)]
+pub(crate) mod stream_fixture {
+    use super::*;
+    use adam::model::LanguageModel;
+    use adam_harness::{
+        HarnessError,
+        model_call::{ModelCallSettings, run_model_step},
+        model_call_error::{ModelCallErrorClass, classify_model_call_error},
+    };
+    use adam_protocol::ModelMessage;
+    use futures::StreamExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const OPENING: &str = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+    );
+    /// The provider's own report of a failure, which the broker forwards as written.
+    pub(crate) const OVERLOADED: &str = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+
+    /// How the broker ends the stream after its opening.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Ending {
+        /// The connection drops mid-body.
+        Drops,
+        /// The provider's error event, then a cleanly finished body.
+        ProviderError,
+    }
+
+    /// Serves each request with response headers and [`OPENING`], then `ending`. Returns
+    /// its URL and the number of requests it received.
+    pub(crate) async fn broker(ending: Ending) -> (String, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let received = received.clone();
+            async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let received = received.clone();
+                    tokio::spawn(async move {
+                        read_request(&mut socket).await;
+                        received.fetch_add(1, Ordering::SeqCst);
+                        let chunk = |data: &str| format!("{:x}\r\n{data}\r\n", data.len());
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n{}",
+                            chunk(OPENING)
+                        );
+                        if let Ending::ProviderError = ending {
+                            response.push_str(&chunk(OVERLOADED));
+                            response.push_str("0\r\n\r\n");
+                        }
+                        let _ = socket.write_all(response.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    });
+                }
+            }
+        });
+        (url, received)
+    }
+
+    async fn read_request(socket: &mut tokio::net::TcpStream) {
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "the client closed before sending its request");
+            request.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&request);
+            let Some(end) = text.find("\r\n\r\n") else {
+                continue;
+            };
+            let length = text[..end]
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            if request.len() >= end + 4 + length {
+                return;
+            }
+        }
+    }
+
+    /// The broker-backed model, sent the way `reserve_and_send` sends an admitted call.
+    struct Hosted(SharedModel);
+    impl LanguageModel for Hosted {
+        fn provider(&self) -> &str {
+            self.0.provider()
+        }
+        fn model_id(&self) -> &str {
+            self.0.model_id()
+        }
+        fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+            Box::pin(async move {
+                send(
+                    self.0.clone(),
+                    request,
+                    &CancelToken::new(),
+                    Duration::from_secs(30),
+                )
+                .await
+                .map_err(|(Attempt::Failed(error) | Attempt::Unavailable(error))| error)
+            })
+        }
+    }
+
+    /// Makes model calls the way Adam's tool loop does: up to its attempt limit, the next
+    /// only while the last error classifies as `Retry`. Returns the last error.
+    pub(crate) async fn call(url: &str) -> HarnessError {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let remote = AnthropicModel::new(
+                "claude-test",
+                ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+            )
+            .with_base_url(format!("{url}/anthropic/v1"))
+            .with_http_client(reqwest::Client::new());
+            let settings = ModelCallSettings {
+                model: Arc::new(Hosted(Arc::new(remote))),
+                instructions: Vec::new(),
+                tools: Default::default(),
+                headers: Default::default(),
+                reasoning: None,
+                provider_options: None,
+                max_output_tokens: Some(64),
+                abort: CancelToken::new(),
+                approvals_enabled: false,
+            };
+            let (stream, outcome) =
+                run_model_step(settings, vec![ModelMessage::user_text("hi")]).into_parts();
+            stream.collect::<Vec<_>>().await;
+            let error = outcome.wait().await.expect_err("the call failed");
+            if attempt == adam_harness::tool_loop_model_call_max_attempts()
+                || classify_model_call_error(&error) != ModelCallErrorClass::Retry
+            {
+                return error;
+            }
+        }
+    }
+
+    /// Asserts how one ended stream is classified and how often the broker saw the call.
+    pub(crate) async fn assert_sent(url: &str, received: &AtomicUsize, ending: Ending) {
+        let error = call(url).await;
+        match ending {
+            Ending::Drops => {
+                assert_eq!(
+                    received.load(Ordering::SeqCst),
+                    1,
+                    "an interrupted call was sent again: {error}"
+                );
+                assert_eq!(error.to_string(), outcome_unknown_error().to_string());
+            }
+            Ending::ProviderError => {
+                // The provider reported its own failure, so the outcome is known and
+                // Adam's harness retries an overload with a fresh permit.
+                assert_eq!(
+                    received.load(Ordering::SeqCst),
+                    adam_harness::tool_loop_model_call_max_attempts() as usize,
+                    "{error}"
+                );
+                assert_eq!(
+                    classify_model_call_error(&error),
+                    ModelCallErrorClass::Retry
+                );
+            }
         }
     }
 }
