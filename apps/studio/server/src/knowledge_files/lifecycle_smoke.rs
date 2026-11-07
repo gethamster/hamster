@@ -655,8 +655,10 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
     assert_eq!(proposal["document"]["standing"], "proposed");
     assert_eq!(proposal["proposedBy"]["actor"], "Person B", "{proposal}");
     assert!(proposal["proposedBy"]["at"].is_string(), "{proposal}");
-    assert!(
-        proposal["proposedBy"].get("actorId").is_none(),
+    // The proposer's id is how a subscription tells its own proposals; receipts stay name-only.
+    assert_eq!(
+        proposal["proposedBy"]["actorId"],
+        json!(w.b.actor_id),
         "{proposal}"
     );
     assert_eq!(proposal["receipts"], json!([]));
@@ -676,11 +678,14 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
             .find(|d| d["id"] == json!(id))
             .unwrap_or_else(|| panic!("{listed}"))
     };
-    for (id, actor) in [(tiered, "Person B"), (review, "Person A")] {
+    for (id, actor, actor_id) in [
+        (tiered, "Person B", w.b.actor_id),
+        (review, "Person A", w.a.actor_id),
+    ] {
         let proposer = &row(id)["proposedBy"];
         assert_eq!(proposer["actor"], actor, "{listed}");
         assert!(proposer["at"].is_string(), "{listed}");
-        assert!(proposer.get("actorId").is_none(), "{listed}");
+        assert_eq!(proposer["actorId"], json!(actor_id), "{listed}");
     }
     assert!(
         row(flat).get("proposedBy").is_none(),
