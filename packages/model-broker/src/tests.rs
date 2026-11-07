@@ -1183,6 +1183,9 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         } else {
             assert_eq!(body.unwrap(), terminal);
         }
+        // The relay bills, then settles with Studio, in its own task: wait for both before
+        // this iteration's servers go back to wiremock's pool.
+        f.receipt().await;
         let settled = outbox.join(format!("{}.settled", f.call));
         if settles {
             tokio::time::timeout(std::time::Duration::from_secs(10), async {
