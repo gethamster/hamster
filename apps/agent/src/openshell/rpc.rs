@@ -72,6 +72,7 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             (true, true) => "unreadable response body".into(),
             (false, _) => String::from_utf8_lossy(&detail),
         };
+        // The message can reach `MAX_REFUSAL` (4 KiB); `describe` bounds it only for callers that use it.
         Ok(tonic::Status::internal(format!("HTTP {}: {detail}", parts.status)).into_http())
     })
 }
