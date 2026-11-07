@@ -110,7 +110,7 @@ pub enum Error {
     /// The trust configuration is invalid: a misconfigured issuer, signing keys or
     /// metadata, or a TLS handshake with the identity service that failed (its certificate
     /// is not trusted, or it does not speak TLS). Waiting will not change it.
-    #[error("invalid token trust configuration")]
+    #[error("invalid trust configuration or failed TLS handshake with the identity service")]
     InvalidTrust,
     #[error("invalid access token")]
     InvalidToken,
@@ -127,10 +127,11 @@ pub enum Error {
     Rejected,
     /// The request got no usable reply, though the service was not unreachable: a non-2xx
     /// other than a 4xx or a 502-504 (such as the service's own 500), an oversized body, a
-    /// body that is not the expected JSON, or any other request error than a connect
-    /// failure (a reset during the handshake included), a failed TLS handshake or the
-    /// timeout, whether before the reply began (a connection reset once the request went
-    /// out) or after (a reply cut off). It was not refused, but it was not served either.
+    /// body that is not the expected JSON, or a request error other than a connect failure,
+    /// a failed TLS handshake or the timeout, whether before the reply began (a connection
+    /// reset once the request went out) or after (a reply cut off). A connection reset or
+    /// closed during the TLS handshake is a connect failure, so [`Error::Unavailable`]. It
+    /// was not refused, but it was not served either.
     #[error("identity service request failed")]
     Failed,
 }
