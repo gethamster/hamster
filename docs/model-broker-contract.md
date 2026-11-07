@@ -204,7 +204,14 @@ scope. Before forwarding, the owner calls `POST /internal/agent/model/authorize`
 with its freshly issued binding token and `{ "permit": "..." }`. Studio rejects
 another sandbox's permit. The broker's existing claim and periodic authorization
 also recheck the recorded generation and underlying conversation/grant authority.
-There is no replay of an uncertain model send.
+The owner's reply status says whether the broker may have the request. It answers
+503 only when nothing was sent: Studio could not be reached (no connection, or a
+502-504) while issuing the binding token or authorizing the permit, or no connection
+to the broker was made. A revoked or stale binding, a refused permit or an invalid
+request gets 403 at once. Once the broker may have received the request, a failure
+gets 502 and the native client does not reserve it again: there is no replay of an
+uncertain model send. Sandbox callbacks follow the same split: a refused binding
+gets 403, and Studio unreachable gets 503.
 
 For the operator-owned Vertex binding, `STUDIO_VERTEX_TRANSPORT=broker` selects
 this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker

@@ -73,45 +73,99 @@ async fn worker(
         };
         retry_seconds = 1;
         let id = request.id;
-        let result = async {
-            // A revoked/retired binding cannot open another model call. The broker
-            // independently consumes its single-use permit and checks live budgets.
-            let credential =
-                super::relay::credential(http, system_url, identity, binding, generation).await?;
-            let authorization = http
-                .post(format!(
-                    "{}/internal/agent/model/authorize",
-                    system_url.trim_end_matches('/')
-                ))
-                .bearer_auth(&credential.access_token)
-                .header("x-system-minion-binding", binding.to_string())
-                .json(&serde_json::json!({"permit":request.permit}))
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await?
-                .error_for_status()?;
-            let body = crate::system_relay::read_body(authorization, 4096).await?;
-            ensure!(
-                serde_json::from_slice::<serde_json::Value>(&body)?["authorized"] == true,
-                "sandbox model authorization denied"
-            );
-            forward(http, base, broker, request).await
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%error, "model relay request failed");
-            // Never replay an uncertain paid request. Return an unavailable response
-            // only if the guest still has this exact pending request.
-            let _ = http
-                .post(format!("{base}/_model/reply/{id}"))
-                .header("x-model-status", "503")
-                .header("content-type", "application/json")
-                .body(r#"{"error":{"message":"Model authorization or transport unavailable"}}"#)
-                .timeout(Duration::from_secs(5))
-                .send()
-                .await;
+        let result = match authorize(
+            http,
+            system_url,
+            identity,
+            binding,
+            generation,
+            &request.permit,
+        )
+        .await
+        {
+            Ok(()) => forward(http, base, broker, request).await,
+            Err(error) => Err(Failure::before_send(error)),
+        };
+        if let Err(failure) = result {
+            fail(http, base, id, failure).await;
         }
     }
+}
+
+/// How a relayed model request failed. Only the owner knows whether the request reached
+/// the broker, so it says so in the status the guest's model client reads.
+#[derive(Debug)]
+enum Failure {
+    /// Nothing reached the broker: Studio could not be reached to authorize the request,
+    /// or no connection to the broker was made. 503, the broker's own "Studio could not
+    /// admit", so the caller may reserve a fresh call.
+    NotSent(anyhow::Error),
+    /// Studio refused the binding or permit, the binding is stale, or the request is
+    /// invalid. Nothing reached the broker and waiting will not change that: 403.
+    Refused(anyhow::Error),
+    /// The broker may have received the request, so its outcome is unknown: 502, the
+    /// broker's own status for an unknown outcome. Never replayed.
+    Uncertain(anyhow::Error),
+}
+
+impl Failure {
+    fn before_send(error: anyhow::Error) -> Self {
+        if super::relay::studio_unavailable(&error) {
+            Self::NotSent(error)
+        } else {
+            Self::Refused(error)
+        }
+    }
+}
+
+/// A revoked or retired binding cannot open another model call. The broker independently
+/// consumes the single-use permit and checks live budgets.
+async fn authorize(
+    http: &reqwest::Client,
+    system_url: &str,
+    identity: &system_identity::ServiceClient,
+    binding: uuid::Uuid,
+    generation: i64,
+    permit: &str,
+) -> Result<()> {
+    let credential =
+        super::relay::credential(http, system_url, identity, binding, generation).await?;
+    let authorization = http
+        .post(format!(
+            "{}/internal/agent/model/authorize",
+            system_url.trim_end_matches('/')
+        ))
+        .bearer_auth(&credential.access_token)
+        .header("x-system-minion-binding", binding.to_string())
+        .json(&serde_json::json!({ "permit": permit }))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?;
+    let body = crate::system_relay::read_body(authorization, 4096).await?;
+    ensure!(
+        serde_json::from_slice::<serde_json::Value>(&body)?["authorized"] == true,
+        "sandbox model authorization denied"
+    );
+    Ok(())
+}
+
+/// Answers the guest only if it still has this exact pending request.
+async fn fail(http: &reqwest::Client, base: &str, id: uuid::Uuid, failure: Failure) {
+    let (status, message, error) = match failure {
+        Failure::NotSent(error) => (503, "Model request not sent; service unavailable", error),
+        Failure::Refused(error) => (403, "Model request refused for this sandbox", error),
+        Failure::Uncertain(error) => (502, "Model request outcome unknown", error),
+    };
+    tracing::warn!(error = %format!("{error:#}"), status, "model relay request failed");
+    let _ = http
+        .post(format!("{base}/_model/reply/{id}"))
+        .header("x-model-status", status.to_string())
+        .header("content-type", "application/json")
+        .body(serde_json::json!({ "error": { "message": message } }).to_string())
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await;
 }
 
 async fn forward(
@@ -119,17 +173,22 @@ async fn forward(
     base: &str,
     broker: &Config,
     request: Request,
-) -> Result<()> {
-    ensure!(
-        crate::model_relay::allowed_path(&request.path),
-        "unsupported model route"
-    );
-    ensure!(request.body.len() <= INPUT_LIMIT, "model request too large");
-    ensure!(
-        (32..=256).contains(&request.permit.len())
-            && request.permit.bytes().all(|b| b.is_ascii_graphic()),
-        "invalid model permit"
-    );
+) -> Result<(), Failure> {
+    let invalid = if !crate::model_relay::allowed_path(&request.path) {
+        Some("unsupported model route")
+    } else if request.body.len() > INPUT_LIMIT {
+        Some("model request too large")
+    } else if !(32..=256).contains(&request.permit.len())
+        || !request.permit.bytes().all(|b| b.is_ascii_graphic())
+    {
+        Some("invalid model permit")
+    } else {
+        None
+    };
+    if let Some(reason) = invalid {
+        return Err(Failure::Refused(anyhow::anyhow!(reason)));
+    }
+    let id = request.id;
     let upstream = broker
         .client
         .post(format!("{}{}", broker.url, request.path))
@@ -150,7 +209,7 @@ async fn forward(
         loop {
             timer.tick().await;
             let active = http
-                .get(format!("{base}/_model/pending/{}", request.id))
+                .get(format!("{base}/_model/pending/{id}"))
                 .timeout(Duration::from_secs(3))
                 .send()
                 .await;
@@ -159,49 +218,60 @@ async fn forward(
             }
         }
     };
+    // Only a connection never made proves the broker did not receive the request.
     let response = tokio::select! {
-        response = upstream => response?,
-        () = cancelled => anyhow::bail!("model consumer disconnected before headers"),
+        response = upstream => response.map_err(|error| if error.is_connect() {
+            Failure::NotSent(error.into())
+        } else {
+            Failure::Uncertain(error.into())
+        })?,
+        () = cancelled => return Err(Failure::Uncertain(anyhow::anyhow!(
+            "model consumer disconnected before headers"
+        ))),
     };
-    let status = response.status().as_u16();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(';').next())
-        .context("model response content type")?;
-    ensure!(
-        matches!(content_type, "text/event-stream" | "application/json"),
-        "unsupported model response"
-    );
-    let content_type = content_type.to_owned();
-    use futures::TryStreamExt;
-    let mut total = 0usize;
-    let stream = response
-        .bytes_stream()
-        .map_err(std::io::Error::other)
-        .and_then(move |bytes| {
-            let valid = bytes.len() <= OUTPUT_LIMIT.saturating_sub(total);
-            total = total.saturating_add(bytes.len());
-            futures::future::ready(if valid {
-                Ok(bytes)
-            } else {
-                Err(std::io::Error::other("model response too large"))
-            })
-        });
-    let response = http
-        .post(format!("{base}/_model/reply/{}", request.id))
-        .header("x-model-status", status.to_string())
-        .header("content-type", content_type)
-        .body(reqwest::Body::wrap_stream(stream))
-        .timeout(Duration::from_secs(30 * 60))
-        .send()
-        .await?;
-    ensure!(
-        response.status().is_success(),
-        "guest model consumer disconnected"
-    );
-    Ok(())
+    async {
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .context("model response content type")?;
+        ensure!(
+            matches!(content_type, "text/event-stream" | "application/json"),
+            "unsupported model response"
+        );
+        let content_type = content_type.to_owned();
+        use futures::TryStreamExt;
+        let mut total = 0usize;
+        let stream = response
+            .bytes_stream()
+            .map_err(std::io::Error::other)
+            .and_then(move |bytes| {
+                let valid = bytes.len() <= OUTPUT_LIMIT.saturating_sub(total);
+                total = total.saturating_add(bytes.len());
+                futures::future::ready(if valid {
+                    Ok(bytes)
+                } else {
+                    Err(std::io::Error::other("model response too large"))
+                })
+            });
+        let response = http
+            .post(format!("{base}/_model/reply/{id}"))
+            .header("x-model-status", status.to_string())
+            .header("content-type", content_type)
+            .body(reqwest::Body::wrap_stream(stream))
+            .timeout(Duration::from_secs(30 * 60))
+            .send()
+            .await?;
+        ensure!(
+            response.status().is_success(),
+            "guest model consumer disconnected"
+        );
+        Ok(())
+    }
+    .await
+    .map_err(Failure::Uncertain)
 }
 
 #[cfg(test)]
@@ -313,5 +383,158 @@ mod tests {
                 .is_err()
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// A real guest model relay with one consumer request pending on it. The consumer
+    /// task resolves to the status the guest's model client receives.
+    struct Guest {
+        url: String,
+        serve: tokio::task::JoinHandle<()>,
+        consumer: tokio::task::JoinHandle<u16>,
+    }
+    async fn guest_with_pending_request() -> Guest {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let serve = tokio::spawn(async move {
+            axum::serve(listener, crate::model_relay::router())
+                .await
+                .unwrap()
+        });
+        let consumer = tokio::spawn({
+            let url = url.clone();
+            async move {
+                reqwest::Client::new()
+                    .post(format!("{url}/openai/v1/responses"))
+                    .bearer_auth("p".repeat(64))
+                    .json(&serde_json::json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            }
+        });
+        Guest {
+            url,
+            serve,
+            consumer,
+        }
+    }
+    fn closed_port() -> String {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = closed.local_addr().unwrap();
+        drop(closed);
+        format!("http://{address}")
+    }
+
+    /// Before forwarding, Studio being down (no connection, or its proxy's 502-504) is a
+    /// 503 the guest may wait out. A revoked or stale binding is a 403 that fails at once.
+    /// None of these reach the broker.
+    #[tokio::test]
+    async fn studio_down_before_forwarding_is_not_sent_and_a_refused_binding_is_final() {
+        let binding = uuid::Uuid::new_v4();
+        let restarting = MockServer::start().await;
+        let revoked = MockServer::start().await;
+        let stale = MockServer::start().await;
+        const TOKEN: &str = "/internal/agent-principals/token";
+        Mock::given(method("POST"))
+            .and(path(TOKEN))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&restarting)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(TOKEN))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&revoked)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(TOKEN))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "accessToken": "synthetic-binding-token",
+                "expiresAt": 4_000_000_000u64,
+                "principal": system_identity::Principal::new("synthetic-issuer", "synthetic").unwrap(),
+                "bindingId": binding,
+                "generation": 2,
+            })))
+            .mount(&stale)
+            .await;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        for (studio, expected, case) in [
+            (closed_port(), 503, "Studio refuses the connection"),
+            (restarting.uri(), 503, "Studio's proxy answers 503"),
+            (revoked.uri(), 403, "the binding is revoked"),
+            (stale.uri(), 403, "the binding is stale"),
+        ] {
+            let broker = MockServer::start().await;
+            let config = Config {
+                url: broker.uri(),
+                service: "a".repeat(64),
+                client: reqwest::Client::new(),
+            };
+            let identity = system_identity::ServiceClient::load(&identity.path).unwrap();
+            let guest = guest_with_pending_request().await;
+            let owner = tokio::spawn({
+                let url = guest.url.clone();
+                async move {
+                    let http = reqwest::Client::new();
+                    worker(&url, &config, &studio, &identity, binding, 1, &http).await;
+                }
+            });
+            let status = tokio::time::timeout(Duration::from_secs(10), guest.consumer)
+                .await
+                .expect("the guest was answered at once")
+                .unwrap();
+            owner.abort();
+            guest.serve.abort();
+            assert_eq!(status, expected, "{case}");
+            assert!(broker.received_requests().await.unwrap().is_empty());
+        }
+    }
+
+    /// A request the broker received but never answered has an unknown outcome: 502, and
+    /// it is not sent again. A broker connection never made sent nothing: 503.
+    #[tokio::test]
+    async fn a_request_the_broker_received_is_uncertain_and_one_never_connected_is_not_sent() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Reads the request, then drops the connection without a response.
+        let broker = tokio::spawn({
+            let received = received.clone();
+            async move {
+                loop {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = socket.read(&mut [0u8; 4096]).await;
+                }
+            }
+        });
+        for (url, expected) in [(silent, 502), (closed_port(), 503)] {
+            let guest = guest_with_pending_request().await;
+            let http = reqwest::Client::new();
+            let request: Request = http
+                .get(format!("{}/_model/next", guest.url))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let id = request.id;
+            let config = Config {
+                url,
+                service: "a".repeat(64),
+                client: reqwest::Client::new(),
+            };
+            let failure = forward(&http, &guest.url, &config, request)
+                .await
+                .unwrap_err();
+            fail(&http, &guest.url, id, failure).await;
+            assert_eq!(guest.consumer.await.unwrap(), expected);
+            guest.serve.abort();
+        }
+        assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 1);
+        broker.abort();
     }
 }

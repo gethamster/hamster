@@ -45,6 +45,22 @@ pub(super) async fn credential(
     Ok(value)
 }
 
+/// Studio could not be reached: no connection, or a 502-504 from its proxy while its
+/// single replica restarts. Studio took nothing, so waiting for it may help. Any other
+/// failure to act for the binding is a refusal (revoked, retired or stale binding), and
+/// so are Studio's own 500 and a reply that never arrived, as on the broker's claim.
+pub(super) fn studio_unavailable(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+        .is_some_and(|error| {
+            error.is_connect()
+                || error
+                    .status()
+                    .is_some_and(|s| matches!(s.as_u16(), 502..=504))
+        })
+}
+
 /// Callbacks the host dispatches at once for one sandbox. The guest relay answers
 /// each queued callback 504 after 40 seconds, so one slow System operation must not
 /// hold the others: the agent sends tool calls, budget checks and usage receipts in
@@ -135,21 +151,32 @@ impl Callbacks {
     }
 
     async fn dispatch(&self, request: crate::system_relay::Request) -> crate::system_relay::Reply {
-        let outcome = async {
-            // Never let a guest pick the upstream, binding, principal or credential.
-            ensure!(
-                crate::system_relay::allowed_path(&request.path),
-                "unsupported callback"
-            );
-            let token = self.token().await?;
-            self.ingress
+        let refused = |message: &str| crate::system_relay::Reply {
+            status: 403,
+            body: serde_json::json!({ "error": message }).to_string(),
+        };
+        // Never let a guest pick the upstream, binding, principal or credential.
+        if !crate::system_relay::allowed_path(&request.path) {
+            return refused("Unsupported callback");
+        }
+        let outcome = match self.token().await {
+            Ok(token) => self
+                .ingress
                 .dispatch(request, &self.binding.to_string(), &token)
                 .await
-        }
-        .await;
+                .ok(),
+            // A revoked or stale binding stays refused: the caller fails now instead of
+            // waiting for a Studio that is already up.
+            Err(error) if !studio_unavailable(&error) => {
+                tracing::warn!(error = %format!("{error:#}"), "sandbox callback credential refused");
+                *self.cached.lock().await = None;
+                return refused("System refused this sandbox binding");
+            }
+            Err(_) => None,
+        };
         let response = match outcome {
-            Ok(response) => response,
-            Err(_) => {
+            Some(response) => response,
+            None => {
                 *self.cached.lock().await = None;
                 crate::system_relay::Reply {
                     status: 503,
@@ -323,5 +350,62 @@ mod tests {
         assert_eq!(slow.await.unwrap().0, 200);
         workers.abort();
         serve.abort();
+    }
+
+    /// A callback, such as a model reservation, waits for Studio only when Studio is down.
+    /// A revoked or stale binding answers 403 so the caller fails at once.
+    #[tokio::test]
+    async fn a_refused_binding_fails_a_callback_at_once_and_studio_down_is_unavailable() {
+        let binding = uuid::Uuid::new_v4();
+        let revoked = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&revoked)
+            .await;
+        let stale = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "accessToken": "synthetic-binding-token",
+                "expiresAt": 4_000_000_000u64,
+                "principal": system_identity::Principal::new("synthetic-issuer", "synthetic").unwrap(),
+                "bindingId": binding,
+                "generation": 2,
+            })))
+            .mount(&stale)
+            .await;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let down = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let vaults = tempfile::tempdir().unwrap();
+        for (system_url, expected, case) in [
+            (revoked.uri(), 403, "the binding is revoked"),
+            (stale.uri(), 403, "the binding is stale"),
+            (down, 503, "Studio refuses the connection"),
+        ] {
+            let callbacks = Callbacks {
+                http: reqwest::Client::new(),
+                base: String::new(),
+                ingress: Arc::new(
+                    Ingress::new(system_url.clone(), vaults.path().join("vault")).unwrap(),
+                ),
+                system_url,
+                identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+                binding,
+                generation: 1,
+                cached: CachedCredential::default(),
+            };
+            let reply = callbacks
+                .dispatch(crate::system_relay::Request {
+                    id: uuid::Uuid::new_v4(),
+                    path: format!("/internal/agent/conversations/{CONVERSATION}/operations"),
+                    assertion: None,
+                    body: r#"{"capability":"budget.reserve","arguments":{}}"#.into(),
+                })
+                .await;
+            assert_eq!(reply.status, expected, "{case}");
+        }
     }
 }

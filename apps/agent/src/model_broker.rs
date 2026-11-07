@@ -319,9 +319,10 @@ const UNAVAILABLE_BACKOFF_CAP: Duration = Duration::from_secs(8);
 
 /// Why one reservation-and-send attempt failed.
 enum Attempt {
-    /// Studio could not take the reservation or the broker's admission, so no provider
-    /// request was sent. A later attempt reserves a fresh call. The error carries no HTTP
-    /// status: Adam's harness retries a 5xx, and each retry would start the wait again.
+    /// Nothing was sent: Studio could not take the reservation or the broker's admission,
+    /// or the owner's relay could not reach Studio or the broker. A later attempt reserves
+    /// a fresh call. The error carries no HTTP status: Adam's harness retries a 5xx, and
+    /// each retry would start the wait again.
     Unavailable(ModelError),
     Failed(ModelError),
 }
@@ -367,9 +368,11 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
     }
 }
 
-/// The broker answers 503 only when Studio could not admit the call, so nothing reached
-/// the provider. Like an unavailable reservation, it fails without that status once the
-/// wait runs out.
+/// A 503 means nothing reached the provider: the broker answers it only when Studio could
+/// not admit the call, and the owner's relay only when it could not reach Studio or the
+/// broker. Like an unavailable reservation, it fails without that status once the wait
+/// runs out. Every other failure is final here: the relay answers 502 for a request the
+/// broker may have received, and 403 for a revoked or stale binding.
 fn broker_error(error: ModelError) -> Attempt {
     if error.status_code() == Some(503) {
         Attempt::Unavailable(ModelError::other("Hosted model broker is unavailable."))
@@ -646,7 +649,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             }
             .into()
         };
-        // The sandbox relay answers 503 while Studio restarts (observed 2026-11-07).
+        // The host relay answers 503 when its upstream fails (`minion_owner::relay`).
         for status in [502, 503, 504] {
             assert!(studio_unavailable(&refused(status)), "{status}");
             let Attempt::Unavailable(error) = reservation_error(refused(status)) else {
@@ -758,6 +761,32 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_eq!(calls, 1, "the harness retried the whole wait: {last}");
         assert_eq!(last.to_string(), "Hosted model broker is unavailable.");
         assert!(started.elapsed() <= UNAVAILABLE_WAIT);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_call_the_broker_may_have_received_or_a_refused_binding_is_not_reserved_again() {
+        // The owner's relay answers 502 once the broker may have the request and 403 for a
+        // revoked or stale binding (`minion_owner::model_relay`).
+        for status in [502, 403] {
+            let attempts = std::cell::Cell::new(0);
+            let started = tokio::time::Instant::now();
+            let result: ModelResult<()> = wait_out_unavailability(None, || {
+                attempts.set(attempts.get() + 1);
+                async move {
+                    Err(broker_error(ModelError::ApiCall {
+                        provider: "openai.responses".into(),
+                        status,
+                        message: "Model request denied or unavailable.".into(),
+                        body: String::new(),
+                        data: None,
+                        retryable: None,
+                    }))
+                }
+            })
+            .await;
+            assert_eq!(attempts.get(), 1, "{status} was sent again");
+            assert_eq!(result.unwrap_err().status_code(), Some(status));
+            assert_eq!(started.elapsed(), Duration::ZERO, "{status} waited");
+        }
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
