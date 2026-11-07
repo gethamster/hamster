@@ -1,7 +1,8 @@
 //! Recognized source-only revisions of previously applied migration files.
 //!
 //! Receipt checksums stay in the database. Only an exact recorded previous/current
-//! source pair may reuse a prior receipt after terminology changes.
+//! source pair may reuse a prior receipt: a terminology change, or a fix no new
+//! migration can make (apps/studio/AGENTS.md, Database).
 
 use sqlx::migrate::Migration;
 
