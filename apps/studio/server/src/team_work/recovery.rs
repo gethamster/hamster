@@ -418,7 +418,10 @@ const LINK_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 /// this after it starts, beside its other work, until a pass leaves nothing held; then
 /// it stops, because nothing can become linkable again: `team.retry` copies an old key
 /// only from an unlinked continuation, and Studio writes no others. Once every
-/// continuation is linked, a start costs one existence check on the partial index.
+/// continuation is linked, a start costs one `SELECT DISTINCT` query over the rows the
+/// partial index holds, which finds no thread. A pass logs only when it links or holds a
+/// continuation (a failed one warns and runs again), so a start that logs neither found
+/// none left to link.
 pub async fn link_continuations(state: AppState) {
     let mut interval = tokio::time::interval(LINK_RETRY);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
