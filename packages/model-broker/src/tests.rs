@@ -1200,7 +1200,6 @@ async fn local_dashboard_records_only_verified_platform_usage() {
             assert_eq!(receipt["units"], 5);
             assert_eq!(receipt["resourceId"], resource);
         } else {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             assert!(!settled.exists());
             assert!(!outbox.join(format!("{}.json", f.call)).exists());
         }
