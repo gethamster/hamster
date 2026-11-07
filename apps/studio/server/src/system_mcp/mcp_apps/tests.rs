@@ -132,6 +132,7 @@ fn chatgpt_instructions_route_in_the_preview() {
     let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
     assert!(preview.contains("capture"), "{preview}");
     assert!(preview.contains("find_decisions"), "{preview}");
+    assert!(preview.contains("show_thread"), "{preview}");
     assert!(instructions.ends_with(crate::system_mcp::server::INSTRUCTIONS));
     assert!(instructions.starts_with(&format!("{ROUTING}\n\n")));
 }

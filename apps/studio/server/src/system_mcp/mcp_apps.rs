@@ -58,7 +58,7 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
 /// Shown before the rest of the instructions. ChatGPT shows the model only the start of them,
 /// so the routing triggers come first; the last sentence keeps a model from restating a card.
-const ROUTING: &str = r#"Your team's decisions and intent, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. show_decision, show_thread and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
+const ROUTING: &str = r#"Your team's decisions, intent and delivery, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. For threads or a PR one opened, use show_thread; omit thread_id to list them. show_decision and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
 
 /// The server instructions a pinned card host receives; other hosts get the plain ones.
 pub fn instructions() -> String {
@@ -875,7 +875,7 @@ impl Card {
                 )
             }
             Card::ShowThread => {
-                "Show a delivery thread's status as a card: what it is waiting for, its open questions and latest deliveries. Omit thread_id to list the project's threads. Changes nothing."
+                "Show a delivery thread's status as a card: what it is waiting for, its open questions and latest deliveries. Omit thread_id to list the project's threads. Use when the person asks about their threads, how one stands, or a pull request one opened. Changes nothing."
             }
             Card::GetGuidance => {
                 "Show the guidance a feature or change must follow as a card: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use before planning or building something. Changes nothing."
