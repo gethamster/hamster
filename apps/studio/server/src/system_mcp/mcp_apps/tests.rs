@@ -54,15 +54,35 @@ fn card_tools_are_complete_and_explicit() {
             "get_guidance"
         ]
     );
-    let routing = [
-        "Show your team's decisions as a card",
-        r#"Answer "what did we decide about X""#,
-        "Show one decision record as a card",
-        "Capture a decision or intent from this conversation",
-        "Show a delivery thread's status as a card",
-        "Show the guidance a feature or change must follow",
+    // Each says what it returns, then when to use it, then that card hosts show a card.
+    let returns = [
+        "Returns your team's decisions",
+        "Returns the decision records that match",
+        "Returns one decision record in full",
+        "Saves a decision or intent from this conversation",
+        "Returns a delivery thread's status",
+        "Returns the guidance a feature or change must follow",
     ];
-    for ((card, tool), start) in Card::ALL.into_iter().zip(&definitions).zip(routing) {
+    let titles = [
+        "Decisions",
+        "Find decisions",
+        "Open decision",
+        "Capture to Studio",
+        "Show threads",
+        "Get guidance",
+    ];
+    for ((tool, start), title) in definitions.iter().zip(returns).zip(titles) {
+        let description = tool["description"].as_str().unwrap();
+        let name = &tool["name"];
+        assert!(description.starts_with(start), "{name}");
+        let when = description.find(" Use this when ").expect("says when");
+        let card = description
+            .find(" Card hosts show ")
+            .expect("names the card");
+        assert!(when < card, "{name}");
+        assert_eq!(tool["title"], title, "{name}");
+    }
+    for (card, tool) in Card::ALL.into_iter().zip(&definitions) {
         let name = card.name();
         let hints = &tool["annotations"];
         for hint in [
@@ -91,7 +111,6 @@ fn card_tools_are_complete_and_explicit() {
         assert!(meta.get("anthropic/alwaysLoad").is_none(), "{name}");
         let description = tool["description"].as_str().unwrap();
         assert!(description.chars().count() <= 1024, "{name}");
-        assert!(description.starts_with(start), "{name}");
         assert_eq!(tool["outputSchema"]["type"], "object", "{name}");
         let refusal = tools::result(tools::error("invalid_input", 400, "No.", "Fix it."), true);
         assert_eq!(conforms(card, &refusal), Ok(()), "a refusal conforms");
@@ -314,7 +333,8 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
             && !message.contains("ChatGPT"),
         "{message}"
     );
-    assert!(Card::Capture.description().contains(people_decide!()));
+    // capture's description says what capture does; who decides lives with `update`.
+    assert!(!Card::Capture.description().contains("update knowledge"));
     let intent = routed(&translated(
         Card::Capture,
         json!({"kind":"intent","title":"T","statement":"S"}),
@@ -591,8 +611,9 @@ fn open_decisions_title_names_the_organization() {
     assert_eq!(open["name"], "open_decisions");
     assert_eq!(open["title"], "Acme Labs decisions");
     assert_eq!(open["annotations"]["title"], "Acme Labs decisions");
-    for (card, tool) in Card::ALL.into_iter().zip(&tools).skip(1) {
-        assert_eq!(tool["title"], card.title(), "{}", card.name());
+    // Only open_decisions names the organization; the other titles are the same actions.
+    for (tool, plain) in tools.iter().zip(tools_json()).skip(1) {
+        assert_eq!(tool["title"], plain["title"], "{}", tool["name"]);
     }
     assert_eq!(
         tools_json()[0]["title"],

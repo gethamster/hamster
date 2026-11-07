@@ -392,8 +392,9 @@ fn suggestion(receiver: &str) -> Value {
 
 /// How a ChatGPT watch responds to each event, which the person approves with their yes:
 /// ChatGPT follows the person's instructions for a watch, and an event carries only facts.
-/// A decision is told in text first and its card opens only on request.
-const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it and its Studio link, and I offer to open it. I open its decision card only when you ask. When a delivery thread or a Discovery ask needs your answer, I tell you the question and send your answer back. When a delivery thread completes, or its change is submitted, approved, merged or held, I show you its card, with the walkthrough images, when the event offers it. Progress and failures get a line each.";
+/// A decision.requested event is told in text, and its card opens when the person asks to see
+/// it (with `show_decision`, as `onYes` says).
+const WATCH_INSTRUCTIONS: &str = "When a proposal is waiting for you, I tell you here in text: its title, who proposed it and its Studio link, and I open its decision card when you ask to see it. When a delivery thread or a Discovery ask needs your answer, I tell you the question and send your answer back. When a delivery thread completes, or its change is submitted, approved, merged or held, I show you its card, with the walkthrough images, when the event offers it. Progress and failures get a line each.";
 
 /// The offer a ChatGPT agent makes once, when it has subscribed to nothing yet: it subscribes
 /// itself, so the person only chooses what to watch, and approves how it tells them.

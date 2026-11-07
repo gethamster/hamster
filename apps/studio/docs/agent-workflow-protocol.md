@@ -302,8 +302,8 @@ instructions a Studio-configured routine is given.
   shows at the next movement; one listing covers at most 500 proposals. A listed proposal
   that starts waiting is read in full before it is sent, for `proposedBy`.
   Studio's suggested watch instructions tell the person in text first (the title, who
-  proposed it and `studioUrl`) and offer to open it; `show_decision` runs only when the
-  person asks, and its tool description says a `decision.requested` event is not that ask.
+  proposed it and `studioUrl`) and open the decision card with `show_decision` when the
+  person asks to see it.
   The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
   chat and a dot share one connection), and a dot run that called a card tool has ended
   with no reply (no documentation says whether that is a host limit), so text first means

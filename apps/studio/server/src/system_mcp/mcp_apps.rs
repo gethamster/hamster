@@ -845,52 +845,57 @@ impl Card {
         Self::ALL.into_iter().find(|card| card.name() == name)
     }
 
-    /// The card's own name, which a result's `_meta` carries for the view.
+    /// The card's own name, a noun as the journey names it (`JOURNEY` in
+    /// `web/src/mcp-apps-index.mjs`): a result's `_meta` carries it for the view, which heads a
+    /// fullscreen card with it.
     pub fn title(self) -> &'static str {
         match self {
             Card::OpenDecisions => "Decisions",
             Card::FindDecisions => "Find decisions",
             Card::ShowDecision => "Decision",
-            Card::Capture => "Capture to Supabuild",
+            Card::Capture => "Capture",
             Card::ShowThread => "Delivery thread",
             Card::GetGuidance => "Guidance",
         }
     }
 
-    /// The title `tools/list` gives the tool. ChatGPT labels a global entrypoint with it, so
-    /// `open_decisions` leads with the installation's organization: every connector would
-    /// otherwise add the same "Decisions" to the sidebar.
+    /// The title `tools/list` gives the tool: a short action, which hosts show when the model
+    /// calls it. ChatGPT labels a global entrypoint with it, so `open_decisions` names a place
+    /// instead and leads with the installation's organization: every connector would otherwise
+    /// add the same "Decisions" to the sidebar.
     fn listed_title(self, organization: Option<&str>) -> String {
         match (self, organization) {
             (Card::OpenDecisions, Some(name)) => entrypoint_title(name),
-            _ => self.title().to_owned(),
+            (Card::OpenDecisions, None) => self.title().to_owned(),
+            (Card::FindDecisions, _) => "Find decisions".to_owned(),
+            (Card::ShowDecision, _) => "Open decision".to_owned(),
+            (Card::Capture, _) => "Capture to Studio".to_owned(),
+            (Card::ShowThread, _) => "Show threads".to_owned(),
+            (Card::GetGuidance, _) => "Get guidance".to_owned(),
         }
     }
 
-    /// The routing sentence first: it is what the model weighs when choosing a tool.
+    /// What the tool returns, when to use it, then that card hosts show it as a card: hosts
+    /// without cards (`CARD_KINDS` includes unpinned ones) read the same description.
     fn description(self) -> &'static str {
         match self {
             Card::OpenDecisions => {
-                "Show your team's decisions as a card: proposals and captures waiting for a person, then accepted decisions. Use when the person opens the app or asks to see the team's decisions. Changes nothing."
+                "Returns your team's decisions: proposals and captures waiting for a person first, then accepted decisions, each with its standing. Use this when the person opens the app or asks to see or review the team's decisions. Card hosts show them as a card."
             }
             Card::FindDecisions => {
-                r#"Answer "what did we decide about X": search your team's decision records by words and show the matches as a card, each with its standing (accepted, proposed or historical) and a link. The card already lists the matches, so stop there; call show_decision only when the person asks to open one. Changes nothing."#
+                "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a Studio link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
             }
             Card::ShowDecision => {
-                "Show one decision record as a card: title, standing, rationale and what it supersedes or is constrained by, with a link to Studio; where the host supports it, a proposal's card lets the person accept or reject it themselves. Use when the person asks to open one decision or a proposed scope. A decision.requested event is not that ask: tell the person about the proposal in text, and open the card when they ask for it. Get document_id from find_decisions, open_decisions, a decision.requested event's documentId, or a Discovery answer that names a proposed document. Changes nothing."
+                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Studio link. Use this when the person asks to open one decision or proposed scope; its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or a Discovery answer that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it."
             }
             Card::Capture => {
-                concat!(
-                    "Capture a decision or intent from this conversation into your team's knowledge as a proposal. ",
-                    people_decide!(),
-                    ". The Discovery agent drafts it and checks it against existing decisions; the card tracks its progress. Use only when the person asks to save, record or capture something."
-                )
+                "Saves a decision or intent from this conversation to your team's knowledge as a proposal: the Discovery agent drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
             }
             Card::ShowThread => {
-                "Show a delivery thread's status as a card: what it is waiting for, its open questions and latest deliveries. Omit thread_id to list the project's threads. Use when the person asks about their threads, how one stands, or a pull request one opened. Changes nothing."
+                "Returns a delivery thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
             }
             Card::GetGuidance => {
-                "Show the guidance a feature or change must follow as a card: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use before planning or building something. Changes nothing."
+                "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
             }
         }
     }

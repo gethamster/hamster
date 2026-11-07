@@ -613,10 +613,10 @@ test("a content-only result reads its structuredContent from its JSON text", () 
 });
 
 test("a poll or answer result keeps the card's kind and Studio link, without toolInfo", () => {
-  const first = { ...ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind: "capture", title: "Capture to Supabuild" } } };
+  const first = { ...ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind: "capture", title: "Capture" } } };
   const polled = followUpResult(first, ok({ invocationId: "conv-1", status: "completed", result: { text: "Done" } }));
   assert.equal(cardKind(polled, ""), "capture");
-  assert.equal(cardMeta(polled).title, "Capture to Supabuild");
+  assert.equal(cardMeta(polled).title, "Capture");
   assert.equal(cardModel(cardKind(polled, ""), polled).studioUrl, KNOWLEDGE);
   const refused = followUpResult(first, { isError: true, structuredContent: { error: { code: "forbidden", message: "No." } } });
   assert.equal(cardModel(cardKind(refused, ""), refused).kind, "error");

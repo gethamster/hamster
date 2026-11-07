@@ -20,5 +20,5 @@
     "untrusted": ["inputRequests"]
   },
   "isError": false,
-  "_meta": { "supabuild/card": { "kind": "capture", "title": "Capture to Supabuild" } }
+  "_meta": { "supabuild/card": { "kind": "capture", "title": "Capture" } }
 }
