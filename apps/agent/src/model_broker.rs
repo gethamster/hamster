@@ -328,8 +328,12 @@ enum Attempt {
 }
 
 /// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
-/// keeps Studio's own reason; any other failure is final and says so, apart from a wait
-/// that ran out. The cause is logged first: the returned messages do not carry it.
+/// keeps Studio's own reason; any other failure is not waited out and says so, apart from
+/// a wait that ran out. None of these errors is terminal to Adam: they are `Other`, which
+/// it does not retry within the call but classifies `Recoverable`, so a conversation parks
+/// the turn and a task run's durable step retry reserves again. Nothing was sent, so that
+/// costs a permit, not a provider call. The cause is logged first: the returned messages
+/// do not carry it.
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
@@ -347,9 +351,10 @@ fn reservation_error(error: anyhow::Error) -> Attempt {
 }
 
 /// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
-/// Studio's refusals (4xx), internal errors and local checks stay terminal.
+/// Studio's refusals (4xx), internal errors and local checks are not waited out; they
+/// fail the attempt with an `Other` error (see [`reservation_error`]).
 ///
-/// "A late reservation is final" holds only on the direct transport, where a request
+/// Only on the direct transport is a late reservation not waited out: a request
 /// with no reply in time is a reqwest timeout, not a connect error. There the 75-second
 /// client timeout (`client_transport::scoped`) already outlasts the 60-second wait. On the
 /// relay transport the host relay turns its own 30-second upstream timeout into a 503
@@ -376,10 +381,11 @@ pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
 /// not admit the call, and the owner's relay only when it could not reach Studio or the
 /// broker. Like an unavailable reservation, it fails without that status once the wait
-/// runs out. Every other failure is final here, and a 502 marked [`OUTCOME_UNKNOWN`] also
-/// drops its status, so Adam's harness, which retries a 5xx, does not send it again
-/// either. Any other 502 (a provider error with a known status, such as a 429 or an
-/// overload) keeps its status and stays retryable.
+/// runs out. No other failure is waited out. A 502 marked [`OUTCOME_UNKNOWN`] becomes
+/// [`outcome_unknown_error`]: without a status in a conversation, so Adam's harness,
+/// which retries a 5xx, does not send it again, and with 425 in a task run, so Adam's
+/// durable step retry does not either. Any other status passes through as the broker
+/// gave it: a 502 for a provider error (a 429, an overload) stays retryable.
 fn broker_error(error: ModelError, mode: RunMode) -> Attempt {
     let outcome_unknown = match &error {
         ModelError::ApiCall {
