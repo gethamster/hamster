@@ -106,21 +106,27 @@ impl Authority {
         &self,
         mut response: reqwest::Response,
     ) -> Result<T, Error> {
+        if matches!(response.status().as_u16(), 502..=504) {
+            return Err(Error::Unavailable);
+        }
+        if response.status().is_client_error() {
+            return Err(Error::Rejected);
+        }
         if !response.status().is_success()
             || response
                 .content_length()
                 .is_some_and(|size| size > MAX_RESPONSE as u64)
         {
-            return Err(Error::Unavailable);
+            return Err(Error::Failed);
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| Error::Unavailable)? {
+        while let Some(chunk) = response.chunk().await.map_err(transport)? {
             if body.len().saturating_add(chunk.len()) > MAX_RESPONSE {
-                return Err(Error::Unavailable);
+                return Err(Error::Failed);
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)
+        serde_json::from_slice(&body).map_err(|_| Error::Failed)
     }
 
     fn endpoint(&self, value: &str) -> Result<Url, Error> {
@@ -153,7 +159,7 @@ impl Authority {
                     ))
                     .send()
                     .await
-                    .map_err(|_| Error::Unavailable)?,
+                    .map_err(transport)?,
             )
             .await?;
         if discovery.issuer != self.issuer {
@@ -167,7 +173,7 @@ impl Authority {
                     .get(self.endpoint(&discovery.jwks_uri)?)
                     .send()
                     .await
-                    .map_err(|_| Error::Unavailable)?,
+                    .map_err(transport)?,
             )
             .await?;
         *cached = Some(Metadata {
@@ -232,7 +238,7 @@ impl Authority {
             .form(&[("token", token), ("token_type_hint", "access_token")])
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(transport)?;
         #[derive(Deserialize)]
         struct Status {
             active: bool,
@@ -288,7 +294,7 @@ impl Authority {
             ])
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(transport)?;
         #[derive(Deserialize)]
         struct Response {
             access_token: String,
@@ -361,7 +367,7 @@ impl Authority {
             ])
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(transport)?;
         #[derive(Deserialize)]
         struct Response {
             access_token: String,
@@ -412,6 +418,18 @@ impl Authority {
             principal: verified.principal,
             expires_at: verified.expires_at,
         })
+    }
+}
+
+/// Only a connection that was never made or a reply that did not complete in time,
+/// including one that stalls mid-body past the client's timeout, means the identity
+/// service could not answer. A reply cut off after it began for any other reason is a
+/// failed answer.
+fn transport(error: reqwest::Error) -> Error {
+    if error.is_connect() || error.is_timeout() {
+        Error::Unavailable
+    } else {
+        Error::Failed
     }
 }
 

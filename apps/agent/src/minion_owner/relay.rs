@@ -47,18 +47,21 @@ pub(super) async fn credential(
 
 /// Studio or the identity service did not answer while the owner acted for the binding:
 /// no connection, a 5xx (Studio's proxy while its single replica restarts, or Studio's
-/// own 500), a timeout, a reply cut off mid-body, or the identity service unavailable.
-/// Waiting may help, and a retry is safe: issuing the binding's credential only records an
+/// own 500), a timeout, a reply cut off mid-body, or the identity service unavailable or
+/// failing to serve the request (`system_identity::Error::Unavailable` or `Failed`: no
+/// connection, no reply in time, a 5xx, a reply cut off mid-body). Waiting may help, and a retry is safe: issuing the binding's credential only records an
 /// expiring token and reconciles its principal once, and the model relay's authorize step
 /// only reads the permit. Unlike the broker's claim, neither commits anything a retry
 /// would duplicate or strand. Anything Studio did answer is final: its 4xx (a revoked or
 /// retired binding, a refused permit), a complete reply the owner cannot read, or a
-/// credential that fails its own checks (stale). Waiting would not change those.
+/// credential that fails its own checks (stale), and the identity service rejecting the
+/// owner's client with a 4xx (`system_identity::Error::Rejected`, such as a 401 for
+/// misconfigured client credentials). Waiting would not change those.
 pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<system_identity::Error>(),
-            Some(system_identity::Error::Unavailable)
+            Some(system_identity::Error::Unavailable | system_identity::Error::Failed)
         ) || cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
             !error
                 .status()
@@ -367,9 +370,10 @@ mod tests {
         serve.abort();
     }
 
-    /// A callback, such as a model reservation, waits for Studio whenever Studio did not
-    /// answer the token step (no connection, its own 500, the identity service down). A
-    /// revoked or stale binding answers 403 so the caller fails at once.
+    /// A callback, such as a model reservation, waits for Studio whenever Studio or the
+    /// identity service did not answer the token step (no connection, a 500, the identity
+    /// service down). A revoked or stale binding, or an identity service that rejects the
+    /// owner's client, answers 403 so the caller fails at once.
     #[tokio::test]
     async fn a_refused_binding_fails_a_callback_at_once_and_studio_down_is_unavailable() {
         let binding = uuid::Uuid::new_v4();
@@ -409,10 +413,28 @@ mod tests {
             .await;
         let down = format!("http://{}", crate::model_broker::stream_fixture::REFUSED);
         let identity = system_identity::test_util::IdentityFixture::start().await;
-        // An identity configuration whose issuer refuses every connection.
-        let issuer_down = tempfile::tempdir().unwrap();
+        // Identity configurations whose issuer refuses every connection, answers 500 to
+        // everything, or answers 401 to everything, as it does for a misconfigured client.
+        let issuers = tempfile::tempdir().unwrap();
         let identity_down =
-            system_identity::test_util::configuration(issuer_down.path(), &down, "test-agent");
+            system_identity::test_util::configuration(issuers.path(), &down, "down");
+        let failing_identity = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing_identity)
+            .await;
+        let identity_failing = system_identity::test_util::configuration(
+            issuers.path(),
+            &failing_identity.uri(),
+            "failing",
+        );
+        let rejecting = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&rejecting)
+            .await;
+        let identity_rejecting =
+            system_identity::test_util::configuration(issuers.path(), &rejecting.uri(), "rejected");
         let vaults = tempfile::tempdir().unwrap();
         for (system_url, identity, expected, case) in [
             (revoked.uri(), &identity.path, 403, "the binding is revoked"),
@@ -435,6 +457,20 @@ mod tests {
                 &identity_down,
                 503,
                 "the identity service is down",
+            ),
+            // A revoked binding would be 403: only the identity service's 500 makes it 503.
+            (
+                revoked.uri(),
+                &identity_failing,
+                503,
+                "the identity service answers 500",
+            ),
+            // Studio is down too: only the identity service's answer can make this 403.
+            (
+                down.clone(),
+                &identity_rejecting,
+                403,
+                "the identity service answers 401",
             ),
         ] {
             let callbacks = Callbacks {

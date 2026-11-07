@@ -111,8 +111,23 @@ pub enum Error {
     InvalidTrust,
     #[error("invalid access token")]
     InvalidToken,
+    /// The identity service could not answer: no connection, no complete reply within
+    /// the client's timeout (a reply that stalls past it included), or a 502-504 from its
+    /// proxy. Waiting for it may help. Also returned when the local clock or random
+    /// source fails.
     #[error("identity service unavailable")]
     Unavailable,
+    /// The identity service refused the request with a 4xx, such as a 401 for rejected
+    /// client credentials. The service answered and turned the client away: waiting will
+    /// not change it.
+    #[error("identity service rejected the request")]
+    Rejected,
+    /// The identity service answered, but not with a usable reply: a non-2xx other than a
+    /// 4xx or a 502-504 (such as its own 500), an oversized body, a reply cut off before
+    /// its end (other than by the timeout), or a body that is not the expected JSON. It
+    /// did not refuse the client, but it did not serve it either.
+    #[error("identity service request failed")]
+    Failed,
 }
 
 /// Select one signing key for a supported asymmetric OIDC algorithm.

@@ -226,8 +226,9 @@ step commits anything a retry would duplicate or strand: authorize only reads th
 permit, which stays unclaimed and expires on its own, and the token step records an
 expiring token. That differs from the broker's claim, where Studio's 500 or a late reply
 may follow a committed lease. A revoked or stale binding, a refused permit (a 4xx from
-Studio), a complete reply the owner cannot read, or an invalid request gets 403 at
-once. Once the broker may have received the request, a
+Studio), a complete reply the owner cannot read, an identity service that rejects the
+owner's client (a 4xx, such as a 401 for misconfigured client credentials), or an
+invalid request gets 403 at once. Once the broker may have received the request, a
 failure gets 502 with the error type `model_relay_outcome_unknown`. The native client
 fails that call, and a body interrupted after headers, as final (without an HTTP status
 in a conversation, with 425 in a task run), so neither its wait nor the harness retry

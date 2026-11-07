@@ -100,8 +100,10 @@ enum Failure {
     /// token or authorize step, or no connection to the broker was made. 503, the broker's
     /// own "Studio could not admit", so the caller may reserve a fresh call.
     NotSent(anyhow::Error),
-    /// Studio refused the binding or permit, the binding is stale, or the request is
-    /// invalid. Nothing reached the broker and waiting will not change that: 403.
+    /// Studio refused the binding or permit, the binding is stale, the identity service
+    /// rejected the client (a 4xx, such as a 401 for misconfigured client credentials), or
+    /// the request is invalid. Nothing reached the broker and waiting will not change
+    /// that: 403.
     Refused(anyhow::Error),
     /// The broker may have received the request, so its outcome is unknown: 502, the
     /// broker's own status for an unknown outcome. Never replayed.
@@ -430,9 +432,10 @@ mod tests {
         format!("http://{}", crate::model_broker::stream_fixture::REFUSED)
     }
 
-    /// Before forwarding, Studio not answering (no connection, its proxy's 502-504, its own
-    /// 500) is a 503 the guest may wait out. A revoked or stale binding is a 403 that
-    /// fails at once. None of these reach the broker.
+    /// Before forwarding, Studio or the identity service not answering (no connection, a
+    /// proxy's 502-504, Studio's or the identity service's own 500) is a 503 the guest may
+    /// wait out. A revoked or stale binding, or an identity service that rejects the
+    /// client with a 4xx, is a 403 that fails at once. None of these reach the broker.
     #[tokio::test]
     async fn studio_down_before_forwarding_is_not_sent_and_a_refused_binding_is_final() {
         let binding = uuid::Uuid::new_v4();
@@ -468,16 +471,65 @@ mod tests {
             .mount(&stale)
             .await;
         let identity = system_identity::test_util::IdentityFixture::start().await;
-        for (studio, expected, case) in [
-            (closed_port(), 503, "Studio refuses the connection"),
-            (restarting.uri(), 503, "Studio's proxy answers 503"),
-            (failing.uri(), 503, "Studio answers 500"),
-            (revoked.uri(), 403, "the binding is revoked"),
-            (stale.uri(), 403, "the binding is stale"),
+        let issuers = tempfile::tempdir().unwrap();
+        let identity_down =
+            system_identity::test_util::configuration(issuers.path(), &closed_port(), "down");
+        let identity_answering = |status: u16, subject: &str| {
+            let issuers = issuers.path().to_owned();
+            let subject = subject.to_owned();
+            async move {
+                let server = MockServer::start().await;
+                Mock::given(wiremock::matchers::any())
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+                let path =
+                    system_identity::test_util::configuration(&issuers, &server.uri(), &subject);
+                (server, path)
+            }
+        };
+        let (_rejecting, identity_rejecting) = identity_answering(401, "rejected").await;
+        let (_failing_identity, identity_failing) = identity_answering(500, "failing").await;
+        // The identity rows use a Studio that refuses connections, so only the identity
+        // service's answer can turn them into a 403.
+        for (studio, identity, expected, case) in [
+            (
+                closed_port(),
+                &identity.path,
+                503,
+                "Studio refuses the connection",
+            ),
+            (
+                restarting.uri(),
+                &identity.path,
+                503,
+                "Studio's proxy answers 503",
+            ),
+            (failing.uri(), &identity.path, 503, "Studio answers 500"),
+            (revoked.uri(), &identity.path, 403, "the binding is revoked"),
+            (stale.uri(), &identity.path, 403, "the binding is stale"),
+            (
+                closed_port(),
+                &identity_down,
+                503,
+                "the identity service is down",
+            ),
+            (
+                closed_port(),
+                &identity_failing,
+                503,
+                "the identity service answers 500",
+            ),
+            (
+                closed_port(),
+                &identity_rejecting,
+                403,
+                "the identity service answers 401",
+            ),
         ] {
             let broker = MockServer::start().await;
             let config = Config::plain(broker.uri(), "a".repeat(64));
-            let identity = system_identity::ServiceClient::load(&identity.path).unwrap();
+            let identity = system_identity::ServiceClient::load(identity).unwrap();
             let guest = guest_with_pending_request().await;
             let owner = tokio::spawn({
                 let url = guest.url.clone();

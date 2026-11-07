@@ -209,3 +209,116 @@ async fn live_authorization_refuses_revocation_and_changed_subject() {
         );
     }
 }
+
+/// Only an identity service that could not answer is `Unavailable`: no connection, no
+/// reply within the client timeout, or a 502-504 from its proxy. A 4xx, such as a 401
+/// for bad client credentials, is `Rejected`. Any other answer that is not a usable reply
+/// (its own 500, an oversized body, a reply cut off after it began, a body that is not
+/// the expected JSON) is `Failed`.
+#[tokio::test]
+async fn only_an_unreachable_identity_service_is_unavailable() {
+    enum Issuer {
+        Answers(ResponseTemplate),
+        CutsOffItsReply,
+        RefusesConnection,
+    }
+    let oversized = "x".repeat(MAX_RESPONSE + 1);
+    let mut misread = Vec::new();
+    for (issuer, expected, case) in [
+        (
+            Issuer::Answers(ResponseTemplate::new(401)),
+            Error::Rejected,
+            "401",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(400)),
+            Error::Rejected,
+            "400",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(500)),
+            Error::Failed,
+            "500",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(200).set_body_string(oversized)),
+            Error::Failed,
+            "an oversized body",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(200).set_body_string("not json")),
+            Error::Failed,
+            "a body that is not JSON",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(502)),
+            Error::Unavailable,
+            "502",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(503)),
+            Error::Unavailable,
+            "503",
+        ),
+        (
+            Issuer::Answers(ResponseTemplate::new(504)),
+            Error::Unavailable,
+            "504",
+        ),
+        (Issuer::CutsOffItsReply, Error::Failed, "a reply cut off"),
+        // The client gives the issuer a fixed 5 seconds for the whole exchange, so this
+        // case waits that out, as the broker's late-claim case does.
+        (
+            Issuer::Answers(ResponseTemplate::new(200).set_delay(Duration::from_secs(6))),
+            Error::Unavailable,
+            "no reply in time",
+        ),
+        (
+            Issuer::RefusesConnection,
+            Error::Unavailable,
+            "connection refused",
+        ),
+    ] {
+        let (server, authority, _, _) = setup().await;
+        let authority = match issuer {
+            Issuer::Answers(response) => {
+                Mock::given(method("POST"))
+                    .and(path("/token"))
+                    .respond_with(response)
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                authority
+            }
+            // Discovery's reply promises more body than it sends before the connection
+            // closes.
+            Issuer::CutsOffItsReply => {
+                use std::io::{Read, Write};
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let issuer = format!("http://{}", listener.local_addr().unwrap());
+                std::thread::spawn(move || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let _ = socket.read(&mut [0; 4096]);
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{");
+                });
+                Authority::new(&issuer, None).unwrap()
+            }
+            Issuer::RefusesConnection => {
+                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let issuer = format!("http://{}", closed.local_addr().unwrap());
+                drop(closed);
+                Authority::new(&issuer, None).unwrap()
+            }
+        };
+        let principal = Principal::new(authority.issuer.clone(), "agent-123").unwrap();
+        let error = authority
+            .client_credentials(&principal, "system", &["system:call"], "client", "bad", 60)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{case}: the grant succeeded"));
+        if error != expected {
+            misread.push(format!("{case}: {error:?}"));
+        }
+    }
+    assert!(misread.is_empty(), "{misread:#?}");
+}
