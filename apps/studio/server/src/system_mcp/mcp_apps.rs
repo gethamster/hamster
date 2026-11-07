@@ -431,7 +431,7 @@ impl ChangeAction {
             ),
             ChangeAction::Approve => (
                 json!({
-                    "change_id": {"type":"string","maxLength":200,"pattern":"^((submission|thread|revision):[0-9a-fA-F-]{36}|github:[1-9][0-9]*:[1-9][0-9]*)$","description":"The change to approve: submission:<submissionId>, or github:<repositoryId>:<number> for a pull request"},
+                    "change_id": {"type":"string","maxLength":200,"pattern":"^(submission:[0-9a-fA-F-]{36}|github:[1-9][0-9]*:[1-9][0-9]*)$","description":"The change to approve: submission:<submissionId>, or github:<repositoryId>:<number> for a pull request"},
                     "head_sha": head, "operation_id": operation, "approval": approval,
                     "base_sha": sha("A pull request's exact base, its sourceChange.baseSha; required for github: changes"),
                 }),
@@ -885,6 +885,9 @@ impl Card {
 
     /// `capture`'s one effect is a proposed document that changes nothing until a person
     /// accepts it; its key comes from its content, and the Discovery turn may use the web.
+    /// `show_thread` stays read-only though each read mints card approvals and prunes old ones
+    /// (`approvals::mint`): those rows change nothing the person sees, and a write hint would
+    /// make hosts ask before every card read, merge polling included.
     fn annotations(self) -> ToolAnnotations {
         let (read_only, open_world) = match self {
             Card::Capture => (false, true),

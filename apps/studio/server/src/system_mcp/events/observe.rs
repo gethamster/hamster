@@ -163,7 +163,8 @@ pub struct ThreadKey {
     pub progress: String,
     /// Where the thread's change stands once it is in review: an Our Git submission pending,
     /// approved, merged or held, or a pull request merged (one already open was never
-    /// submitted here). Empty before that, and for a live branch no one submitted.
+    /// submitted here; a pull request is only ever pending, draft, closed or merged).
+    /// Empty before that, and for a live branch no one submitted.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
@@ -193,9 +194,7 @@ impl ThreadKey {
                     {
                         state.to_owned()
                     }
-                    Some(state @ ("approved" | "merged" | "held")) if id.starts_with("github:") => {
-                        state.to_owned()
-                    }
+                    Some("merged") if id.starts_with("github:") => "merged".to_owned(),
                     _ => String::new(),
                 }
             },
