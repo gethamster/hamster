@@ -495,9 +495,9 @@ pub(crate) async fn external(
             // The question text travels with the answer: a replacement generation
             // may not hold the turn that asked it.
             let message = format!(
-                "Shared question {question} (\"{}\") answered by verified member {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+                "Shared question {question} (\"{}\") answered by {}: {answer}. Continue the same work; this answer is clarification, not product acceptance.",
                 row.get::<String, _>("question"),
-                grant.actor_id
+                member_name(&mut tx, grant.actor_id).await?
             );
             sqlx::query(
                 "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
@@ -588,9 +588,9 @@ async fn stop_in_tx(
         }
         _ => {}
     }
-    sqlx::query("UPDATE team_work SET state='stopped',progress='Stopped by '||COALESCE((SELECT NULLIF(btrim(regexp_replace(name,'\\s+',' ','g')),'') FROM users WHERE id=$2),'a member')||'.'||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(actor)
+        .bind(format!("Stopped by {}.", member_name(tx, actor).await?))
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
@@ -611,6 +611,19 @@ async fn stop_in_tx(
         .execute(&mut **tx)
         .await?;
     Ok(())
+}
+
+/// How a stop's progress and an answer's delivery name a member: their display name on one
+/// line, or "a member" when no name can be read. People and the delivery agent read both,
+/// so the member's id never appears there.
+async fn member_name(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+) -> AppResult<String> {
+    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT NULLIF(btrim(regexp_replace(name,'\\s+',' ','g')),'') FROM users WHERE id=$1),'a member')")
+        .bind(actor)
+        .fetch_one(&mut **tx)
+        .await?)
 }
 
 /// A member's message from Studio's thread composer, queued for the thread's

@@ -445,6 +445,23 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         before.len(),
         "a replayed retry adds no delivery"
     );
+    // An answer reaches the delivery agent's conversation, which members read, naming
+    // who answered by display name, never by id.
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-region','Which region ships first?',$3)")
+        .bind(question).bind(recovered).bind(actor).execute(pool).await?;
+    let answer = json!({"threadId":recovered,"questionId":question,"operationId":"answer-region","answer":"EU"});
+    external(&state, &grant, "team.answer", &answer).await?;
+    let answered: String =
+        sqlx::query_scalar("SELECT text FROM team_deliveries WHERE question_id=$1")
+            .bind(question)
+            .fetch_one(pool)
+            .await?;
+    assert!(
+        answered.contains("answered by Delivery contract: EU")
+            && !answered.contains(&actor.to_string()),
+        "{answered}"
+    );
     sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
         .bind(grant.id)
         .execute(pool)
