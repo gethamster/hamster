@@ -115,6 +115,22 @@ the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
 credential placeholders.
 
+Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
+the `system-local-walgit` image (WALGIT on a
+bundled RustFS store, pulled from the same registry as Zitadel) in the
+`supabuild-dev-our-git` container, with its repositories in the volume of the
+same name. A small edge (`supabuild-dev-our-git-edge`) in front of it adds the
+`Basic` challenge git needs, as Studio's Git edge does for hosted installs. It is optional: if it cannot start, the stack runs without it. Choose
+**Our Git** under a project's **Source** settings to create a
+repository or pick one, and its threads clone and push to it. Studio and the
+sandboxes both reach it on this machine's private LAN address at port 28691
+(plus the slot offset), because an Our Git credential may not go to a loopback
+address. The container is recreated when that address changes and is skipped when the
+machine has none. Its tokens are generated into `our-git/tokens.json` in the
+state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
+`STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+Docker must reach the published address; check firewall rules if threads cannot clone.
+
 Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
 `STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings

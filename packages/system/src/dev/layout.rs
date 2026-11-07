@@ -75,6 +75,7 @@ impl Slot {
             sandbox_access: shift(base.sandbox_access),
             github_callback: shift(base.github_callback),
             preparation: shift(base.preparation),
+            our_git: shift(base.our_git),
         }
     }
 
@@ -131,6 +132,8 @@ pub struct Ports {
     /// Listens only while `cargo dev github-app` runs.
     pub github_callback: u16,
     pub preparation: u16,
+    /// The bundled Our Git edge, published on the private LAN address.
+    pub our_git: u16,
 }
 
 impl Ports {
@@ -148,6 +151,7 @@ impl Ports {
         sandbox_access: 28796,
         github_callback: 28797,
         preparation: 28698,
+        our_git: 28691,
     };
 
     /// The services a running stack listens on.

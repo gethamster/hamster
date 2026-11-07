@@ -319,12 +319,13 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("STUDIO_SANDBOX_ACCESS_TENANT", slot().tenant()),
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
-    // An optional Our Git host (for example a local Git server) for project source.
+    // An external Our Git host, which replaces the stack's bundled one (`our_git.rs`).
     for key in [
         "STUDIO_OUR_GIT_URL",
         "STUDIO_OUR_GIT_ALLOWED_IPS",
         "STUDIO_OUR_GIT_MERGE_TOKEN",
         "STUDIO_OUR_GIT_READ_TOKEN",
+        "STUDIO_OUR_GIT_DELIVERY_TOKEN",
         "STUDIO_OUR_GIT_ENROLL_TOKEN",
     ] {
         if let Some(value) = env::var_os(key) {
@@ -480,6 +481,7 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
+    let our_git = super::our_git::ensure(layout);
     let minion_image = &artifacts.minion_image;
     identity::ensure(layout)?;
     gateway::ensure_pki(layout)?;
@@ -530,6 +532,9 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
                 "[dev] Dependency preparation unavailable ({error}); threads install normally"
             ),
         }
+    }
+    if let Some(our_git) = &our_git {
+        studio.envs(our_git.studio_environment());
     }
     supervisor.spawn("studio", &mut studio)?;
     wait_for(&mut supervisor, "studio", || listening(ports().studio))
@@ -638,10 +643,15 @@ pub(super) fn reset_slot(slot: Slot, state: &Path) -> Result<()> {
     // Its database lives in the PostgreSQL volume and its state under `state`.
     let identity = slot.container("identity");
     let _ = services::docker(&["rm", "-f", &identity]);
-    for volume in [slot.container("postgres"), slot.container("rustfs")] {
+    for volume in [
+        slot.container("postgres"),
+        slot.container("rustfs"),
+        slot.container("our-git"),
+    ] {
         let _ = services::docker(&["volume", "rm", &volume]);
     }
     let _ = services::docker(&["network", "rm", &identity]);
+    let _ = services::docker(&["network", "rm", &slot.container("our-git")]);
     remove_state(state)
 }
 

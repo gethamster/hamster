@@ -12,6 +12,7 @@ mod layout;
 mod leftovers;
 mod login;
 mod orphans;
+mod our_git;
 mod preparation;
 mod s3;
 mod secrets;
