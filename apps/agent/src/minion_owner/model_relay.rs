@@ -101,9 +101,10 @@ enum Failure {
     /// own "Studio could not admit", so the caller may reserve a fresh call.
     NotSent(anyhow::Error),
     /// Studio refused the binding or permit, the binding is stale, the identity service
-    /// rejected the client (a 4xx, such as a 401 for misconfigured client credentials), or
-    /// the request is invalid. Nothing reached the broker and waiting will not change
-    /// that: 403.
+    /// rejected the client (a 4xx, such as a 401 for misconfigured client credentials),
+    /// the TLS handshake with Studio or the identity service failed (an untrusted
+    /// certificate), or the request is invalid. Nothing reached the broker and waiting
+    /// will not change that: 403.
     Refused(anyhow::Error),
     /// The broker may have received the request, so its outcome is unknown: 502, the
     /// broker's own status for an unknown outcome. Never replayed.

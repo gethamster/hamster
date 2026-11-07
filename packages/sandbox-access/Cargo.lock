@@ -1777,6 +1777,7 @@ dependencies = [
  "libc",
  "reqwest",
  "ring",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",

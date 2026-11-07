@@ -206,6 +206,12 @@ impl ZitadelClient {
                 ),
                 None => "openid urn:zitadel:iam:org:project:id:zitadel:aud".into(),
             };
+            // Only the agent exchange asks for another audience (`agent_token`).
+            let token_for = if audience.is_some() {
+                TokenFor::Agent
+            } else {
+                TokenFor::Studio
+            };
             let r = self
                 .client
                 .post(format!("{}/oauth/v2/token", self.config.api_url))
@@ -224,6 +230,7 @@ impl ZitadelClient {
                     token_failure(
                         system_identity::Error::from_transport(error),
                         AppError::Unauthorized,
+                        token_for,
                         "Identity token service unavailable.",
                     )
                 })?;
@@ -231,6 +238,7 @@ impl ZitadelClient {
                 return Err(token_failure(
                     system_identity::Error::from_status(r.status()),
                     AppError::Unauthorized,
+                    token_for,
                     "Identity token service unavailable.",
                 ));
             }
@@ -238,6 +246,7 @@ impl ZitadelClient {
                 token_failure(
                     system_identity::Error::from_transport(error),
                     AppError::Unauthorized,
+                    token_for,
                     "Identity token service unavailable.",
                 )
             })?;
@@ -667,6 +676,7 @@ impl ZitadelClient {
                 token_failure(
                     system_identity::Error::from_transport(error),
                     AppError::Forbidden,
+                    TokenFor::Agent,
                     "Token exchange is unavailable.",
                 )
             })?;
@@ -674,6 +684,7 @@ impl ZitadelClient {
             return Err(token_failure(
                 system_identity::Error::from_status(response.status()),
                 AppError::Forbidden,
+                TokenFor::Agent,
                 "Token exchange is unavailable.",
             ));
         }
@@ -681,6 +692,7 @@ impl ZitadelClient {
             token_failure(
                 system_identity::Error::from_transport(error),
                 AppError::Forbidden,
+                TokenFor::Agent,
                 "Token exchange is unavailable.",
             )
         })?;
@@ -719,16 +731,37 @@ impl ZitadelClient {
         .await
     }
 }
+/// Whom a Zitadel token request serves, which decides how a failed TLS handshake reads.
+#[derive(Clone, Copy)]
+enum TokenFor {
+    /// Studio's own calls for signed-in users: a failed handshake is unavailable (503),
+    /// like Studio's other installation faults (an unreadable signing key), not a 401
+    /// that would make users look signed out.
+    Studio,
+    /// A sandbox agent's exchange: its owner waits out a 503 and fails a 4xx at once, so a
+    /// failed handshake, which waiting will not cure, is the refusal.
+    Agent,
+}
+
 /// Studio's answer for a Zitadel token request that did not succeed, read as the identity
 /// client reads its service ([`system_identity::Error::from_status`] and
-/// [`system_identity::Error::from_transport`]). Only a refusal (`Rejected`, a 4xx) is
-/// `refused`. A service that could not answer (`Unavailable`) or answered without a
-/// usable reply (`Failed`) is unavailable, a 503 the sandbox owner waits out, as its relays
-/// treat the identity service itself.
-fn token_failure(failure: system_identity::Error, refused: AppError, message: &str) -> AppError {
-    match failure {
-        system_identity::Error::Rejected => refused,
-        _ => AppError::Unavailable(message.into()),
+/// [`system_identity::Error::from_transport`]). A service that could not answer
+/// (`Unavailable`) or answered without a usable reply (`Failed`) is unavailable, a 503 the
+/// sandbox owner waits out, as its relays treat the identity service itself. Zitadel's
+/// refusal (`Rejected`, a 4xx) is `refused`. A failed TLS handshake (`InvalidTrust`)
+/// depends on whom the request serves ([`TokenFor`]).
+fn token_failure(
+    failure: system_identity::Error,
+    refused: AppError,
+    token_for: TokenFor,
+    message: &str,
+) -> AppError {
+    match (failure, token_for) {
+        (system_identity::Error::Unavailable | system_identity::Error::Failed, _)
+        | (system_identity::Error::InvalidTrust, TokenFor::Studio) => {
+            AppError::Unavailable(message.into())
+        }
+        _ => refused,
     }
 }
 fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
@@ -2063,6 +2096,31 @@ mod agent_exchange_tests {
             .await
             .unwrap_err();
         assert!(matches!(error, AppError::Unavailable(_)), "{error:?}");
+    }
+
+    /// A failed TLS handshake with Zitadel is a refusal for a sandbox agent, whose owner
+    /// would otherwise wait it out, but unavailable for Studio's own calls, where a 401
+    /// would make signed-in users look signed out.
+    #[test]
+    fn a_tls_failure_refuses_an_agent_and_is_unavailable_to_studio() {
+        use system_identity::Error::{Failed, InvalidTrust, Rejected, Unavailable};
+        let read = |failure, token_for| token_failure(failure, AppError::Forbidden, token_for, "x");
+        for token_for in [TokenFor::Studio, TokenFor::Agent] {
+            assert!(matches!(
+                read(Unavailable, token_for),
+                AppError::Unavailable(_)
+            ));
+            assert!(matches!(read(Failed, token_for), AppError::Unavailable(_)));
+            assert!(matches!(read(Rejected, token_for), AppError::Forbidden));
+        }
+        assert!(matches!(
+            read(InvalidTrust, TokenFor::Studio),
+            AppError::Unavailable(_)
+        ));
+        assert!(matches!(
+            read(InvalidTrust, TokenFor::Agent),
+            AppError::Forbidden
+        ));
     }
 }
 

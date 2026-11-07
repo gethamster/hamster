@@ -107,6 +107,9 @@ impl VerifiedToken {
 pub enum Error {
     #[error("invalid principal")]
     InvalidPrincipal,
+    /// The trust configuration is invalid: a misconfigured issuer, signing keys or
+    /// metadata, or a TLS handshake with the identity service that failed (its certificate
+    /// is not trusted, or it does not speak TLS). Waiting will not change it.
     #[error("invalid token trust configuration")]
     InvalidTrust,
     #[error("invalid access token")]
@@ -122,10 +125,12 @@ pub enum Error {
     /// not change it.
     #[error("identity service rejected the request")]
     Rejected,
-    /// The identity service answered, but not with a usable reply: a non-2xx other than a
-    /// 4xx or a 502-504 (such as its own 500), an oversized body, a reply cut off before
-    /// its end (other than by the timeout), or a body that is not the expected JSON. It
-    /// did not refuse the client, but it did not serve it either.
+    /// The request got no usable reply, though the service was not unreachable: a non-2xx
+    /// other than a 4xx or a 502-504 (such as the service's own 500), an oversized body, a
+    /// body that is not the expected JSON, or any other request error than a connect
+    /// failure (a reset during the handshake included), a failed TLS handshake or the
+    /// timeout, whether before the reply began (a connection reset once the request went
+    /// out) or after (a reply cut off). It was not refused, but it was not served either.
     #[error("identity service request failed")]
     Failed,
 }
@@ -133,8 +138,7 @@ pub enum Error {
 impl Error {
     /// How an identity service's non-2xx status reads: a 502-504 from its proxy is
     /// [`Error::Unavailable`], a 4xx is [`Error::Rejected`], and any other is
-    /// [`Error::Failed`]. Other clients of the same service (Studio's own Zitadel calls)
-    /// read it this way too.
+    /// [`Error::Failed`].
     #[must_use]
     pub fn from_status(status: reqwest::StatusCode) -> Self {
         match status.as_u16() {
@@ -144,19 +148,52 @@ impl Error {
         }
     }
 
-    /// How a failed request or body read reads: only a connection that was never made or
-    /// a reply that did not complete in time, including one that stalls mid-body past the
-    /// client's timeout, means the identity service could not answer. A reply cut off after
-    /// it began for any other reason, or one that does not decode, is a failed answer.
+    /// How a request error reads. A TLS handshake that failed is [`Error::InvalidTrust`],
+    /// though reqwest reports it as a connect error. Otherwise only a connection that was
+    /// never made, or a request that did not complete in time (including a reply that
+    /// stalls mid-body past the client's timeout), is [`Error::Unavailable`]; every other
+    /// error, whether before or after the reply began, is [`Error::Failed`].
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // Fits `map_err(Error::from_transport)`.
     pub fn from_transport(error: reqwest::Error) -> Self {
-        if error.is_connect() || error.is_timeout() {
+        if tls_handshake_failed(&error) {
+            Self::InvalidTrust
+        } else if error.is_connect() || error.is_timeout() {
             Self::Unavailable
         } else {
             Self::Failed
         }
     }
+}
+
+/// Whether `error` is a failed TLS handshake. reqwest reports the handshake as part of
+/// connecting (`is_connect`); a TLS error later in the exchange, such as a fatal alert
+/// while the body is read, is not one, and stays a failed request. The connector carries
+/// the `rustls::Error` inside nested `io::Error`s, reached through `get_ref`, which
+/// `source()` skips, so both are walked. A reset or close during the handshake carries a
+/// plain `io::Error` instead, so it stays a connect error. Should the wrapping change,
+/// this reads false and the failure stays a connect error (waited out): the safe
+/// direction. The tests against an untrusted certificate pin the current shape.
+#[must_use]
+pub fn tls_handshake_failed(error: &reqwest::Error) -> bool {
+    if !error.is_connect() {
+        return false;
+    }
+    let mut cause = std::error::Error::source(error);
+    while let Some(current) = cause {
+        let mut wrapped = Some(current);
+        while let Some(inner) = wrapped {
+            if inner.is::<rustls::Error>() {
+                return true;
+            }
+            wrapped = inner
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .map(|inner| inner as &(dyn std::error::Error + 'static));
+        }
+        cause = current.source();
+    }
+    false
 }
 
 /// Select one signing key for a supported asymmetric OIDC algorithm.

@@ -219,16 +219,22 @@ with its freshly issued binding token and `{ "permit": "..." }`. Studio rejects
 another sandbox's permit. The broker's existing claim and periodic authorization
 also recheck the recorded generation and underlying conversation/grant authority.
 The owner's reply status says whether the broker may have the request. It answers
-503 only when nothing was sent: Studio or the identity service did not answer while
-the owner issued the binding token or authorized the permit (no connection, a 5xx, a
-timeout, a reply cut off mid-body), or no connection to the broker was made. Neither
-step commits anything a retry would duplicate or strand: authorize only reads the
-permit, which stays unclaimed and expires on its own, and the token step records an
-expiring token. That differs from the broker's claim, where Studio's 500 or a late reply
-may follow a committed lease. A revoked or stale binding, a refused permit (a 4xx from
-Studio), a complete reply the owner cannot read, an identity service that rejects the
-owner's client (a 4xx, such as a 401 for misconfigured client credentials), or an
-invalid request gets 403 at once. Once the broker may have received the request, a
+503 only when nothing was sent: Studio did not answer while the owner issued the
+binding token or authorized the permit (no connection, a 5xx, a timeout, a reply cut
+off mid-body); the identity service did not answer or serve the owner's own identity
+calls (no connection, a timeout, any non-4xx error status, an oversized reply, a reply
+that is not the expected JSON, a request or reply broken off); or no connection to the
+broker was made. Neither step commits anything a retry would duplicate or strand:
+authorize only reads the permit, which stays unclaimed and expires on its own, and the
+token step records an expiring token. That differs from the broker's claim, where
+Studio's 500 or a late reply may follow a committed lease. A revoked or stale binding,
+a refused permit (a 4xx from Studio), a complete Studio reply the owner cannot read, an
+identity service that rejects the owner's client (a 4xx, such as a 401 for
+misconfigured client credentials), a failed TLS handshake with Studio or the identity
+service (an untrusted certificate: a misconfiguration, not an outage), or an invalid
+request gets 403 at once. Studio's own token exchange with its identity service reads
+the service the same way, so an identity outage reaches the owner as Studio's 503 and
+a refusal or failed TLS handshake as a 4xx. Once the broker may have received the request, a
 failure gets 502 with the error type `model_relay_outcome_unknown`. The native client
 fails that call, and a body interrupted after headers, as final (without an HTTP status
 in a conversation, with 425 in a task run), so neither its wait nor the harness retry

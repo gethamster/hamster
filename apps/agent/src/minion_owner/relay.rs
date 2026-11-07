@@ -45,18 +45,25 @@ pub(super) async fn credential(
     Ok(value)
 }
 
-/// Studio or the identity service did not answer while the owner acted for the binding:
-/// no connection, a 5xx (Studio's proxy while its single replica restarts, or Studio's
-/// own 500), a timeout, a reply cut off mid-body, or the identity service unavailable or
-/// failing to serve the request (`system_identity::Error::Unavailable` or `Failed`: no
-/// connection, no reply in time, a 5xx, a reply cut off mid-body). Waiting may help, and a retry is safe: issuing the binding's credential only records an
-/// expiring token and reconciles its principal once, and the model relay's authorize step
-/// only reads the permit. Unlike the broker's claim, neither commits anything a retry
-/// would duplicate or strand. Anything Studio did answer is final: its 4xx (a revoked or
-/// retired binding, a refused permit), a complete reply the owner cannot read, or a
-/// credential that fails its own checks (stale), and the identity service rejecting the
-/// owner's client with a 4xx (`system_identity::Error::Rejected`, such as a 401 for
-/// misconfigured client credentials). Waiting would not change those.
+/// Whether Studio or the identity service did not answer while the owner acted for the
+/// binding, so waiting may help:
+/// - Studio: no connection, a 5xx (its proxy while its single replica restarts, or its
+///   own 500), a timeout, or a reply cut off mid-body.
+/// - The identity service: `system_identity::Error::Unavailable` (no connection, no reply
+///   in time, a 502-504) or `Failed` (another non-4xx error status, an oversized body, a
+///   body that is not the expected JSON, a request or reply broken off).
+///
+/// A retry is safe: issuing the binding's credential only records an expiring token and
+/// reconciles its principal once, and the model relay's authorize step only reads the
+/// permit. Unlike the broker's claim, neither commits anything a retry would duplicate or
+/// strand.
+///
+/// Anything answered is final, because waiting would not change it: Studio's 4xx (a
+/// revoked or retired binding, a refused permit), a complete Studio reply the owner
+/// cannot read, a credential that fails its own checks (stale), the identity service's
+/// 4xx (`Rejected`, such as a 401 for misconfigured client credentials), and a failed
+/// TLS handshake with either (`InvalidTrust` from the identity client): an untrusted
+/// certificate is a misconfiguration, not an outage.
 pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
@@ -66,6 +73,7 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
             !error
                 .status()
                 .is_some_and(|status| status.is_client_error())
+                && !system_identity::tls_handshake_failed(error)
         })
     })
 }
@@ -370,10 +378,44 @@ mod tests {
         serve.abort();
     }
 
+    /// A Studio at `https://localhost` whose certificate no configured root signs.
+    async fn untrusted_tls_studio() -> String {
+        use tokio_rustls::rustls::{
+            self,
+            pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+        };
+        let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.cert.der().clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.signing_key.serialize_der())),
+        )
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let _ = acceptor.accept(socket).await;
+                });
+            }
+        });
+        format!("https://localhost:{port}")
+    }
+
     /// A callback, such as a model reservation, waits for Studio whenever Studio or the
     /// identity service did not answer the token step (no connection, a 500, the identity
-    /// service down). A revoked or stale binding, or an identity service that rejects the
-    /// owner's client, answers 403 so the caller fails at once.
+    /// service down). A revoked or stale binding, an identity service that rejects the
+    /// owner's client, or a Studio whose certificate is not trusted answers 403 so the
+    /// caller fails at once.
     #[tokio::test]
     async fn a_refused_binding_fails_a_callback_at_once_and_studio_down_is_unavailable() {
         let binding = uuid::Uuid::new_v4();
@@ -471,6 +513,13 @@ mod tests {
                 &identity_rejecting,
                 403,
                 "the identity service answers 401",
+            ),
+            // A misconfigured CA is not an outage: waiting will not cure it.
+            (
+                untrusted_tls_studio().await,
+                &identity.path,
+                403,
+                "Studio presents an untrusted certificate",
             ),
         ] {
             let callbacks = Callbacks {

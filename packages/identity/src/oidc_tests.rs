@@ -221,6 +221,7 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
         Answers(ResponseTemplate),
         CutsOffItsReply,
         RefusesConnection,
+        PresentsAnUntrustedCertificate,
     }
     let oversized = "x".repeat(MAX_RESPONSE + 1);
     let mut misread = Vec::new();
@@ -278,6 +279,12 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
             Error::Unavailable,
             "connection refused",
         ),
+        // A TLS failure is a misconfiguration, not an outage: waiting will not cure it.
+        (
+            Issuer::PresentsAnUntrustedCertificate,
+            Error::InvalidTrust,
+            "an untrusted certificate",
+        ),
     ] {
         let (server, authority, _, _) = setup().await;
         let authority = match issuer {
@@ -303,11 +310,10 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
                 });
                 Authority::new(&issuer, None).unwrap()
             }
-            Issuer::RefusesConnection => {
-                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let issuer = format!("http://{}", closed.local_addr().unwrap());
-                drop(closed);
-                Authority::new(&issuer, None).unwrap()
+            // Nothing listens on port 1, and no server bound to port 0 is ever given it.
+            Issuer::RefusesConnection => Authority::new("http://127.0.0.1:1", None).unwrap(),
+            Issuer::PresentsAnUntrustedCertificate => {
+                Authority::new(&untrusted_tls_issuer().await, None).unwrap()
             }
         };
         let principal = Principal::new(authority.issuer.clone(), "agent-123").unwrap();
@@ -321,4 +327,37 @@ async fn only_an_unreachable_identity_service_is_unavailable() {
         }
     }
     assert!(misread.is_empty(), "{misread:#?}");
+}
+
+/// An issuer at `https://localhost` whose certificate no configured root signs.
+async fn untrusted_tls_issuer() -> String {
+    use tokio_rustls::rustls::{
+        self,
+        pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+    };
+    let leaf = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.cert.der().clone()],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf.signing_key.serialize_der())),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let _ = acceptor.accept(socket).await;
+            });
+        }
+    });
+    format!("https://localhost:{port}")
 }
