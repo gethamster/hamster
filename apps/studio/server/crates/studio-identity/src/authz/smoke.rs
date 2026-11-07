@@ -330,6 +330,9 @@ async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
     // statement (it makes four round trips), so its bound holds only up to about a millisecond
     // a round trip; the predicate reads the same `authz_scope_grants`, so it catches a lost
     // fence on any link, and is asserted first.
+    // `authz_permission_expiry` isn't timed: it calls `authz_permission_valid` first, then reads
+    // the same fenced `authz_scope_grants`, so a lost fence already shows in the predicate's
+    // time; `postgres_policy_boundaries` checks its answer for every actor, resource and action.
     let (owner_evaluation, owner_predicate) =
         fastest_checks(&authz, &mut tx, owner, org, thread).await?;
     let (newcomer_evaluation, newcomer_predicate) =
