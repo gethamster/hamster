@@ -350,6 +350,94 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(first)
         .execute(pool)
         .await?;
+    // Failed work after a lost environment, as seen live: the member's message was
+    // delivered, System's continuation was then blocked sending to the failed session,
+    // and a later recovery queued another. Retrying the latest delivery, the one the
+    // thread's attention offers, sends both continuations to a new session in order;
+    // the member's message is neither withdrawn nor sent again.
+    let recovered = threads[1];
+    let member = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id,state,attempts) VALUES($1,$2,'member follow-up',$3,$4,'follow-up-1','delivered',1)")
+        .bind(member).bind(recovered).bind(actor).bind(grant.id).execute(pool).await?;
+    let lost = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id,state,attempts,failure_code) VALUES($1,$2,'System replaced this thread''s environment after generation 1','replacement:1:sandbox-a','blocked',1,'authority_or_session')")
+        .bind(lost).bind(recovered).execute(pool).await?;
+    let pending = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) VALUES($1,$2,'System restarted this thread''s environment after generation 2','replacement:2:sandbox-b')")
+        .bind(pending).bind(recovered).execute(pool).await?;
+    let conversation: Uuid = sqlx::query_scalar(
+        "UPDATE team_work SET state='failed' WHERE thread_id=$1 RETURNING conversation_id",
+    )
+    .bind(recovered)
+    .fetch_one(pool)
+    .await?;
+    sqlx::query("UPDATE agent_conversations SET harness_session_id='lost-session' WHERE id=$1")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'lost-session')")
+        .bind(conversation)
+        .execute(pool)
+        .await?;
+    let offered: Uuid = sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1 AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1")
+        .bind(recovered).fetch_one(pool).await?;
+    assert_eq!(offered, pending);
+    let deliveries = || async {
+        sqlx::query_as::<_, (Uuid, String, String, Option<String>, Option<Uuid>)>(
+            "SELECT id,state,text,failure_code,origin_actor_id FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        )
+        .bind(recovered)
+        .fetch_all(pool)
+        .await
+    };
+    let before = deliveries().await?;
+    let after_recovery =
+        json!({"threadId":recovered,"deliveryId":offered,"operationId":"retry-recovered"});
+    external(&state, &grant, "team.retry", &after_recovery).await?;
+    let (work_state, session_state, harness): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT w.state,s.state,c.harness_session_id FROM team_work w JOIN agent_conversations c ON c.id=w.conversation_id JOIN conversation_sessions s ON s.conversation_id=c.id WHERE w.thread_id=$1",
+    )
+    .bind(recovered)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (work_state.as_str(), session_state.as_str(), harness),
+        ("queued", "ended", None)
+    );
+    let after = deliveries().await?;
+    let states: Vec<(Uuid, &str, Option<&str>)> = after
+        .iter()
+        .map(|(id, state, _, code, _)| (*id, state.as_str(), code.as_deref()))
+        .collect();
+    assert_eq!(
+        &states[states.len() - 3..],
+        [
+            (member, "delivered", None),
+            (lost, "queued", None),
+            (pending, "queued", None)
+        ],
+        "the continuations go to the new session, and nothing is withdrawn or added"
+    );
+    assert_eq!(after.len(), before.len());
+    assert_eq!(
+        after.iter().find(|d| d.0 == member),
+        before.iter().find(|d| d.0 == member),
+        "the member's message is untouched"
+    );
+    assert_eq!(
+        sqlx::query(NEXT_DELIVERY)
+            .fetch_one(pool)
+            .await?
+            .get::<Uuid, _>("id"),
+        lost,
+        "the earlier continuation is sent first"
+    );
+    external(&state, &grant, "team.retry", &after_recovery).await?;
+    assert_eq!(
+        deliveries().await?.len(),
+        before.len(),
+        "a replayed retry adds no delivery"
+    );
     sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
         .bind(grant.id)
         .execute(pool)

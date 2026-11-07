@@ -915,6 +915,13 @@ async fn replacement_continuation(
     generation: i64,
     sandbox: &str,
 ) -> AppResult<()> {
+    // The thread's work row first, as `team.retry` takes it before any delivery: a
+    // retry that requeues continuations has then committed, or waits, and a lock the
+    // supersede below skips can only be a dispatch's.
+    sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
     let open: Vec<(Uuid, String)> = sqlx::query_as(

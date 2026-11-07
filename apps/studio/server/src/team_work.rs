@@ -27,6 +27,10 @@ mod validation;
 const SESSION_FAILED: &str = "session_failed";
 const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
+/// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
+/// budget, or their authority or session needed the reconciliation a retry performs.
+const RETRYABLE: &str =
+    "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -347,8 +351,8 @@ pub(crate) async fn external(
                 ));
             }
             let changed = if lifecycle == "failed" {
-                // A failed session is terminal. End it so the latest message is sent
-                // again to a new session, which is seeded with the thread's earlier turns.
+                // A failed session is terminal. End it so the next delivery goes to a new
+                // session, which is seeded with the thread's earlier turns.
                 let conversation: Uuid = work.get("conversation_id");
                 sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason=$2,ended_at=now() WHERE conversation_id=$1 AND state='active'")
                     .bind(conversation).bind(SESSION_FAILED).execute(&mut *tx).await?;
@@ -356,16 +360,38 @@ pub(crate) async fn external(
                     .bind(conversation)
                     .execute(&mut *tx)
                     .await?;
-                // Each delivery reaches the agent once under its own ID (a replay returns
-                // the stored receipt), so the latest message goes out as a new delivery
-                // under the thread owner's authority.
-                sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) SELECT $3,thread_id,text FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND state='delivered' AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2 AND state<>'withdrawn')")
-                    .bind(delivery).bind(thread).bind(Uuid::new_v4()).execute(&mut *tx).await?
+                let latest: Option<bool> = sqlx::query_scalar(&format!("SELECT state='delivered' FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state IN ('delivered','queued') OR {RETRYABLE}) AND sequence=(SELECT max(sequence) FROM team_deliveries WHERE thread_id=$2 AND state<>'withdrawn')"))
+                    .bind(delivery).bind(thread).fetch_optional(&mut *tx).await?;
+                match latest {
+                    // Each delivery reaches the agent once under its own ID (a replay
+                    // returns the stored receipt), so the latest message goes out as a
+                    // new delivery under the thread owner's authority. A System
+                    // continuation keeps its operation ID, so a later replacement still
+                    // supersedes the copy if it is not sent first; a member's operation
+                    // ID is theirs, and never moves to a System delivery.
+                    Some(true) => {
+                        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) SELECT $2,thread_id,text,CASE WHEN origin_actor_id IS NULL THEN operation_id END FROM team_deliveries WHERE id=$1")
+                            .bind(delivery).bind(Uuid::new_v4()).execute(&mut *tx).await?;
+                        true
+                    }
+                    // The latest never reached the agent, so it and the undelivered ones
+                    // before it go to the new session as they are, in order. After a lost
+                    // environment they are System's replacement continuations: they
+                    // describe the environment the new session runs in (files lost or
+                    // restored, validation to rerun) and tell it to continue from the
+                    // history it is seeded with, so none is withdrawn or sent twice.
+                    Some(false) => {
+                        sqlx::query(&format!("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE thread_id=$1 AND {RETRYABLE}"))
+                            .bind(thread).execute(&mut *tx).await?;
+                        true
+                    }
+                    None => false,
+                }
             } else {
-                sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND (state='exhausted' OR (state='blocked' AND failure_code='authority_or_session')) FOR UPDATE SKIP LOCKED)")
-                    .bind(delivery).bind(thread).execute(&mut *tx).await?
+                sqlx::query(&format!("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE id IN (SELECT id FROM team_deliveries WHERE id=$1 AND thread_id=$2 AND {RETRYABLE} FOR UPDATE SKIP LOCKED)"))
+                    .bind(delivery).bind(thread).execute(&mut *tx).await?.rows_affected() == 1
             };
-            if changed.rows_affected() != 1 {
+            if !changed {
                 return Err(AppError::Conflict(
                     "Only an exhausted or authority-blocked delivery, or the latest delivery of failed work, can be retried.".into(),
                 ));

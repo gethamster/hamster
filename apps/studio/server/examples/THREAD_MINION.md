@@ -190,7 +190,20 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. The thread's progress line reports the same recoveries.
+worst of them. The thread's progress line reports the same recoveries. A
+replacement locks the thread's `team_work` row before the supersede, as
+`team.retry` does before it touches a delivery, so the only lock the supersede
+skips is a dispatch's.
+
+A dispatch that sends a continuation to a session that has failed blocks it
+(`authority_or_session`), so failed work can end with continuations the agent never
+received after its last delivered message. They describe the environment a new
+session runs in, so `team.retry` on failed work does not withdraw them: retrying the
+latest delivery starts a new session, seeded with the thread's earlier turns, and
+sends every exhausted, authority-blocked or queued delivery to it as it is, in order.
+Nothing is sent twice and no member message is withdrawn. When the latest delivery
+was delivered, the retry sends a copy as a new delivery; a copied continuation keeps
+its operation ID, so a later replacement supersedes the copy like any unsent one.
 
 ## Team workspace
 

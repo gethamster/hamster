@@ -69,8 +69,10 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-A retry is a `create`: each call records a new keyed retry, and for failed work sends the
-latest message again as a new delivery, so the retried delivery is not always the record
+A retry is a `create`: each call records a new keyed retry, and for failed work starts a
+new session and sends the latest message again as a new delivery, or, when the latest
+never reached the agent (such as System's recovery notices after a lost environment),
+sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
 Work starts through Discovery: there is no way to create a thread, and knowledge is

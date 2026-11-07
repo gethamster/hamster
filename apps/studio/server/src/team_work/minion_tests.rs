@@ -1609,6 +1609,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { superseded_chain(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move { retried_continuation(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
     Ok(())
 }
 
@@ -1731,6 +1736,117 @@ async fn superseded_chain(
             && next.contains("restored from the code checkpoint")
             && next.contains("within the agreed 120s bound"),
         "{next}"
+    );
+    Ok(())
+}
+
+/// Failed work whose latest delivery is a continuation the agent was told: the retry's
+/// copy keeps the continuation's identity, so the next replacement supersedes it
+/// instead of sending a stale notice first. A replacement that races a retry waits
+/// for the retry's lock on the work row, then supersedes what the retry requeued.
+async fn retried_continuation(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'retry-1','tm-retry')")
+        .bind(thread).execute(pool).await?;
+    let activate = move |generation: i64, sandbox: &'static str| {
+        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
+            "sandboxName":"tm-retry","routeUrl":"http://127.0.0.1:18851/sandboxes/tm-retry/"})
+    };
+    let lost = |generation: i64| async move {
+        lifecycle_action(
+            state,
+            &json!({"action":"lost","threadId":thread,"generation":generation,"reason":"sandbox deleted"}),
+        )
+        .await
+    };
+    let continuations = |operation: &'static str| {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id=$2 ORDER BY sequence",
+        )
+        .bind(thread)
+        .bind(operation)
+        .fetch_all(pool)
+    };
+    let row = |state: &str, code: Option<&str>| (state.to_owned(), code.map(str::to_owned));
+    lost(1).await?;
+    lifecycle_action(state, &activate(2, "retry-2")).await?;
+    let told: Uuid = sqlx::query_scalar("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1 AND operation_id='replacement:1:retry-2' RETURNING id")
+        .bind(thread).fetch_one(pool).await?;
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let owner = Grant {
+        id: grant,
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    external(
+        state,
+        &owner,
+        "team.retry",
+        &json!({"threadId":thread,"deliveryId":told,"operationId":"retry-told"}),
+    )
+    .await?;
+    assert_eq!(
+        continuations("replacement:1:retry-2").await?,
+        [row("delivered", None), row("queued", None)],
+        "the retry's copy is still that continuation"
+    );
+    // Lost again before the copy is sent: the replacement supersedes the copy.
+    lost(2).await?;
+    lifecycle_action(state, &activate(3, "retry-3")).await?;
+    assert_eq!(
+        continuations("replacement:1:retry-2").await?,
+        [row("delivered", None), row("withdrawn", Some("superseded"))]
+    );
+    let notice: String = sqlx::query_scalar(
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        notice.contains("replaces the unsent notice for generation 1."),
+        "{notice}"
+    );
+    // A retry requeuing that notice holds the work row and the notice's row while a
+    // replacement is activated: the replacement waits, then supersedes it.
+    sqlx::query("UPDATE team_deliveries SET state='exhausted',attempts=5 WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'")
+        .bind(thread).execute(pool).await?;
+    let mut retry = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        .bind(thread)
+        .execute(&mut *retry)
+        .await?;
+    sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts WHERE thread_id=$1 AND operation_id='replacement:2:retry-3'")
+        .bind(thread).execute(&mut *retry).await?;
+    lost(3).await?;
+    let replacement = tokio::spawn({
+        let state = state.clone();
+        let input = activate(4, "retry-4");
+        async move { lifecycle_action(&state, &input).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !replacement.is_finished(),
+        "the replacement waits for the retry's work row"
+    );
+    retry.commit().await?;
+    replacement.await??;
+    assert_eq!(
+        continuations("replacement:2:retry-3").await?,
+        [row("withdrawn", Some("superseded"))],
+        "the requeued notice is superseded, not sent beside the new one"
     );
     Ok(())
 }
