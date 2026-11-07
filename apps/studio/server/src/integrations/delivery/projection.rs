@@ -70,19 +70,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         result["runId"] = json!(run(state, &scope).await?);
         result["backend"] = json!({"summary":public_summary::project(&summary),"inputsPending":!inputs_ready,"mergeCheckpoint":null});
         // A connected Run needs fresh projected evidence before a saved released
-        // phase can be reused. Preview/acceptance/release reads refine it below.
+        // phase can be reused. Preview/acceptance/release reads refine it below. The thread's
+        // projection derives stage and state from this phase and the summary's status.
         result["phase"] = json!("building");
-        if matches!(
-            summary["status"].as_str(),
-            Some("failed" | "paused" | "cancelled")
-        ) {
-            result["state"] = json!("Needs you");
-            result["stage"] = json!(match summary["status"].as_str() {
-                Some("failed") => "Execution failed",
-                Some("paused") => "Execution paused",
-                _ => "Execution cancelled",
-            })
-        }
         questions::project(
             state,
             &scope,
