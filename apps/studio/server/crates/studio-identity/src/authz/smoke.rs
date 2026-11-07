@@ -1,5 +1,6 @@
 //! Real database regression smoke; rolls all fixtures back.
 use super::*;
+use std::time::{Duration, Instant};
 #[tokio::test]
 #[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL"]
 async fn postgres_policy_smoke() -> anyhow::Result<()> {
@@ -238,6 +239,145 @@ async fn postgres_policy_scale() -> anyhow::Result<()> {
     );
     tx.rollback().await?;
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL; fixtures roll back"]
+async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let authz = Authorization::new(pool.clone()).await?;
+    let mut tx = pool.begin().await?;
+    let owner = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner scale smoke')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = authz.personal_org_in_tx(&mut tx, owner).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Owner scale',$3)")
+        .bind(project)
+        .bind(org)
+        .bind(format!("owner-scale-{project}"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    // A newcomer with the owner's organization roles who has created one thread, and the
+    // owner's first thread, both through the real grant path.
+    let newcomer = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner scale newcomer')")
+        .bind(newcomer)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(newcomer)
+        .execute(&mut *tx)
+        .await?;
+    for role in ["Organization administrator", "Content steward"] {
+        authz
+            .internal_grant(&mut tx, org, org, newcomer, role, "bootstrap", true)
+            .await?;
+    }
+    let (thread, first) = (Uuid::new_v4(), Uuid::new_v4());
+    for (resource, creator) in [(thread, owner), (first, newcomer)] {
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(resource).bind(org).bind(project).bind(creator).execute(&mut *tx).await?;
+        authz
+            .grant_owner_in_tx(&mut tx, org, resource, creator)
+            .await?;
+    }
+    // Bulk rows skip per-row triggers, whose cached plans assume the tables are still small.
+    sqlx::query("SET LOCAL session_replication_role=replica")
+        .execute(&mut *tx)
+        .await?;
+    // The rest of the organization: 20,000 members with 5 documents each, each document
+    // granted to its member.
+    sqlx::query("INSERT INTO users(id,name) SELECT md5($1||':member:'||i)::uuid,'Owner scale member' FROM generate_series(1,20000) i").bind(org.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) SELECT $1,md5($2||':member:'||i)::uuid FROM generate_series(1,20000) i").bind(org).bind(org.to_string()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) SELECT md5($1||':document:'||i)::uuid,$2,$2,'document',md5($1||':member:'||(i%20000+1))::uuid FROM generate_series(1,100000) i").bind(org.to_string()).bind(org).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT md5($1||':grant:'||i)::uuid,$2,md5($1||':document:'||i)::uuid,'user',md5($1||':member:'||(i%20000+1))::uuid,r.id,'allow' FROM generate_series(1,100000) i CROSS JOIN authz_roles r WHERE r.org_id=$2 AND r.name='Editor'").bind(org.to_string()).bind(org).execute(&mut *tx).await?;
+    // Statistics are taken before the owner's grants grow, as when an owner creates work faster
+    // than autovacuum analyzes it. They count the owner among the organization's ordinary
+    // members, with a handful of grants each.
+    sqlx::query(
+        "ANALYZE users, memberships, resources, authz_grants, authz_grant_lineage, authz_roles",
+    )
+    .execute(&mut *tx)
+    .await?;
+    // The owner's first thread's grants and their lineage, copied onto 1,200 more threads: one
+    // owner holding over 30,000 grants.
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) SELECT md5($1||':thread:'||i)::uuid,$2,$3,$3,'thread',$4 FROM generate_series(1,1200) i").bind(thread.to_string()).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source,expires_at) SELECT md5(g.id::text||':'||i)::uuid,g.org_id,md5($1||':thread:'||i)::uuid,g.subject_type,g.subject_id,g.role_id,g.effect,g.delegable,g.source,g.expires_at FROM authz_grants g CROSS JOIN generate_series(1,1200) i WHERE g.org_id=$2 AND g.resource_id=$3").bind(thread.to_string()).bind(org).bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_delegable,require_manage_access) SELECT md5(l.grant_id::text||':'||i)::uuid,l.org_id,l.issuer_id,l.authority_resource_id,l.required_actions,l.require_delegable,l.require_manage_access FROM authz_grant_lineage l JOIN authz_grants g ON g.id=l.grant_id CROSS JOIN generate_series(1,1200) i WHERE g.org_id=$1 AND g.resource_id=$2").bind(org).bind(thread).execute(&mut *tx).await?;
+    sqlx::query("SET LOCAL session_replication_role=origin")
+        .execute(&mut *tx)
+        .await?;
+    let grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2",
+    )
+    .bind(org)
+    .bind(owner)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert!(grants > 30_000, "the owner holds {grants} grants");
+
+    // With 0115's OFFSET 0 fences each grant lookup is an index lookup per ancestor, so a check
+    // costs the owner about what it costs the newcomer. In the pre-0115 join form, under these
+    // statistics, each check and each lineage check under it reads every grant the actor holds:
+    // the owner's checks cost about 13 times the newcomer's. The bound sits between the two and
+    // compares them in one database, so a slow machine slows both sides.
+    let (owner_evaluation, owner_predicate) =
+        fastest_checks(&authz, &mut tx, owner, org, thread).await?;
+    let (newcomer_evaluation, newcomer_predicate) =
+        fastest_checks(&authz, &mut tx, newcomer, org, first).await?;
+    println!(
+        "Owner with {grants} grants: every action={owner_evaluation:?}, authz_permission_valid={owner_predicate:?}; newcomer: every action={newcomer_evaluation:?}, authz_permission_valid={newcomer_predicate:?}"
+    );
+    assert!(
+        owner_evaluation < newcomer_evaluation * 6,
+        "every action for an owner of {grants} grants took {owner_evaluation:?}, against {newcomer_evaluation:?} for a newcomer"
+    );
+    assert!(
+        owner_predicate < newcomer_predicate * 6,
+        "authz_permission_valid for an owner of {grants} grants took {owner_predicate:?}, against {newcomer_predicate:?} for a newcomer"
+    );
+    tx.rollback().await?;
+    Ok(())
+}
+
+/// The fastest of five runs, after one to warm the caches, of one evaluation of every action
+/// on the resource and of the SQL predicate for `release`, both of which the actor holds.
+async fn fastest_checks(
+    authz: &Authorization,
+    conn: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    resource: Uuid,
+) -> anyhow::Result<(Duration, Duration)> {
+    let (mut evaluation, mut predicate) = (Duration::MAX, Duration::MAX);
+    for run in 0..6 {
+        let start = Instant::now();
+        let allowed = authz
+            .evaluate_all(conn, actor, org, resource, ACTIONS, false)
+            .await?;
+        let evaluated = start.elapsed();
+        assert!(allowed[ACTIONS.iter().position(|a| *a == "release").unwrap()]);
+        let start = Instant::now();
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT authz_permission_valid($1,$2,$3,'release',false,ARRAY[]::uuid[])",
+        )
+        .bind(org)
+        .bind(actor)
+        .bind(resource)
+        .fetch_one(&mut *conn)
+        .await?;
+        let checked = start.elapsed();
+        assert!(allowed, "the creator may release the thread");
+        if run > 0 {
+            evaluation = evaluation.min(evaluated);
+            predicate = predicate.min(checked);
+        }
+    }
+    Ok((evaluation, predicate))
 }
 
 #[tokio::test]

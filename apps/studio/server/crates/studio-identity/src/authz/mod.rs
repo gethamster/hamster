@@ -330,7 +330,7 @@ impl Authorization {
         }
         // A grant's lineage does not depend on the action checked (`authz_grant_valid` asks only
         // that the role holds it), so each candidate grant is validated once for every action.
-        // `authz_scope_grants` (migration 0116) is the one definition of the grants a check
+        // `authz_scope_grants` (migration 0118) is the one definition of the grants a check
         // weighs, shared with `authz_permission_valid` and `authz_permission_expiry`; its
         // OFFSET 0 fences keep each grant and parent an index lookup per ancestor.
         let rows=sqlx::query(r#"WITH scope_grants AS MATERIALIZED (SELECT * FROM authz_scope_grants($1,$3,$2)
