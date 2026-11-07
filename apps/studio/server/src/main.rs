@@ -173,7 +173,7 @@ async fn serve() -> anyhow::Result<()> {
     // Continuations from before migration 0117 are linked to their recovery; the task
     // stops once none is left.
     let continuation_links = tokio::spawn(studio::team_work::link_continuations(state.clone()));
-    // Our Git repositories created before migration 0120 get the base-branch rules
+    // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(studio::source::converge_policies(state.clone()));
     let update_poller = studio::system_updates::start_poller();

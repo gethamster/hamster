@@ -2062,6 +2062,7 @@ CREATE TABLE public.our_git_repositories (
     selected boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     legacy_policy boolean DEFAULT false NOT NULL,
+    policy_checked_at timestamp with time zone,
     CONSTRAINT our_git_repositories_base_branch_check CHECK (((length(base_branch) >= 1) AND (length(base_branch) <= 255))),
     CONSTRAINT our_git_repositories_full_name_check CHECK (((length(full_name) >= 3) AND (length(full_name) <= 255)))
 );

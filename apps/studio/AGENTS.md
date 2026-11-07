@@ -42,3 +42,4 @@ with explicit project/context; the user performs expired authentication.
     END IF;
   END $$;
   ```
+- Our Git repositories Studio created before migration 0121 are checked after Studio starts: `source::converge_policies` replaces the base-branch rule creation set before `system-source-no-delete` existed, then sets `our_git_repositories.policy_checked_at`, as creation does for every later repository. No operator step. `releases/9cb313c0…` shipped 0120 with an UPDATE marking those repositories in `legacy_policy`; 0120 is now schema-only (a recorded revision) and nothing reads that column. A later release drops `legacy_policy`.
