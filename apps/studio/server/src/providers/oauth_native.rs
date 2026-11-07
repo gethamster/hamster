@@ -31,7 +31,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// code reads as taken: the status poll reports the token or the client's exit, and a
 /// rejection that comes later ends the attempt with an error, since its new link can
 /// no longer reach the member.
-const CODE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+const CODE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CODE: usize = 4096;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_AUTH: usize = 65_536;
@@ -61,17 +61,21 @@ pub(super) enum CodeOutcome {
 
 type CodeRequest = (String, oneshot::Sender<AppResult<CodeOutcome>>);
 
-/// Delivers pasted codes to the sign-in client that owns the attempt.
-pub(super) struct CodeEntry(mpsc::Sender<CodeRequest>);
+/// Delivers pasted codes to the sign-in client that owns the attempt, waiting up to
+/// `wait` for its verdict.
+pub(super) struct CodeEntry {
+    codes: mpsc::Sender<CodeRequest>,
+    wait: Duration,
+}
 
 impl CodeEntry {
     pub(super) async fn submit(&self, code: String) -> AppResult<CodeOutcome> {
         let (reply, outcome) = oneshot::channel();
-        self.0
+        self.codes
             .send((code, reply))
             .await
             .map_err(|_| unavailable("This sign-in has stopped. Start again."))?;
-        match tokio::time::timeout(CODE_TIMEOUT, outcome).await {
+        match tokio::time::timeout(self.wait, outcome).await {
             Ok(Ok(result)) => result,
             // The client closed or is still working; the status poll reports the result.
             _ => Ok(CodeOutcome::Submitted),
@@ -85,7 +89,10 @@ pub(super) async fn start(library: &str, hosted: bool) -> AppResult<NativeLogin>
     tokio::time::timeout(START_TIMEOUT, async {
         match library {
             "codex" => codex().await,
-            "claude-code" => claude(executable("SYSTEM_CLAUDE_BINARY", "claude")?, hosted).await,
+            "claude-code" => {
+                let binary = executable("SYSTEM_CLAUDE_BINARY", "claude")?;
+                claude(binary, hosted, CODE_TIMEOUT).await
+            }
             _ => Err(AppError::Invalid(
                 "This provider has no native sign-in flow.".into(),
             )),
@@ -799,7 +806,7 @@ async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> 
     )))
 }
 
-async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
+async fn claude(binary: PathBuf, hosted: bool, code_wait: Duration) -> AppResult<NativeLogin> {
     let directory = private_directory()?;
     if hosted {
         ensure_pinned_claude(&binary, directory.path()).await?;
@@ -836,7 +843,10 @@ async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
         (
             link.url.clone(),
             Some((link, requests)),
-            Some(CodeEntry(codes)),
+            Some(CodeEntry {
+                codes,
+                wait: code_wait,
+            }),
         )
     } else {
         let url = loop {
@@ -1081,7 +1091,9 @@ mod claude_tests {
     #[tokio::test]
     async fn hosted_sign_in_types_the_pasted_code_into_the_client() {
         let directory = tempfile::tempdir().unwrap();
-        let login = claude(fake_claude(directory.path()), true).await.unwrap();
+        let login = claude(fake_claude(directory.path()), true, CODE_TIMEOUT)
+            .await
+            .unwrap();
         assert!(
             login
                 .authorization_url
@@ -1113,12 +1125,16 @@ mod claude_tests {
         assert_eq!(values["token"], "sk-ant-oat01-fake_token");
     }
 
+    /// A short code wait so the late-verdict tests outlast it without waiting the
+    /// production 30 seconds.
+    const TEST_CODE_WAIT: Duration = Duration::from_secs(2);
+
     /// Runs a hosted sign-in whose client rejects `bad#one` and restarts with the given
     /// delays, and checks that a new link the member can no longer receive ends the attempt.
     async fn late_restart_ends_the_sign_in(reject_after: u64, restart_after: u64) {
         let directory = tempfile::tempdir().unwrap();
         let fake = fake_claude_slow(directory.path(), reject_after, restart_after);
-        let login = claude(fake, true).await.unwrap();
+        let login = claude(fake, true, TEST_CODE_WAIT).await.unwrap();
         let entry = login.code_entry.unwrap();
         let completion = tokio::spawn(login.completion);
         // The client is still deciding when the wait ends, so the paste reads as taken.
@@ -1140,19 +1156,21 @@ mod claude_tests {
 
     #[tokio::test]
     async fn a_rejection_after_the_code_wait_ends_the_sign_in_with_an_error() {
-        late_restart_ends_the_sign_in(CODE_TIMEOUT.as_secs() + 2, 0).await;
+        late_restart_ends_the_sign_in(TEST_CODE_WAIT.as_secs() + 2, 0).await;
     }
 
     #[tokio::test]
     async fn a_restart_after_the_code_wait_ends_the_sign_in_with_an_error() {
         // The rejection arrives while the member still waits; the new link does not.
-        late_restart_ends_the_sign_in(0, CODE_TIMEOUT.as_secs() + 2).await;
+        late_restart_ends_the_sign_in(0, TEST_CODE_WAIT.as_secs() + 2).await;
     }
 
     #[tokio::test]
     async fn local_sign_in_keeps_the_loopback_link() {
         let directory = tempfile::tempdir().unwrap();
-        let login = claude(fake_claude(directory.path()), false).await.unwrap();
+        let login = claude(fake_claude(directory.path()), false, CODE_TIMEOUT)
+            .await
+            .unwrap();
         assert!(
             login
                 .authorization_url
@@ -1171,12 +1189,12 @@ mod claude_tests {
         let pinned = format!("'{} (Claude Code)'", claude_pin());
         assert!(script.contains(&pinned));
         std::fs::write(&fake, script.replace(&pinned, "'0.0.0 (Claude Code)'")).unwrap();
-        let refused = claude(fake.clone(), true).await.err();
+        let refused = claude(fake.clone(), true, CODE_TIMEOUT).await.err();
         assert!(
             matches!(&refused, Some(AppError::Unavailable(message)) if message.contains(claude_pin())),
             "{refused:?}"
         );
         // A local sign-in takes the loopback link and reads no paste-code screen.
-        assert!(claude(fake, false).await.is_ok());
+        assert!(claude(fake, false, CODE_TIMEOUT).await.is_ok());
     }
 }
