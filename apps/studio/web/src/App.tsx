@@ -27,6 +27,7 @@ import { PageContent } from "./components/PageContent";
 import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { LoadingPulse } from "./components/LoadingPulse";
+import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
@@ -92,9 +93,16 @@ function WorkspaceApp() {
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<ThreadSummary[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
+  // Whether a poll answered for this organization; until then the list shows the tab cache.
+  const loadedRef = useRef(false);
   // The list holds summaries; the open thread's full detail (messages, members, records) is read on its own.
   const [detail,setDetail] = useState<ThreadDetail|null>(null);
   const detailRef = useRef(detail); detailRef.current = detail;
+  // Details already read on this page, shown at once when their thread opens again while its own poll refreshes them.
+  const detailCache = useRef(new Map<string,ThreadDetail>());
+  useEffect(()=>{if(detail)detailCache.current.set(detail.id,detail);},[detail]);
+  const [nextCursor,setNextCursor] = useState<string|null>(null);
+  const [loadingMore,setLoadingMore] = useState(false);
   const listPending = useRef(false), listGeneration = useRef(0);
   const detailPending = useRef(false), detailGeneration = useRef(0);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
@@ -139,8 +147,11 @@ function WorkspaceApp() {
     const next={...listPreference,...patch};setListPreference(next);
     if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
   }
+  const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
+  const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
   useEffect(()=>{
-    setItems([]);setLoading(true);setLoaded(false);createdRef.current=[];
+    // The tab's last first page shows at once; the first poll replaces it.
+    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);createdRef.current=[];
     if(!orgId){setLoading(false);return;}
     const controller=new AbortController();
     // A list slower than the poll interval is not requested again until it answers.
@@ -148,15 +159,35 @@ function WorkspaceApp() {
       if(listPending.current)return;listPending.current=true;const current=++listGeneration.current;
       try {
         const issued=createdRef.current.length;
-        const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`,{signal:controller.signal});
-        if(current===listGeneration.current&&!controller.signal.aborted){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[],createdRef.current.slice(issued)));setLoading(false);setLoaded(true);}
+        // A poll refreshes every loaded thread, within the server's page limit.
+        const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
+        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
+        const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
+        if(current===listGeneration.current&&!controller.signal.aborted){
+          const beyond=itemsRef.current.length>limit;
+          setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
+          if(!beyond)setNextCursor(cursor);
+          loadedRef.current=true;setLoading(false);setLoaded(true);
+        }
       } catch(error){if(current===listGeneration.current&&!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
       finally{if(current===listGeneration.current)listPending.current=false;}
     };
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{listGeneration.current++;listPending.current=false;controller.abort();window.clearInterval(timer);};
+    return ()=>{listGeneration.current++;listPending.current=false;loadedRef.current=false;controller.abort();window.clearInterval(timer);};
   },[orgId]);
+  async function loadMore(){
+    if(!nextCursor||loadingMore)return;
+    const generation=organizationGeneration.current;
+    setLoadingMore(true);
+    try{
+      const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
+      if(generation!==organizationGeneration.current)return;
+      setItems(previous=>[...previous,...response.threads.filter(item=>!previous.some(value=>value.id===item.id))]);
+      setNextCursor(response.nextCursor);
+    }catch(error){if(generation===organizationGeneration.current)setNotice((error as Error).message);}
+    finally{setLoadingMore(false);}
+  }
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
       const releases = releasesRoute(window.location.hash);
@@ -188,7 +219,12 @@ function WorkspaceApp() {
   const node=conversations.find(node=>node.id===selected);
   const openId:string|null=node?.ownerId??null;
   // A detail read for another thread (or none open) is dropped before it is shown.
-  if(detail&&detail.id!==openId)setDetail(null);
+  if(detail&&detail.id!==openId)setDetail(openId?detailCache.current.get(openId)??null:null);
+  if(!detail&&openId&&detailCache.current.has(openId))setDetail(detailCache.current.get(openId)!);
+  // A link to a thread beyond the loaded pages, a search or a filter loads further pages, so
+  // each covers every thread as one whole list did.
+  const narrowed=!!query.trim()||filter.length>0||listPreference.type!=="all"&&!(Array.isArray(listPreference.type)&&!listPreference.type.length);
+  useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
@@ -306,6 +342,7 @@ function WorkspaceApp() {
           setPending(false);
           setOrgId(id);
           setItems([]);
+          setNextCursor(null);
           setLoading(true);
           setSelected(null);
           setNativeRecordId(null);
@@ -422,7 +459,8 @@ function WorkspaceApp() {
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
-              {loading && <LoadingPulse label="Loading threads…" />}
+              {loading && !items.length && <LoadingPulse label="Loading threads…" />}
+              {nextCursor && <LoadMore busy={loadingMore} onLoad={() => void loadMore()} />}
               {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
               {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
@@ -494,4 +532,18 @@ function WorkspaceApp() {
       </PageShell>
     </div>
   );
+}
+
+/** Loads the next page as it nears the viewport; the button also loads it directly. */
+function LoadMore({busy,onLoad}:{busy:boolean;onLoad:()=>void}) {
+  const ref=useRef<HTMLButtonElement>(null);
+  const load=useRef(onLoad); load.current=onLoad;
+  useEffect(()=>{
+    const element=ref.current;
+    if(!element||typeof IntersectionObserver==="undefined")return;
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current();},{rootMargin:"400px"});
+    observer.observe(element);
+    return ()=>observer.disconnect();
+  },[]);
+  return <Button ref={ref} variant="ghost" onClick={onLoad} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
 }

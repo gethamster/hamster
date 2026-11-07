@@ -17,6 +17,7 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::{HashMap, HashSet};
@@ -38,13 +39,46 @@ pub async fn list_threads(
     org: Option<Uuid>,
     project: Option<Uuid>,
 ) -> AppResult<Value> {
+    let (threads, _) = list_thread_page(state, actor, org, project, None, MAX_PAGE).await?;
+    Ok(json!(threads))
+}
+
+/// The largest page, and the list's whole length before paging.
+pub const MAX_PAGE: i64 = 500;
+
+/// One page of the list, after the row a cursor names, and the cursor of its last row when
+/// more follow. A cursor is the row's `updated_at` and ID, as `<rfc3339>_<uuid>`.
+pub async fn list_thread_page(
+    state: &AppState,
+    actor: Uuid,
+    org: Option<Uuid>,
+    project: Option<Uuid>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<(Vec<Value>, Option<String>)> {
     let pool = &state.pool;
+    let limit = limit.clamp(1, MAX_PAGE);
+    let after = cursor.map(decode_cursor).transpose()?;
     // Apply the canonical policy predicate before the page limit, so hidden
     // resources cannot displace visible resources or disclose pagination state.
-    let ids=sqlx::query_scalar::<_,Uuid>("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 500")
-        .bind(actor).bind(org).bind(project).fetch_all(pool).await?;
+    let mut page=sqlx::query_as::<_,(Uuid,DateTime<Utc>)>("SELECT r.id,r.updated_at FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND ($4::timestamptz IS NULL OR r.updated_at<$4 OR (r.updated_at=$4 AND r.id>$5)) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT $6")
+        .bind(actor).bind(org).bind(project).bind(after.map(|(at, _)| at)).bind(after.map(|(_, id)| id)).bind(limit + 1).fetch_all(pool).await?;
+    let next = (page.len() as i64 > limit)
+        .then(|| {
+            page.truncate(limit as usize);
+            page.last().map(|(id, at)| encode_cursor(*at, *id))
+        })
+        .flatten();
+    let mut ids: Vec<Uuid> = page.into_iter().map(|(id, _)| id).collect();
+    // The first page also carries the viewer's pinned threads beyond it, so every pin shows
+    // before the list is scrolled that far. Later pages skip what the client already holds.
+    if after.is_none() {
+        let pinned=sqlx::query_scalar::<_,Uuid>("SELECT DISTINCT r.id FROM workspace_pins p JOIN resources r ON r.id=p.thread_id JOIN workspace_threads t ON t.id=r.id WHERE p.user_id=$1 AND ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND NOT r.id=ANY($4) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[])")
+            .bind(actor).bind(org).bind(project).bind(&ids).fetch_all(pool).await?;
+        ids.extend(pinned);
+    }
     if ids.is_empty() {
-        return Ok(json!([]));
+        return Ok((Vec::new(), next));
     }
     // These metadata reads share only the authorized page IDs. Run them together so a
     // list waits for the collections together instead of one round trip per collection.
@@ -242,9 +276,42 @@ pub async fn list_threads(
         };
         summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"threadKind":r.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
     }
-    Ok(json!(
-        ids.iter()
-            .filter_map(|id| summaries.remove(id))
-            .collect::<Vec<_>>()
+    Ok((
+        ids.iter().filter_map(|id| summaries.remove(id)).collect(),
+        next,
     ))
+}
+
+fn decode_cursor(cursor: &str) -> AppResult<(DateTime<Utc>, Uuid)> {
+    let invalid = || AppError::Invalid("Invalid thread list cursor.".into());
+    let (at, id) = cursor.rsplit_once('_').ok_or_else(invalid)?;
+    Ok((
+        DateTime::parse_from_rfc3339(at)
+            .map_err(|_| invalid())?
+            .with_timezone(&Utc),
+        Uuid::parse_str(id).map_err(|_| invalid())?,
+    ))
+}
+fn encode_cursor(at: DateTime<Utc>, id: Uuid) -> String {
+    format!(
+        "{}_{id}",
+        at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    )
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    #[test]
+    fn a_cursor_round_trips_and_garbage_is_refused() {
+        let (at, id) = (Utc::now(), Uuid::new_v4());
+        let (decoded_at, decoded_id) = decode_cursor(&encode_cursor(at, id)).unwrap();
+        assert_eq!(
+            (decoded_at.timestamp_micros(), decoded_id),
+            (at.timestamp_micros(), id)
+        );
+        assert!(decode_cursor("nope").is_err());
+        assert!(decode_cursor("2026-01-01T00:00:00Z_not-a-uuid").is_err());
+    }
 }

@@ -61,7 +61,6 @@ async fn artifact(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ListQuery {
     org_id: Option<Uuid>,
-    project_id: Option<Uuid>,
     cursor: Option<i64>,
 }
 
@@ -98,11 +97,33 @@ async fn directory(
 async fn threads(
     State(state): State<AppState>,
     user: CurrentUser,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<ThreadListQuery>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(
-        list_threads(&state, user.user_id, query.org_id, query.project_id).await?,
-    ))
+    // A `limit` asks for one page and its cursor; without one the whole list answers as before.
+    let Some(limit) = query.limit else {
+        return Ok(Json(
+            list_threads(&state, user.user_id, query.org_id, query.project_id).await?,
+        ));
+    };
+    let (threads, next) = list::list_thread_page(
+        &state,
+        user.user_id,
+        query.org_id,
+        query.project_id,
+        query.cursor.as_deref(),
+        limit,
+    )
+    .await?;
+    Ok(Json(json!({"threads":threads,"nextCursor":next})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadListQuery {
+    org_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+    cursor: Option<String>,
+    limit: Option<i64>,
 }
 async fn thread(
     State(state): State<AppState>,
