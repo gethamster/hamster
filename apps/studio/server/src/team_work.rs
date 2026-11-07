@@ -35,9 +35,10 @@ const RETRYABLE: &str =
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
 /// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
-/// own (attention, completion, the sandbox and preview guards, the owner's `desired`, and
-/// in the web `canStop`, `workspaceLine` and the MCP card's `threadComposer`) needs a look
-/// whenever a state joins them.
+/// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
+/// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
+/// `workspaceLine` and the MCP card's `threadComposer`) needs a look whenever a state
+/// joins them.
 pub(crate) const ENDED: &str = "('failed','completed','stopped')";
 /// Whether `state` is one of `ENDED`.
 fn ended(state: &str) -> bool {
@@ -1708,6 +1709,11 @@ mod tests {
                 ENDED.contains(&format!("'{state}'")),
                 "{state}"
             );
+        }
+        // And every state `ENDED` lists, so one added there but not to `ended` fails too.
+        for state in ENDED.trim_matches(&['(', ')'][..]).split(',') {
+            let state = state.trim_matches('\'');
+            assert!(ended(state), "{state}");
         }
     }
     #[test]
