@@ -45,20 +45,24 @@ pub(super) async fn credential(
     Ok(value)
 }
 
-/// Studio could not be reached: no connection, or a 502-504 from its proxy while its
-/// single replica restarts. Studio took nothing, so waiting for it may help. Any other
-/// failure to act for the binding is a refusal (revoked, retired or stale binding), and
-/// so are Studio's own 500 and a reply that never arrived, as on the broker's claim.
-pub(super) fn studio_unavailable(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
-        .is_some_and(|error| {
+/// Studio or the identity service could not be reached: no connection, or a 502-504 from
+/// Studio's proxy while its single replica restarts, or the identity service unavailable
+/// while the binding's credential is issued or verified. Nothing was taken, so waiting
+/// may help. Any other failure to act for the binding is final: a refusal (revoked,
+/// retired or stale binding), and also Studio's own 500 or a reply that never arrived,
+/// which a restart does not produce and a 60-second wait would not cure.
+pub(super) fn authority_unavailable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<system_identity::Error>(),
+            Some(system_identity::Error::Unavailable)
+        ) || cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
             error.is_connect()
                 || error
                     .status()
                     .is_some_and(|s| matches!(s.as_u16(), 502..=504))
         })
+    })
 }
 
 /// Callbacks the host dispatches at once for one sandbox. The guest relay answers
@@ -167,7 +171,7 @@ impl Callbacks {
                 .ok(),
             // A revoked or stale binding stays refused: the caller fails now instead of
             // waiting for a Studio that is already up.
-            Err(error) if !studio_unavailable(&error) => {
+            Err(error) if !authority_unavailable(&error) => {
                 tracing::warn!(error = %format!("{error:#}"), "sandbox callback credential refused");
                 *self.cached.lock().await = None;
                 return refused("System refused this sandbox binding");
@@ -379,11 +383,26 @@ mod tests {
         let down = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
         let identity = system_identity::test_util::IdentityFixture::start().await;
+        // An identity configuration whose issuer refuses every connection.
+        let issuer_down = tempfile::tempdir().unwrap();
+        let identity_down =
+            system_identity::test_util::configuration(issuer_down.path(), &down, "test-agent");
         let vaults = tempfile::tempdir().unwrap();
-        for (system_url, expected, case) in [
-            (revoked.uri(), 403, "the binding is revoked"),
-            (stale.uri(), 403, "the binding is stale"),
-            (down, 503, "Studio refuses the connection"),
+        for (system_url, identity, expected, case) in [
+            (revoked.uri(), &identity.path, 403, "the binding is revoked"),
+            (stale.uri(), &identity.path, 403, "the binding is stale"),
+            (
+                down.clone(),
+                &identity.path,
+                503,
+                "Studio refuses the connection",
+            ),
+            (
+                revoked.uri(),
+                &identity_down,
+                503,
+                "the identity service is down",
+            ),
         ] {
             let callbacks = Callbacks {
                 http: reqwest::Client::new(),
@@ -392,7 +411,7 @@ mod tests {
                     Ingress::new(system_url.clone(), vaults.path().join("vault")).unwrap(),
                 ),
                 system_url,
-                identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+                identity: system_identity::ServiceClient::load(identity).unwrap(),
                 binding,
                 generation: 1,
                 cached: CachedCredential::default(),

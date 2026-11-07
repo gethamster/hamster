@@ -96,9 +96,9 @@ async fn worker(
 /// the broker, so it says so in the status the guest's model client reads.
 #[derive(Debug)]
 enum Failure {
-    /// Nothing reached the broker: Studio could not be reached to authorize the request,
-    /// or no connection to the broker was made. 503, the broker's own "Studio could not
-    /// admit", so the caller may reserve a fresh call.
+    /// Nothing reached the broker: Studio or the identity service could not be reached to
+    /// authorize the request, or no connection to the broker was made. 503, the broker's
+    /// own "Studio could not admit", so the caller may reserve a fresh call.
     NotSent(anyhow::Error),
     /// Studio refused the binding or permit, the binding is stale, or the request is
     /// invalid. Nothing reached the broker and waiting will not change that: 403.
@@ -110,7 +110,7 @@ enum Failure {
 
 impl Failure {
     fn before_send(error: anyhow::Error) -> Self {
-        if super::relay::studio_unavailable(&error) {
+        if super::relay::authority_unavailable(&error) {
             Self::NotSent(error)
         } else {
             Self::Refused(error)
