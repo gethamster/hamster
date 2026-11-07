@@ -390,15 +390,19 @@ test("no approval, no button: a step the card holds no approval for offers the c
   assert.equal(changeAct(delivered(change("available"))), "submit");
 });
 
-test("the composer follows Studio's: an open thread's agent takes a message, a finished one sends Chief the request", () => {
+test("the card's composer: an open thread's agent takes a message, a finished one sends Chief the request, others point to Studio", () => {
   const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
   assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
   assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. Open it in Studio to retry it." });
-  // A member stopped it for good: it takes no messages, and it isn't a thread that hasn't started.
-  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped. It takes no more messages." });
+  // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
+  // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
+  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
   assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
+  // Stopping leaves the question open but Studio no longer asks for its answer (`team_work/attention.rs::derive`)
+  // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
+  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
 });
 
 test("a change action's refusal reads in the thread card's words", () => {

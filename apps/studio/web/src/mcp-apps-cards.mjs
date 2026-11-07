@@ -500,7 +500,7 @@ export const THREAD_WORDS = {
   sending: "Sending…",
   sent: "Sent to the thread.",
   asked: "Chief has your request.",
-  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. Open it in Studio to retry it.", stopped: "This thread was stopped. It takes no more messages." },
+  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. Open it in Studio to retry it.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." },
   answerFirst: "To answer a question, reply in this chat.",
   chatCantRun: "This chat couldn’t run that. Review it in Studio.",
   refused: "Studio couldn’t do that. Review it in Studio.",
@@ -591,12 +591,14 @@ export const DELIVERY_LABELS = { queued: "Queued", delivered: "Delivered", block
 /** How the person can reach the thread from its card: `message` (its delivery agent takes the next instruction:
  * `message threads/<id>`), `ask` (a finished thread: the person's own message goes to the thread's Chief, as Studio's
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
- * `note`), or none while a question waits for its answer or the thread hasn't started. */
+ * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped thread's open question
+ * waits for nobody: Studio refuses its answer and no longer asks for one (`team_work/attention.rs` `derive`). */
 export function threadComposer(card) {
+  if (card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed.stopped };
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
   if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
-  if (card.work === "blocked" || card.work === "failed" || card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
+  if (card.work === "blocked" || card.work === "failed") return { mode: "closed", note: THREAD_WORDS.closed[card.work] };
   return { mode: "", note: "" };
 }
 

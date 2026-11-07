@@ -28,7 +28,8 @@
     "test:markdown-links": "node tests/markdown-links.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
-    "test:thread-list": "node tests/thread-list.browser.mjs"
+    "test:thread-list": "node tests/thread-list.browser.mjs",
+    "test:team-work-summary": "node tests/team-work-summary.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

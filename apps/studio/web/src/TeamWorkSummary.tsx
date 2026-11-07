@@ -56,7 +56,7 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}
       {work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) && <p>{work.attention.waitingFor.message}</p>}
       {stoppable && (confirmingStop
-        ? <p>Stopping ends this work for good: its sandbox is deleted, so changes not pushed are lost, and it takes no more messages.{" "}
+        ? <p>Stopping ends this work for good: its sandbox is deleted, so changes not pushed are lost, and its delivery agent takes no more messages.{" "}
           <Button variant="destructive" disabled={pending} onClick={() => void stop()}>Stop work</Button>{" "}
           <Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(false)}>Keep working</Button></p>
         : <p><Button variant="outline" disabled={pending} onClick={() => setConfirmingStop(true)}>Stop work…</Button></p>)}
@@ -66,11 +66,12 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
         {work.scopeBinding.method.map(d => <p key={d.path}>Method: {displayTitle(d)}</p>)}
       </EvidenceDisclosure>}
       {work?.deliveries?.filter(delivery => delivery.state === "exhausted").map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
+      {/* Stopped work refuses an answer, so its open question waits for nobody (`team_work/attention.rs` `derive`). */}
       {work?.questions.map(question => <div key={question.id} className="grid gap-1">
         <MarkdownView compact content={question.question} />
         {question.answer
           ? <MarkdownView compact content={`${memberName(members, question.answeredBy)} answered: ${question.answer}`} />
-          : <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
+          : work.state !== "stopped" && <p>Waiting for {memberName(members, question.respondentId, "an authorized teammate")}</p>}
       </div>)}
       {proposals.map(proposal => <EvidenceDisclosure key={`${proposal.fileId}:${proposal.revision}`} label={`Review decision: ${proposal.file.path.split("/").pop()}`}>
         <p>Path: {proposal.file.path}</p>
