@@ -227,9 +227,13 @@ impl Usage {
                         });
                         self.output = candidates.and_then(|n| n.checked_add(thoughts));
                     }
-                    // Any non-empty finish reason ends the response, as Adam's Google client
-                    // reads it (`finish_stream`), and so does a prompt blocked before any
-                    // candidate. Only a non-null `error` (above) is a provider failure.
+                    // Any non-empty finish reason ends this response, and so does a prompt
+                    // blocked before any candidate: the provider answered and billed it, so
+                    // it is a terminal receipt. That includes `CONTINUATION` (long decode):
+                    // Adam's client then asks for the rest with a second request on the same,
+                    // already spent permit; `google::inspect` admits no `continuationToken`, so
+                    // it refuses that with 400 before any claim, and the native client fails
+                    // the call as final. Only a non-null `error` (above) is a provider failure.
                     let finished = value["candidates"].as_array().is_some_and(|candidates| {
                         candidates.iter().any(|candidate| {
                             candidate["finishReason"]

@@ -3,7 +3,7 @@
 use crate::budgets;
 use adam::context::keys::MODE_KEY;
 use adam::model::{
-    ModelError, ModelRequest, ModelResult, ModelStream, SharedModel,
+    ModelError, ModelRequest, ModelResult, ModelStream, ModelStreamPart, SharedModel,
     model_auth::{
         protocol::{CredentialKind, DevelopmentModelCredential},
         transport::{ModelAuth, ModelCredentialSource},
@@ -404,27 +404,47 @@ fn broker_error(error: ModelError, mode: RunMode) -> Attempt {
     }
 }
 
-/// Final in the call: Adam neither retries it there nor names it a missing key (see
-/// [`budgets::error`]), and a conversation parks the turn for the user to send again.
-/// A task run has nobody to ask: Adam hands a `Recoverable` model error, as `Other` is, to
-/// its durable workflow, which runs the step again and sends the call again. A `Retry`
-/// error would be resent by the tool loop, so only `Terminal` fails the task without a
-/// second send. In a task the error therefore carries a 4xx status, which Adam classifies
-/// `Terminal`, and the task fails with this message. 425 (Too Early) is the status for a
-/// request a server will not risk replaying.
-fn outcome_unknown_error(mode: RunMode) -> ModelError {
-    const UNKNOWN: &str = "Hosted model call outcome is unknown, so it was not sent again.";
+/// A hosted call that must not be sent again, failed with `message`. Final in the call:
+/// Adam neither retries it there nor names it a missing key (see [`budgets::error`]), and
+/// a conversation parks the turn for the user to send again. A task run has nobody to
+/// ask: Adam hands a `Recoverable` model error, as `Other` is, to its durable workflow,
+/// which runs the step again and sends the call again. A `Retry` error would be resent by
+/// the tool loop, so only `Terminal` fails the task without a second send. In a task the
+/// error therefore carries a 4xx status, which Adam classifies `Terminal`, and the task
+/// fails with this message. 425 (Too Early) is the status for a request a server will not
+/// risk replaying.
+fn not_sent_again(message: &str, mode: RunMode) -> ModelError {
     match mode {
-        RunMode::Conversation => budgets::error(UNKNOWN),
+        RunMode::Conversation => budgets::error(message),
         RunMode::Task => ModelError::ApiCall {
             provider: "hosted model broker".into(),
             status: 425,
-            message: UNKNOWN.into(),
+            message: message.into(),
             body: String::new(),
             data: None,
             retryable: Some(false),
         },
     }
+}
+
+fn outcome_unknown_error(mode: RunMode) -> ModelError {
+    not_sent_again(
+        "Hosted model call outcome is unknown, so it was not sent again.",
+        mode,
+    )
+}
+
+/// Google ended the call with `CONTINUATION` (long decode): the provider finished and
+/// billed this part, and the broker settled it. Adam then sends a second request with the
+/// continuation token in the same stream, on the same, already spent permit. The broker's
+/// Google policy admits no `continuationToken`, so it refuses that request with 400
+/// before any claim, and Adam reports it as an error part. The call is final: sending it
+/// again would pay for the first part twice.
+fn continuation_error(mode: RunMode) -> ModelError {
+    not_sent_again(
+        "Hosted Google model output needs a continuation, which a hosted call cannot send, so it was not sent again.",
+        mode,
+    )
 }
 
 /// The mode of the run making this call, as Adam's harness reads it from the step context.
@@ -576,7 +596,8 @@ async fn reserve_and_send(
 /// reads a broken body as a retryable network error; the stream makes it final, like
 /// the marked 502 in [`broker_error`], so the harness does not send the call again. A
 /// failure the provider reported itself arrives as its own event (the broker forwards
-/// it and ends the body cleanly) and keeps the provider's classification. The run mode
+/// it and ends the body cleanly) and keeps the provider's classification. A Google
+/// continuation Adam could not send is final too ([`continuation_error`]). The run mode
 /// is read here, inside the step's context, because the stream may be read outside it.
 async fn send(
     remote: SharedModel,
@@ -588,14 +609,19 @@ async fn send(
     let mode = run_mode();
     let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
         .map_err(|error| broker_error(error, mode))?;
-    Ok(Box::pin(stream.map(move |part| {
-        part.map_err(|error| match error {
-            ModelError::Network { .. } => {
-                tracing::warn!(%error, "hosted model stream interrupted");
-                outcome_unknown_error(mode)
-            }
-            error => error,
-        })
+    Ok(Box::pin(stream.map(move |part| match part {
+        Err(error @ ModelError::Network { .. }) => {
+            tracing::warn!(%error, "hosted model stream interrupted");
+            Err(outcome_unknown_error(mode))
+        }
+        Ok(ModelStreamPart::Error {
+            error_type: Some(kind),
+            message,
+        }) if kind.starts_with("CONTINUATION_") => {
+            tracing::warn!(%kind, %message, "hosted Google continuation not sent");
+            Err(continuation_error(mode))
+        }
+        part => part,
     })))
 }
 
@@ -944,10 +970,10 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     /// still be sent exactly once: the task fails with the outcome-unknown message.
     #[tokio::test]
     async fn a_task_call_interrupted_after_headers_is_not_sent_again_by_a_step_retry() {
-        use super::stream_fixture::{Ending, broker, run_task};
+        use super::stream_fixture::{Ending, broker, hosted, run_task};
         use std::sync::atomic::Ordering;
         let (url, received) = broker(Ending::Drops).await;
-        let done = run_task(&url).await;
+        let done = run_task(hosted(&url)).await;
         assert_eq!(
             received.load(Ordering::SeqCst),
             1,
@@ -958,6 +984,59 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_eq!(
             done["output"],
             "Hosted model call outcome is unknown, so it was not sent again."
+        );
+    }
+    /// Google ends a long generation with `CONTINUATION` and a token, and Adam asks for
+    /// the rest with a second request on the same, already spent permit. The broker
+    /// settled the first part and refuses the second with 400 before any claim
+    /// (`packages/model-broker` `google::inspect` admits no `continuationToken`). The
+    /// task must fail there: a durable step retry would pay for the first part again.
+    #[tokio::test]
+    async fn a_google_continuation_fails_the_task_without_sending_the_call_again() {
+        use super::stream_fixture::{hosted_google, run_task};
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{body_string_contains, path},
+        };
+        let broker = MockServer::start().await;
+        let generate = "/google/v1/models/gemini-4-argon:streamGenerateContent";
+        // `proxy::admit` answers a request its policy refuses with this 400.
+        Mock::given(path(generate))
+            .and(body_string_contains("continuationToken"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}})))
+            .with_priority(1)
+            .mount(&broker)
+            .await;
+        Mock::given(path(generate))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"first part\"}]},\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"next\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3}}\n\n",
+                "text/event-stream",
+            ))
+            .with_priority(2)
+            .mount(&broker)
+            .await;
+        let done = run_task(hosted_google(&broker.uri())).await;
+        let requests: Vec<_> = broker
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.url.path() == generate)
+            .collect();
+        let continued = requests
+            .iter()
+            .filter(|r| String::from_utf8_lossy(&r.body).contains("continuationToken"))
+            .count();
+        assert_eq!(
+            (requests.len() - continued, continued),
+            (1, 1),
+            "a durable step retry sent the call again: {done:?}"
+        );
+        let done = done.unwrap();
+        assert_eq!(done["is_error"], true, "{done}");
+        assert_eq!(
+            done["output"],
+            "Hosted Google model output needs a continuation, which a hosted call cannot send, so it was not sent again."
         );
     }
     #[test]
@@ -1314,12 +1393,23 @@ pub(crate) mod stream_fixture {
     }
 
     /// The broker-backed Anthropic model the agent sends an admitted call through.
-    fn hosted(url: &str) -> SharedModel {
+    pub(crate) fn hosted(url: &str) -> SharedModel {
         let remote = AnthropicModel::new(
             "claude-test",
             ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
         )
         .with_base_url(format!("{url}/anthropic/v1"))
+        .with_http_client(reqwest::Client::new());
+        Arc::new(Hosted(Arc::new(remote)))
+    }
+
+    /// The broker-backed Google model the agent sends an admitted call through.
+    pub(crate) fn hosted_google(url: &str) -> SharedModel {
+        let remote = GoogleModel::new(
+            "gemini-4-argon",
+            ModelAuth::Source(Arc::new(PermitSource("p".repeat(64)))),
+        )
+        .with_vertex_base_url(format!("{url}/google/v1"))
         .with_http_client(reqwest::Client::new());
         Arc::new(Hosted(Arc::new(remote)))
     }
@@ -1357,7 +1447,7 @@ pub(crate) mod stream_fixture {
     /// adam-session): Adam's tool loop in task mode, inside a durable workflow step that
     /// runs again while it fails. Returns the step's `Done` result, or the run's failure
     /// once the step retries ran out.
-    pub(crate) async fn run_task(url: &str) -> Result<Value, String> {
+    pub(crate) async fn run_task(model: SharedModel) -> Result<Value, String> {
         use adam::workflow::{
             Engine, EngineConfig, MemoryStore, StartOptions, StepError, WorkflowRegistry,
             workflow_id,
@@ -1366,7 +1456,6 @@ pub(crate) mod stream_fixture {
             CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, StepNext,
             ToolLoopHarness, ToolLoopHarnessConfig,
         };
-        let model = hosted(url);
         let mut config = ToolLoopHarnessConfig::new(
             RunMode::Task,
             Default::default(),

@@ -1042,6 +1042,8 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
         "RECITATION",
         "BLOCKLIST",
         "MALFORMED_FUNCTION_CALL",
+        // The first part of a long decode; the request for the rest is refused (below).
+        "CONTINUATION",
     ] {
         let mut f = Fixture::new().await;
         let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
@@ -1111,6 +1113,24 @@ fn a_blocked_google_prompt_is_a_terminal_receipt() {
     assert_eq!(blocked("BLOCK_REASON_UNSPECIFIED", 13), None);
     // A total the counts do not add up to proves nothing: no receipt.
     assert_eq!(blocked("PROHIBITED_CONTENT", 20), None);
+}
+
+/// After a `CONTINUATION` finish Adam's Google client sends the same request again with
+/// `continuationToken`, on the permit the first part already spent. The Google policy
+/// admits no `continuationToken`, so it is refused with 400 before the claim: Studio and
+/// the provider never see it.
+#[tokio::test]
+async fn a_google_continuation_request_is_refused_before_its_claim() {
+    let f = Fixture::new().await;
+    let request = Request::post("/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse")
+        .header("authorization", "Bearer opaque-permit")
+        .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":12},"continuationToken":"next"}).to_string())).unwrap();
+    let response = f.broker.clone().router().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(f.studio.received_requests().await.unwrap().is_empty());
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
 }
 
 /// Exercises the actual broker and a disposable Dashboard over authenticated TLS.
