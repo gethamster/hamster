@@ -184,13 +184,19 @@ async fn admit(
                     && c.models.contains(&lease.model_id)
             })
             .ok_or(StatusCode::FORBIDDEN)?;
+        // An unreachable billing authority is a 503, like an unreachable claim: the lease
+        // settles as failed below and the caller may reserve a fresh call. A refusal or a
+        // late reply denies payment.
         if connection.platform_funded
             && let Some(billing) = &tenant.billing
         {
-            billing
-                .reserve(&lease)
-                .await
-                .map_err(|_| StatusCode::PAYMENT_REQUIRED)?;
+            billing.reserve(&lease).await.map_err(|error| {
+                if error.is::<crate::authority::Unavailable>() {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::PAYMENT_REQUIRED
+                }
+            })?;
         }
         Ok::<_, StatusCode>(connection)
     }

@@ -15,9 +15,9 @@ pub(crate) struct Config {
 }
 
 pub(crate) struct Billing {
-    authority: Authority,
-    outbox: PathBuf,
-    delivery: tokio::sync::Mutex<()>,
+    pub(crate) authority: Authority,
+    pub(crate) outbox: PathBuf,
+    pub(crate) delivery: tokio::sync::Mutex<()>,
 }
 impl Config {
     pub fn build(self) -> anyhow::Result<Arc<Billing>> {

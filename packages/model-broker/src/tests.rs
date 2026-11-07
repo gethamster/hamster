@@ -324,6 +324,77 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
     }
 }
 
+/// A platform-funded call reserves payment after its claim. A billing authority that is
+/// down at that moment (a restart landing between the two hops) is a 503 like Studio
+/// down during the claim, not a terminal 402. A refusal still denies payment. The claimed
+/// lease settles as failed and nothing reaches the provider.
+#[tokio::test]
+async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_required() {
+    enum Billing {
+        Answers(u16),
+        RefusesConnection,
+    }
+    for (billing, expected) in [
+        (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
+        (Billing::Answers(500), StatusCode::PAYMENT_REQUIRED),
+    ] {
+        let mut f = Fixture::new().await;
+        let authority = MockServer::start().await;
+        let (base, case) = match billing {
+            Billing::Answers(status) => {
+                Mock::given(path("/api/internal/billing/reservations"))
+                    .respond_with(ResponseTemplate::new(status))
+                    .expect(1)
+                    .mount(&authority)
+                    .await;
+                (authority.uri(), format!("billing answers {status}"))
+            }
+            Billing::RefusesConnection => {
+                let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = closed.local_addr().unwrap();
+                drop(closed);
+                (
+                    format!("http://{address}"),
+                    "billing refuses the connection".to_owned(),
+                )
+            }
+        };
+        let outbox = tempfile::tempdir().unwrap();
+        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        tenant.connections[0].platform_funded = true;
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base,
+                token: zeroize::Zeroizing::new("billing-only".to_owned()),
+            },
+            outbox: outbox.path().to_path_buf(),
+            delivery: tokio::sync::Mutex::new(()),
+        }));
+        f.claim(f.lease()).await;
+        Mock::given(path("/internal/models/complete"))
+            .and(wiremock::matchers::body_partial_json(
+                json!({"outcome":"failed"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settled":true})))
+            .expect(1)
+            .mount(&f.studio)
+            .await;
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{case}");
+        assert!(f.upstream.received_requests().await.unwrap().is_empty());
+        f.studio.verify().await;
+    }
+}
+
 #[tokio::test]
 async fn provider_failures_are_sanitized_and_unknown_usage_is_not_fabricated() {
     let f = Fixture::new().await;
