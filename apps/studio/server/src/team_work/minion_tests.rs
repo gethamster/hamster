@@ -1163,7 +1163,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             && restart.contains("files are kept")
             && restart.contains("restored from the code checkpoint")
             && restart.contains("restore.json")
-            && restart.contains("replaces the unsent notice for generation 1.")
+            && restart.contains("also covers the earlier loss of generation 1.")
             && restart.contains("within the agreed 120s bound")
             && !restart.contains("Capture window: 0s"),
         "{restart}"
@@ -1729,7 +1729,7 @@ async fn superseded_chain(
     );
     let last = continuation(4).await?;
     assert!(
-        last.contains("replaces the unsent notices for generations 1, 2.")
+        last.contains("also covers the earlier losses of generations 1, 2.")
             && last.contains("No code checkpoint was saved from the lost sandbox")
             && last.contains("restored from the code checkpoint")
             && last.contains("restarted in place")
@@ -1791,7 +1791,7 @@ async fn superseded_chain(
         "{recovery}"
     );
     assert!(
-        !next.contains("replaces the unsent")
+        !next.contains("This notice also covers")
             && !next.contains("No code checkpoint")
             && next.contains("restored from the code checkpoint")
             && next.contains("within the agreed 120s bound"),
@@ -1876,7 +1876,7 @@ async fn retried_continuation(
     .fetch_one(pool)
     .await?;
     assert!(
-        notice.contains("replaces the unsent notice for generation 1."),
+        notice.contains("also covers the earlier loss of generation 1."),
         "{notice}"
     );
     // A retry requeuing that notice holds the work row and the notice's row while a

@@ -169,8 +169,8 @@ impl Fold {
         let replaces = match self.earlier.as_slice() {
             [] => String::new(),
             _ => format!(
-                " This notice replaces the unsent {}.",
-                self.earlier_phrase("notice for generation", "notices for generations")
+                " This notice also covers the earlier {}.",
+                self.earlier_phrase("loss of generation", "losses of generations")
             ),
         };
         let mut files = Vec::new();
@@ -241,7 +241,7 @@ impl Fold {
         let since = match self.earlier.as_slice() {
             [] => String::new(),
             _ => format!(
-                ", following the unsent {}",
+                ", following the earlier {}",
                 self.earlier_phrase("loss of generation", "losses of generations")
             ),
         };
@@ -575,7 +575,7 @@ mod tests {
         .unwrap();
         let notice = fold.notice("none", "Editing");
         assert!(
-            notice.starts_with("System restarted this thread's environment after generation 3 (sandbox-3) stopped serving: sandbox deleted. This notice replaces the unsent notices for generations 1, 2.")
+            notice.starts_with("System restarted this thread's environment after generation 3 (sandbox-3) stopped serving: sandbox deleted. This notice also covers the earlier losses of generations 1, 2.")
                 && notice.contains("No code checkpoint was saved from the lost sandbox")
                 && notice.contains("restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z (generation 2)")
                 && notice.contains("restarted in place, so its files are kept")
@@ -585,7 +585,7 @@ mod tests {
         );
         assert_eq!(
             fold.progress(),
-            "Environment restarted in place after generation 3 stopped serving, following the unsent losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+            "Environment restarted in place after generation 3 stopped serving, following the earlier losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
         );
         assert_eq!((fold.earlier(), fold.unrecovered()), (&[1, 2][..], true));
         assert_eq!(fold.restored().map(|r| r.saved_at), Some(saved));
@@ -594,7 +594,7 @@ mod tests {
     #[test]
     fn a_single_recovery_replaces_nothing() {
         let fold = Fold::new(vec![reported(4, false, None, Some(0))]).unwrap();
-        assert!(!fold.notice("none", "").contains("replaces the unsent"));
+        assert!(!fold.notice("none", "").contains("This notice also covers"));
         assert!(
             fold.notice("none", "")
                 .ends_with("Last recorded progress: none")
@@ -611,7 +611,7 @@ mod tests {
         .unwrap();
         assert!(
             one.notice("none", "")
-                .contains("replaces the unsent notice for generation 5.")
+                .contains("also covers the earlier loss of generation 5.")
         );
     }
 }
