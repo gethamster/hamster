@@ -254,6 +254,10 @@ impl Authorization {
             if org != scope_org {
                 return Ok(denied);
             }
+            // This walk, and those in `filter_visible_in_tx`, `accessible_resource_ids_filtered`
+            // and the admin explanation, need no OFFSET 0 fence: each joins `resources` only to
+            // the parent found so far, a primary-key lookup per ancestor (the explanation's grant
+            // join is keyed by ancestor too). 0115's fence is for the actor's grants.
             let within:bool=sqlx::query_scalar("WITH RECURSIVE ancestors AS (SELECT id,parent_id,ARRAY[id] AS seen FROM resources WHERE id=$1 AND org_id=$2 UNION ALL SELECT r.id,r.parent_id,a.seen||r.id FROM resources r JOIN ancestors a ON r.id=a.parent_id WHERE r.org_id=$2 AND NOT r.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=$3)").bind(resource).bind(org).bind(scope).fetch_one(&mut *conn).await?;
             if !within {
                 // Outside the subtree, only an approved source's exact current version is readable.
