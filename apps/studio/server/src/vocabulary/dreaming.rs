@@ -99,15 +99,16 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     if active >= MAX_ACTIVE {
         return Ok(None);
     }
-    let row = sqlx::query(
+    let row = sqlx::query(&format!(
         "SELECT s.project_id,s.org_id,s.due_reason,(s.review_due_at<=now()) AS review FROM vocabulary_settings s \
          WHERE NOT s.paused \
          AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending' AND e.excerpt IS NOT NULL)) \
               OR (s.review_due_at<=now() AND EXISTS(SELECT 1 FROM knowledge_file_heads h WHERE h.project_id=s.project_id AND h.revision IS NOT NULL))) \
          AND NOT EXISTS(SELECT 1 FROM vocabulary_runs r WHERE r.project_id=s.project_id AND r.state='proposing') \
-         AND (s.due_reason<>'schedule' OR NOT EXISTS(SELECT 1 FROM team_work w WHERE w.project_id=s.project_id AND w.state NOT IN ('completed','failed','stopped'))) \
+         AND (s.due_reason<>'schedule' OR NOT EXISTS(SELECT 1 FROM team_work w WHERE w.project_id=s.project_id AND w.state NOT IN {})) \
          ORDER BY LEAST(s.next_due_at,s.review_due_at), s.project_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
-    )
+        crate::team_work::ENDED
+    ))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else { return Ok(None) };

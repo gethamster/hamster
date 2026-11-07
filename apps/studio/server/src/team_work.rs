@@ -33,8 +33,16 @@ const DELIVERY_ATTEMPTS: i32 = 5;
 const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
-/// resumes only through `team.retry`; completed and stopped work never resumes.
-const ENDED: &str = "('failed','completed','stopped')";
+/// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
+/// is the same set for a state already read. Code that treats one of these states on its
+/// own (attention, completion, the sandbox and preview guards, the owner's `desired`, and
+/// in the web `canStop`, `workspaceLine` and the MCP card's `threadComposer`) needs a look
+/// whenever a state joins them.
+pub(crate) const ENDED: &str = "('failed','completed','stopped')";
+/// Whether `state` is one of `ENDED`.
+fn ended(state: &str) -> bool {
+    matches!(state, "failed" | "completed" | "stopped")
+}
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -985,7 +993,7 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {
-            if matches!(lifecycle.as_str(), "failed" | "completed" | "stopped") {
+            if ended(&lifecycle) {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
@@ -1677,6 +1685,26 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ended_names_the_states_the_sql_ended_list_holds() {
+        // Every state migration 0116's check allows.
+        for state in [
+            "queued",
+            "running",
+            "waiting",
+            "ready",
+            "blocked",
+            "failed",
+            "completed",
+            "stopped",
+        ] {
+            assert_eq!(
+                ended(state),
+                ENDED.contains(&format!("'{state}'")),
+                "{state}"
+            );
+        }
+    }
     #[test]
     fn a_pull_request_is_the_threads_only_on_its_delivery_branch() {
         let thread: Uuid = "4ab24ef5-c3dd-4e44-b42d-8a34254dad5c".parse().unwrap();
