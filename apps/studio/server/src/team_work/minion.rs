@@ -885,7 +885,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     activation_identity(state, result).await
 }
 
-/// Operation ID prefix of replacement continuations.
+/// Operation ID prefix of replacement continuations. Members choose their own
+/// operation IDs and may start one with it, so a continuation is matched by the
+/// prefix on System's own deliveries only (`origin_actor_id IS NULL`).
 const CONTINUATION: &str = "replacement:";
 
 /// The operation ID of the continuation that follows `lost_generation` into
@@ -899,11 +901,12 @@ fn continuation_operation(lost_generation: i64, sandbox: &str) -> String {
 /// of the lost sandbox are gone, and the new generation is told so explicitly,
 /// with the measured capture window it recovers under.
 ///
-/// One continuation is pending at a time. Earlier ones still unsent describe
-/// environments since lost, so they are withdrawn (`superseded`) and this one,
-/// like the thread's progress, reports every recovery since the last
-/// continuation sent: each file loss or restore still applies, and the capture
-/// window is the worst of them.
+/// One continuation is pending at a time, though one a dispatch is already
+/// sending can sit beside it. Earlier unsent ones describe environments since
+/// lost, so they are withdrawn (`superseded`) and this one, like the thread's
+/// progress, reports every recovery since the last continuation sent or being
+/// sent: each file loss or restore still applies, and the capture window is the
+/// worst of them.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -963,14 +966,14 @@ async fn replacement_continuation(
     .await?;
     // A continuation a dispatch is sending holds its row lock; it is sent first.
     let pattern = format!("{CONTINUATION}%");
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
         .bind(thread)
         .bind(&pattern)
         .execute(&mut **tx)
         .await?;
     // Every continuation superseded since the last one the agent was told, or is
     // being told (delivered, or left locked above): none of theirs reached it.
-    let unsent: Vec<String> = sqlx::query_scalar("SELECT operation_id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND failure_code='superseded' AND sequence>COALESCE((SELECT max(sequence) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE $2 AND state<>'withdrawn'),0)")
+    let unsent: Vec<String> = sqlx::query_scalar("SELECT operation_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND failure_code='superseded' AND sequence>COALESCE((SELECT max(sequence) FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NULL AND operation_id LIKE $2 AND state<>'withdrawn'),0)")
         .bind(thread)
         .bind(&pattern)
         .fetch_all(&mut **tx)

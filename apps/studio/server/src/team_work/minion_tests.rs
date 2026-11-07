@@ -1632,7 +1632,8 @@ async fn bare_thread(
 /// Three losses before any continuation is sent leave one continuation, and it
 /// still carries the first loss: generation 1 had no checkpoint while coding,
 /// so its files are gone and the capture window stays unknown. One the agent
-/// was told is not reported again.
+/// was told is not reported again. A member's own message whose operation ID
+/// happens to share the prefix is neither withdrawn nor counted as told.
 async fn superseded_chain(
     state: &AppState,
     pool: &PgPool,
@@ -1665,9 +1666,15 @@ async fn superseded_chain(
         .bind(operation)
         .fetch_one(pool)
     };
+    let member = |operation: &'static str, state: &'static str| {
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,operation_id,state) VALUES($1,$2,'steer',$3,$4,$5)")
+            .bind(Uuid::new_v4()).bind(thread).bind(actor).bind(operation).bind(state).execute(pool)
+    };
+    member("replacement:queued", "queued").await?;
     // Generation 1 codes without ever saving a checkpoint, then is lost.
     writing("chain-a1", 1).await?;
     replace(1, "chain-2").await?;
+    member("replacement:told", "delivered").await?;
     // Generation 2 saves one and keeps coding for 30s, then is lost.
     sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,2,'chain-2','[]',now()-interval '30 seconds')")
         .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).execute(pool).await?;
@@ -1685,7 +1692,9 @@ async fn superseded_chain(
     assert_eq!(
         pending,
         [
+            ("replacement:queued", "queued", None),
             ("replacement:1:chain-2", "withdrawn", superseded.clone()),
+            ("replacement:told", "delivered", None),
             ("replacement:2:chain-3", "withdrawn", superseded),
             ("replacement:3:chain-3", "queued", None),
         ]
