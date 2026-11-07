@@ -256,7 +256,7 @@ test("show_thread reads team status, and the threads list", () => {
     title: "CSV export for reports",
     attention: { stage: "Question for you", state: "Needs you", waitingFor: { kind: "question", message: "Which provider?", actionRequired: true } },
     questions: [{ id: "q1", question: "Which provider?", answer: null }, { id: "q2", question: "Old", answer: "Yes" }],
-    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }],
+    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }],
     studioUrl: `${ORIGIN}/#thread=${DOC}`,
   }));
   assert.equal(thread.kind, "thread");
@@ -265,7 +265,7 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention"]);
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer restart notice"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");

@@ -183,6 +183,12 @@ after the last checkpoint, in-progress merges and the staged/unstaged split are
 not recovered; nested repositories (submodules) are recorded only as their
 commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 
+A thread has at most one pending replacement continuation. If the environment
+is lost again before the continuation is sent, the unsent one is withdrawn
+(`failure_code='superseded'`). The new one reports every recovery since the last
+continuation that was sent: a file loss or restore is never dropped, and the
+capture window is the worst of them.
+
 ## Team workspace
 
 Studio requests one Chief workspace for every project (at startup and every ten

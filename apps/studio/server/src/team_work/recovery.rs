@@ -39,6 +39,17 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    /// The worst of several recoveries one continuation reports: unknown if any
+    /// window is unknown, otherwise the longest.
+    pub(super) fn worst(windows: &[Option<i64>]) -> Self {
+        let window = windows
+            .iter()
+            .try_fold(0, |worst, window| window.map(|w| worst.max(w)));
+        Self {
+            window,
+            within_bound: window.is_some_and(|w| w <= CAPTURE_BOUND_SECONDS),
+        }
+    }
     pub(super) fn describe(&self) -> String {
         match self.window {
             Some(window) => format!(
@@ -195,5 +206,15 @@ mod tests {
             Some(0),
             "a checkpoint after the loss leaves nothing uncaptured"
         );
+    }
+
+    #[test]
+    fn the_worst_recovery_is_unknown_or_the_longest() {
+        let worst = Recovery::worst(&[Some(0), Some(35), Some(12)]);
+        assert_eq!((worst.window, worst.within_bound), (Some(35), true));
+        let over = Recovery::worst(&[Some(0), Some(600)]);
+        assert_eq!((over.window, over.within_bound), (Some(600), false));
+        let unknown = Recovery::worst(&[Some(600), None, Some(0)]);
+        assert_eq!((unknown.window, unknown.within_bound), (None, false));
     }
 }

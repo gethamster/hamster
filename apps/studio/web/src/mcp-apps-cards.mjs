@@ -351,6 +351,7 @@ const DELIVERY_PROBLEMS = {
   authority_or_session: "Needs a fresh session",
   legacy_order_unverified: "Message order couldn't be verified",
   origin_revoked: "Its sender can no longer run this thread",
+  superseded: "Replaced by a newer restart notice",
 };
 
 // Stages that only restate the state beside them; the card then shows the state alone.

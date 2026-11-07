@@ -1126,18 +1126,32 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         json!(true)
     );
     // A delivery that spent its budget on the stopped generation is retried anew.
-    sqlx::query("UPDATE team_deliveries SET state='exhausted',attempts=5,failure_code='transport_unavailable' WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'")
+    let spent = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,attempts,failure_code) VALUES($1,$2,'Ship the EU region first.','exhausted',5,'transport_unavailable')")
+        .bind(spent)
         .bind(unplaced)
         .execute(pool)
         .await?;
     lifecycle_action(&state, &replace_activate(3, "sandbox-r2", 18831)).await?;
-    let retried: (String, i32) = sqlx::query_as(
-        "SELECT state,retry_after_attempt FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'",
+    let retried: (String, i32) =
+        sqlx::query_as("SELECT state,retry_after_attempt FROM team_deliveries WHERE id=$1")
+            .bind(spent)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(retried, ("queued".to_owned(), 5), "fresh retry budget");
+    // The replacement's continuation was never sent: the restart's continuation
+    // supersedes it and still carries its restore instruction.
+    let superseded: (String, Option<String>) = sqlx::query_as(
+        "SELECT state,failure_code FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:1:%'",
     )
     .bind(unplaced)
     .fetch_one(pool)
     .await?;
-    assert_eq!(retried, ("queued".to_owned(), 5), "fresh retry budget");
+    assert_eq!(
+        superseded,
+        ("withdrawn".to_owned(), Some("superseded".to_owned())),
+        "one unsent continuation at a time"
+    );
     let restart: String = sqlx::query_scalar(
         "SELECT text FROM team_deliveries WHERE thread_id=$1 AND operation_id='replacement:2:sandbox-r2'",
     )
@@ -1145,7 +1159,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(pool)
     .await?;
     assert!(
-        restart.contains("restarted in place") && restart.contains("files are kept"),
+        restart.contains("restarted in place")
+            && restart.contains("files are kept")
+            && restart.contains("restored from the code checkpoint")
+            && restart.contains("restore.json")
+            && restart.contains("replaces the unsent notice for generation 1.")
+            && restart.contains("within the agreed 120s bound")
+            && !restart.contains("Capture window: 0s"),
         "{restart}"
     );
     assert!(

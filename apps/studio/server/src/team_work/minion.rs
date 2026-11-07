@@ -889,6 +889,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 /// history and bound baseline remain in System, but files never checkpointed out
 /// of the lost sandbox are gone, and the new generation is told so explicitly,
 /// with the measured capture window it recovers under.
+///
+/// One continuation is pending at a time. Earlier ones still unsent describe
+/// environments since lost, so they are withdrawn (`superseded`) and this one
+/// reports every recovery since the last continuation sent: each file loss or
+/// restore still applies, and the capture window is the worst of them.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -946,22 +951,64 @@ async fn replacement_continuation(
     .bind(generation)
     .execute(&mut **tx)
     .await?;
-    let files = if restarted {
-        "The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned()
-    } else if checkpoint.is_null() {
-        "No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned()
-    } else {
-        format!(
-            "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
-            checkpoint["savedAt"].as_str().unwrap_or("an earlier time"),
-            checkpoint["generation"]
-        )
+    // A continuation a dispatch is sending holds its row lock; it is sent first.
+    let superseded: Vec<Uuid> = sqlx::query_scalar("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'replacement:%' AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED) RETURNING id")
+        .bind(thread)
+        .fetch_all(&mut **tx)
+        .await?;
+    // This recovery and those the withdrawn continuations reported, oldest first.
+    let reported = sqlx::query("SELECT r.generation,r.lost_generation,r.restarted,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR EXISTS(SELECT 1 FROM team_deliveries d WHERE d.id=ANY($3) AND d.operation_id='replacement:'||r.lost_generation||':'||r.sandbox_id)) ORDER BY r.generation")
+        .bind(thread)
+        .bind(generation)
+        .bind(&superseded)
+        .fetch_all(&mut **tx)
+        .await?;
+    let earlier: Vec<String> = reported
+        .iter()
+        .filter(|r| r.get::<i64, _>("generation") != generation)
+        .map(|r| r.get::<i64, _>("lost_generation").to_string())
+        .collect();
+    let replaces = match earlier.as_slice() {
+        [] => String::new(),
+        [one] => format!(" This notice replaces the unsent notice for generation {one}."),
+        many => format!(
+            " This notice replaces the unsent notices for generations {}.",
+            many.join(", ")
+        ),
     };
+    // A replacement restored the checkpoint it names, or none existed to restore.
+    let restores: Vec<Option<(chrono::DateTime<chrono::Utc>, Option<i64>)>> = reported
+        .iter()
+        .filter(|r| !r.get::<bool, _>("restarted"))
+        .map(|r| {
+            r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("checkpoint_saved_at")
+                .map(|saved| (saved, r.get("checkpoint_generation")))
+        })
+        .collect();
+    let mut files = Vec::new();
+    if restores.iter().any(Option::is_none) {
+        files.push("No code checkpoint was saved from the lost sandbox, so its files are not recovered: re-establish them, rerun validation, and record any loss with team_progress before completing.".to_owned());
+    }
+    if let Some((saved, from)) = restores.iter().rev().flatten().next() {
+        files.push(format!(
+            "The repositories were restored from the code checkpoint saved at {} (generation {}): branches, commits and uncommitted changes as they were then. Read /sandbox/.coding/restore.json for what was restored and anything that was not, run git status in each repository, redo work done after that checkpoint, and rerun validation before completing. Coding sessions from the lost sandbox are gone: start new ones with new operation IDs.",
+            json!(saved).as_str().unwrap_or("an earlier time"),
+            from.map_or_else(|| "unknown".to_owned(), |g| g.to_string())
+        ));
+    }
+    if restarted {
+        files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
+    }
+    let windows: Vec<Option<i64>> = reported
+        .iter()
+        .map(|r| r.get("capture_window_seconds"))
+        .collect();
     let text = format!(
-        "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}. Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {files} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
+        "System {} this thread's environment after generation {lost_generation} ({lost_sandbox}) stopped serving: {}.{replaces} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
         if restarted { "restarted" } else { "replaced" },
         lost_reason.unwrap_or_default(),
-        recovery.describe(),
+        files.join(" "),
+        super::recovery::Recovery::worst(&windows).describe(),
         if progress.is_empty() {
             "none"
         } else {
