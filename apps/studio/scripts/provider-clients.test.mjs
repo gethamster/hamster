@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { connect } from 'node:net';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -59,6 +61,41 @@ test('places each pinned client as an executable', async () => {
   assert.equal(readFileSync(join(out, 'codex'), 'utf8'), 'codex executable');
   assert.equal(readFileSync(join(out, 'claude'), 'utf8'), 'claude executable');
   assert.equal(statSync(join(out, 'claude')).mode & 0o777, 0o755);
+});
+
+test('the image download command honors the worker proxy for pinned clients', async () => {
+  const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+  const command = dockerfile.match(/^RUN node(.*?) \/src\/apps\/studio\/scripts\/provider-clients\.mjs \/clients$/m);
+  assert.ok(command, 'the image must invoke the pinned-client downloader');
+  const proxy = createServer();
+  let connections = 0;
+  proxy.on('connect', (request, socket, head) => {
+    assert.equal(request.url, 'clients.invalid:80');
+    connections++;
+    const upstream = connect(server.address().port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on('error', () => upstream.destroy());
+    socket.on('close', () => upstream.destroy());
+    upstream.on('error', () => socket.destroy());
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const out = destination();
+  const pins = manifest({ codex: { url: 'http://clients.invalid/codex.tar.gz' }, claude: { url: 'http://clients.invalid/claude' } });
+  const code = `import { placeClients } from ${JSON.stringify(new URL('./provider-clients.mjs', import.meta.url).href)}; await placeClients(${JSON.stringify(pins)}, 'linux/amd64', ${JSON.stringify(out)});`;
+  try {
+    await promisify(execFile)(process.execPath, [...command[1].trim().split(/\s+/).filter(Boolean), '--input-type=module', '-e', code], {
+      env: { ...process.env, HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`, HTTPS_PROXY: '', NO_PROXY: '', NODE_USE_ENV_PROXY: '' },
+      timeout: 10000,
+    });
+    assert.ok(connections > 0, 'the download must reach the configured proxy');
+    assert.deepEqual(readdirSync(out).sort(), ['claude', 'codex']);
+  } finally {
+    proxy.closeAllConnections();
+    proxy.close();
+  }
 });
 
 test('refuses an artifact, size or executable that differs from its pin, placing nothing', async () => {

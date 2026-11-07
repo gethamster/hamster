@@ -11,7 +11,7 @@ RUN npm run build
 FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS provider-clients
 COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
 COPY apps/studio/scripts/provider-clients.mjs /src/apps/studio/scripts/provider-clients.mjs
-RUN node /src/apps/studio/scripts/provider-clients.mjs /clients
+RUN node --use-env-proxy /src/apps/studio/scripts/provider-clients.mjs /clients
 
 FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS backend
 WORKDIR /src/apps/studio/server

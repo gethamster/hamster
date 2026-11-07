@@ -160,7 +160,14 @@ pub async fn body_at(state: &AppState, id: Uuid, revision: Uuid) -> AppResult<St
 
 pub async fn project(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
     let (org, data, version) = reference(state, id).await?;
-    state.authz.check(actor, org, id, "read").await?;
+    // One evaluation gives both the read gate and the permission map.
+    let mut permissions = state
+        .authz
+        .permissions(actor, org, id, &["read", "comment", "review", "approve"])
+        .await?;
+    if permissions["read"] != json!(true) {
+        return Err(AppError::Forbidden);
+    }
     let revision: Uuid =
         serde_json::from_value(data["revision"].clone()).map_err(anyhow::Error::from)?;
     let content = content_at(state, id, revision).await?;
@@ -172,10 +179,6 @@ pub async fn project(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value
     value["sequence"] = json!(version);
     value["body"] = json!(body_of(&content));
     value["content"] = json!(content);
-    let mut permissions = state
-        .authz
-        .permissions(actor, org, id, &["read", "comment", "review", "approve"])
-        .await?;
     // Content changes only through agent-authored files and publication.
     permissions.insert("edit".into(), json!(false));
     value["permissions"] = Value::Object(permissions);

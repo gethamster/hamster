@@ -75,8 +75,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         let doc_id: Uuid = reference.get("document_id");
         match crate::knowledge_files::artifacts::project(state, actor, doc_id).await {
             Ok(mut doc) => {
-                // Content is agent-authored through files; Studio never edits it, so the
-                // artifact's edit permission is what lets this viewer request a review.
+                // Content is agent-authored through files; Studio never edits it (the map's
+                // `edit` is false), so the authz `edit` action on the artifact decides `requestReview`.
                 doc["permissions"]["requestReview"] =
                     json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok());
                 let reviews=sqlx::query("SELECT id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=$1 ORDER BY created_at,id").bind(doc_id).fetch_all(&state.pool).await?;

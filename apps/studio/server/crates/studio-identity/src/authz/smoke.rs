@@ -523,6 +523,46 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
             }
         }
     }
+    // A created resource's owner grants follow the creator's single decisions on its parent.
+    for creator in [owner, editor, issuer, recipient, guest] {
+        for parent in [private, doc] {
+            let mut expected = std::collections::BTreeSet::new();
+            let delegate = authz
+                .evaluate(&mut tx, creator, org, parent, "delegate", true)
+                .await
+                .is_ok();
+            for action in ACTIONS.iter().filter(|a| **a != "manage_org") {
+                let role = format!("Owner: {action}");
+                if ["read", "comment", "edit", "create"].contains(action) {
+                    expected.insert((role.clone(), false, "owner_authored".to_owned()));
+                } else if authz
+                    .evaluate(&mut tx, creator, org, parent, action, false)
+                    .await
+                    .is_ok()
+                {
+                    expected.insert((role.clone(), false, "owner_cap".to_owned()));
+                }
+                if delegate
+                    && authz
+                        .evaluate(&mut tx, creator, org, parent, action, true)
+                        .await
+                        .is_ok()
+                {
+                    expected.insert((role, true, "owner_delegate".to_owned()));
+                }
+            }
+            let child = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$3,'document',$4)").bind(child).bind(org).bind(parent).bind(creator).execute(&mut *tx).await?;
+            authz
+                .grant_owner_in_tx(&mut tx, org, child, creator)
+                .await?;
+            let granted: std::collections::BTreeSet<(String, bool, String)> = sqlx::query_as("SELECT r.name,g.delegable,g.source FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.resource_id=$2").bind(org).bind(child).fetch_all(&mut *tx).await?.into_iter().collect();
+            assert_eq!(
+                granted, expected,
+                "owner grants for {creator} under {parent}"
+            );
+        }
+    }
     tx.rollback().await?;
     Ok(())
 }
