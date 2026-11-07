@@ -142,8 +142,9 @@ pub(crate) async fn status_with(
     // The thread's title, phase and last recorded execution status, as the thread list reads
     // them, so a status names its thread and gives the same stage and state the list does.
     // No current path writes that stored status: commands store only their receipts' keys and
-    // the detail's live refresh doesn't write back, so it goes stale once an execution started
-    // before Run builds were retired moves (see `workspace::list`).
+    // the detail's live refresh doesn't write back, so for an execution that predates the
+    // Run-build retirement, it goes stale as soon as that execution changes state (see
+    // `workspace::list`).
     let thread_row: Option<(String, String, Option<String>)> = sqlx::query_as(
         "SELECT t.title,t.phase,r.data->'backend'->'summary'->>'status' FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2",
     )
