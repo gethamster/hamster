@@ -206,12 +206,13 @@ pub(super) async fn execute(
     }
 }
 
-/// An agent's `knowledge.get`: the document with who decided it and, for a proposal, who
-/// proposed it, by name and time and never by actor id. Receipts are the document's own
-/// decisions in the ledger Studio's page reads (`acceptance::receipts`), which also lists a
-/// replacement's acceptance under the document it superseded; that one is left out, since
-/// it decides another document the reader may not see. The proposer is whoever published
-/// these exact bytes, from the history Studio's page reads, or null when it can't tell.
+/// An agent's `knowledge.get`: the document with who decided it, by name and never by actor
+/// id, and, for a proposal, who proposed it, by name, actor id and time. Receipts are the
+/// document's own decisions in the ledger Studio's page reads (`acceptance::receipts`), which
+/// also lists a replacement's acceptance under the document it superseded; that one is left
+/// out, since it decides another document the reader may not see. The proposer is whoever
+/// published these exact bytes, from the history Studio's page reads, or null when it can't
+/// tell.
 /// Studio's own page reads the full ledger and history itself.
 pub(super) async fn with_provenance(
     state: &AppState,
@@ -284,7 +285,8 @@ async fn name_proposers(
     }
 }
 
-/// Who published these exact bytes, by name and time, or null when the history can't tell.
+/// Who published these exact bytes, by name, actor id and time, or null when the history
+/// can't tell.
 fn proposer(history: &[Value], content: &str) -> Value {
     let sha = digest(content.as_bytes());
     history
