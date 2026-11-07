@@ -615,8 +615,14 @@ impl Owner {
                 vec!["/bin/cat".into(), SERVED_BINDING.into()],
             )
             .await?;
-        let served: Value = serde_json::from_slice(&served).context("served binding")?;
-        if served["bindingId"].as_str() == Some(binding) {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Served {
+            binding_id: String,
+            generation: i64,
+        }
+        let served: Served = serde_json::from_slice(&served).context("served binding")?;
+        if served.binding_id == binding {
             return Ok(());
         }
         let cleared = self
@@ -629,13 +635,10 @@ impl Owner {
                 Vec::new(),
             )
             .await;
-        let served_binding = served["bindingId"].as_str().unwrap_or("none");
-        let reason = match served["generation"].as_i64() {
-            Some(served_generation) => format!(
-                "the agent serves binding {served_binding} of generation {served_generation}, not this boot's {binding}"
-            ),
-            None => format!("the agent serves binding {served_binding}, not this boot's {binding}"),
-        };
+        let reason = format!(
+            "the agent serves binding {} of generation {}, not this boot's {binding}",
+            served.binding_id, served.generation
+        );
         let record = self.store.get(key)?.clone();
         self.report_lost(key, &record, generation, &reason).await;
         cleared.context("clearing the unconsumed boot")?;

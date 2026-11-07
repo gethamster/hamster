@@ -2222,12 +2222,12 @@ async fn owner_ports_near_the_top_of_the_range_fail_instead_of_overflowing() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let work = json!({"kind":"workspace","projectId":"project-2","organizationId":"org-1",
         "generation":0});
-    // Workspace ports start 40 above the first port.
-    h.owner.config.first_port = u16::MAX - 10;
+    // Workspace ports start WORKSPACE_PORT_OFFSET above the first port.
+    h.owner.config.first_port = u16::MAX - WORKSPACE_PORT_OFFSET + 1;
     let error = h.owner.provision_workspace(&work).await.unwrap_err();
     assert!(format!("{error:#}").contains("first port"), "{error:#}");
     // Counting up from a held top port finds nothing.
-    h.owner.config.first_port = u16::MAX - 40;
+    h.owner.config.first_port = u16::MAX - WORKSPACE_PORT_OFFSET;
     h.owner
         .store
         .update(THREAD, |r| Record {
