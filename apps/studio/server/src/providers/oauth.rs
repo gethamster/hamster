@@ -318,10 +318,13 @@ async fn code(
         .ok_or_else(|| invalid("This sign-in does not take a code."))?;
     Ok(routes::response(match entry.submit(request.code).await? {
         super::oauth_native::CodeOutcome::Submitted => json!({"status":"pending"}),
-        super::oauth_native::CodeOutcome::Retry(url) => json!({
+        super::oauth_native::CodeOutcome::Retry {
+            authorization_url,
+            message,
+        } => json!({
             "status":"retry",
-            "authorizationUrl":url,
-            "message":"Claude didn't accept that code. Open sign-in again and paste the new code.",
+            "authorizationUrl":authorization_url,
+            "message":message,
         }),
     }))
 }

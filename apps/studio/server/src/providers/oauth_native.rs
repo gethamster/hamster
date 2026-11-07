@@ -26,9 +26,11 @@ use tokio::{
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long a pasted code waits for the client to accept or reject it before
-/// the member's status poll takes over.
-const CODE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a pasted code waits for the client to accept or reject it. Past it the
+/// code reads as taken: the status poll reports the token or the client's exit, and a
+/// rejection that comes later ends the attempt with an error, since its new link can
+/// no longer reach the member.
+const CODE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 const MAX_CODE: usize = 4096;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_AUTH: usize = 65_536;
@@ -49,8 +51,11 @@ pub(super) struct NativeLogin {
 pub(super) enum CodeOutcome {
     /// The client took the code; the attempt's status reports the result.
     Submitted,
-    /// The client rejected the code and restarted; sign in again at this URL.
-    Retry(String),
+    /// The client rejected the code and restarted; sign in again at `authorization_url`.
+    Retry {
+        authorization_url: String,
+        message: &'static str,
+    },
 }
 
 type CodeRequest = (String, oneshot::Sender<AppResult<CodeOutcome>>);
@@ -650,6 +655,13 @@ fn claude_code(value: &str, state: &str) -> AppResult<String> {
     Ok(value.to_owned())
 }
 
+/// Claude rejected a pasted code in time to offer its new link.
+const CLAUDE_CODE_REJECTED: &str =
+    "Claude didn't accept that code. Open sign-in again and paste the new code.";
+/// Claude rejected a pasted code after the member's wait ended, so its new link has
+/// no one to reach.
+const CLAUDE_CODE_REJECTED_LATE: &str = "Claude didn't accept that code. Start again.";
+
 /// What the client printed after it read a pasted code.
 enum Verdict {
     Waiting,
@@ -811,6 +823,9 @@ async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
                                 }
                             }
                             Verdict::Rejected => {
+                                if waiting.reply.is_closed() {
+                                    return Err(AppError::Invalid(CLAUDE_CODE_REJECTED_LATE.into()));
+                                }
                                 waiting.from = terminal.output.len();
                                 waiting.restarting = true;
                                 terminal.write(b"\r").await?;
@@ -818,7 +833,13 @@ async fn claude(binary: PathBuf, hosted: bool) -> AppResult<NativeLogin> {
                             Verdict::Restarted(next) => {
                                 if let (Some(waiting), Some((link, _))) = (pending.take(), paste.as_mut()) {
                                     *link = next;
-                                    let _ = waiting.reply.send(Ok(CodeOutcome::Retry(link.url.clone())));
+                                    let retry = CodeOutcome::Retry {
+                                        authorization_url: link.url.clone(),
+                                        message: CLAUDE_CODE_REJECTED,
+                                    };
+                                    if waiting.reply.send(Ok(retry)).is_err() {
+                                        return Err(AppError::Invalid(CLAUDE_CODE_REJECTED_LATE.into()));
+                                    }
                                 }
                             }
                         }
@@ -900,6 +921,12 @@ mod authorization_url_tests {
 /// with state `two`.
 #[cfg(test)]
 pub(super) fn fake_claude(directory: &Path) -> PathBuf {
+    fake_claude_rejecting_after(directory, 0)
+}
+
+/// [`fake_claude`] that takes `seconds` to reject a code.
+#[cfg(test)]
+fn fake_claude_rejecting_after(directory: &Path, seconds: u64) -> PathBuf {
     let path = directory.join("claude");
     std::fs::write(
         &path,
@@ -914,10 +941,11 @@ link "$state"
 while read -r line; do
   case "$line" in
     "good#$state") printf '\r\nsk-ant-oat01-fake_token\r\n'; exit 0 ;;
-    *) printf '\r\nOAuth error: Request failed with status code 400\r\n\033[38;5;153mPress \033[1mEnter\033[22m to retry.\033[39m\r\n'; read -r _; state=two; link "$state" ;;
+    *) sleep REJECT_DELAY; printf '\r\nOAuth error: Request failed with status code 400\r\n\033[38;5;153mPress \033[1mEnter\033[22m to retry.\033[39m\r\n'; read -r _; state=two; link "$state" ;;
   esac
 done
-"#,
+"#
+        .replace("REJECT_DELAY", &seconds.to_string()),
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1019,7 +1047,11 @@ mod claude_tests {
             Err(AppError::Invalid(_))
         ));
         // A rejected code restarts the client; the member signs in again at its new link.
-        let CodeOutcome::Retry(url) = entry.submit("bad#one".into()).await.unwrap() else {
+        let CodeOutcome::Retry {
+            authorization_url: url,
+            ..
+        } = entry.submit("bad#one".into()).await.unwrap()
+        else {
             panic!("a rejected code must offer the client's new link");
         };
         assert!(url.ends_with("state=two"), "{url}");
@@ -1029,6 +1061,32 @@ mod claude_tests {
         ));
         let values = completion.await.unwrap().unwrap();
         assert_eq!(values["token"], "sk-ant-oat01-fake_token");
+    }
+
+    #[tokio::test]
+    async fn a_rejection_after_the_code_wait_ends_the_sign_in_with_an_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let slow = CODE_TIMEOUT.as_secs() + 2;
+        let login = claude(fake_claude_rejecting_after(directory.path(), slow), true)
+            .await
+            .unwrap();
+        let entry = login.code_entry.unwrap();
+        let completion = tokio::spawn(login.completion);
+        // The client is still deciding when the wait ends, so the paste reads as taken.
+        assert!(matches!(
+            entry.submit("bad#one".into()).await.unwrap(),
+            CodeOutcome::Submitted
+        ));
+        // Its late rejection has no one to hand the new link to; the attempt's status
+        // must report it rather than wait out the sign-in.
+        let result = tokio::time::timeout(Duration::from_secs(20), completion)
+            .await
+            .expect("a late rejection must end the sign-in")
+            .unwrap();
+        assert!(
+            matches!(&result, Err(AppError::Invalid(message)) if message.contains("didn't accept that code")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]
