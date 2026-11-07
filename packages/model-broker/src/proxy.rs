@@ -156,7 +156,8 @@ async fn admit(
         max_output_tokens: request.max_output,
     };
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
-    // replica on every rollout) is a retryable 503; only Studio's refusal denies.
+    // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
+    // reply: Studio may have committed the lease, and a retry would strand its reservation.
     let lease: Lease = tenant
         .authority
         .post("/internal/models/claim", &claim)

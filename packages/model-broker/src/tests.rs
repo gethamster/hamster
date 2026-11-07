@@ -259,35 +259,58 @@ async fn missing_or_cross_tenant_service_auth_never_reaches_studio() {
 }
 
 /// Studio rolls its single replica with `Recreate`: while it restarts, a claim gets no
-/// answer or the proxy's 5xx. That is unavailability the caller can wait out, not a
-/// denial; Studio's own refusal stays 403. No branch reaches the provider.
+/// connection or the proxy's 5xx. That is unavailability the caller can wait out, not a
+/// denial. Studio's own refusal stays 403, and so does a claim with no reply in time:
+/// Studio may have committed that lease, so a retry would strand its reservation. No
+/// branch reaches the provider.
 #[tokio::test]
-async fn studio_down_during_claim_is_unavailable_and_a_studio_refusal_is_denied() {
-    for (studio_status, expected) in [
-        (Some(503), StatusCode::SERVICE_UNAVAILABLE),
-        (Some(502), StatusCode::SERVICE_UNAVAILABLE),
-        (None, StatusCode::SERVICE_UNAVAILABLE),
-        (Some(403), StatusCode::FORBIDDEN),
-        (Some(409), StatusCode::FORBIDDEN),
+async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_denied() {
+    enum Studio {
+        Answers(u16),
+        AnswersLate,
+        RefusesConnection,
+    }
+    for (studio, expected) in [
+        (Studio::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
+        (Studio::Answers(502), StatusCode::SERVICE_UNAVAILABLE),
+        (Studio::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
+        (Studio::Answers(403), StatusCode::FORBIDDEN),
+        (Studio::Answers(409), StatusCode::FORBIDDEN),
+        (Studio::AnswersLate, StatusCode::FORBIDDEN),
     ] {
         let mut f = Fixture::new().await;
-        match studio_status {
-            Some(status) => {
+        let case = match studio {
+            Studio::Answers(status) => {
                 Mock::given(path("/internal/models/claim"))
                     .respond_with(ResponseTemplate::new(status))
                     .expect(1)
                     .mount(&f.studio)
                     .await;
+                format!("Studio answers {status}")
+            }
+            // Studio takes the claim but its reply outlasts the 5-second claim deadline.
+            Studio::AnswersLate => {
+                Mock::given(path("/internal/models/claim"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_delay(std::time::Duration::from_secs(6))
+                            .set_body_json(f.lease()),
+                    )
+                    .expect(1)
+                    .mount(&f.studio)
+                    .await;
+                "Studio answers late".to_owned()
             }
             // A closed port refuses the connection, as Studio's proxy did mid-restart.
-            None => {
+            Studio::RefusesConnection => {
                 let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 let address = closed.local_addr().unwrap();
                 drop(closed);
                 let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
                 Arc::get_mut(&mut tenants[0]).unwrap().authority.base = format!("http://{address}");
+                "Studio refuses the connection".to_owned()
             }
-        }
+        };
         let response = f
             .broker
             .clone()
@@ -295,7 +318,7 @@ async fn studio_down_during_claim_is_unavailable_and_a_studio_refusal_is_denied(
             .oneshot(f.request())
             .await
             .unwrap();
-        assert_eq!(response.status(), expected, "{studio_status:?}");
+        assert_eq!(response.status(), expected, "{case}");
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
     }
 }
