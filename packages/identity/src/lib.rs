@@ -130,6 +130,35 @@ pub enum Error {
     Failed,
 }
 
+impl Error {
+    /// How an identity service's non-2xx status reads: a 502-504 from its proxy is
+    /// [`Error::Unavailable`], a 4xx is [`Error::Rejected`], and any other is
+    /// [`Error::Failed`]. Other clients of the same service (Studio's own Zitadel calls)
+    /// read it this way too.
+    #[must_use]
+    pub fn from_status(status: reqwest::StatusCode) -> Self {
+        match status.as_u16() {
+            502..=504 => Self::Unavailable,
+            400..=499 => Self::Rejected,
+            _ => Self::Failed,
+        }
+    }
+
+    /// How a failed request or body read reads: only a connection that was never made or
+    /// a reply that did not complete in time, including one that stalls mid-body past the
+    /// client's timeout, means the identity service could not answer. A reply cut off after
+    /// it began for any other reason, or one that does not decode, is a failed answer.
+    #[must_use]
+    #[allow(clippy::needless_pass_by_value)] // Fits `map_err(Error::from_transport)`.
+    pub fn from_transport(error: reqwest::Error) -> Self {
+        if error.is_connect() || error.is_timeout() {
+            Self::Unavailable
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 /// Select one signing key for a supported asymmetric OIDC algorithm.
 ///
 /// # Errors

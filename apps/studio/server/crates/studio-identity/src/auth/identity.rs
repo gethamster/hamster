@@ -220,11 +220,27 @@ impl ZitadelClient {
                 ])
                 .send()
                 .await
-                .map_err(|_| AppError::Unavailable("Identity token service unavailable.".into()))?;
+                .map_err(|error| {
+                    token_failure(
+                        system_identity::Error::from_transport(error),
+                        AppError::Unauthorized,
+                        "Identity token service unavailable.",
+                    )
+                })?;
             if !r.status().is_success() {
-                return Err(AppError::Unauthorized);
+                return Err(token_failure(
+                    system_identity::Error::from_status(r.status()),
+                    AppError::Unauthorized,
+                    "Identity token service unavailable.",
+                ));
             }
-            let response: Value = r.json().await.map_err(|_| AppError::Unauthorized)?;
+            let response: Value = r.json().await.map_err(|error| {
+                token_failure(
+                    system_identity::Error::from_transport(error),
+                    AppError::Unauthorized,
+                    "Identity token service unavailable.",
+                )
+            })?;
             let token = value_string(&response, "/access_token")?.to_owned();
             let expires = now + response["expires_in"].as_i64().unwrap_or(300);
             cache
@@ -601,6 +617,19 @@ impl ZitadelClient {
                 AppError::Unavailable("Token exchange credential is unavailable.".into())
             })?;
         let actor = self.service_token_for(Some(audience)).await?;
+        self.exchange(&actor, &client, secret.trim(), principal, audience)
+            .await
+    }
+
+    /// Exchanges `actor`'s token for one acting as `principal` toward `audience`.
+    async fn exchange(
+        &self,
+        actor: &str,
+        client: &str,
+        secret: &str,
+        principal: &system_identity::Principal,
+        audience: &str,
+    ) -> AppResult<(String, u64)> {
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
         let response = self
             .client
@@ -609,7 +638,7 @@ impl ZitadelClient {
                 "Host",
                 &issuer[url::Position::BeforeHost..url::Position::AfterPort],
             )
-            .basic_auth(client, Some(secret.trim()))
+            .basic_auth(client, Some(secret))
             .form(&[
                 (
                     "grant_type",
@@ -620,7 +649,7 @@ impl ZitadelClient {
                     "subject_token_type",
                     "urn:zitadel:params:oauth:token-type:user_id",
                 ),
-                ("actor_token", actor.as_str()),
+                ("actor_token", actor),
                 (
                     "actor_token_type",
                     "urn:ietf:params:oauth:token-type:access_token",
@@ -634,11 +663,27 @@ impl ZitadelClient {
             ])
             .send()
             .await
-            .map_err(|_| AppError::Unavailable("Token exchange is unavailable.".into()))?;
+            .map_err(|error| {
+                token_failure(
+                    system_identity::Error::from_transport(error),
+                    AppError::Forbidden,
+                    "Token exchange is unavailable.",
+                )
+            })?;
         if !response.status().is_success() {
-            return Err(AppError::Forbidden);
+            return Err(token_failure(
+                system_identity::Error::from_status(response.status()),
+                AppError::Forbidden,
+                "Token exchange is unavailable.",
+            ));
         }
-        let value: Value = response.json().await.map_err(|_| AppError::Unauthorized)?;
+        let value: Value = response.json().await.map_err(|error| {
+            token_failure(
+                system_identity::Error::from_transport(error),
+                AppError::Forbidden,
+                "Token exchange is unavailable.",
+            )
+        })?;
         if value["token_type"] != "Bearer"
             || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt"
         {
@@ -672,6 +717,18 @@ impl ZitadelClient {
             None,
         )
         .await
+    }
+}
+/// Studio's answer for a Zitadel token request that did not succeed, read as the identity
+/// client reads its service ([`system_identity::Error::from_status`] and
+/// [`system_identity::Error::from_transport`]). Only a refusal (`Rejected`, a 4xx) is
+/// `refused`. A service that could not answer (`Unavailable`) or answered without a
+/// usable reply (`Failed`) is unavailable, a 503 the sandbox owner waits out, as its relays
+/// treat the identity service itself.
+fn token_failure(failure: system_identity::Error, refused: AppError, message: &str) -> AppError {
+    match failure {
+        system_identity::Error::Rejected => refused,
+        _ => AppError::Unavailable(message.into()),
     }
 }
 fn verification_key(jwks: &JwkSet, kid: &str, algorithm: Algorithm) -> AppResult<DecodingKey> {
@@ -1925,6 +1982,89 @@ async fn mfa_enroll(
 #[cfg(test)]
 #[path = "identity_local_tests.rs"]
 mod local_account_tests;
+
+#[cfg(test)]
+mod agent_exchange_tests {
+    use super::*;
+
+    /// A Zitadel whose token endpoint answers every exchange with `status`.
+    async fn zitadel(status: u16) -> ZitadelClient {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/oauth/v2/token",
+            axum::routing::post(move || async move { StatusCode::from_u16(status).unwrap() }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        ZitadelClient::new(IdentityConfig {
+            api_url: url,
+            issuer: "http://identity.test".into(),
+            service_token_file: PathBuf::new(),
+            service_key_file: None,
+            client_id: "studio".into(),
+            client_secret_file: None,
+            org_id: "org".into(),
+            project_id: "project".into(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })
+        .unwrap()
+    }
+
+    /// The sandbox owner waits out a 503 from Studio and fails a 403 at once. Zitadel
+    /// restarting behind its proxy (502-504), failing (its own 500) or answering with no
+    /// usable body must therefore reach it as unavailable, as the identity client reads its
+    /// service; only Zitadel's refusal (a 4xx) is a refused agent.
+    #[tokio::test]
+    async fn an_unavailable_token_exchange_is_unavailable_and_a_refusal_is_forbidden() {
+        let principal = system_identity::Principal::new("http://identity.test", "agent").unwrap();
+        for (status, unavailable) in [
+            (502, true),
+            (503, true),
+            (504, true),
+            (500, true),
+            // A success with an empty body, which is not the expected JSON.
+            (200, true),
+            (400, false),
+            (403, false),
+        ] {
+            let error = zitadel(status)
+                .await
+                .exchange(
+                    "actor-token",
+                    "exchange-client",
+                    "secret",
+                    &principal,
+                    "project",
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(error, AppError::Unavailable(_)),
+                unavailable,
+                "{status}: {error:?}"
+            );
+            if !unavailable {
+                assert!(matches!(error, AppError::Forbidden), "{status}: {error:?}");
+            }
+        }
+        // Zitadel unreachable: nothing listens on port 1, and no test server is given it.
+        let mut unreachable = zitadel(200).await;
+        unreachable.config.api_url = "http://127.0.0.1:1".into();
+        let error = unreachable
+            .exchange(
+                "actor-token",
+                "exchange-client",
+                "secret",
+                &principal,
+                "project",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Unavailable(_)), "{error:?}");
+    }
+}
 
 #[cfg(test)]
 mod creation_tests {
