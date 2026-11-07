@@ -216,7 +216,7 @@ exactly the package it got before.
 definition and code anchors. `search vocabulary?q=<text>` returns the accepted terms
 the text names, by any name. `read vocabulary/<termId>` returns one term with its
 links and whether each code anchor exists at the latest scan. The vocabulary is
-learned and reviewed by System from the team's conversations and code and changed by
+learned and reviewed by Studio from the team's conversations and code and changed by
 people in Studio; it can't be changed here. See
 [ADR 0012](../../../docs/adr/0012-product-vocabulary.md).
 
