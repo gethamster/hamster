@@ -128,6 +128,14 @@ impl Config {
             config.standard_policy.is_some() == config.standard_workspace_policy.is_some(),
             "standard thread and workspace policies must be configured together"
         );
+        // Workspace ports count up from WORKSPACE_PORT_OFFSET above the first port.
+        ensure!(
+            config
+                .first_port
+                .checked_add(super::WORKSPACE_PORT_OFFSET)
+                .is_some(),
+            "--first-port leaves no room for workspace ports"
+        );
         if let Some(revision) = &config.workspace_image_revision {
             ensure!(
                 revision.strip_prefix("sha256:").is_some_and(

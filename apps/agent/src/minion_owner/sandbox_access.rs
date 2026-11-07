@@ -726,10 +726,7 @@ impl SandboxAccess {
         drop(sender);
         let mut stderr = Vec::new();
         while let Some(event) = events.message().await.map_err(|status| {
-            anyhow::anyhow!(
-                "OpenShell exec stream returned {}",
-                crate::openshell::rpc::describe(&status)
-            )
+            crate::openshell::rpc::status_error("OpenShell exec stream returned", &status)
         })? {
             match event.payload {
                 Some(wire::event::Payload::Stdout(bytes)) => stdout(&bytes.data)?,

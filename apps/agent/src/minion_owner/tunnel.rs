@@ -5,12 +5,27 @@
 use super::placement::{Authority, Placement};
 use anyhow::Result;
 use futures::StreamExt;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     task::JoinHandle,
 };
+
+/// Whether the latest connection through a tunnel was declined by the gateway or
+/// Access (see `backoff::refused_by_caller`). A probe that fails while it is set
+/// learned nothing about the sandbox.
+#[derive(Clone, Default)]
+pub struct Refused(Arc<AtomicBool>);
+
+impl Refused {
+    pub fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// Listens on `127.0.0.1:<local>` until the returned task is aborted.
 pub async fn open(
@@ -20,14 +35,16 @@ pub async fn open(
     id: String,
     target: u16,
     local: u16,
+    refused: Refused,
 ) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(("127.0.0.1", local)).await?;
     Ok(tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let placement = placement.clone();
             let (authority, name, id) = (authority.clone(), name.clone(), id.clone());
+            let refused = refused.clone();
             tokio::spawn(async move {
-                let _ = bridge(placement, &authority, &name, &id, target, socket).await;
+                let _ = bridge(placement, &authority, &name, &id, target, socket, &refused).await;
             });
         }
     }))
@@ -40,15 +57,23 @@ async fn bridge(
     id: &str,
     target: u16,
     socket: tokio::net::TcpStream,
+    refused: &Refused,
 ) -> Result<()> {
     let (mut reader, mut writer) = socket.into_split();
     let (sender, receiver) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
     let outbound = futures::stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|chunk| (chunk, receiver))
     });
-    let mut inbound = placement
+    let opened = placement
         .forward(authority, name, id, target, Box::pin(outbound))
-        .await?;
+        .await;
+    refused.0.store(
+        opened
+            .as_ref()
+            .is_err_and(super::backoff::refused_by_caller),
+        Ordering::SeqCst,
+    );
+    let mut inbound = opened?;
     let upload = async move {
         let mut buffer = vec![0u8; 64 * 1024];
         while let Ok(read) = reader.read(&mut buffer).await {
@@ -92,6 +117,8 @@ mod tests {
     #[derive(Default)]
     struct Silent {
         open: Arc<AtomicUsize>,
+        /// Forward calls are declined as by the gateway's admission limit.
+        refuse: AtomicBool,
     }
 
     struct Guard(Arc<AtomicUsize>);
@@ -136,6 +163,9 @@ mod tests {
             _: u16,
             _: adam::BoxStream<'static, bytes::Bytes>,
         ) -> Result<Inbound> {
+            if self.refuse.load(Ordering::SeqCst) {
+                return Err(tonic::Status::resource_exhausted("admission limit").into());
+            }
             self.open.fetch_add(1, Ordering::SeqCst);
             let guard = Guard(self.open.clone());
             Ok(Box::pin(futures::stream::unfold(
@@ -162,6 +192,7 @@ mod tests {
             "id".into(),
             1,
             local,
+            Refused::default(),
         )
         .await
         .unwrap();
@@ -179,6 +210,51 @@ mod tests {
         })
         .await
         .expect("every closed connection released its forward stream");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_declined_connection_is_recorded_until_one_opens() {
+        let placement = Arc::new(Silent::default());
+        placement.refuse.store(true, Ordering::SeqCst);
+        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let local = probe.local_addr().unwrap().port();
+        drop(probe);
+        let refused = Refused::default();
+        let task = super::open(
+            placement.clone(),
+            Authority::default(),
+            "tw-test".into(),
+            "id".into(),
+            1,
+            local,
+            refused.clone(),
+        )
+        .await
+        .unwrap();
+        let connect = || async {
+            let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
+                .await
+                .unwrap();
+            client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        };
+        let settled = |want: bool| {
+            let refused = refused.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while refused.get() != want {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("the tunnel records the latest connection's outcome");
+            }
+        };
+        connect().await;
+        settled(true).await;
+        placement.refuse.store(false, Ordering::SeqCst);
+        connect().await;
+        settled(false).await;
         task.abort();
     }
 }

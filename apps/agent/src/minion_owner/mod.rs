@@ -66,6 +66,9 @@ struct Owner {
     store: Store,
     http: reqwest::Client,
     tunnels: HashMap<String, [JoinHandle<()>; 2]>,
+    /// Whether the latest connection through each environment's agent tunnel was
+    /// declined by the gateway or Access, so a failed probe learned nothing.
+    refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
     ingress: Arc<ingress::Ingress>,
     routes: route::Routes,
@@ -77,9 +80,23 @@ struct Owner {
     /// When each environment was first seen not serving (starting, or its agent
     /// not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
-    /// Consecutive not-serving losses per environment. A sandbox the provider still
-    /// reports can be wedged inside, so recovery escalates (see `InPlace`).
-    unanswered: HashMap<String, u32>,
+    /// Losses counted against each environment's current sandbox, with the ID of the
+    /// sandbox they were counted against, so a replacement starts again from none.
+    /// Recovery escalates on them (see `InPlace::after`). The one counting rule, which
+    /// `Owner::lose` applies:
+    /// - `Loss::Counted` is evidence this sandbox cannot serve: its agent never answered
+    ///   a readiness wait, or stayed unanswered or in a non-serving phase beyond
+    ///   STARTUP_WINDOW, or the owner's own commands in it kept failing beyond that
+    ///   window (`exec_failed`).
+    /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
+    ///   (its leftover boot is cleared), a generation no boot of this process runs, a
+    ///   changed image or grant, or a sandbox stopped, deleting or gone.
+    /// - A refusal by the gateway or Access itself (`backoff::refused_by_caller`) is no
+    ///   loss: it says nothing about the sandbox, so the owner backs off and keeps the
+    ///   generation.
+    ///
+    /// A healthy answer clears the count.
+    unanswered: HashMap<String, (String, u32)>,
     /// When commands in each environment's sandbox first failed (for example its
     /// supervisor's token went stale on a gateway restart); bounded by STARTUP_WINDOW.
     exec_failing_since: HashMap<String, Instant>,
@@ -109,6 +126,7 @@ struct Booting {
 }
 
 /// What reports a booted generation ready once its agent answers.
+#[derive(Clone)]
 enum Ready {
     Thread {
         thread: String,
@@ -127,6 +145,26 @@ enum Ready {
 }
 
 impl Ready {
+    /// The owner record this generation belongs to.
+    fn key(&self) -> String {
+        match self {
+            Self::Thread { thread, .. } => thread.clone(),
+            Self::Workspace { project, .. } => workspace_key(project),
+        }
+    }
+
+    /// The sandbox and binding this generation booted.
+    fn booted(&self) -> (&str, &str) {
+        match self {
+            Self::Thread {
+                sandbox, binding, ..
+            }
+            | Self::Workspace {
+                sandbox, binding, ..
+            } => (sandbox, binding),
+        }
+    }
+
     fn subject(&self) -> &str {
         match self {
             Self::Thread { thread, .. } => thread,
@@ -141,6 +179,22 @@ impl Ready {
     }
 }
 
+/// How a booted generation's readiness wait ended.
+enum Readiness {
+    /// Reported ready, reported lost, or failed for the subject's backoff to retry.
+    Settled(Result<()>),
+    /// Nothing was learned about the sandbox (the gateway or Access declined, or the
+    /// owner's commands are failing within their window): wait again after backoff.
+    Again(anyhow::Error),
+}
+
+/// Whether a reported loss counts toward replacing the sandbox (see `Owner::unanswered`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loss {
+    Counted,
+    Uncounted,
+}
+
 /// The gateway's answer to a replayed create whose first admission never succeeded.
 fn refused_replay(error: &anyhow::Error) -> bool {
     error
@@ -148,7 +202,7 @@ fn refused_replay(error: &anyhow::Error) -> bool {
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
 }
 
-/// How recovery reuses a recorded sandbox after consecutive not-serving losses.
+/// How recovery reuses a recorded sandbox, by the losses counted against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InPlace {
     /// Start the stopped sandbox; its entry boots the next generation.
@@ -160,7 +214,8 @@ enum InPlace {
 }
 
 impl InPlace {
-    /// A running sandbox's entry already consumed a boot (see
+    /// `losses` are those `Owner::unanswered` counted against this sandbox. A running
+    /// sandbox's entry already consumed a boot (see
     /// `apps/studio/server/examples/thread-minion/entry.sh`), so starting it changes
     /// nothing; it reboots instead.
     fn after(losses: u32, running: bool) -> Self {
@@ -327,6 +382,7 @@ impl Owner {
                 .build()?,
             checked_provider_bindings: HashMap::new(),
             tunnels: HashMap::new(),
+            refused: HashMap::new(),
             relays: HashMap::new(),
             routes,
             next_check: HashMap::new(),
@@ -494,9 +550,27 @@ impl Owner {
 
     /// Waits for a booted generation's agent off the convergence loop.
     fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
+        self.await_ready_after(key, port, ready, Duration::ZERO);
+    }
+
+    /// Waits for a booted generation's agent, starting after `delay`. A probe that
+    /// fails while the gateway or Access declines the tunnel's connections is marked
+    /// as that refusal, so it never counts against the sandbox.
+    fn await_ready_after(&mut self, key: &str, port: u16, ready: Ready, delay: Duration) {
         let http = self.http.clone();
-        let probe =
-            tokio::spawn(async move { boot::healthy(&http, port, boot::READY_WITHIN).await });
+        let refused = self.refused.get(key).cloned().unwrap_or_default();
+        let probe = tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            boot::healthy(&http, port, boot::READY_WITHIN)
+                .await
+                .map_err(|error| {
+                    if refused.get() {
+                        error.context(crate::openshell::rpc::CallerRefused)
+                    } else {
+                        error
+                    }
+                })
+        });
         if let Some(previous) = self
             .booting
             .insert(key.to_owned(), Booting { probe, ready })
@@ -519,15 +593,27 @@ impl Owner {
             };
             let subject = ready.subject().to_owned();
             let generation = json!(ready.generation());
-            let result = match probe.await {
-                Ok(Ok(())) => self.report_ready(ready).await,
+            let readiness = match probe.await {
+                Ok(Ok(())) => self.report_ready(&ready).await,
+                Ok(Err(error)) if backoff::refused_by_caller(&error) => Readiness::Again(error),
                 Ok(Err(error)) => {
-                    // The agent never answered: a loss, so repeated ones escalate to
-                    // replacement. A refused boot never arms a wait and is not counted.
-                    *self.unanswered.entry(key.clone()).or_default() += 1;
-                    Err(error)
+                    // A refused boot never arms a wait, so it never reaches this count.
+                    match self.store.get(&key).cloned() {
+                        Ok(record) => {
+                            let reason = "the agent did not answer within the readiness wait";
+                            self.lose(&key, &record, ready.generation(), reason, Loss::Counted)
+                                .await;
+                        }
+                        Err(missing) => self.store.record(json!({"event": "loss_unrecorded",
+                            "subject": key, "error": format!("{missing:#}")})),
+                    }
+                    Readiness::Settled(Err(error))
                 }
-                Err(error) => Err(error.into()),
+                Err(error) => Readiness::Settled(Err(error.into())),
+            };
+            let (result, again) = match readiness {
+                Readiness::Settled(result) => (result, false),
+                Readiness::Again(error) => (Err(error), true),
             };
             self.settled(
                 &subject,
@@ -536,13 +622,25 @@ impl Owner {
                 &generation,
                 result,
             );
+            if again && let Ok(record) = self.store.get(&key) {
+                let delay = self.backoff.retry_in(&subject, Instant::now());
+                let port = record.port;
+                self.await_ready_after(&key, port, ready, delay);
+            }
         }
     }
 
     /// Publishes a generation whose agent answers with this boot's binding and
     /// tells System it is ready.
-    async fn report_ready(&mut self, ready: Ready) -> Result<()> {
-        match ready {
+    async fn report_ready(&mut self, ready: &Ready) -> Readiness {
+        match self.ensure_served(ready).await {
+            Readiness::Settled(Ok(())) => Readiness::Settled(self.publish_ready(ready).await),
+            other => other,
+        }
+    }
+
+    async fn publish_ready(&mut self, ready: &Ready) -> Result<()> {
+        match ready.clone() {
             Ready::Thread {
                 thread,
                 sandbox,
@@ -551,8 +649,6 @@ impl Owner {
                 started,
             } => {
                 let name = self.store.get(&thread)?.name.clone();
-                self.ensure_served(&thread, &name, &sandbox, &binding, generation)
-                    .await?;
                 self.publish_route(&thread)?;
                 let preparation = self.observe_preparation(&thread, &name, &sandbox).await;
                 self.api(
@@ -575,8 +671,6 @@ impl Owner {
             } => {
                 let key = workspace_key(&project);
                 let name = self.store.get(&key)?.name.clone();
-                self.ensure_served(&key, &name, &sandbox, &binding, generation)
-                    .await?;
                 self.publish_route(&key)?;
                 self.api(json!({"action": "workspace_ready", "projectId": project,
                     "generation": generation}))
@@ -597,52 +691,78 @@ impl Owner {
     /// unconsumed is therefore what an answering agent may serve, with a binding
     /// System has fenced. Such a generation is reported lost, never ready, and its
     /// own now-unconsumed upload is cleared so the next start waits for its boot.
-    async fn ensure_served(
-        &mut self,
-        key: &str,
-        name: &str,
-        sandbox: &str,
-        binding: &str,
-        generation: i64,
-    ) -> Result<()> {
-        let authority = self.authority(key)?;
+    /// The read and the clearing are the owner's own sandbox commands: a failure
+    /// keeps the generation waiting and counts only through `exec_failed`.
+    async fn ensure_served(&mut self, ready: &Ready) -> Readiness {
+        let key = ready.key();
+        let (sandbox, binding) = ready.booted();
+        let generation = ready.generation();
+        let (record, authority) = match self
+            .store
+            .get(&key)
+            .cloned()
+            .and_then(|record| Ok((record, self.authority(&key)?)))
+        {
+            Ok(found) => found,
+            Err(error) => return Readiness::Settled(Err(error)),
+        };
         let served = self
             .placement
             .capture(
                 &authority,
-                name,
+                &record.name,
                 sandbox,
                 vec!["/bin/cat".into(), SERVED_BINDING.into()],
             )
-            .await?;
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Served {
-            binding_id: String,
-            generation: i64,
+            .await
+            .and_then(|bytes| {
+                serde_json::from_slice::<crate::minion::Binding>(&bytes).context("served binding")
+            });
+        let served = match served {
+            Ok(served) => served,
+            Err(error) => return self.command_failed(&key, &record, generation, error).await,
+        };
+        if uuid::Uuid::parse_str(binding).is_ok_and(|binding| binding == served.binding_id) {
+            self.exec_failing_since.remove(&key);
+            return Readiness::Settled(Ok(()));
         }
-        let served: Served = serde_json::from_slice(&served).context("served binding")?;
-        if served.binding_id == binding {
-            return Ok(());
-        }
-        let cleared = self
+        if let Err(error) = self
             .placement
             .exec(
                 &authority,
-                name,
+                &record.name,
                 sandbox,
                 vec!["/bin/rm".into(), "-rf".into(), BOOT.into()],
                 Vec::new(),
             )
-            .await;
+            .await
+        {
+            let error = error.context("clearing the unconsumed boot");
+            return self.command_failed(&key, &record, generation, error).await;
+        }
         let reason = format!(
             "the agent serves binding {} of generation {}, not this boot's {binding}",
             served.binding_id, served.generation
         );
-        let record = self.store.get(key)?.clone();
-        self.report_lost(key, &record, generation, &reason).await;
-        cleared.context("clearing the unconsumed boot")?;
-        bail!("generation {generation}: {reason}")
+        self.lose(&key, &record, generation, &reason, Loss::Uncounted)
+            .await;
+        Readiness::Settled(Err(anyhow::anyhow!("generation {generation}: {reason}")))
+    }
+
+    /// One of the owner's commands for a booted generation failed. Until `exec_failed`
+    /// reports the loss, the generation keeps waiting.
+    async fn command_failed(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        error: anyhow::Error,
+    ) -> Readiness {
+        if self.exec_failed(key, record, generation, &error).await {
+            Readiness::Settled(Err(error))
+        } else {
+            Readiness::Again(error)
+        }
     }
 
     /// Moves one environment toward System's desired state (ADR 0010). A phase
@@ -1366,20 +1486,37 @@ impl Owner {
             // losses replace it; drafts restore from checkpoints.
             let mode = self.in_place(&key, running);
             let woke = match mode {
-                InPlace::Replace => Err(anyhow::anyhow!("repeatedly unanswered; replacing")),
-                InPlace::Reboot => self.reboot_workspace_in_place(&key, &sandbox).await,
-                InPlace::Start => self.wake_workspace_in_place(&key, &sandbox).await,
+                InPlace::Replace => None,
+                InPlace::Reboot => Some(self.reboot_workspace_in_place(&key, &sandbox).await),
+                InPlace::Start => Some(self.wake_workspace_in_place(&key, &sandbox).await),
             };
             match woke {
-                Ok(()) => return self.boot_workspace(project, &sandbox, generation).await,
-                Err(error) => self
-                    .store
-                    .record(json!({"event": "workspace_in_place_unavailable",
-                    "projectId": project, "mode": format!("{mode:?}"),
-                    "error": format!("{error:#}").chars().take(200).collect::<String>()})),
+                Some(Ok(())) => return self.boot_workspace(project, &sandbox, generation).await,
+                Some(Err(error)) => self.replaceable(&key, error).await?,
+                None => {}
             }
         }
         self.create_workspace(work, prior, generation).await
+    }
+
+    /// After an in-place start or reboot of a workspace failed: replace it only when
+    /// the provider confirms its sandbox is gone, failed or stuck starting, as a thread
+    /// does. Any other answer, or none (as when the gateway refused the start), retries
+    /// in place.
+    async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
+        let record = self.store.get(key)?.clone();
+        let presence = self.presence(&record).await;
+        self.store.record(
+            json!({"event": "workspace_in_place_unavailable", "subject": key,
+            "presence": format!("{presence:?}"),
+            "error": format!("{error:#}").chars().take(200).collect::<String>()}),
+        );
+        match presence {
+            Presence::Missing(_) | Presence::Failed(_) | Presence::Starting(_) => Ok(()),
+            other => {
+                Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
+            }
+        }
     }
 
     /// Stop an idle workspace (ADR 0007). Each Chief conversation's draft tree is
@@ -1439,9 +1576,9 @@ impl Owner {
         }
         let generation = work["generation"].as_i64().context("generation")? + 1;
         if let Err(error) = self.wake_workspace_in_place(&key, &sandbox).await {
-            // The sleeping sandbox is gone: replace it. Drafts restore from checkpoints.
-            self.store.record(json!({"event": "workspace_replacing", "projectId": project,
-                "sandboxId": sandbox, "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+            // A sleeping sandbox that is gone or failed is replaced; drafts restore from
+            // checkpoints.
+            self.replaceable(&key, error).await?;
             let prior = self.store.records.get(&key).cloned();
             return self.create_workspace(work, prior, generation).await;
         }
@@ -1458,7 +1595,21 @@ impl Owner {
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
     fn in_place(&self, key: &str, running: bool) -> InPlace {
-        InPlace::after(self.unanswered.get(key).copied().unwrap_or(0), running)
+        InPlace::after(self.losses(key), running)
+    }
+
+    /// The losses counted against the environment's recorded sandbox; those counted
+    /// against a sandbox it has since replaced are not its own.
+    fn losses(&self, key: &str) -> u32 {
+        let sandbox = self
+            .store
+            .records
+            .get(key)
+            .and_then(|record| record.sandbox_id.as_deref());
+        self.unanswered
+            .get(key)
+            .filter(|(counted, _)| Some(counted.as_str()) == sandbox)
+            .map_or(0, |(_, losses)| *losses)
     }
 
     async fn reboot_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
@@ -1757,7 +1908,7 @@ impl Owner {
         // No record (lost owner state, or another host): nothing here can serve it.
         let Some(record) = self.store.records.get(key).cloned() else {
             let reason = "the owner holds no record of this environment";
-            self.report_lost(key, &Record::default(), generation, reason)
+            self.lose(key, &Record::default(), generation, reason, Loss::Uncounted)
                 .await;
             return false;
         };
@@ -1766,7 +1917,8 @@ impl Owner {
             && self.config.workspace_image_revision.is_some()
             && record.workspace_image_revision != self.config.workspace_image_revision
         {
-            self.report_lost(key, &record, generation, "workspace image revision changed")
+            let reason = "workspace image revision changed";
+            self.lose(key, &record, generation, reason, Loss::Uncounted)
                 .await;
             return false;
         }
@@ -1780,12 +1932,14 @@ impl Owner {
         }
         match observed {
             Presence::Deleting => {
-                self.report_lost(key, &record, generation, "provider is deleting the sandbox")
+                let reason = "provider is deleting the sandbox";
+                self.lose(key, &record, generation, reason, Loss::Uncounted)
                     .await;
                 false
             }
             Presence::Missing(reason) => {
-                self.report_lost(key, &record, generation, reason).await;
+                self.lose(key, &record, generation, reason, Loss::Uncounted)
+                    .await;
                 false
             }
             Presence::Unknown(error) => {
@@ -1801,7 +1955,8 @@ impl Owner {
             }
             // System wants it serving, so this stop was not planned.
             Presence::Stopped => {
-                self.report_lost(key, &record, generation, "sandbox stopped outside System")
+                let reason = "sandbox stopped outside System";
+                self.lose(key, &record, generation, reason, Loss::Uncounted)
                     .await;
                 false
             }
@@ -1825,13 +1980,9 @@ impl Owner {
                 if record.kind.as_deref() == Some("workspace")
                     && self.booted_under_other_grant(&record)
                 {
-                    self.report_lost(
-                        key,
-                        &record,
-                        generation,
-                        "organization execution grant changed",
-                    )
-                    .await;
+                    let reason = "organization execution grant changed";
+                    self.lose(key, &record, generation, reason, Loss::Uncounted)
+                        .await;
                     return false;
                 }
                 // One probe: each opens a placement connection, which access rate-limits.
@@ -1842,6 +1993,13 @@ impl Owner {
                     self.starting_since.remove(key);
                     self.unanswered.remove(key);
                     return true;
+                }
+                // A probe the gateway or Access declined learned nothing: keep the window.
+                if self.refused.get(key).is_some_and(tunnel::Refused::get) {
+                    self.store
+                        .record(json!({"event": "probe_refused", "subject": key,
+                        "generation": generation}));
+                    return false;
                 }
                 self.not_serving(key, &record, generation, "agent did not answer")
                     .await;
@@ -1868,16 +2026,17 @@ impl Owner {
         };
         if since.elapsed() >= STARTUP_WINDOW {
             self.starting_since.remove(key);
-            *self.unanswered.entry(key.to_owned()).or_default() += 1;
             let reason = format!("{state} beyond the startup window");
-            self.report_lost(key, record, generation, &reason).await;
+            self.lose(key, record, generation, &reason, Loss::Counted)
+                .await;
         }
     }
 
-    /// A command the owner runs in a sandbox the provider still reports failed. It
-    /// gets STARTUP_WINDOW to recover, then counts as a not-serving loss, so recovery
-    /// escalates to a reboot and then a replacement instead of retrying forever.
-    /// True when the loss was reported.
+    /// A command the owner runs in a sandbox failed. It gets STARTUP_WINDOW to recover,
+    /// then counts as a loss, so recovery escalates to a reboot and then a replacement
+    /// instead of retrying forever. A refusal by the gateway or Access itself is no
+    /// evidence about the sandbox: it neither starts nor ends the window, and the
+    /// caller backs off. True when the loss was reported.
     async fn exec_failed(
         &mut self,
         key: &str,
@@ -1885,6 +2044,9 @@ impl Owner {
         generation: i64,
         error: &anyhow::Error,
     ) -> bool {
+        if backoff::refused_by_caller(error) {
+            return false;
+        }
         let error = format!("{error:#}").chars().take(200).collect::<String>();
         let since = match self.exec_failing_since.get(key) {
             Some(since) => *since,
@@ -1901,16 +2063,35 @@ impl Owner {
         if since.elapsed() < STARTUP_WINDOW {
             return false;
         }
-        *self.unanswered.entry(key.to_owned()).or_default() += 1;
         let reason = format!("sandbox commands failed beyond the startup window: {error}");
-        self.report_lost(key, record, generation, &reason).await;
+        self.lose(key, record, generation, &reason, Loss::Counted)
+            .await;
         true
     }
 
-    /// Reports that an environment System wants serving cannot serve. System
+    /// Reports that an environment System wants serving cannot serve, counting the
+    /// loss against its sandbox when `loss` says so (see `Owner::unanswered`). System
     /// fences the generation, revokes its key and asks for the next one, which
     /// recovery brings up. A refusal means System no longer wants it serving.
-    async fn report_lost(&mut self, key: &str, record: &Record, generation: i64, reason: &str) {
+    async fn lose(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        reason: &str,
+        loss: Loss,
+    ) {
+        if loss == Loss::Counted
+            && let Some(sandbox) = &record.sandbox_id
+        {
+            let losses = self
+                .unanswered
+                .get(key)
+                .filter(|(counted, _)| counted == sandbox)
+                .map_or(0, |(_, losses)| *losses);
+            self.unanswered
+                .insert(key.to_owned(), (sandbox.clone(), losses + 1));
+        }
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
         let (event, body) = match key.strip_prefix("workspace:") {
@@ -1931,7 +2112,8 @@ impl Owner {
             Err(_) => "loss_report_pending",
         };
         self.store.record(json!({"event": outcome, "subject": key,
-            "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
+            "sandboxId": record.sandbox_id, "generation": generation, "reason": reason,
+            "counted": loss == Loss::Counted}));
     }
 
     /// A starting generation with no boot in progress is never reported ready: its
@@ -1943,7 +2125,8 @@ impl Owner {
         // A transient `ready` report failure or an owner restart mid-boot also lands
         // here, costing one reboot and a new generation: losing it is the safe
         // direction, since an answering agent may be the previous generation's.
-        self.report_lost(key, &record, generation, UNBOOTED).await;
+        self.lose(key, &record, generation, UNBOOTED, Loss::Uncounted)
+            .await;
         // A failure keeps the subject's backoff growing, so a boot that keeps failing
         // does not spend a generation and a gateway admission on every pass.
         bail!("generation {generation} was {UNBOOTED}")
@@ -1961,6 +2144,7 @@ impl Owner {
             Some(port) => port,
             None => self.free_port(self.config.relay_first_port)?,
         };
+        let refused = tunnel::Refused::default();
         let agent = tunnel::open(
             self.placement.clone(),
             authority.clone(),
@@ -1968,6 +2152,7 @@ impl Owner {
             id.clone(),
             AGENT_PORT,
             record.port,
+            refused.clone(),
         )
         .await?;
         let relay = match tunnel::open(
@@ -1977,6 +2162,7 @@ impl Owner {
             id,
             crate::system_relay::PORT,
             relay_port,
+            tunnel::Refused::default(),
         )
         .await
         {
@@ -1987,6 +2173,7 @@ impl Owner {
             }
         };
         self.tunnels.insert(key.to_owned(), [agent, relay]);
+        self.refused.insert(key.to_owned(), refused);
         self.store.update(key, |r| Record {
             relay_port: Some(relay_port),
             ..r
@@ -2037,6 +2224,7 @@ impl Owner {
         if let Some(tunnels) = self.tunnels.remove(key) {
             tunnels.iter().for_each(JoinHandle::abort);
         }
+        self.refused.remove(key);
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }

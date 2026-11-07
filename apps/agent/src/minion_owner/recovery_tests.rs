@@ -54,6 +54,8 @@ struct Scripted {
     /// Commands in the sandbox are refused, as when a gateway restart invalidated
     /// its supervisor's token.
     exec_unauthenticated: Mutex<bool>,
+    /// The gateway declines sandbox commands at its admission limit.
+    exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
@@ -80,6 +82,9 @@ impl Scripted {
 #[async_trait::async_trait]
 impl Placement for Scripted {
     async fn docker_requests(&self, _: &Authority, _: &str, _: &str) -> Result<Vec<String>> {
+        if *self.exec_refused.lock().unwrap() {
+            return Err(tonic::Status::resource_exhausted("admission limit reached").into());
+        }
         if *self.exec_unauthenticated.lock().unwrap() {
             return Err(tonic::Status::unauthenticated("supervisor token rejected").into());
         }
@@ -503,10 +508,7 @@ async fn not_serving_is_reported_only_after_the_window() {
         h.sent("lost").await[0]["reason"],
         "sandbox stayed Failed beyond the startup window"
     );
-    assert_eq!(
-        h.owner.unanswered[THREAD], 1,
-        "recovery escalates on repeats"
-    );
+    assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
 }
 
 #[tokio::test]
@@ -582,7 +584,9 @@ async fn a_running_sandbox_is_rebooted_so_its_entry_boots_the_next_generation() 
     // generation's boot would stay unconsumed and Studio's requests refused (401).
     for losses in [0, 1] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
-        h.owner.unanswered.insert(THREAD.to_owned(), losses);
+        h.owner
+            .unanswered
+            .insert(THREAD.to_owned(), (SANDBOX.into(), losses));
         let _ = h.owner.converge(&desired("run", "lost")).await;
         assert_eq!(
             h.placement.calls(),
@@ -659,7 +663,9 @@ async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
         ),
     ] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
-        h.owner.unanswered.insert(THREAD.to_owned(), losses);
+        h.owner
+            .unanswered
+            .insert(THREAD.to_owned(), (SANDBOX.into(), losses));
         let _ = h.owner.converge(&desired("run", "lost")).await;
         assert_eq!(h.placement.calls(), expected, "after {losses} losses");
     }
@@ -1196,7 +1202,7 @@ async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
         lost[0]["reason"]
     );
     // Recovery then replaces it; the stale entry moves out of the owner record.
-    h.owner.unanswered.insert(key.clone(), 3);
+    h.owner.unanswered.insert(key.clone(), (SANDBOX.into(), 3));
     assert!(
         h.owner
             .provision_workspace(&json!({"projectId":"project-1",
@@ -1916,12 +1922,23 @@ async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
 
 // Readiness waits run off the convergence loop.
 
+/// The binding generation 4 booted, and the one generation 3 left behind.
+const BINDING_4: &str = "00000000-0000-4000-8000-000000000004";
+const BINDING_3: &str = "00000000-0000-4000-8000-000000000003";
+
+/// The `binding.json` an agent serving `binding` loaded, as the owner wrote it.
+fn served(binding: &str, generation: u64) -> Value {
+    json!({"bindingId":binding,"kind":"thread","threadId":"00000000-0000-4000-8000-0000000000aa",
+        "workspaceId":"00000000-0000-4000-8000-0000000000bb","provider":"openshell",
+        "sandboxId":SANDBOX,"sandboxName":NAME,"generation":generation})
+}
+
 fn booted(thread: &str) -> Ready {
     Ready::Thread {
         thread: thread.into(),
         sandbox: SANDBOX.into(),
         generation: 4,
-        binding: "binding-4".into(),
+        binding: BINDING_4.into(),
         started: Instant::now(),
     }
 }
@@ -1985,7 +2002,7 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
         .unwrap();
     h.owner
         .await_ready(THREAD, agent.address().port(), booted(THREAD));
-    *h.placement.serving.lock().unwrap() = Some(json!({"bindingId":"binding-4","generation":4}));
+    *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !h.owner.booting[THREAD].probe.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2049,14 +2066,13 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
                 project: subject.into(),
                 sandbox: SANDBOX.into(),
                 generation: 4,
-                binding: "binding-4".into(),
+                binding: BINDING_4.into(),
                 started: Instant::now(),
             }
         } else {
             booted(THREAD)
         };
-        *h.placement.serving.lock().unwrap() =
-            Some(json!({"bindingId":"binding-3","generation":3}));
+        *h.placement.serving.lock().unwrap() = Some(served(BINDING_3, 3));
         h.owner
             .await_ready(&key, agent.address().port(), generation);
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2074,11 +2090,18 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
         assert_eq!(reports[0]["generation"], 4);
         assert_eq!(
             reports[0]["reason"],
-            "the agent serves binding binding-3 of generation 3, not this boot's binding-4"
+            format!(
+                "the agent serves binding {BINDING_3} of generation 3, not this boot's {BINDING_4}"
+            )
         );
         // The unconsumed upload is cleared, so the next start waits for its own boot.
         assert_eq!(h.placement.calls(), [format!("clear boot {NAME}")]);
         assert!(!h.owner.backoff.ready(subject, Instant::now()));
+        assert_eq!(
+            h.owner.losses(&key),
+            0,
+            "a stale binding is cured, not counted"
+        );
     }
 }
 
@@ -2241,4 +2264,137 @@ async fn owner_ports_near_the_top_of_the_range_fail_instead_of_overflowing() {
         "{error:#}"
     );
     assert!(h.placement.calls().is_empty(), "nothing is created");
+}
+
+/// Settles the readiness wait for `key` as soon as its probe has finished.
+async fn settle_when_probed(h: &mut Harness, key: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.owner.booting[key].probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.owner.settle_boots().await;
+}
+
+#[tokio::test]
+async fn commands_the_gateway_declines_are_never_a_loss() {
+    // RESOURCE_EXHAUSTED is the gateway's admission limit, not the sandbox's state:
+    // past the window it still neither reports the workspace lost nor counts.
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.exec_refused.lock().unwrap() = true;
+    h.owner.exec_failing_since.insert(
+        key.clone(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.converge(&active_workspace()).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty());
+    assert_eq!(h.owner.losses(&key), 0);
+}
+
+#[tokio::test]
+async fn a_probe_the_gateway_declined_waits_again_without_counting() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    // What `await_ready_after` makes of a failed probe while the tunnel is refused.
+    let probe = tokio::spawn(async {
+        Err(anyhow::anyhow!("agent on port 1 did not become ready")
+            .context(crate::openshell::rpc::CallerRefused))
+    });
+    h.owner.booting.insert(
+        THREAD.into(),
+        Booting {
+            probe,
+            ready: booted(THREAD),
+        },
+    );
+    settle_when_probed(&mut h, THREAD).await;
+    assert!(h.sent("lost").await.is_empty(), "nothing was learned");
+    assert_eq!(h.owner.losses(THREAD), 0);
+    assert!(
+        h.owner.awaiting_boot(&starting(THREAD), THREAD),
+        "the generation keeps waiting after backoff"
+    );
+    h.owner.booting.clear();
+}
+
+#[tokio::test]
+async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands() {
+    // `ensure_served`'s read keeps failing inside the sandbox. Each lost generation
+    // used to reboot without counting; now the read is one of the owner's commands,
+    // so it waits within the window and then counts like any failing command.
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&agent)
+        .await;
+    h.owner
+        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+    settle_when_probed(&mut h, THREAD).await;
+    assert!(h.sent("lost").await.is_empty(), "within the window");
+    assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
+    h.owner.exec_failing_since.insert(
+        THREAD.into(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.booting.get_mut(THREAD).unwrap().probe.abort();
+    h.owner.booting.get_mut(THREAD).unwrap().probe = tokio::spawn(async { Ok(()) });
+    settle_when_probed(&mut h, THREAD).await;
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1);
+    assert!(
+        lost[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("sandbox commands failed beyond the startup window"),
+        "{}",
+        lost[0]["reason"]
+    );
+    assert_eq!(h.owner.losses(THREAD), 1);
+    assert!(h.owner.booting.is_empty());
+}
+
+#[tokio::test]
+async fn losses_counted_against_a_replaced_sandbox_do_not_replace_its_successor() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+    h.owner
+        .unanswered
+        .insert(THREAD.to_owned(), ("predecessor-id".into(), 3));
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("stop {NAME}"), format!("start {NAME}")]
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
+    // A running workspace reboots; its start fails. Unanswered lookups (a gateway
+    // refusal) keep it for a retry; a provider-confirmed Failed phase replaces it.
+    for (unanswered, expected) in [
+        (true, vec!["stop tw-project1", "start tw-project1"]),
+        (
+            false,
+            vec![
+                "stop tw-project1",
+                "start tw-project1",
+                "create tw-project1-4",
+            ],
+        ),
+    ] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        standard_workspace(&mut h);
+        *h.placement.start_fails.lock().unwrap() = true;
+        *h.placement.start_fails_unanswered.lock().unwrap() = unanswered;
+        let provisioned = h
+            .owner
+            .provision_workspace(&json!({"projectId":"project-1",
+                "organizationId":"org-1","generation":3}))
+            .await;
+        assert!(provisioned.is_err(), "{unanswered}");
+        assert_eq!(h.placement.calls(), expected, "unanswered: {unanswered}");
+    }
 }

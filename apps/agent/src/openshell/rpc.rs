@@ -23,6 +23,57 @@ pub(crate) fn describe(status: &tonic::Status) -> String {
     }
 }
 
+/// Marks an OpenShell call that Access or the gateway declined for its own reasons:
+/// an admission, rate or capacity limit, an overloaded Access, or an Access this
+/// process could not reach. Such a refusal says nothing about the sandbox.
+#[derive(Debug)]
+pub(crate) struct CallerRefused;
+
+impl std::fmt::Display for CallerRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("declined by the gateway or Access")
+    }
+}
+
+impl std::error::Error for CallerRefused {}
+
+/// Whether a status is a caller-side refusal (see [`CallerRefused`]): the gateway's
+/// `ResourceExhausted` (its admission, rate and capacity limits), or an Access refusal
+/// surfaced by `surface_http_errors` with HTTP 429 or a 5xx status. The gateway's
+/// `Unavailable` is not one: it also means the sandbox's supervisor session is not
+/// connected, which is the sandbox's own failure.
+pub(crate) fn refused_by_caller(status: &tonic::Status) -> bool {
+    match status.code() {
+        tonic::Code::ResourceExhausted => true,
+        tonic::Code::Internal => http_refusal(status).is_some_and(|http| {
+            http == http::StatusCode::TOO_MANY_REQUESTS || http.is_server_error()
+        }),
+        _ => false,
+    }
+}
+
+/// A refused call as an error carrying `describe`'s explanation after `context`, marked
+/// [`CallerRefused`] when the refusal is the caller side's.
+pub(crate) fn status_error(context: &str, status: &tonic::Status) -> anyhow::Error {
+    let message = format!("{context} {}", describe(status));
+    if refused_by_caller(status) {
+        anyhow::Error::new(CallerRefused).context(message)
+    } else {
+        anyhow::anyhow!(message)
+    }
+}
+
+/// Access was not reachable for this call, which is the caller side's condition.
+fn unreachable_access() -> anyhow::Error {
+    anyhow::Error::new(CallerRefused).context("OpenShell access unavailable")
+}
+
+/// The HTTP status of an Access refusal `surface_http_errors` carried in a status.
+fn http_refusal(status: &tonic::Status) -> Option<http::StatusCode> {
+    let code = status.message().strip_prefix("HTTP ")?.get(..3)?;
+    http::StatusCode::from_bytes(code.as_bytes()).ok()
+}
+
 type HttpErrorFuture<E> = futures::future::BoxFuture<'static, Result<http::Response<Body>, E>>;
 type AccessChannel = tower::util::AndThen<
     Channel,
@@ -72,7 +123,8 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             (true, true) => "unreadable response body".into(),
             (false, _) => String::from_utf8_lossy(&detail),
         };
-        // The message can reach `MAX_REFUSAL` (4 KiB); `describe` bounds it only for callers that use it.
+        // The message can reach `MAX_REFUSAL` (4 KiB); `describe` bounds it only for callers
+        // that use it. `http_refusal` reads the status back from this message.
         Ok(tonic::Status::internal(format!("HTTP {}: {detail}", parts.status)).into_http())
     })
 }
@@ -170,7 +222,7 @@ impl Rpc {
     {
         self.unary_status(method, body, operation)
             .await?
-            .map_err(|status| anyhow::anyhow!("OpenShell access returned {}", describe(&status)))
+            .map_err(|status| status_error("OpenShell access returned", &status))
     }
     pub async fn unary_status<B, T>(
         &self,
@@ -203,10 +255,7 @@ impl Rpc {
         for attempt in 0..3 {
             let mut client =
                 Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
-            client
-                .ready()
-                .await
-                .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+            client.ready().await.map_err(|_| unreachable_access())?;
             let request = self.request(body.clone(), operation).await?;
             let result = tokio::time::timeout_at(
                 deadline,
@@ -256,10 +305,7 @@ impl Rpc {
                 })?))
             }
             Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
-            Err(status) => Err(anyhow::anyhow!(
-                "OpenShell lookup returned {}",
-                describe(&status)
-            )),
+            Err(status) => Err(status_error("OpenShell lookup returned", &status)),
         }
     }
     pub async fn exec(
@@ -299,10 +345,7 @@ impl Rpc {
         let stream = initial.chain(stdin).chain(interactive);
         let request = self.request(stream, &operation).await?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
-        client
-            .ready()
-            .await
-            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
             Duration::from_secs(30),
             client.streaming(
@@ -315,7 +358,7 @@ impl Rpc {
         )
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell execution start timed out"))?
-        .map_err(|status| anyhow::anyhow!("OpenShell execution returned {}", describe(&status)))?;
+        .map_err(|status| status_error("OpenShell execution returned", &status))?;
         Ok((sender, response.into_inner()))
     }
     pub async fn forward(
@@ -344,10 +387,7 @@ impl Rpc {
             .request(frames, &uuid::Uuid::new_v4().to_string())
             .await?;
         let mut client = Grpc::new(self.channel.clone()).max_decoding_message_size(4 * 1024 * 1024);
-        client
-            .ready()
-            .await
-            .map_err(|_| anyhow::anyhow!("OpenShell access unavailable"))?;
+        client.ready().await.map_err(|_| unreachable_access())?;
         let response = tokio::time::timeout(
             Duration::from_secs(30),
             client.streaming(
@@ -358,7 +398,7 @@ impl Rpc {
         )
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell preview connection timed out"))?
-        .map_err(|status| anyhow::anyhow!("OpenShell preview returned {}", describe(&status)))?;
+        .map_err(|status| status_error("OpenShell preview returned", &status))?;
         Ok(Box::pin(
             response
                 .into_inner()
@@ -527,5 +567,58 @@ mod http_error_tests {
     async fn an_empty_http_error_keeps_the_http_status_mapping() {
         let status = call(http::StatusCode::SERVICE_UNAVAILABLE, b"").await;
         assert_eq!(status.code(), tonic::Code::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn only_limits_and_access_refusals_are_the_caller_sides() {
+        let cases: [(http::StatusCode, &'static [u8], bool); 5] = [
+            (
+                http::StatusCode::TOO_MANY_REQUESTS,
+                br#"{"error":"rate_limited"}"#,
+                true,
+            ),
+            (http::StatusCode::BAD_GATEWAY, b"upstream", true),
+            // tonic maps an empty 503 to `Unavailable`, which the gateway also uses for a
+            // disconnected supervisor, so it stays evidence about the sandbox.
+            (http::StatusCode::SERVICE_UNAVAILABLE, b"", false),
+            (
+                http::StatusCode::CONFLICT,
+                br#"{"error":"conflict"}"#,
+                false,
+            ),
+            (
+                http::StatusCode::FORBIDDEN,
+                br#"{"error":"forbidden"}"#,
+                false,
+            ),
+        ];
+        for (status, body, refused) in cases {
+            assert_eq!(
+                refused_by_caller(&call(status, body).await),
+                refused,
+                "{status}"
+            );
+        }
+        for (code, refused) in [
+            (tonic::Code::ResourceExhausted, true),
+            (tonic::Code::Unavailable, false),
+            (tonic::Code::FailedPrecondition, false),
+            (tonic::Code::Unauthenticated, false),
+            (tonic::Code::Internal, false),
+        ] {
+            let status = tonic::Status::new(code, "");
+            assert_eq!(refused_by_caller(&status), refused, "{code:?}");
+            let error = status_error("OpenShell execution returned", &status);
+            assert_eq!(
+                error.downcast_ref::<CallerRefused>().is_some(),
+                refused,
+                "{code:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("OpenShell execution returned ")
+            );
+        }
     }
 }

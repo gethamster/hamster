@@ -30,12 +30,37 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Whether the gateway or Access declined the call for its own reasons (an admission
+/// or rate limit, or an overloaded or unreachable service) rather than anything about
+/// the sandbox. Such a failure is retried under backoff and is never evidence that the
+/// sandbox cannot serve (see `Owner::unanswered`).
+pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
+    // `downcast_ref` also finds the marker attached as context; `chain` finds statuses.
+    error
+        .downcast_ref::<crate::openshell::rpc::CallerRefused>()
+        .is_some()
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<tonic::Status>()
+                .is_some_and(crate::openshell::rpc::refused_by_caller)
+        })
+}
+
 impl Backoff {
     /// Whether the subject's previous failure has waited out its delay.
     pub(super) fn ready(&self, subject: &str, now: Instant) -> bool {
         self.subjects
             .get(subject)
             .is_none_or(|(_, retry_at)| now >= *retry_at)
+    }
+
+    /// How long until the subject's previous failure has waited out its delay.
+    pub(super) fn retry_in(&self, subject: &str, now: Instant) -> Duration {
+        self.subjects
+            .get(subject)
+            .map_or(Duration::ZERO, |(_, retry_at)| {
+                retry_at.saturating_duration_since(now)
+            })
     }
 
     /// Whether a permanent failure stopped the subject in this desired state.
