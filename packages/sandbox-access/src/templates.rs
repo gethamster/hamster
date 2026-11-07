@@ -424,27 +424,8 @@ async fn delete_named(
     Ok(())
 }
 
-pub(crate) async fn remove_configured(
-    client: &mut open_shell_client::OpenShellClient<Channel>,
-    binding: &Binding,
-    config: &crate::config::Config,
-) -> Result<(), ApiError> {
-    let Some(template) = get(client, binding).await? else {
-        return Ok(());
-    };
-    let target = configured_target(
-        config,
-        binding,
-        NAME,
-        &config.sandbox_image,
-        config.sandbox_resource_profile,
-    );
-    verify_target(&template, binding, &target)?;
-    delete_named(client, binding, NAME).await
-}
-
-/// Removes an owner-placement template this service owns, even one left with
-/// an earlier image or resources.
+/// Removes a template this service owns, even one left with an earlier image or
+/// resources. Ownership, not the current configuration, decides what teardown may delete.
 pub(crate) async fn remove_named(
     client: &mut open_shell_client::OpenShellClient<Channel>,
     binding: &Binding,
@@ -600,7 +581,10 @@ mod tests {
         let error = inspect(&mut client, &binding, &fixture.app.config)
             .await
             .expect_err("hosted profile must reject a local template");
-        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert_eq!(
+            (error.0, error.1),
+            (StatusCode::CONFLICT, "template_mismatch")
+        );
         assert_eq!(*fixture.state.templates.lock().await, before);
     }
 
@@ -748,10 +732,12 @@ mod tests {
             .lock()
             .await
             .insert(key.clone(), foreign.clone());
-        assert!(
-            converge_owner_placement(&fixture.app, &binding, &placement.template)
-                .await
-                .is_err()
+        let error = converge_owner_placement(&fixture.app, &binding, &placement.template)
+            .await
+            .expect_err("a foreign template is never replaced");
+        assert_eq!(
+            (error.0, error.1),
+            (StatusCode::CONFLICT, "template_mismatch")
         );
         assert_eq!(fixture.state.templates.lock().await[&key], foreign);
         // Removal accepts an owned template with an earlier image.
