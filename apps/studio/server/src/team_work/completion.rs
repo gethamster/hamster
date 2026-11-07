@@ -3,14 +3,30 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+/// The predicate selecting a thread's Delivery results among its documents `d`: the
+/// completion reads them, and preview retention runs from the newest one.
+macro_rules! delivery_results {
+    () => {
+        "d.kind='document' AND d.data ? 'deliveryOperationId'"
+    };
+}
+pub(super) use delivery_results;
+
 pub(super) async fn results(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT id,data FROM resources WHERE org_id=$1 AND parent_id=$2 AND kind='document' AND data ? 'deliveryOperationId' ORDER BY created_at,id")
-        .bind(org).bind(thread).fetch_all(&state.pool).await?;
+    let rows = sqlx::query(concat!(
+        "SELECT d.id,d.data FROM resources d WHERE d.org_id=$1 AND d.parent_id=$2 AND ",
+        delivery_results!(),
+        " ORDER BY d.created_at,d.id"
+    ))
+    .bind(org)
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await?;
     let mut results = Vec::new();
     for row in rows {
         let id: Uuid = row.get("id");

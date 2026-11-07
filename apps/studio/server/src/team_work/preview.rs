@@ -200,7 +200,11 @@ fn item(
 /// from it.
 macro_rules! retained_from {
     () => {
-        "GREATEST(e.last_preview_at,(SELECT max(d.created_at) FROM resources d WHERE d.org_id=w.org_id AND d.parent_id=e.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId'))"
+        concat!(
+            "GREATEST(e.last_preview_at,(SELECT max(d.created_at) FROM resources d WHERE d.org_id=w.org_id AND d.parent_id=e.thread_id AND ",
+            super::completion::delivery_results!(),
+            "))"
+        )
     };
 }
 pub(super) const RETAINED_FROM: &str = retained_from!();
