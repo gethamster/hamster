@@ -1,9 +1,9 @@
 // @ts-check
 /** @import { ThreadDetail, ThreadSummary } from "./thread-shapes" */
-// A row renders statuses that change without bumping the thread's version: team work (state,
-// progress, questions, results) moves on its own, and a command's summary (`summaryOf`) carries
-// the detail's version with the listed phase, stage and state. So a poll compares the whole
-// summary, or an open page never sees work finish or a phase move.
+// A row renders statuses that change without bumping the thread's version: a summary's team
+// work (`{ attention: { stage, state, waitingFor } }`) moves on its own, and a command's summary
+// (`summaryOf`) carries the detail's version with the listed phase, stage and state. So a poll
+// compares the whole summary, or an open page never sees work finish or a phase move.
 /** @param {ThreadSummary} item */
 const summaryKey = item => JSON.stringify(item);
 
