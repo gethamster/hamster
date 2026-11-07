@@ -96,8 +96,8 @@ async fn worker(
 /// the broker, so it says so in the status the guest's model client reads.
 #[derive(Debug)]
 enum Failure {
-    /// Nothing reached the broker: Studio or the identity service could not be reached to
-    /// authorize the request, or no connection to the broker was made. 503, the broker's
+    /// Nothing reached the broker, and Studio or the identity service did not answer the
+    /// token or authorize step, or no connection to the broker was made. 503, the broker's
     /// own "Studio could not admit", so the caller may reserve a fresh call.
     NotSent(anyhow::Error),
     /// Studio refused the binding or permit, the binding is stale, or the request is
@@ -109,8 +109,24 @@ enum Failure {
 }
 
 impl Failure {
+    /// Unlike the broker's claim, where a Studio 500 or a late reply may follow a
+    /// committed lease that a retry would strand, neither step here commits anything a
+    /// retry duplicates or strands. Authorize only reads the permit, which stays
+    /// unclaimed and expires on its own; token issuance records an expiring token and
+    /// reconciles the binding's principal once. So any reply that did not arrive (no
+    /// connection, a 5xx, a timeout, a broken body) is not sent, as for the identity
+    /// service. Only Studio's refusal (a 4xx) or a credential that fails its checks is
+    /// refused.
     fn before_send(error: anyhow::Error) -> Self {
-        if super::relay::authority_unavailable(&error) {
+        let unanswered = super::relay::authority_unavailable(&error)
+            || error.chain().any(|cause| {
+                cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                    !error
+                        .status()
+                        .is_some_and(|status| status.is_client_error())
+                }) || cause.is::<serde_json::Error>()
+            });
+        if unanswered {
             Self::NotSent(error)
         } else {
             Self::Refused(error)
@@ -427,13 +443,14 @@ mod tests {
         format!("http://{}", crate::model_broker::stream_fixture::REFUSED)
     }
 
-    /// Before forwarding, Studio being down (no connection, or its proxy's 502-504) is a
-    /// 503 the guest may wait out. A revoked or stale binding is a 403 that fails at once.
-    /// None of these reach the broker.
+    /// Before forwarding, Studio not answering (no connection, its proxy's 502-504, its own
+    /// 500) is a 503 the guest may wait out. A revoked or stale binding is a 403 that
+    /// fails at once. None of these reach the broker.
     #[tokio::test]
     async fn studio_down_before_forwarding_is_not_sent_and_a_refused_binding_is_final() {
         let binding = uuid::Uuid::new_v4();
         let restarting = MockServer::start().await;
+        let failing = MockServer::start().await;
         let revoked = MockServer::start().await;
         let stale = MockServer::start().await;
         const TOKEN: &str = "/internal/agent-principals/token";
@@ -441,6 +458,11 @@ mod tests {
             .and(path(TOKEN))
             .respond_with(ResponseTemplate::new(503))
             .mount(&restarting)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(TOKEN))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing)
             .await;
         Mock::given(method("POST"))
             .and(path(TOKEN))
@@ -462,6 +484,7 @@ mod tests {
         for (studio, expected, case) in [
             (closed_port(), 503, "Studio refuses the connection"),
             (restarting.uri(), 503, "Studio's proxy answers 503"),
+            (failing.uri(), 503, "Studio answers 500"),
             (revoked.uri(), 403, "the binding is revoked"),
             (stale.uri(), 403, "the binding is stale"),
         ] {
@@ -485,6 +508,52 @@ mod tests {
             assert_eq!(status, expected, "{case}");
             assert!(broker.received_requests().await.unwrap().is_empty());
         }
+    }
+
+    /// The authorize step's own faults, as `authorize` sees them: a reply Studio never
+    /// gave (a 500, its 10-second timeout) is not sent, so the guest waits it out; a
+    /// refusal or a denied permit is final.
+    #[tokio::test]
+    async fn an_unanswered_authorize_is_not_sent_and_a_denied_one_is_refused() {
+        let studio = MockServer::start().await;
+        for (status, route) in [(500, "/failing"), (403, "/refusing")] {
+            Mock::given(path(route))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&studio)
+                .await;
+        }
+        Mock::given(path("/late"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&studio)
+            .await;
+        let http = reqwest::Client::new();
+        let call = |route: &'static str| {
+            // Only the late reply times out; the others answer at once, however loaded.
+            let timeout = if route == "/late" {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(10)
+            };
+            let request = http
+                .post(format!("{}{route}", studio.uri()))
+                .timeout(timeout);
+            async move {
+                anyhow::Result::<()>::Err(match request.send().await {
+                    Ok(response) => response.error_for_status().unwrap_err().into(),
+                    Err(error) => error.into(),
+                })
+            }
+        };
+        for (route, not_sent) in [("/failing", true), ("/late", true), ("/refusing", false)] {
+            let failure = Failure::before_send(call(route).await.unwrap_err());
+            assert_eq!(
+                matches!(failure, Failure::NotSent(_)),
+                not_sent,
+                "{route}: {failure:?}"
+            );
+        }
+        let denied = Failure::before_send(anyhow::anyhow!("sandbox model authorization denied"));
+        assert!(matches!(denied, Failure::Refused(_)), "{denied:?}");
     }
 
     /// A request the broker received but never answered has an unknown outcome: 502, and

@@ -48,9 +48,11 @@ pub(super) async fn credential(
 /// Studio or the identity service could not be reached: no connection, or a 502-504 from
 /// Studio's proxy while its single replica restarts, or the identity service unavailable
 /// while the binding's credential is issued or verified. Nothing was taken, so waiting
-/// may help. Any other failure to act for the binding is final: a refusal (revoked,
-/// retired or stale binding), and also Studio's own 500 or a reply that never arrived,
-/// which a restart does not produce and a 60-second wait would not cure.
+/// may help. For callbacks, any other failure to act for the binding is final: a refusal
+/// (revoked, retired or stale binding), and also Studio's own 500 or a reply that never
+/// arrived. The model relay also waits those out before it sends anything, because its
+/// token and authorize steps commit nothing a retry would duplicate or strand
+/// (`model_relay::Failure::before_send`).
 pub(super) fn authority_unavailable(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
