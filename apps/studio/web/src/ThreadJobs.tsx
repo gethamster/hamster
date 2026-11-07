@@ -146,7 +146,7 @@ function ArtifactDocument({
   toolbar: HTMLElement | null;
   onAddReviewer: () => void;
   record: DocumentRecord;
-  onOpenRecord?: (id: string, updated?: Thread) => void;
+  onOpenRecord?: (id: string) => void;
 }) {
   const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
   const versions = artifactVersions(record);
@@ -186,8 +186,8 @@ function ArtifactDocument({
             onAddReviewer={onAddReviewer}
             onRequest={async reviewerId=>{
               try {
-                const next=await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
-                onError("");onOpenRecord?.(record.id,next);
+                await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
+                onError("");onOpenRecord?.(record.id);
               }catch(error){onError((error as Error).message);}
             }}
           />
@@ -212,7 +212,7 @@ export function ThreadArtifacts({
   onAddReviewer: () => void;
   browsing?: boolean;
   selectedRecordId?: string;
-  onOpenRecord?: (id: string, updated?: Thread) => void;
+  onOpenRecord?: (id: string) => void;
 }) {
   const [selectedId, setSelectedId] = useState("");
   const documents: DocumentRecord[] = [

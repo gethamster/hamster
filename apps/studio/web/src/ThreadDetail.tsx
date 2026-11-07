@@ -131,7 +131,7 @@ export function Detail({
   onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
   /** Resends a stored message that Chief did not receive, with its original operation. */
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
-  onOpenRecord: (kind: string, id: string, updated?: Thread) => void;
+  onOpenRecord: (kind: string, id: string) => void;
   thread: Thread;
   command: ThreadCommand;
   currentUserId: string;
@@ -696,9 +696,9 @@ export function Detail({
                   ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : undefined)
                   : undefined
               }
-              onOpenRecord={(id, updated) => {
+              onOpenRecord={(id) => {
                 setArtifactBrowsing(false);
-                onOpenRecord("artifact", id, updated);
+                onOpenRecord("artifact", id);
               }}
               command={command} currentUserId={currentUserId}
               onError={setError}

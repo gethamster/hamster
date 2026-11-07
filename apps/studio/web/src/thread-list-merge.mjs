@@ -1,9 +1,11 @@
 // @ts-check
 /** @import { ThreadDetail, ThreadSummary } from "./thread-shapes" */
-// A delivery thread's team work (state, progress, questions, results) changes without bumping
-// the thread's version, so a poll must compare it too or an open page never sees work finish.
+// A row renders statuses that change without bumping the thread's version: team work (state,
+// progress, questions, results) moves on its own, and a command's summary (`summaryOf`) carries
+// the detail's version with the listed phase, stage and state. So a poll compares the whole
+// summary, or an open page never sees work finish or a phase move.
 /** @param {ThreadSummary} item */
-const teamWorkKey = item => JSON.stringify(item.teamWork ?? null);
+const summaryKey = item => JSON.stringify(item);
 
 /** The thread to keep when a response arrives: the one the page holds unless the response is at
  * least as new, so a slow, older response never replaces a newer thread.
@@ -28,10 +30,8 @@ export function mergeThreadList(previous, incoming, createdSince = []) {
   });
   const kept = previous.filter(item => createdSince.includes(item.id) && !incoming.some(value => value.id === item.id));
   const next = kept.length ? [...kept, ...polled] : polled;
-  const unchanged = next.length === previous.length && next.every((item, index) =>
-    item.id === previous[index].id
-    && item.version === previous[index].version
-    && teamWorkKey(item) === teamWorkKey(previous[index]));
+  const unchanged = next.length === previous.length
+    && next.every((item, index) => summaryKey(item) === summaryKey(previous[index]));
   return unchanged ? previous : next;
 }
 

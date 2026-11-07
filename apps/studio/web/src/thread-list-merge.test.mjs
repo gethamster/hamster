@@ -79,3 +79,12 @@ test('a thread not listed yet takes its statuses from its detail', () => {
     { phase: 'review', stage: 'Release review', state: 'Needs you', teamWork: { attention: detail.teamWork.attention } });
   assert.equal(summary.lastMessage, null);
 });
+
+test("a poll at a command's version that moves only the phase still updates the row", () => {
+  const listed = { id: 't1', version: 4, phase: 'building', stage: 'Question for you', state: 'Needs you', teamWork: { attention: { stage: 'Question for you', state: 'Needs you', waitingFor: null } } };
+  const commanded = summaryOf(detail, listed);
+  const polled = { ...commanded, phase: 'prototype' };
+  const next = mergeThreadList([commanded], [polled]);
+  assert.equal(next[0].phase, 'prototype');
+  assert.equal(mergeThreadList(next, [{ ...polled }]), next, 'the same poll again changes nothing');
+});
