@@ -5,9 +5,10 @@
 //! for a change no new migration can make (its SQL would fail on fresh installs, or
 //! produce schema or data that no new migration can correct) or for a terminology
 //! change. Each revision needs one row per released receipt, so avoid comment-only
-//! rewording otherwise: every edit adds a row per released receipt.
-//! `scripts/migrations.py guard` checks in CI that every revised checksum pair is
-//! recorded, not the reason for the revision (apps/studio/AGENTS.md, Database).
+//! rewording otherwise: each edit adds a row and rewrites the current checksum on
+//! every row for that file. `scripts/migrations.py guard` checks each edited file's
+//! base→head pair; keeping a row for every older released receipt, and the reason
+//! for the revision, is on the author (apps/studio/AGENTS.md, Database).
 
 use sqlx::migrate::Migration;
 
