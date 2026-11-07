@@ -41,7 +41,7 @@ export const recoveryDividerText = 'Work after this point was lost with the old 
 export function recoveryDividerIndex(messages, recovery) {
   if (!recovery?.checkpointSavedAt) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
-  const lost = Date.parse(recovery.restoreLostAt ?? recovery.lostAt);
+  const lost = Date.parse(recovery.restoreLostAt);
   if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;
   return messages.findIndex(m => {
     const at = Date.parse(m.at);

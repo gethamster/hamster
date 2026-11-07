@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recoveryNotice, recoveryDividerIndex } from './recovery-notice.mjs';
 
+// The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
+// so both are set or both are null.
 const base = { restarted: false, captureWindowSeconds: 45, captureBoundSeconds: 120, withinBound: true, reconciledAt: null,
-  checkpointSavedAt: '2026-01-01T00:00:10Z', lostAt: '2026-01-01T00:00:55Z' };
+  checkpointSavedAt: '2026-01-01T00:00:10Z', restoreLostAt: '2026-01-01T00:00:55Z', lostAt: '2026-01-01T00:00:55Z' };
+const noRestore = { checkpointSavedAt: null, restoreLostAt: null };
 
 test('notice states the window, variants, and goes quiet once reconciled', () => {
   assert.equal(recoveryNotice(null), null);
@@ -11,7 +14,7 @@ test('notice states the window, variants, and goes quiet once reconciled', () =>
   assert.match(recoveryNotice({ ...base, captureWindowSeconds: 1 }).detail, /about 1 second before/);
   assert.match(recoveryNotice({ ...base, captureWindowSeconds: 300, withinBound: false }).detail, /longer than the 120 seconds/);
   assert.match(recoveryNotice({ ...base, captureWindowSeconds: null, withinBound: false }).detail, /could not be measured/);
-  const restarted = recoveryNotice({ ...base, restarted: true, checkpointSavedAt: null });
+  const restarted = recoveryNotice({ ...base, restarted: true, ...noRestore });
   assert.match(restarted.detail, /Files were kept; the step in progress was interrupted/);
   // A restart after an unsent loss without a checkpoint does not claim the files were kept.
   assert.match(recoveryNotice({ ...base, restarted: true, filesLost: true }).detail, /could not be recovered/);
@@ -32,7 +35,7 @@ test('divider sits at the first message after the checkpoint and not after the l
   const folded = { ...base, restarted: true, restoreLostAt: '2026-01-01T00:00:30Z' };
   assert.equal(recoveryDividerIndex(messages, folded), 1);
   assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], folded), -1);
-  assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true, checkpointSavedAt: null }), -1);
-  assert.equal(recoveryDividerIndex(messages, { ...base, checkpointSavedAt: null }), -1);
+  assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true, ...noRestore }), -1);
+  assert.equal(recoveryDividerIndex(messages, { ...base, ...noRestore }), -1);
   assert.equal(recoveryDividerIndex([{}, at('20')], base), 1);
 });
