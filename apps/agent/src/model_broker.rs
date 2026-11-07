@@ -32,9 +32,10 @@ impl ModelCredentialSource for NoDirectProvider {
         _: Option<&'a str>,
         _: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
+        // Not `Config`: Adam renders that as a missing provider key.
         Box::pin(async {
-            Err(ModelError::config(
-                "Direct provider credentials are unavailable in hosted broker mode.",
+            Err(ModelError::other(
+                "Hosted models are served through the model broker; direct providers are disabled.",
             ))
         })
     }
@@ -447,6 +448,17 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), "a".repeat(64)).unwrap();
         assert_eq!(read_service(file.path()).unwrap(), "a".repeat(64));
+    }
+    #[tokio::test]
+    async fn direct_providers_never_read_as_a_missing_key() {
+        let Err(error) = NoDirectProvider.resolve(None, None).await else {
+            panic!("direct providers are disabled in hosted broker mode");
+        };
+        assert!(matches!(error, ModelError::Other(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Hosted models are served through the model broker; direct providers are disabled."
+        );
     }
     #[tokio::test]
     async fn permits_are_real_bearers_with_no_retry_or_cancel_fallback() {
