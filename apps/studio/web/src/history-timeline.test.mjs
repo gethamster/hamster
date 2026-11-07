@@ -73,3 +73,17 @@ test('historical artifact approvals remain attached to their version without dup
   assert.equal(approval.title, 'Sam approved Brief v1');
   assert.equal(approval.files[0].body, 'Original');
 });
+
+test('stored review events each show in history with their comment', () => {
+  const event = (id, status, comment, eventAt) => ({id, version: 1, reviewerId: 'owner', status, comment, at: eventAt});
+  const artifact = {id: 'fixture-artifact', title: 'Brief', body: 'Original', approverId: 'owner', status: 'pending', at: '2026-10-01T16:00:00.000Z',
+    reviews: [{reviewerId: 'owner', status: 'changes_requested', at: '2026-10-01T16:00:00.000Z', comment: 'Revise the brief', decidedAt: '2026-10-01T16:03:00.000Z'}],
+    reviewEvents: [
+      event('event-1', 'approved', 'Original decision', '2026-10-01T16:01:00.000Z'),
+      event('event-2', 'withdrawn', '', '2026-10-01T16:02:00.000Z'),
+      event('event-3', 'changes_requested', 'Revise the brief', '2026-10-01T16:03:00.000Z'),
+    ]};
+  const history = historyTimeline([], [], [artifact], {members: [{id: 'owner', name: 'You', role: 'owner'}]});
+  assert.equal(history.filter(row => row.id.startsWith('artifact-review:')).length, 3);
+  assert.ok(history.some(row => row.comment === 'Original decision'));
+});

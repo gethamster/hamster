@@ -1,7 +1,6 @@
 import { memberName } from './member-name.mjs';
 const policies = ['auto', 'hold', 'manual'];
 const previewStates = ['preparing', 'ready', 'updating', 'failed'];
-const releaseStates = ['awaiting-approval', 'held', 'ready', 'deploying', 'verifying', 'verified', 'recovery-required'];
 const stamp = '2026-10-01T16:00:00.000Z';
 const text = (value, fallback = '') => typeof value === 'string' ? value.trim().slice(0, 4000) : fallback;
 const ownerFor = thread => thread.members?.find(member => member.role === 'owner')?.id || 'owner';
@@ -151,16 +150,4 @@ export function updateLifecycle(thread, action) {
   }
   lifecycle = reconcile(lifecycle);
   return {...thread,lifecycle:{...lifecycle,events:[...lifecycle.events,{id:action.eventId || crypto.randomUUID(),type:action.type,versionId:action.type === 'version/create' ? lifecycle.currentVersionId : versionId,actorId:action.actorId,text:`${action.actorId ? `${memberName(thread.members, action.actorId)}: ` : ''}${summary} · ${action.type === 'version/create' || action.type === 'finding/fix' ? lifecycle.currentVersionId : versionId}`,comment:text(action.comment),at}]}};
-}
-export function validateLifecycle(lifecycle) {
-  if (!lifecycle || !Array.isArray(lifecycle.versions) || lifecycle.versions.length === 0 || lifecycle.versions.length > 1000 || !Array.isArray(lifecycle.questions) || !Array.isArray(lifecycle.reviews) || !Array.isArray(lifecycle.findings) || !Array.isArray(lifecycle.events)) return false;
-  const string = value => typeof value === 'string' && value.length <= 4000;
-  const date = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
-  const ids = new Set(lifecycle.versions.map(item => item?.id));
-  if (ids.size !== lifecycle.versions.length || !ids.has(lifecycle.currentVersionId)) return false;
-  if (!lifecycle.versions.every(item => item && string(item.id) && item.id && string(item.description) && date(item.at) && Number.isInteger(item.number) && item.number > 0 && previewStates.includes(item.preview?.status) && Array.isArray(item.preview?.checks) && item.preview.checks.every(check => check && string(check.id) && string(check.label) && ['passed','failed','pending'].includes(check.status)))) return false;
-  if (!lifecycle.versions.every(item => !item.dependencies || (Array.isArray(item.dependencies.questionIds) && Array.isArray(item.dependencies.findingIds) && item.dependencies.questionIds.every(id => lifecycle.questions.some(question=>question.id===id)) && item.dependencies.findingIds.every(id => lifecycle.findings.some(finding=>finding.id===id))))) return false;
-  if (!policies.includes(lifecycle.release?.policy) || !releaseStates.includes(lifecycle.release?.status) || lifecycle.release?.versionId !== lifecycle.currentVersionId || !Array.isArray(lifecycle.release?.requiredReviewerIds) || !lifecycle.release.requiredReviewerIds.length || !lifecycle.release.requiredReviewerIds.every(string)) return false;
-  if (![lifecycle.questions,lifecycle.reviews,lifecycle.findings,lifecycle.events].every(items => items.length <= 1000 && new Set(items.map(item=>item?.id)).size === items.length && items.every(item => item && string(item.id) && item.id && ids.has(item.versionId) && date(item.at)))) return false;
-  return lifecycle.questions.every(item => string(item.text) && string(item.assigneeId) && ['open','answered'].includes(item.status) && (item.status !== 'answered' || string(item.answer))) && lifecycle.reviews.every(item => string(item.actorId) && ['approved','changes-requested'].includes(item.decision) && string(item.comment)) && lifecycle.findings.every(item => string(item.title) && ['delivery','preview','release'].includes(item.stage) && ['agreed','changed'].includes(item.scope) && ['open','fixing','resolved'].includes(item.status) && (!item.remediationVersionId || ids.has(item.remediationVersionId))) && lifecycle.events.every(item => string(item.type) && string(item.text));
 }

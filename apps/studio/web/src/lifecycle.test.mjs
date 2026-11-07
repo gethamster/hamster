@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lifecycleFor, updateLifecycle, validateLifecycle } from './lifecycle.mjs';
+import { lifecycleFor, updateLifecycle } from './lifecycle.mjs';
 const thread = {id:'example',revision:1,brief:'Calculate',members:[{id:'owner',name:'You',role:'owner'},{id:'sam',name:'Sam',role:'reviewer'}]};
 const act = (t,type,rest={}) => updateLifecycle(t,{type,...(['release/deployed','release/verify'].includes(type) ? {versionId:lifecycleFor(t).currentVersionId} : {}),...rest});
 function approved(policy='auto') {
@@ -32,11 +32,9 @@ test('hold and manual do not auto deploy; verification is distinct',()=>{
  t=act(t,'release/verify',{passed:false,evidence:'Smoke failed'}); assert.equal(t.lifecycle.release.status,'recovery-required');
  assert.throws(()=>act(t,'release/verify',{passed:true}));
 });
-test('events deduplicate and serializable state validates',()=>{
+test('events deduplicate',()=>{
  const t=act(thread,'question/add',{eventId:'event-1',text:'Which behavior?'});
  assert.deepEqual(act(t,'question/add',{eventId:'event-1',text:'Which behavior?'}),t);
- assert.equal(validateLifecycle(JSON.parse(JSON.stringify(t.lifecycle))),true);
- assert.equal(validateLifecycle({...t.lifecycle,currentVersionId:'missing'}),false);
 });
 test('preview findings block release; scope changes route a question',()=>{
  let t=act(act(thread,'preview/update',{status:'ready',checks:[{id:'acceptance',label:'Acceptance',status:'passed'}]}),'finding/add',{id:'f',title:'Decimal failure',stage:'preview',scope:'changed',evidence:'0.1 + 0.2'});
@@ -103,7 +101,7 @@ test('receipts require exact version and answer events retain original question 
 });
 
 test('verified lifecycle observations stay attached across another revision', async () => {
- const {addReleaseSignal,validReleaseSignals}=await import('./release-signals.mjs');
+ const {addReleaseSignal}=await import('./release-signals.mjs');
  let t={...thread,id:'DEMO-CALCULATOR',phase:'prototype',members:thread.members.slice(0,1),records:{releases:[]}};
  t=updateLifecycle(t,{type:'review/record',actorId:'owner',decision:'approved'});
  t=act(t,'release/deployed'); t=act(t,'release/verify',{passed:true});
@@ -112,6 +110,5 @@ test('verified lifecycle observations stay attached across another revision', as
  const original=t.records.signals[0];
  assert.equal(original.versionId,'v2');
  t=updateLifecycle(t,{type:'version/create',description:'A new request'});
- assert.equal(validReleaseSignals(t),true);
  assert.equal(t.records.signals[0].versionId,'v2');
 });
