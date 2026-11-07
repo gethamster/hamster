@@ -37,8 +37,10 @@ push checks the current project grants; a multi-ref push that includes the base
 branch requires Merge Git before any ref is forwarded. Other branches, including
 one named `main` in a repository whose base branch differs, require Write Git.
 Studio refuses any push that deletes the base branch, whatever the pusher's grants.
-Force-pushes, branch deletion, and protected tag rewrites remain prohibited by
-the Git host. GitHub retains its existing authorization.
+On repositories Studio creates, the Git host also refuses deleting the base
+branch and force-pushing any branch (`system-source-no-delete`,
+`system-source-no-force`); protected tag rewrites remain prohibited by the Git
+host. GitHub retains its existing authorization.
 
 Direct pushes do not create a Source approval record. Review the imported
 revision through Source before using it with managed Releases.

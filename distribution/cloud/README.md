@@ -72,7 +72,9 @@ profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
 other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import
 these and `claude-subscription` into both gateways: Studio may write providers of
 these types but not read or import their profiles, so it cannot copy them between
-gateways.
+gateways. Without them, saving such a provider writes the primary gateway and
+then fails on the normal one; import the profiles, then save again: the retry
+replaces the primary provider in place and completes (`dual_tests.rs`).
 
 The gateway imports a profile only when its id is missing, so updating the example
 does not change an installed one. Installations that followed the release steps of
