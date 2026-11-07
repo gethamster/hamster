@@ -63,6 +63,18 @@ BRIDGE_SHARED = frozenset({
     'scripts/check_scope_test.py',
 })
 
+# Agent files Studio's tests read to pin Studio's copies: the reserved preview ports
+# (preview.rs RESERVED and the constants it names), the runtime capabilities
+# (client.rs) and the delivery branch name (instructions.md). A change to them runs
+# Studio's tests as well as the agent's.
+STUDIO_PINNED_AGENT_PATHS = frozenset({
+    'apps/agent/src/preview.rs',
+    'apps/agent/src/minion_owner/mod.rs',
+    'apps/agent/src/system_relay.rs',
+    'apps/agent/src/client.rs',
+    'apps/agent/delivery/instructions.md',
+})
+
 SYSTEM_TREES = (
     'packages/system',
     'apps/cli',
@@ -91,6 +103,8 @@ def zero_sha(sha):
 
 def ignored(path):
     """Paths this workflow does not compile or execute."""
+    if path in STUDIO_PINNED_AGENT_PATHS:
+        return False
     if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/skills/')):
         return True
     return path.startswith('.github/') and path != '.github/workflows/check.yml'
@@ -134,6 +148,8 @@ def affected(path):
         jobs.update(('agent_runtime', 'model_broker'))
     elif under(path, 'apps/agent'):
         jobs.add('agent_runtime')
+        if path in STUDIO_PINNED_AGENT_PATHS:
+            jobs.add('studio_runtime')
     if under(path, 'packages/dependency-preparation'):
         jobs.update(('agent_runtime', 'studio_runtime', 'system_runtime'))
     if under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay'):

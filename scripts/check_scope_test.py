@@ -35,6 +35,15 @@ class CheckScopeTest(unittest.TestCase):
         selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/README.md'])
         self.assertEqual(selected, {'agent_runtime'})
 
+    def test_agent_files_studio_pins_read_also_run_studio(self):
+        # Studio's tests read these agent files to pin its copies (reserved preview
+        # ports, runtime capabilities, the delivery branch name).
+        for path in ('apps/agent/src/preview.rs', 'apps/agent/src/minion_owner/mod.rs',
+                     'apps/agent/src/system_relay.rs', 'apps/agent/src/client.rs',
+                     'apps/agent/delivery/instructions.md'):
+            selected, _ = jobs([path])
+            self.assertEqual(selected, {'agent_runtime', 'studio_runtime'}, path)
+
     def test_agent_extensions_also_run_their_package_jobs(self):
         network, _ = jobs(['apps/agent/extensions/sandbox-network-profile/src/lib.rs'])
         self.assertEqual(network, {'agent_runtime', 'sandbox_access'})
