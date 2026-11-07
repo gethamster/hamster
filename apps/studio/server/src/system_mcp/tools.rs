@@ -79,22 +79,25 @@ impl Verb {
     /// A person-readable name, shown by clients that list tools.
     fn title(self) -> &'static str {
         match self {
-            Verb::Create => "Create in System",
-            Verb::Read => "Read from System",
-            Verb::Update => "Update in System",
-            Verb::Delete => "Delete from System",
-            Verb::Search => "Search System",
-            Verb::Message => "Message a System agent",
+            Verb::Create => "Create in Studio",
+            Verb::Read => "Read from Studio",
+            Verb::Update => "Update in Studio",
+            Verb::Delete => "Delete from Studio",
+            Verb::Search => "Search Studio",
+            Verb::Message => "Message a Studio agent",
         }
     }
 
     /// Hints for the worst effect any of the verb's routes has, so a client that approves by
     /// hint never runs more than it agreed to. `create` and `message` start agent turns
     /// (Discovery asks, steering, retries) and `update` resumes one with an answer; those turns
-    /// can fetch from the web and write knowledge checkpoints. `delete` is the cancel call for
-    /// an ask and stays inside Studio; it is labelled destructive for what cancelling means,
-    /// though today it stops nothing. Every change is keyed in its path or replays by its
-    /// content, so the same arguments apply at most once: each tool is idempotent.
+    /// can fetch from the web, and both the Discovery and delivery agents publish knowledge,
+    /// which may change or remove a still-proposed document (decided ones are refused,
+    /// `knowledge_files` `lifecycle_guard`). Their own records only add, but the turn they
+    /// start can overwrite, so they stay destructive. `delete` is the cancel call for an ask
+    /// and stays inside Studio; it is labelled destructive for what cancelling means, though
+    /// today it stops nothing. Every change is keyed in its path or replays by its content, so
+    /// the same arguments apply at most once: each tool is idempotent.
     fn annotations(self) -> Value {
         let mut hints = match self {
             Verb::Search | Verb::Read => {

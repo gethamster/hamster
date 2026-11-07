@@ -33,7 +33,9 @@ Each tool has a `title`, explicit hints for the worst effect of any path it serv
 tool search still load it. `search` and `read` are read-only and closed-world;
 `create`, `update` and `message` are destructive and open-world, because they start or
 resume agent turns (an ask, a follow-up, steering, a retry, an answer) that can fetch from
-the web and write knowledge checkpoints. `delete` is destructive and closed-world: it is the
+the web and publish knowledge, which may change or remove a still-proposed document (a
+decided one is refused). Their own records only add; the turn they start is what can
+overwrite. `delete` is destructive and closed-world: it is the
 cancel call for an ask, inside Studio, though today it stops nothing. Every tool is
 idempotent: each change is keyed by the `?key=` in its path or replays by its content, so
 the same arguments have no further effect. A unit test classifies every route's effect and

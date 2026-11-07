@@ -922,7 +922,7 @@ impl Card {
             Card::OpenDecisions => ("Opening decisions", "Decisions ready"),
             Card::FindDecisions => ("Searching decisions", "Decisions found"),
             Card::ShowDecision => ("Opening the decision", "Decision ready"),
-            Card::Capture => ("Capturing in Supabuild", "Sent to Supabuild"),
+            Card::Capture => ("Capturing in Studio", "Sent to Studio"),
             Card::ShowThread => ("Checking the thread", "Thread status ready"),
             Card::GetGuidance => ("Gathering guidance", "Guidance ready"),
         }
@@ -1301,7 +1301,7 @@ fn shell(origin: &str) -> String {
 /// The view as `resources/list` lists it. `origin` is Studio's, without a trailing slash.
 pub fn resource(origin: &str, chatgpt: bool) -> Resource {
     Resource::new(VIEW_URI.as_str(), "supabuild-view")
-        .with_title("Supabuild cards")
+        .with_title("Studio cards")
         .with_description("The view that renders the decision, capture, thread and guidance cards.")
         .with_mime_type(VIEW_MIME)
         .with_meta(view_meta(origin, chatgpt))
