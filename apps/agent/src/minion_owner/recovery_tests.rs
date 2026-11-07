@@ -1972,6 +1972,53 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
 }
 
 #[tokio::test]
+async fn a_starting_generation_without_a_boot_is_reported_lost_although_an_agent_answers() {
+    // The boot after activation failed, or the owner process running it stopped:
+    // nothing will report this generation ready, while an agent still answers.
+    for workspace in [false, true] {
+        let action = if workspace { "workspace_lost" } else { "lost" };
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
+        let health = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&health)
+            .await;
+        let key = if workspace {
+            workspace_key("project-1")
+        } else {
+            THREAD.into()
+        };
+        let record = h.owner.store.get(THREAD).unwrap().clone();
+        let record = Record {
+            port: health.address().port(),
+            kind: workspace.then(|| "workspace".into()),
+            ..record
+        };
+        h.owner.store.put(&key, record).unwrap();
+        // The eval supplies a healthy local agent directly, so no VM tunnel opens.
+        h.owner.tunnels.insert(
+            key.clone(),
+            [tokio::spawn(async {}), tokio::spawn(async {})],
+        );
+        let mut env = desired("run", "starting");
+        env["kind"] = json!(if workspace { "workspace" } else { "thread" });
+        env["projectId"] = json!("project-1");
+
+        let converged = h.owner.converge(&env).await;
+        let lost = h.sent(action).await;
+        assert_eq!(lost.len(), 1, "{action}");
+        assert_eq!(lost[0]["generation"], 3);
+        assert_eq!(lost[0]["reason"], "starting with no boot in progress");
+        assert!(converged.is_err(), "the subject's backoff keeps growing");
+        assert!(
+            h.placement.calls().is_empty(),
+            "recovery boots the next generation"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_waiting_subject_is_never_booted_twice() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     h.owner.await_ready(THREAD, free_port(), booted(THREAD));

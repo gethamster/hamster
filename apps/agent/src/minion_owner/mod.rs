@@ -171,6 +171,8 @@ impl InPlace {
 
 /// A sandbox that has not served within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
+/// Why a starting generation that no boot will report ready is reported lost.
+const UNBOOTED: &str = "starting with no boot in progress";
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // access rate limit (120/min per tenant) caps this near 30 environments.
@@ -600,6 +602,10 @@ impl Owner {
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
+            (Want::Run, _, "starting") if !self.booting.contains_key(&key) => {
+                let generation = env["generation"].as_i64().context("generation")?;
+                self.report_unbooted(&key, generation).await
+            }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
                 if !self
@@ -1852,6 +1858,18 @@ impl Owner {
         };
         self.store.record(json!({"event": outcome, "subject": key,
             "sandboxId": record.sandbox_id, "generation": generation, "reason": reason}));
+    }
+
+    /// A starting generation with no boot in progress is never reported ready: its
+    /// boot failed after activation, or the owner process running it stopped. An
+    /// agent may still answer, so it is reported lost instead, and recovery boots the
+    /// next generation (rebooting a running sandbox first).
+    async fn report_unbooted(&mut self, key: &str, generation: i64) -> Result<()> {
+        let record = self.store.records.get(key).cloned().unwrap_or_default();
+        self.report_lost(key, &record, generation, UNBOOTED).await;
+        // A failure keeps the subject's backoff growing, so a boot that keeps failing
+        // does not spend a generation and a gateway admission on every pass.
+        bail!("generation {generation} was {UNBOOTED}")
     }
 
     /// Opens owner-local tunnels to the agent and relay ports of one environment.
