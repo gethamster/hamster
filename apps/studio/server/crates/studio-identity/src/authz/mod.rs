@@ -60,6 +60,22 @@ pub struct Authorization {
     approved_read_sources: Option<(Uuid, Vec<(Uuid, i64)>)>,
     callback_reads: bool,
 }
+/// Decisions on the actions asked of one resource. Serializes as a map of action to whether
+/// it is allowed, the shape API projections expose.
+pub struct Permissions<'a>(Vec<(&'a str, bool)>);
+impl Permissions<'_> {
+    /// Whether `action` was asked and is allowed.
+    pub fn allows(&self, action: &str) -> bool {
+        self.0
+            .iter()
+            .any(|(asked, allowed)| *asked == action && *allowed)
+    }
+}
+impl serde::Serialize for Permissions<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().copied())
+    }
+}
 impl Authorization {
     pub async fn new(pool: PgPool) -> AppResult<Self> {
         DefaultModel::from_str(MODEL)
@@ -166,20 +182,16 @@ impl Authorization {
         }
     }
     /// Each of `actions` on one resource, allowed or not, read from one policy snapshot. A
-    /// permission map costs one evaluation of the actor's grants, not one per action.
-    pub async fn permissions(
+    /// permission set costs one evaluation of the actor's grants, not one per action.
+    pub async fn permissions<'a>(
         &self,
         actor: Uuid,
         org: Uuid,
         resource: Uuid,
-        actions: &[&str],
-    ) -> AppResult<serde_json::Map<String, Value>> {
+        actions: &[&'a str],
+    ) -> AppResult<Permissions<'a>> {
         let allowed = self.allowed(actor, org, resource, actions).await?;
-        Ok(actions
-            .iter()
-            .zip(allowed)
-            .map(|(action, allowed)| ((*action).to_owned(), json!(allowed)))
-            .collect())
+        Ok(Permissions(actions.iter().copied().zip(allowed).collect()))
     }
     async fn allowed(
         &self,
