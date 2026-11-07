@@ -475,9 +475,32 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
         Err(AppError::Forbidden)
     ));
     // One evaluation of many actions decides each exactly as its own check would, across
-    // owners, guests, delegated lineage, a deny, a private subtree and every scope view; an
-    // unscoped view also agrees with the canonical SQL predicate.
+    // owners, guests, delegated lineage, a deny, a live group grant, an expired and an
+    // expiring grant, a private subtree and every scope view; each view's batch filter agrees
+    // too. An unscoped view also agrees with the canonical SQL predicate, and its expiry is
+    // `now()` exactly when the check denies. Otherwise the issuer's own read lasts through a
+    // standing, non-delegable Viewer grant; every other authority the issuer and recipient
+    // hold ends with the issuer's expiring grant, and everyone else's never ends.
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(doc).bind(editor).execute(&mut *tx).await?;
+    let reviewers = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,'Matrix reviewers')")
+        .bind(reviewers)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    for user in [editor, guest] {
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(org)
+            .bind(reviewers)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'group',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Reviewer'").bind(Uuid::new_v4()).bind(org).bind(doc).bind(reviewers).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at) SELECT $1,$2,$2,'user',$3,id,'allow',now()-interval '1 minute' FROM authz_roles WHERE org_id=$2 AND name='Release manager'").bind(Uuid::new_v4()).bind(org).bind(editor).execute(&mut *tx).await?;
+    let ends = chrono::Utc::now() + chrono::Duration::minutes(5);
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4,'expiring' FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(Uuid::new_v4()).bind(org).bind(issuer).bind(ends).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(issuer).execute(&mut *tx).await?;
     let views = [
         authz.clone(),
         authz.within_resource(org, private),
@@ -486,9 +509,10 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
             .within_approved_read_sources(org, vec![(doc, 1)])?,
         authz.within_project(org, private, Uuid::new_v4()),
     ];
+    let resources = [org, other_org, private, doc];
     for (index, view) in views.iter().enumerate() {
         for actor in [owner, editor, issuer, recipient, guest] {
-            for resource in [org, other_org, private, doc] {
+            for resource in resources {
                 for delegation in [false, true] {
                     let batch = view
                         .evaluate_all(&mut tx, actor, org, resource, ACTIONS, delegation)
@@ -517,9 +541,41 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
                                 allowed, canonical,
                                 "{action} on {resource} for {actor}, delegation {delegation}, against the SQL predicate"
                             );
+                            let expiry: String = sqlx::query_scalar("SELECT CASE WHEN e=now() THEN 'now' WHEN e='infinity' THEN 'never' WHEN e=$6 THEN 'with the expiring grant' ELSE e::text END FROM authz_permission_expiry($1,$2,$3,$4,$5,ARRAY[]::uuid[]) e").bind(org).bind(actor).bind(resource).bind(action).bind(delegation).bind(ends).fetch_one(&mut *tx).await?;
+                            let expected = if !allowed {
+                                "now"
+                            } else if actor == issuer && *action == "read" && !delegation {
+                                "never"
+                            } else if [issuer, recipient].contains(&actor) {
+                                "with the expiring grant"
+                            } else {
+                                "never"
+                            };
+                            assert_eq!(
+                                expiry, expected,
+                                "expiry of {action} on {resource} for {actor}, delegation {delegation}"
+                            );
                         }
                     }
                 }
+            }
+            for action in ACTIONS {
+                let mut expected = Vec::new();
+                for resource in resources {
+                    if view
+                        .evaluate(&mut tx, actor, org, resource, action, false)
+                        .await
+                        .is_ok()
+                    {
+                        expected.push(resource);
+                    }
+                }
+                assert_eq!(
+                    view.filter_visible_in_tx(&mut tx, actor, org, resources.to_vec(), action)
+                        .await?,
+                    expected,
+                    "{action} for {actor}, batch filter of view {index}"
+                );
             }
         }
     }

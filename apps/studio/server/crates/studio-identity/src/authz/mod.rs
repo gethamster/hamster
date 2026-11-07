@@ -326,32 +326,19 @@ impl Authorization {
         }
         // A grant's lineage does not depend on the action checked (`authz_grant_valid` asks only
         // that the role holds it), so each candidate grant is validated once for every action.
-        // Grants and parents are looked up per ancestor behind OFFSET 0, as in
-        // `authz_permission_valid` (migration 0115). OFFSET 0 is a planner fence: without it the
-        // planner may scan every grant the actor holds and every resource in the organization.
-        // Dropping it changes no answer, only the cost; the policy smokes pin the answers, not
-        // the plan shape.
-        let rows=sqlx::query(r#"WITH RECURSIVE actor_grants AS MATERIALIZED (
-   SELECT g.* FROM (SELECT id FROM ancestors UNION SELECT $1) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$3 AND g.resource_id=s.id OFFSET 0) g
-   UNION ALL SELECT g.* FROM (SELECT id FROM ancestors UNION SELECT $1) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=$3 AND g.resource_id=s.id OFFSET 0) g
-   WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$3 AND m.kind<>'guest')
-  ), ancestors AS (
-   SELECT id,parent_id,private,0 AS depth,FALSE AS blocked,ARRAY[id] AS seen FROM resources WHERE org_id=$1 AND id=$2
-   UNION ALL SELECT p.id,p.parent_id,p.private,a.depth+1,a.blocked OR a.private,a.seen||p.id
-   FROM ancestors a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=$1 AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
-  ), policy_scopes AS (
-   SELECT id,blocked FROM ancestors
-   UNION SELECT $1,TRUE
+        // `authz_scope_grants` (migration 0116) is the one definition of the grants a check
+        // weighs, shared with `authz_permission_valid` and `authz_permission_expiry`; its
+        // OFFSET 0 fences keep each grant and parent an index lookup per ancestor.
+        let rows=sqlx::query(r#"WITH scope_grants AS MATERIALIZED (SELECT * FROM authz_scope_grants($1,$3,$2)
   ), candidates AS MATERIALIZED (
-   SELECT q.action,g.id,g.effect,CASE WHEN q.action=ANY(role.actions) THEN q.action ELSE 'manage_org' END AS checked
-   FROM unnest($4::text[]) q(action) CROSS JOIN policy_scopes a JOIN actor_grants g ON g.org_id=$1 AND g.resource_id=a.id JOIN authz_roles role ON role.org_id=g.org_id AND role.id=g.role_id
-   WHERE (q.action=ANY(role.actions) OR (authz_org_admin_implies(q.action,$5) AND g.resource_id=$1 AND g.effect='allow' AND 'manage_org'=ANY(role.actions))) AND (g.expires_at IS NULL OR g.expires_at>now())
-   AND ((g.subject_type='user' AND g.subject_id=$3) OR (g.subject_type='group' AND EXISTS(SELECT 1 FROM memberships gm_member WHERE gm_member.org_id=$1 AND gm_member.user_id=$3 AND gm_member.kind<>'guest') AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.group_id=g.subject_id AND gm.user_id=$3)))
-   AND (g.effect='deny' OR (NOT a.blocked AND (NOT $5 OR g.delegable OR NOT q.action=ANY(role.actions))))
+   SELECT q.action,g.id,g.effect,CASE WHEN q.action=ANY(g.actions) THEN q.action ELSE 'manage_org' END AS checked
+   FROM unnest($4::text[]) q(action) CROSS JOIN scope_grants g
+   WHERE NOT g.overflow AND (q.action=ANY(g.actions) OR (authz_org_admin_implies(q.action,$5) AND g.resource_id=$1 AND g.effect='allow' AND 'manage_org'=ANY(g.actions))) AND (g.expires_at IS NULL OR g.expires_at>now())
+   AND (g.effect='deny' OR (NOT g.blocked AND (NOT $5 OR g.delegable OR NOT q.action=ANY(g.actions))))
   ), valid AS MATERIALIZED (
    SELECT id FROM (SELECT DISTINCT ON (id) id,checked FROM candidates ORDER BY id) c WHERE authz_grant_valid(id,checked,ARRAY[]::uuid[])
   ) SELECT DISTINCT c.action,c.effect FROM candidates c JOIN valid v ON v.id=c.id
-  UNION SELECT q.action,'deny' FROM unnest($4::text[]) q(action) WHERE EXISTS(SELECT 1 FROM ancestors WHERE depth=128 AND parent_id IS NOT NULL)"#)
+  UNION SELECT q.action,'deny' FROM unnest($4::text[]) q(action) WHERE EXISTS(SELECT 1 FROM scope_grants WHERE overflow)"#)
    .bind(org).bind(resource).bind(actor).bind(&candidates).bind(delegation).fetch_all(&mut *conn).await?;
         let model = DefaultModel::from_str(MODEL)
             .await

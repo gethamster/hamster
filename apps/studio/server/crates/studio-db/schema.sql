@@ -106,18 +106,10 @@ CREATE FUNCTION public.authz_permission_expiry(org_uuid uuid, actor_uuid uuid, r
 DECLARE candidate RECORD; best TIMESTAMPTZ := now(); candidate_expiry TIMESTAMPTZ; admin_root BOOLEAN := authz_org_admin_implies(action_value,delegation);
 BEGIN
  IF NOT authz_permission_valid(org_uuid,actor_uuid,resource_uuid,action_value,delegation,visited) THEN RETURN best; END IF;
- FOR candidate IN WITH RECURSIVE actor_grants AS MATERIALIZED (
-  SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=org_uuid AND g.subject_type='user' AND g.subject_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
-  UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
-  WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org_uuid AND m.user_id=actor_uuid AND m.kind<>'guest')
- ), a AS(
-  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
-  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
- ) SELECT DISTINCT g.id,CASE WHEN action_value=ANY(r.actions) THEN action_value ELSE 'manage_org' END AS checked_action
- FROM a JOIN actor_grants g ON g.org_id=org_uuid AND g.resource_id=a.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
- WHERE NOT a.blocked AND g.effect='allow'
- AND ((action_value=ANY(r.actions) AND (NOT delegation OR g.delegable)) OR (admin_root AND g.resource_id=org_uuid AND 'manage_org'=ANY(r.actions)))
- AND ((g.subject_type='user' AND g.subject_id=actor_uuid) OR (g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND gm.group_id=g.subject_id)))
+ FOR candidate IN SELECT DISTINCT c.id,CASE WHEN action_value=ANY(c.actions) THEN action_value ELSE 'manage_org' END AS checked_action
+ FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid) c
+ WHERE NOT c.blocked AND c.effect='allow'
+ AND ((action_value=ANY(c.actions) AND (NOT delegation OR c.delegable)) OR (admin_root AND c.resource_id=org_uuid AND 'manage_org'=ANY(c.actions)))
  LOOP
   candidate_expiry:=authz_grant_expiry(candidate.id,candidate.checked_action,visited);
   IF candidate_expiry>best THEN best:=candidate_expiry; END IF;
@@ -140,21 +132,11 @@ BEGIN
  SELECT m.kind='guest' INTO guest FROM memberships m WHERE m.org_id=org AND m.user_id=actor;
  IF guest AND (kind_value IN ('organization','business_unit','project') OR action NOT IN ('read','comment','edit','create','review','approve')) THEN RETURN FALSE; END IF;
  FOR candidate IN
- WITH RECURSIVE actor_grants AS MATERIALIZED (
-  SELECT g.* FROM (SELECT id FROM a UNION SELECT org) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=org AND g.subject_type='user' AND g.subject_id=actor AND g.resource_id=s.id OFFSET 0) g
-  UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org AND gm.user_id=actor AND g.resource_id=s.id OFFSET 0) g
-  WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org AND m.user_id=actor AND m.kind<>'guest')
- ), a AS (
-  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org AND id=resource
-  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
- ), scopes AS(SELECT id,blocked FROM a UNION SELECT org,TRUE)
- SELECT g.id,g.effect,g.delegable,s.blocked,FALSE AS overflow,
-  CASE WHEN action=ANY(r.actions) THEN action ELSE 'manage_org' END AS checked_action,
-  NOT action=ANY(r.actions) AS via_admin
- FROM scopes s JOIN actor_grants g ON g.org_id=org AND g.resource_id=s.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
- WHERE (action=ANY(r.actions) OR (admin_root AND g.resource_id=org AND g.effect='allow' AND 'manage_org'=ANY(r.actions))) AND (g.expires_at IS NULL OR g.expires_at>now())
- AND ((g.subject_type='user' AND g.subject_id=actor) OR (NOT guest AND g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=org AND gm.user_id=actor AND gm.group_id=g.subject_id)))
- UNION ALL SELECT NULL::uuid,'deny',FALSE,FALSE,TRUE,NULL,FALSE FROM a WHERE depth=128 AND parent_id IS NOT NULL
+ SELECT c.id,c.effect,c.delegable,c.blocked,c.overflow,
+  CASE WHEN action=ANY(c.actions) THEN action ELSE 'manage_org' END AS checked_action,
+  NOT action=ANY(c.actions) AS via_admin
+ FROM authz_scope_grants(org,actor,resource) c
+ WHERE c.overflow OR ((action=ANY(c.actions) OR (admin_root AND c.resource_id=org AND c.effect='allow' AND 'manage_org'=ANY(c.actions))) AND (c.expires_at IS NULL OR c.expires_at>now()))
  LOOP
   IF candidate.overflow THEN RETURN FALSE; END IF;
   IF authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN
@@ -164,6 +146,26 @@ BEGIN
  END LOOP;
  RETURN allowed;
 END $$;
+
+--
+-- Name: authz_scope_grants(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resource_uuid uuid) RETURNS TABLE(id uuid, effect text, delegable boolean, actions text[], resource_id uuid, expires_at timestamp with time zone, blocked boolean, overflow boolean)
+    LANGUAGE sql STABLE
+    AS $$
+ WITH RECURSIVE actor_grants AS MATERIALIZED (
+  SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=org_uuid AND g.subject_type='user' AND g.subject_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
+  UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
+  WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org_uuid AND m.user_id=actor_uuid AND m.kind<>'guest')
+ ), a AS (
+  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
+  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE)
+ SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,s.blocked,FALSE
+ FROM scopes s JOIN actor_grants g ON g.org_id=org_uuid AND g.resource_id=s.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+ UNION ALL SELECT NULL::uuid,'deny',FALSE,NULL::text[],NULL::uuid,NULL::timestamptz,FALSE,TRUE FROM a WHERE depth=128 AND parent_id IS NOT NULL
+$$;
 
 --
 -- Name: email_binding_epoch(); Type: FUNCTION; Schema: public; Owner: -
