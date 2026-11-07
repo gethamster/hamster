@@ -13,9 +13,12 @@ use tonic::{
 };
 use tonic_prost::ProstCodec;
 
+/// The most characters of a gateway explanation kept in errors and logs.
+const MAX_DETAIL: usize = 300;
+
 /// The status code and its bounded, non-secret explanation for logs and errors.
 pub(crate) fn describe(status: &tonic::Status) -> String {
-    let message: String = status.message().chars().take(300).collect();
+    let message: String = status.message().chars().take(MAX_DETAIL).collect();
     if message.is_empty() {
         status.code().to_string()
     } else {
@@ -80,16 +83,12 @@ type AccessChannel = tower::util::AndThen<
     fn(http::Response<Body>) -> HttpErrorFuture<tonic::transport::Error>,
 >;
 
-/// The most of an Access refusal's body kept in its status; `describe` bounds it again
-/// for logs.
-const MAX_REFUSAL: usize = 4096;
-
 /// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
 /// would decode that body as a frame and report only "invalid compression flag: 123",
 /// so the refusal becomes the same `Internal` status carrying the HTTP status and the
-/// first `MAX_REFUSAL` bytes of its body. Access error bodies carry no secrets (its
-/// `ApiError` is a fixed code, never provider details or tokens), so they may reach
-/// logs. An empty body keeps tonic's HTTP status mapping.
+/// start of its body, bounded to `MAX_DETAIL` characters like `describe`. Access error
+/// bodies carry no secrets (its `ApiError` is a fixed code, never provider details or
+/// tokens), so they may reach logs. An empty body keeps tonic's HTTP status mapping.
 fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
     Box::pin(async move {
         let grpc = response
@@ -103,11 +102,14 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
         let (parts, mut body) = response.into_parts();
         let mut detail = Vec::new();
         let mut unreadable = false;
-        while detail.len() < MAX_REFUSAL {
+        // A UTF-8 character is at most four bytes, so this many keep `MAX_DETAIL` whole
+        // characters of a longer body.
+        let limit = MAX_DETAIL * 4;
+        while detail.len() < limit {
             match http_body_util::BodyExt::frame(&mut body).await {
                 Some(Ok(frame)) => {
                     if let Ok(data) = frame.into_data() {
-                        let room = MAX_REFUSAL - detail.len();
+                        let room = limit - detail.len();
                         detail.extend_from_slice(&data[..data.len().min(room)]);
                     }
                 }
@@ -123,9 +125,12 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
             (true, true) => "unreadable response body".into(),
             (false, _) => String::from_utf8_lossy(&detail),
         };
-        // The message can reach `MAX_REFUSAL` (4 KiB); `describe` bounds it only for callers
-        // that use it. `http_refusal` reads the status back from this message.
-        Ok(tonic::Status::internal(format!("HTTP {}: {detail}", parts.status)).into_http())
+        // `http_refusal` reads the status back from this message's `HTTP ` prefix.
+        let message = format!("HTTP {}: {detail}", parts.status)
+            .chars()
+            .take(MAX_DETAIL)
+            .collect::<String>();
+        Ok(tonic::Status::internal(message).into_http())
     })
 }
 
@@ -311,10 +316,7 @@ impl Rpc {
     pub async fn exec(
         &self,
         mut request: wire::Exec,
-    ) -> Result<(
-        tokio::sync::mpsc::Sender<wire::Input>,
-        tonic::Streaming<wire::Event>,
-    )> {
+    ) -> Result<(tokio::sync::mpsc::Sender<wire::Input>, ExecEvents)> {
         let operation = request.request_id.clone();
         let (sender, receiver) = tokio::sync::mpsc::channel(8);
         // Interactive OpenShell reads initial input from subsequent stdin frames.
@@ -359,7 +361,7 @@ impl Rpc {
         .await
         .map_err(|_| anyhow::anyhow!("OpenShell execution start timed out"))?
         .map_err(|status| status_error("OpenShell execution returned", &status))?;
-        Ok((sender, response.into_inner()))
+        Ok((sender, ExecEvents(response.into_inner())))
     }
     pub async fn forward(
         &self,
@@ -456,6 +458,19 @@ impl Rpc {
     }
 }
 
+/// The events of one running command.
+pub struct ExecEvents(tonic::Streaming<wire::Event>);
+impl ExecEvents {
+    /// The next event; a mid-stream gateway refusal keeps its explanation and its
+    /// [`CallerRefused`] mark.
+    pub async fn message(&mut self) -> Result<Option<wire::Event>> {
+        self.0
+            .message()
+            .await
+            .map_err(|status| status_error("OpenShell execution stream returned", &status))
+    }
+}
+
 fn unary_timeout(method: &str) -> Duration {
     match method {
         "/openshell.v1.OpenShell/CreateSandbox"
@@ -540,27 +555,25 @@ mod http_error_tests {
     }
 
     #[tokio::test]
-    async fn an_oversized_access_refusal_keeps_its_first_bytes() {
+    async fn an_oversized_access_refusal_keeps_its_first_characters() {
+        // Multi-byte characters pin that the cut lands on a character boundary.
         static BODY: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
-            let mut body = br#"{"error":{"code":"too_large","message":""#.to_vec();
-            body.resize(8192, b'x');
-            body
+            let mut body = String::from(r#"{"error":{"code":"too_large","message":""#);
+            body.extend(std::iter::repeat_n('é', 4096));
+            body.into_bytes()
         });
         let status = call(http::StatusCode::PAYLOAD_TOO_LARGE, &BODY[..]).await;
         assert_eq!(status.code(), tonic::Code::Internal);
-        let prefix = "HTTP 413 Payload Too Large: ";
-        assert_eq!(
-            status.message(),
-            format!("{prefix}{}", String::from_utf8_lossy(&BODY[..4096]))
-        );
-        // Logs take `describe`'s bounded form.
-        assert!(describe(&status).starts_with(
-            r#"Internal error: HTTP 413 Payload Too Large: {"error":{"code":"too_large""#
-        ));
-        assert_eq!(
-            describe(&status).chars().count(),
-            "Internal error: ".len() + 300
-        );
+        let expected: String = format!(
+            "HTTP 413 Payload Too Large: {}",
+            String::from_utf8_lossy(&BODY)
+        )
+        .chars()
+        .take(MAX_DETAIL)
+        .collect();
+        assert_eq!(status.message(), expected);
+        // Logs show the same explanation; `describe` cuts nothing further.
+        assert_eq!(describe(&status), format!("Internal error: {expected}"));
     }
 
     #[tokio::test]

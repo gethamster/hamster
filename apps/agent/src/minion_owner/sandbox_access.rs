@@ -725,9 +725,7 @@ impl SandboxAccess {
             .await?;
         drop(sender);
         let mut stderr = Vec::new();
-        while let Some(event) = events.message().await.map_err(|status| {
-            crate::openshell::rpc::status_error("OpenShell exec stream returned", &status)
-        })? {
+        while let Some(event) = events.message().await? {
             match event.payload {
                 Some(wire::event::Payload::Stdout(bytes)) => stdout(&bytes.data)?,
                 Some(wire::event::Payload::Stderr(bytes)) if stderr.len() < 4096 => {

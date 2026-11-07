@@ -124,12 +124,7 @@ impl Remote {
             let (sender, mut events) = rpc.exec(request).await?;
             drop(sender);
             let mut identity = Vec::new();
-            while let Some(event) = events.message().await.map_err(|status| {
-                anyhow::anyhow!(
-                    "OpenShell guest workspace helper check returned {}",
-                    super::rpc::describe(&status)
-                )
-            })? {
+            while let Some(event) = events.message().await? {
                 match event.payload {
                     Some(wire::event::Payload::Stdout(bytes)) => {
                         ensure!(
@@ -207,12 +202,7 @@ impl Remote {
         let command_id = id.clone();
         let pump = tokio::spawn(async move {
             let result: Result<()> = async {
-                while let Some(event) = stream.message().await.map_err(|status| {
-                    anyhow::anyhow!(
-                        "OpenShell execution stream returned {}",
-                        super::rpc::describe(&status)
-                    )
-                })? {
+                while let Some(event) = stream.message().await? {
                     if let Some(wire::event::Payload::Exit(exit)) = &event.payload
                         && exit.exit_code == 125
                     {

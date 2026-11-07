@@ -424,6 +424,37 @@ async fn exec_stream_refusals_keep_the_gateway_message() {
     }
 }
 
+#[tokio::test]
+async fn a_refused_cancellation_keeps_the_gateway_message() {
+    use adam::{InternalSandboxSession, SandboxSpawnOptions};
+    let (rpc, server) = fixture_options(
+        None,
+        Some(Arc::default()),
+        "openshell-kata-workspace/1\n",
+        Some(Refusal::Kill),
+    )
+    .await;
+    let remote = super::session::Remote::new(
+        rpc.config.clone(),
+        "system-test".into(),
+        Some("00000000-0000-4000-8000-000000000099".into()),
+    );
+    remote.admit(rpc.context.clone()).await.unwrap();
+    let process = match remote
+        .spawn(SandboxSpawnOptions {
+            cmd: "/bin/true".into(),
+            ..Default::default()
+        })
+        .await
+    {
+        Ok(process) => process,
+        Err(error) => panic!("spawn failed: {error}"),
+    };
+    let error = process.kill().await.unwrap_err();
+    assert!(error.to_string().contains(REFUSAL), "{error}");
+    server.abort();
+}
+
 #[test]
 fn tls_client_selects_a_provider_in_a_fresh_process() {
     const CHILD: &str = "SYSTEM_TEST_OPENSHELL_TLS_PROVIDER_CHILD";

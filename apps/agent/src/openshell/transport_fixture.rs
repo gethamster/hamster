@@ -22,6 +22,7 @@ pub(super) const REFUSAL: &str = "caller has reached the durable mutation admiss
 pub(super) enum Refusal {
     Helper,
     Command,
+    Kill,
 }
 
 #[derive(Clone)]
@@ -148,6 +149,7 @@ impl tonic::server::StreamingService<wire::Input> for ExecFixture {
                 let refused = match refusal {
                     Some(Refusal::Helper) => is_protocol,
                     Some(Refusal::Command) => !is_protocol,
+                    Some(Refusal::Kill) => start.command.get(1).is_some_and(|arg| arg == "kill"),
                     None => false,
                 };
                 capture.lock().unwrap().push(start);
