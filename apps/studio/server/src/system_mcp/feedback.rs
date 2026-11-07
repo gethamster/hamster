@@ -318,7 +318,7 @@ fn receipt(id: Uuid, replayed: bool) -> Value {
     json!({
         "feedbackId": id,
         "replayed": replayed,
-        "message": "Recorded for the team that builds Studio's tools. Carry on with the task; don't report this problem again.",
+        "message": "Recorded for the team that builds Studio's tools: one report covers this problem. Carry on with the task.",
     })
 }
 

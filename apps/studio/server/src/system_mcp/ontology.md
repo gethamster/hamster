@@ -98,7 +98,7 @@ doing the work.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its agent was never told about (`replaces`), as its recovery notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person reviews it; the text after the status names the next step from it. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person reviews it; the text after the status names the next step from it. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message. |
@@ -137,7 +137,7 @@ recording the decision published a newer revision.
 
 Your team's own names for its product's concepts: each term's preferred name, other
 names it answers to, names to avoid, a short definition and where it lives in code. Use
-a term's preferred name and never an avoided one when you write for this team. System
+a term's preferred name and never an avoided one when you write for this team. Studio
 learns and reviews the vocabulary from the team's conversations and code; people undo or
 correct changes in Studio. It can't be changed here.
 
@@ -149,7 +149,7 @@ correct changes in Studio. It can't be changed here.
 
 ## memory
 
-Your own private memory: facts about you and how you like to work, which System uses in
+Your own private memory: facts about you and how you like to work, which Studio uses in
 your private conversations. Only you see or change them; no teammate, project or agent
 working for someone else does. Each fact has a `factId` and a `version`.
 
@@ -159,15 +159,15 @@ working for someone else does. Each fact has a `factId` and a `version`.
 | search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
 | create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to. |
 | update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
-| delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and System will not learn it again on its own; only the person can remember it again. |
+| delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Studio will not learn it again on its own; only the person can remember it again. |
 
 Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updated`,
-`restored`, `forgotten`, …) and a `citation`. System also consolidates what the person says in
+`restored`, `forgotten`, …) and a `citation`. Studio also consolidates what the person says in
 their private conversations in the background; that needs nothing from you.
 
 ## help
 
-What this connection's client needs to hear from System while work runs: when a thread or
+What this connection's client needs to hear from Studio while work runs: when a thread or
 Discovery ask needs the person's answer, makes progress, finishes or fails, and when a
 proposal is waiting for the person to decide.
 
