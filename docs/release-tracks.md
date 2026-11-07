@@ -440,10 +440,17 @@ Studio's existing `/health` response identifies the installed entry with
 `x-system-release-digest` and `x-system-release-track`. When that installed
 configuration is valid, it also reports `x-system-health-instance` (a new UUID
 for each server instance), `x-system-health-observed-at` (Unix seconds), and
-cumulative `x-system-http-requests` and `x-system-http-server-errors` counters.
-The counters include completed HTTP responses except `/health` and `/healthz`;
+`x-system-http-requests` and `x-system-http-server-errors` counters. The
+counters include completed HTTP responses except `/health` and `/healthz`;
 server errors are responses with a 5xx status. They contain no request paths,
 user identifiers, or payloads and do not send data to another service.
+
+A release that leaves Studio's own artifact unchanged keeps the same process,
+so the counters accumulate per installed digest: the first sample that reports
+a different digest restarts them, keeping only the responses served since the
+previous sample. An error the previous digest already reported cannot fail the
+new one, and an error the previous digest never reported counts against the
+new one.
 
 Collectors compare counters only for the same process and installed entry.
 A process change, counter reset, missing sample, or changed entry starts a new

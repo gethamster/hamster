@@ -1,4 +1,4 @@
-//! Process-local HTTP counters sampled with the installed release identity.
+//! Process-local HTTP counters scoped to the installed release they are sampled with.
 use crate::system_updates::features::Snapshot;
 use axum::{
     extract::{Request, State},
@@ -12,41 +12,68 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Totals {
     requests: u64,
     server_errors: u64,
 }
 
+impl Totals {
+    fn add(&mut self, other: Self) {
+        self.requests = self.requests.saturating_add(other.requests);
+        self.server_errors = self.server_errors.saturating_add(other.server_errors);
+    }
+}
+
+/// A release that keeps Studio's artifact refreshes the snapshot without restarting
+/// Studio, so counters restart whenever a sample names a different digest. Responses
+/// since the previous sample join that digest: an error the old one never reported
+/// is never dropped.
+#[derive(Default)]
+struct Epoch {
+    digest: Option<String>,
+    reported: Totals,
+    unsampled: Totals,
+}
+
 pub(crate) struct Counters {
     instance: Uuid,
-    totals: Mutex<Totals>,
+    epoch: Mutex<Epoch>,
 }
 
 impl Counters {
     pub(crate) fn new() -> Self {
         Self {
             instance: Uuid::new_v4(),
-            totals: Mutex::new(Totals::default()),
+            epoch: Mutex::new(Epoch::default()),
         }
     }
 
     fn record(&self, status: StatusCode) {
-        let mut totals = self.totals.lock().expect("release counters lock poisoned");
-        totals.requests = totals.requests.saturating_add(1);
-        if status.is_server_error() {
-            totals.server_errors = totals.server_errors.saturating_add(1);
-        }
+        let mut epoch = self.epoch.lock().expect("release counters lock poisoned");
+        epoch.unsampled.add(Totals {
+            requests: 1,
+            server_errors: status.is_server_error().into(),
+        });
     }
 
     pub(crate) fn headers(&self, snapshot: &Snapshot, response: &mut Response) {
-        let (Some(track), Some(_digest)) = (snapshot.track, &snapshot.manifest_digest) else {
+        let (Some(track), Some(digest)) = (snapshot.track, &snapshot.manifest_digest) else {
             return;
         };
         let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
             return;
         };
-        let totals = self.totals.lock().expect("release counters lock poisoned");
+        let totals = {
+            let mut epoch = self.epoch.lock().expect("release counters lock poisoned");
+            if epoch.digest.as_ref() != Some(digest) {
+                epoch.digest = Some(digest.clone());
+                epoch.reported = Totals::default();
+            }
+            let unsampled = std::mem::take(&mut epoch.unsampled);
+            epoch.reported.add(unsampled);
+            epoch.reported
+        };
         for (name, value) in [
             ("x-system-release-track", track.as_str().to_owned()),
             ("x-system-health-instance", self.instance.to_string()),
@@ -87,9 +114,13 @@ mod tests {
     use tower::ServiceExt;
 
     fn snapshot() -> Snapshot {
+        snapshot_for(&"a".repeat(64))
+    }
+
+    fn snapshot_for(digest: &str) -> Snapshot {
         let installed: InstalledRelease = serde_json::from_value(serde_json::json!({
             "track": "developer-preview", "release_id": "r1",
-            "manifest_digest": "a".repeat(64), "feature_flags": {}
+            "manifest_digest": digest, "feature_flags": {}
         }))
         .unwrap();
         Snapshot::installed(Some(&installed.into_status().unwrap()))
@@ -160,9 +191,38 @@ mod tests {
     }
 
     #[test]
+    fn scopes_counters_to_each_installed_release() {
+        let counters = Counters::new();
+        let (old, new) = (snapshot_for(&"a".repeat(64)), snapshot_for(&"b".repeat(64)));
+        let sample = |snapshot: &Snapshot| {
+            let response = response(&counters, snapshot);
+            let header = |name| response.headers()[name].to_str().unwrap().to_owned();
+            (
+                header("x-system-health-instance"),
+                header("x-system-http-requests"),
+                header("x-system-http-server-errors"),
+            )
+        };
+        counters.record(StatusCode::INTERNAL_SERVER_ERROR);
+        let (instance, requests, errors) = sample(&old);
+        assert_eq!((requests.as_str(), errors.as_str()), ("1", "1"));
+
+        // Responses after the last sample under the old release count toward the new one.
+        counters.record(StatusCode::OK);
+        assert_eq!(sample(&new), (instance.clone(), "1".into(), "0".into()));
+        counters.record(StatusCode::BAD_GATEWAY);
+        assert_eq!(sample(&new), (instance.clone(), "2".into(), "1".into()));
+
+        counters.record(StatusCode::OK);
+        counters.record(StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(sample(&old), (instance, "2".into(), "1".into()));
+    }
+
+    #[test]
     fn saturates_counters_without_wrapping_or_changing_epoch() {
         let counters = Counters::new();
-        *counters.totals.lock().unwrap() = Totals {
+        response(&counters, &snapshot());
+        counters.epoch.lock().unwrap().reported = Totals {
             requests: u64::MAX,
             server_errors: u64::MAX,
         };
