@@ -4,9 +4,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-/// Studio could not take the request: no connection, or a 5xx from its proxy while
+/// Studio could not take the request: no connection, or a 502-504 from its proxy while
 /// it restarts. Distinct from a refusal, so a caller may wait for Studio and try again. A
-/// late or lost reply is not this: Studio may already have committed the request.
+/// late or lost reply is not this, and neither is Studio's own 500: Studio may already
+/// have committed the request.
 #[derive(Debug)]
 pub(crate) struct Unavailable;
 impl std::fmt::Display for Unavailable {
@@ -78,7 +79,7 @@ impl Authority {
                         error.into()
                     }
                 })?;
-            if response.status().is_server_error() {
+            if matches!(response.status().as_u16(), 502..=504) {
                 return Err(Unavailable.into());
             }
             ensure!(response.status().is_success(), "Studio denied model access");

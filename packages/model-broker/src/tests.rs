@@ -259,10 +259,10 @@ async fn missing_or_cross_tenant_service_auth_never_reaches_studio() {
 }
 
 /// Studio rolls its single replica with `Recreate`: while it restarts, a claim gets no
-/// connection or the proxy's 5xx. That is unavailability the caller can wait out, not a
-/// denial. Studio's own refusal stays 403, and so does a claim with no reply in time:
-/// Studio may have committed that lease, so a retry would strand its reservation. No
-/// branch reaches the provider.
+/// connection or the proxy's 502-504. That is unavailability the caller can wait out, not
+/// a denial. Studio's own refusal stays 403, and so do Studio's own 500 and a claim with no
+/// reply in time: Studio may have committed that lease (a 500 can come from a failed
+/// commit), so a retry would strand its reservation. No branch reaches the provider.
 #[tokio::test]
 async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_denied() {
     enum Studio {
@@ -276,6 +276,7 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
         (Studio::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
         (Studio::Answers(403), StatusCode::FORBIDDEN),
         (Studio::Answers(409), StatusCode::FORBIDDEN),
+        (Studio::Answers(500), StatusCode::FORBIDDEN),
         (Studio::AnswersLate, StatusCode::FORBIDDEN),
     ] {
         let mut f = Fixture::new().await;
