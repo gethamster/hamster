@@ -34,6 +34,7 @@ workflow. A person with both Write Git and Merge Git can push a fast-forward
 update directly to `main`, without creating a Studio thread. Every push checks
 the current project grants; a multi-ref push that includes `main` requires Merge
 Git before any ref is forwarded. Branch-only pushes require Write Git.
+Studio refuses any push that deletes `main`, whatever the pusher's grants.
 Force-pushes, branch deletion, and protected tag rewrites remain prohibited by
 the Git host. GitHub retains its existing authorization.
 
@@ -61,7 +62,11 @@ Git command prelude and streams the pack unchanged. Configure the existing
 `STUDIO_OUR_GIT_MERGE_TOKEN` and list its authenticated service principal in
 `STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON`. This separate service list names
 installation principals allowed to merge, not people. Keep the host's `main`
-update rule restricted to those merger services and remove human bypass lists.
+create and update rule restricted to those merger services, remove human bypass
+lists, and give no principal a bypass for deleting `main`. Repositories Studio
+created before its `system-source-no-delete` rule existed carry a `system-source-main`
+rule that also lists `delete` with the merger bypass; replace it with the rules
+repository creation now sets.
 An authorized human `main` push uses that merger credential only after the
 current Write Git and Merge Git checks. Studio records the human actor and ref
 commands as an authorized attempt; the Git receive result determines whether
@@ -155,8 +160,9 @@ confirm that exact ledger identity before a build can be queued.
 ## Create a repository
 
 Choose **Create repository** in Source settings, enter a name and base branch,
-and choose **Create and use repository**. Studio creates a README commit, protects
-the base branch for the Source principal, rejects non-fast-forward updates, and
+and choose **Create and use repository**. Studio creates a README commit, lets
+only the Source principal create or advance the base branch, prohibits deleting it
+for every principal, rejects non-fast-forward updates, and
 stores delivery access through the existing OpenShell provider. The UI selects
 the repository after creation. Managed Releases is not required.
 

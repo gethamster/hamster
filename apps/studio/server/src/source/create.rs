@@ -149,9 +149,13 @@ fn literal_principal(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_:.@".contains(&b))
 }
+/// The base branch: only the Source principal creates or advances it, nobody deletes
+/// it, and no branch is force-pushed.
 fn rules(branch: &str, principal: &str) -> Vec<Value> {
+    let base = format!("refs/heads/{branch}");
     vec![
-        json!({"name":"system-source-main","match":{"refs":[format!("refs/heads/{branch}")]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal]}}}),
+        json!({"name":"system-source-main","match":{"refs":[base]},"effect":{"protect":{"restricts":["create","update"],"bypass":[principal]}}}),
+        json!({"name":"system-source-no-delete","match":{"refs":[base]},"effect":{"protect":{"restricts":["delete"],"bypass":[]}}}),
         json!({"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}}),
     ]
 }
@@ -351,5 +355,21 @@ mod tests {
         policy["rules"] = json!(required);
         policy["rules"][0]["match"]["principals"] = json!(["delivery"]);
         assert!(!protected(&policy, &required));
+        // The Source principal may not delete the base branch: the only rule that
+        // restricts deleting it has no bypass.
+        for rule in &required {
+            let deletes = rule["effect"]["protect"]["restricts"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("delete"));
+            assert!(
+                !deletes || rule["effect"]["protect"]["bypass"] == json!([]),
+                "{rule}"
+            );
+        }
+        assert!(required.iter().any(|rule| {
+            rule["match"]["refs"] == json!(["refs/heads/release/main"])
+                && rule["effect"]["protect"]["restricts"] == json!(["delete"])
+        }));
     }
 }

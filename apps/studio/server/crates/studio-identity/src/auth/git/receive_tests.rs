@@ -183,6 +183,10 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         assert_eq!(calls[1].0[header::AUTHORIZATION],"Bearer merger");
         assert!(!calls[1].0.contains_key(header::COOKIE));
         drop(calls);
+        let mut delete = packet(&format!("{} {} refs/heads/main", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
+        assert_eq!(receive_request(&state,&headers,Body::from(delete.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"Merge Git never deletes the base branch");
+        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"nor does the merger service");
+        assert_eq!(received.lock().await.len(),2,"a base-branch delete is never forwarded");
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(merge_grant).execute(&pool).await?;
         assert_eq!(receive_request(&state,&headers,Body::from(mixed.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"revocation applies to the next direct push");
         assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","worker"),Body::from(mixed.clone()),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"service write does not imply main permission");

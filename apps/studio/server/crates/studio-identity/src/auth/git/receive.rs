@@ -38,6 +38,10 @@ async fn receive_request(
     let prelude = tokio::time::timeout(Duration::from_secs(30), read_commands(body))
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
+    // Merge Git advances the base branch; it never deletes it, for anyone.
+    if prelude.deletes("refs/heads/main") {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let actor = authorize_verified(
         state,
         &headers,
@@ -156,6 +160,17 @@ struct Prelude {
     stream: BodyDataStream,
     main: bool,
     updates: Vec<serde_json::Value>,
+}
+impl Prelude {
+    /// Whether any command deletes `name`.
+    fn deletes(&self, name: &str) -> bool {
+        self.updates.iter().any(|update| {
+            update["ref"] == name
+                && update["new"]
+                    .as_str()
+                    .is_some_and(|new| new.bytes().all(|b| b == b'0'))
+        })
+    }
 }
 
 #[derive(Default)]
