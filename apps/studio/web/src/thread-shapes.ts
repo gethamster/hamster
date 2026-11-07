@@ -5,6 +5,9 @@
 // a row looks the same whether or not its thread is open.
 import type { MessageAttachment } from "./components/MessageAttachments";
 import type { UndeliveredMessage } from "./api";
+import type { StartImage } from "./start-image.mjs";
+import type { ThreadPreview } from "./preview-line.mjs";
+import type { ThreadScreenshot } from "./walkthrough-line.mjs";
 
 export type ThreadKind = "goal" | "initiative" | "work";
 export type ThreadPhase = "discovery" | "building" | "prototype" | "review" | "released";
@@ -31,7 +34,8 @@ export interface ThreadMessage {
 export interface TeamWorkAttention {
   stage: string;
   state: AttentionState;
-  waitingFor: { kind: string; message?: string; actionRequired?: boolean; actorId?: string | null } | null;
+  /** Every waiting reason carries its message and whether a person must act (`attention.rs`). */
+  waitingFor: { kind: string; message: string; actionRequired: boolean; actorId?: string | null; exhausted?: boolean; [field: string]: unknown } | null;
 }
 
 /** A review of an artifact's current version. */
@@ -174,6 +178,64 @@ export interface ThreadLifecycle {
   events: unknown[];
 }
 
+/** A thread's team-work status (`team_work.rs::status_with`), as a thread's detail gives it. */
+export interface TeamWorkStatus {
+  attention: TeamWorkAttention;
+  state: string | null;
+  progress: string | null;
+  workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
+  deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];
+  questions: { id: string; question: string; respondentId: string; answer: string | null; answeredBy: string | null; answeredAt: string | null }[];
+  /** The thread's latest environment recovery (`team_work/recovery.rs::latest`). */
+  recovery: {
+    generation: number;
+    lostGeneration: number;
+    lostSandboxId: string | null;
+    sandboxId: string;
+    restarted: boolean;
+    lostReason: string | null;
+    lostAt: string;
+    recoveredAt: string;
+    replaces: number[];
+    filesLost: boolean;
+    checkpointId: string | null;
+    checkpointSavedAt: string | null;
+    restoreLostAt: string | null;
+    captureWindowSeconds: number | null;
+    captureBoundSeconds: number;
+    withinBound: boolean;
+    reconciledAt: string | null;
+  } | null;
+  scopeBinding: { revision: string; scope: { title: string; path: string }; decisions: { title: string; path: string }[]; method: { title: string; path: string }[] } | null;
+  startImages: StartImage[];
+  previews: ThreadPreview[];
+  screenshots: ThreadScreenshot[];
+  [field: string]: unknown;
+}
+
+/** An accepted knowledge file at the project's head (`knowledge_files/graph.rs::summary`). */
+export interface AcceptedKnowledge {
+  id: string;
+  fileId: string;
+  path: string;
+  revision: string;
+  type: string | null;
+  title: string | null;
+  status: string | null;
+  appliesTo: string[];
+  [field: string]: unknown;
+}
+
+/** A proposed knowledge file revision for this thread (`knowledge_files/acceptance.rs::proposals`). */
+export interface KnowledgeProposal {
+  fileId: string;
+  revision: string;
+  current: boolean;
+  headRevision: string | null;
+  applicability: string;
+  file: { id: string; path: string; content: string };
+}
+
 /** A thread as its own read, a command or a create gives it. */
 export interface ThreadDetail extends ThreadFields {
   approvedRevision: number | null;
@@ -194,15 +256,16 @@ export interface ThreadDetail extends ThreadFields {
   lifecycle: ThreadLifecycle;
   discussions: DiscussionDetail[];
   /** The full team-work status (`team_work::status`), of which a summary carries the attention. */
-  teamWork: { attention: TeamWorkAttention; [field: string]: unknown };
+  teamWork: TeamWorkStatus;
   backend?: Record<string, unknown>;
   executionArtifactVersions?: unknown;
   executionBrief?: string;
   conversationId?: string | null;
   prototype?: Record<string, unknown> | null;
   acceptanceOperationId?: string | null;
-  knowledgeProposals: unknown;
-  acceptedKnowledge?: unknown;
+  knowledgeProposals: KnowledgeProposal[];
+  /** Present only when the viewer can read the thread's project. */
+  acceptedKnowledge?: AcceptedKnowledge[];
 }
 
 /** What a conversation is about when it is not a thread's own or a discussion. */

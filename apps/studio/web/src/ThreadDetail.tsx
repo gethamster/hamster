@@ -56,7 +56,7 @@ import { normalizeThreadView } from "./thread-view.mjs";
 import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { createThread } from "./workflow.mjs";
+import type { ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
@@ -65,7 +65,6 @@ import {
   insertMention,
   mentionSegments,
 } from "./mentions.mjs";
-type Thread = ReturnType<typeof createThread>;
 type View =
   | "conversation"
   | "brief"
@@ -132,15 +131,15 @@ export function Detail({
   /** Resends a stored message that Chief did not receive, with its original operation. */
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string) => void;
-  thread: Thread;
+  thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
   projects: Session["projects"];
   pinned: boolean;
   togglePin: () => void;
 }) {
-  const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?(thread as any).conversationId:(thread as any).records.artifacts.find((record:any)=>record.id===conversation.object?.recordId)?.conversationId||(thread as any).discussions?.find((discussion:any)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,error:agentError}=useAgentConversation(agentId);
+  const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
+  const {messages:agentMessages,error:agentError}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -307,8 +306,9 @@ export function Detail({
     try {
       if(action === "message") await onMessage(draft, files.ids);
       else {
-        if(action === "revise" && !currentPrototype?.commit)throw new Error("This preview is unavailable for revision.");
-        await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit:currentPrototype.commit} : {text:draft});
+        const commit = currentPrototype?.commit;
+        if(action === "revise" && !commit)throw new Error("This preview is unavailable for revision.");
+        await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit} : {text:draft});
       }
       if(action === "message"){setDraft("");files.clear();}
       setError("");if(next)setView(next);
@@ -738,7 +738,7 @@ export function Detail({
           {view === "people" && (
             <PageContent spacing="responsive">
             <PeoplePanel
-              orgId={(thread as any).orgId}
+              orgId={thread.orgId}
               members={thread.members}
               secondApprover={jobsFor(thread).secondApprover}
               onAdd={invite}

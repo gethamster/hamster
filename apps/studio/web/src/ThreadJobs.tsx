@@ -29,10 +29,9 @@ import {
   jobsFor,
   artifactReviews,
 } from "./jobs.mjs";
-import { createThread } from "./workflow.mjs";
-type Thread = ReturnType<typeof createThread>;
+import type { ThreadDetail } from "./thread-shapes";
 type Props = {
-  thread: Thread;
+  thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
   onError: (e: string) => void;
