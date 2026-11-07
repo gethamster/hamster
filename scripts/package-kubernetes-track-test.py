@@ -147,6 +147,15 @@ class MetadataTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError): self.generate()
             self.assertFalse(self.docker.containers)
 
+    def test_kubernetes_rejects_a_valid_local_process_agent_package(self):
+        manifest = copy.deepcopy(self.manifest)
+        manifest['build']['execution'] = dict(profile='local', sandboxBackend='process',
+            modelProvider='chatgpt', modelId='gpt-6.1-sol', contextWindowTokens=32768)
+        (self.path/'agent/manifest.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'studio.*OpenShell'):
+            self.generate()
+        self.assertFalse(self.docker.containers)
+
     def test_index_binds_selected_platform_leaf_and_config(self):
         reference = next(ref for ref in self.docker.raw if '/postgres@' in ref)
         leaf = self.docker.raw[reference]

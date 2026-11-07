@@ -169,6 +169,9 @@ class DockerImages:
             require(manifest['source']['gitCommit'] == source_commit and manifest['source']['dirty'] is False
                     and manifest['platform']['os'] == 'Linux' and manifest['platform']['architecture'] == 'x86_64',
                     'Agent package source or platform differs from selected image')
+            execution = manifest['build']['execution']
+            require(execution['profile'] == 'studio' and execution.get('sandboxBackend') == 'openshell',
+                    'Kubernetes Agent requires the studio profile and OpenShell backend')
             revision = manifest['application']['revision']
             require(re.fullmatch('source:[0-9a-f]{64}', revision), 'Invalid verified Agent application revision')
             deployment = manifest['artifacts']['nativeDeploymentId']
