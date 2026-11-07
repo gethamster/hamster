@@ -151,7 +151,7 @@ export function Detail({
   // Interleave people and Chief by time when every message has one; otherwise people first, then Chief.
   const timed=merged.every(message=>message.at&&!Number.isNaN(Date.parse(message.at)));
   const displayedConversation={messages:timed?merged.sort((a,b)=>Date.parse(a.at!)-Date.parse(b.at!)):merged};
-  const recoveryDivider = timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork?.recovery) : -1;
+  const recoveryDivider = timed ? recoveryDividerIndex(displayedConversation.messages, thread.teamWork) : -1;
   // Each sandbox's start image sits at its time in the thread's own timeline; untimed timelines list them first.
   const startImages = conversation.id === thread.id
     ? startImagePlacements(timed ? displayedConversation.messages : [], thread.teamWork?.startImages)

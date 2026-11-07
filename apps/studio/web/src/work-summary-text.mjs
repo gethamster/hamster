@@ -1,4 +1,4 @@
-import { recoveryNotice } from './recovery-notice.mjs';
+import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
 
 /**
  * Text for the shared-work panel. For failed work the server's own message
@@ -40,5 +40,5 @@ export function workspaceLine(work) {
  */
 export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);
-  return notice && (notice.quiet || work.state !== 'stopped') ? notice : null;
+  return notice && (notice.quiet || redoesLostWork(work)) ? notice : null;
 }

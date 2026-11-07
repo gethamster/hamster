@@ -28,6 +28,14 @@ export function recoveryNotice(recovery) {
   return { quiet: false, title, detail };
 }
 
+/**
+ * Whether the agent is still redoing lost work. Stopped work has no agent left to redo it, so
+ * nothing about a recovery may promise that; the notice and the divider both ask this.
+ */
+export function redoesLostWork(work) {
+  return work?.state !== 'stopped';
+}
+
 export const recoveryDividerText = 'Work after this point was lost with the old environment and is being redone.';
 
 /**
@@ -36,10 +44,13 @@ export const recoveryDividerText = 'Work after this point was lost with the old 
  * `restoreLostAt`: after a folded restore and a later restart, work done between the two
  * was kept. Messages carry `at`, not the environment generation (conversation and
  * environment generations are numbered apart), so placement is by time. Nothing is
- * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window).
+ * marked when no checkpoint was restored (an in-place restart alone, or an unmeasured window),
+ * or when the work is stopped, since the divider says the lost work is being redone.
+ * `work` is `thread.teamWork`.
  */
-export function recoveryDividerIndex(messages, recovery) {
-  if (!recovery?.checkpointSavedAt) return -1;
+export function recoveryDividerIndex(messages, work) {
+  const recovery = work?.recovery;
+  if (!recovery?.checkpointSavedAt || !redoesLostWork(work)) return -1;
   const saved = Date.parse(recovery.checkpointSavedAt);
   const lost = Date.parse(recovery.restoreLostAt);
   if (Number.isNaN(saved) || Number.isNaN(lost)) return -1;

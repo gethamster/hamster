@@ -28,14 +28,22 @@ test('notice states the window, variants, and goes quiet once reconciled', () =>
 test('divider sits at the first message after the checkpoint and not after the loss', () => {
   const at = s => ({ at: `2026-01-01T00:00:${s}Z` });
   const messages = [at('05'), at('20'), at('40'), at('58')];
-  assert.equal(recoveryDividerIndex(messages, base), 1);
-  assert.equal(recoveryDividerIndex([at('05'), at('58')], base), -1);
+  assert.equal(recoveryDividerIndex(messages, { recovery: base }), 1);
+  assert.equal(recoveryDividerIndex([at('05'), at('58')], { recovery: base }), -1);
   // A restart that folds in an earlier restore marks the work lost since that checkpoint,
   // up to the loss the restore recovered from, not the restart: work after it was kept.
   const folded = { ...base, restarted: true, restoreLostAt: '2026-01-01T00:00:30Z' };
-  assert.equal(recoveryDividerIndex(messages, folded), 1);
-  assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], folded), -1);
-  assert.equal(recoveryDividerIndex(messages, { ...base, restarted: true, ...noRestore }), -1);
-  assert.equal(recoveryDividerIndex(messages, { ...base, ...noRestore }), -1);
-  assert.equal(recoveryDividerIndex([{}, at('20')], base), 1);
+  assert.equal(recoveryDividerIndex(messages, { recovery: folded }), 1);
+  assert.equal(recoveryDividerIndex([at('05'), at('40'), at('58')], { recovery: folded }), -1);
+  assert.equal(recoveryDividerIndex(messages, { recovery: { ...base, restarted: true, ...noRestore } }), -1);
+  assert.equal(recoveryDividerIndex(messages, { recovery: { ...base, ...noRestore } }), -1);
+  assert.equal(recoveryDividerIndex([{}, at('20')], { recovery: base }), 1);
+});
+
+test('stopped work gets no divider, since nothing is being redone; running work keeps it', () => {
+  const at = s => ({ at: `2026-01-01T00:00:${s}Z` });
+  const messages = [at('05'), at('20'), at('40'), at('58')];
+  assert.equal(recoveryDividerIndex(messages, { state: 'running', recovery: base }), 1);
+  assert.equal(recoveryDividerIndex(messages, { state: 'stopped', recovery: base }), -1);
+  assert.equal(recoveryDividerIndex(messages, undefined), -1);
 });
