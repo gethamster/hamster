@@ -130,9 +130,9 @@ fn card_tools_are_complete_and_explicit() {
 fn chatgpt_instructions_route_in_the_preview() {
     let instructions = instructions();
     let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
-    assert!(preview.contains("capture"), "{preview}");
-    assert!(preview.contains("find_decisions"), "{preview}");
-    assert!(preview.contains("show_thread"), "{preview}");
+    for card in Card::ALL {
+        assert!(preview.contains(card.name()), "{}: {preview}", card.name());
+    }
     assert!(instructions.ends_with(crate::system_mcp::server::INSTRUCTIONS));
     assert!(instructions.starts_with(&format!("{ROUTING}\n\n")));
 }
@@ -988,7 +988,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     assert_eq!(
         handshake["result"]["instructions"],
         instructions(),
-        "a pinned card host gets the routing paragraph, so its model doesn't restate a card"
+        "a pinned card host gets the routing paragraph, which says each card shows its details"
     );
     let read = rpc(claude(), "resources/read", view.clone()).await?;
     let read = &read["result"]["contents"][0];

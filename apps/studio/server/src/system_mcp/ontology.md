@@ -116,7 +116,7 @@ guidance, `proposed` awaits a person's decision, `historical` is rejected or sup
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
 content is published as written, as a proposal when it is a decision. Change or remove an
-existing document with `create discovery`. When the person asks to accept, reject or retire a knowledge document, do it at once with update knowledge/<documentId>/decision?key=<key> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
+existing document with `create discovery`. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

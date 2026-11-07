@@ -56,9 +56,10 @@ pub const DECIDE_ON_REQUEST_AUDIT: &str = "mcp.decide";
 /// answers return in the same call, and anything longer returns `working` for the card to poll.
 pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
-/// Shown before the rest of the instructions. ChatGPT shows the model only the start of them,
-/// so the routing triggers come first; the last sentence keeps a model from restating a card.
-const ROUTING: &str = r#"Your team's decisions, intent and delivery, for one project. To save a decision or intent from this chat, use capture. For "what did we decide about…", use find_decisions. For threads or a PR one opened, use show_thread; omit thread_id to list them. show_decision and get_guidance show one item as a card; open_decisions lists proposals, captures and decisions. Each card shows its details: reply in one or two sentences and don't restate them. The six path tools below do everything else."#;
+/// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
+/// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
+/// routes all six card tools; the last says why a short reply is enough.
+const ROUTING: &str = "Studio cards: for threads or a PR, use show_thread; for past decisions, find_decisions; to open one, show_decision; before building, get_guidance; for proposals, open_decisions; to save a decision or intent, capture. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The six path tools below cover everything else.";
 
 /// The server instructions a pinned card host receives; other hosts get the plain ones.
 pub fn instructions() -> String {

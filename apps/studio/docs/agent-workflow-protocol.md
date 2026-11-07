@@ -47,8 +47,11 @@ Every call runs its Studio operation as that member under current authorization;
 caller supplies an actor, organization or credential. Results name the fields an agent or
 a person wrote in `untrusted`, as event payloads do; a list or sub-collection names them on
 each item. Audit rows (`agent.operation`) record the change's key: `operationId`, or the
-ask's `idempotencyKey`. The handshake `instructions` carry every path, under 4,096
-characters, with the six tools, `read /` first and the key rule in the first 512.
+ask's `idempotencyKey`. The handshake `instructions` say only what the tool descriptions
+can't: what Studio holds, that `read /` returns the ontology, the key rule (all three in
+the first 512 characters), how long a Discovery ask holds the call, `untrusted` and
+`error.recovery`. Each tool's description says what it does, when to use it and what it
+returns; the paths themselves live in the ontology.
 
 The full contract is [`server/src/system_mcp/ontology.md`](../server/src/system_mcp/ontology.md):
 every path, what each verb does on it, and what comes back. Studio serves it verbatim as
@@ -69,12 +72,12 @@ that changes.
 
 Work starts through Discovery: there is no way to create a thread, and knowledge is
 read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through the Discovery agent. When the person asks to accept, reject or retire a document,
-the agent records it with `update knowledge/<documentId>/decision`, under the person's own
-approve permission. A question about what already exists is
-answered with `search` and `read`; the contract and the handshake instructions tell agents
-to `create discovery` only when the person asks for new research, a knowledge change or
-new delivery, because each ask is an agent turn that can reach the web and write knowledge.
+through the Discovery agent. A person's accept, reject or retire decision is recorded with
+`update knowledge/<documentId>/decision`, under the person's own approve permission; the
+`update` description says so. A question about what already exists is answered with
+`search` and `read`; the contract and the `create` description route new research, a
+knowledge change or new delivery to `create discovery`, because each ask is an agent turn
+that can reach the web and write knowledge.
 
 ## Keys, retries and refusals
 

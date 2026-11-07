@@ -1251,8 +1251,10 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
+/// The instructions say what no tool description can and point to the ontology for every
+/// path (which `the_ontology_and_the_routes_match_both_ways` keeps complete).
 #[test]
-fn instructions_carry_every_path_within_the_clients_budget() {
+fn instructions_point_to_the_ontology_within_the_clients_budget() {
     let instructions = crate::system_mcp::server::INSTRUCTIONS;
     // Claude Code keeps the first 4,096 characters; ChatGPT and Codex weight the first 512.
     assert!(
@@ -1276,20 +1278,20 @@ fn instructions_carry_every_path_within_the_clients_budget() {
             "the first 512 characters name {essential}"
         );
     }
-    for path in ROUTES.iter().map(Route::label) {
-        assert!(instructions.contains(&path), "instructions list {path}");
+    for shared in [ONTOLOGY_URI, "untrusted", "error.recovery", "50 seconds"] {
+        assert!(instructions.contains(shared), "instructions say {shared}");
     }
 }
 
-/// The handshake, the knowledge refusal and the ontology say who decides a proposal in the
+/// The `update` tool, the knowledge refusal and the ontology say who decides a proposal in the
 /// same words, and never promise a card's Accept on a host whose card has none.
 #[test]
 fn every_contract_says_who_decides_alike() {
     let ontology = ONTOLOGY.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(ontology.contains(people_decide!()), "ontology");
     assert!(
-        crate::system_mcp::server::INSTRUCTIONS.contains(people_decide!()),
-        "instructions"
+        Verb::Update.description().contains(people_decide!()),
+        "update"
     );
     for sentence in ontology.split(['.', ';']).filter(|s| s.contains("card")) {
         assert!(
