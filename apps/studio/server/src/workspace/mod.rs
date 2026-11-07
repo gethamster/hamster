@@ -4,6 +4,8 @@ pub(crate) mod attachments;
 mod attachments_smoke;
 pub(crate) mod commands;
 pub use commands::{Command, execute as execute_command};
+#[cfg(test)]
+mod list_tests;
 mod projection;
 mod reviews;
 #[cfg(test)]
@@ -19,6 +21,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
+use futures::{StreamExt, TryStreamExt, stream};
 pub(crate) use projection::{lifecycle, source_access};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
@@ -99,6 +102,12 @@ async fn threads(
     ))
 }
 
+/// How many of a page's threads are projected at once. A projection runs its reads one
+/// after another on the server's 12-connection pool and, for a thread with a backend run,
+/// also reads Horde and Releases (75-second client timeout). Four keeps a page's share of
+/// the pool small while other requests run, and matches the other upstream fan-outs.
+const THREAD_PROJECTIONS: usize = 4;
+
 pub async fn list_threads(
     state: &AppState,
     actor: Uuid,
@@ -109,14 +118,31 @@ pub async fn list_threads(
     // resources cannot displace visible resources or disclose pagination state.
     let ids=sqlx::query_scalar::<_,Uuid>("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 500")
         .bind(actor).bind(org).bind(project).fetch_all(&state.pool).await?;
-    let mut items = Vec::new();
-    for id in ids {
-        match project_thread(state, actor, id).await {
-            Ok(value) => items.push(value),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
+    project_page(ids, |id| project_thread(state, actor, id)).await
+}
+
+/// The page's threads, projected `THREAD_PROJECTIONS` at a time and listed in page order,
+/// without those the actor can no longer read. Any other failure fails the page.
+async fn project_page<F, P>(ids: Vec<Uuid>, project: F) -> AppResult<Value>
+where
+    F: Fn(Uuid) -> P,
+    P: Future<Output = AppResult<Value>>,
+{
+    let items: Vec<Value> = stream::iter(ids)
+        .map(|id| {
+            let projection = project(id);
+            async move {
+                match projection.await {
+                    Ok(value) => Ok(Some(value)),
+                    Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+        })
+        .buffered(THREAD_PROJECTIONS)
+        .try_filter_map(|item| async move { Ok(item) })
+        .try_collect()
+        .await?;
     Ok(json!(items))
 }
 async fn thread(
