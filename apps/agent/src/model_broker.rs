@@ -329,8 +329,10 @@ enum Attempt {
 
 /// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
 /// keeps Studio's own reason, like `budgets::error`; any other failure is final and says
-/// so, apart from a wait that ran out.
+/// so, apart from a wait that ran out. The cause is logged first: the returned messages
+/// do not carry it.
 fn reservation_error(error: anyhow::Error) -> Attempt {
+    tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
         return Attempt::Unavailable(ModelError::other(
             "Hosted model reservation is unavailable.",
@@ -375,6 +377,7 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
 /// broker may have received, and 403 for a revoked or stale binding.
 fn broker_error(error: ModelError) -> Attempt {
     if error.status_code() == Some(503) {
+        tracing::warn!(%error, "hosted model call not sent");
         Attempt::Unavailable(ModelError::other("Hosted model broker is unavailable."))
     } else {
         Attempt::Failed(error)
