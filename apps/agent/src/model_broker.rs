@@ -311,18 +311,6 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
 fn broker_unavailable() -> ModelError {
     ModelError::other("Model broker is unavailable.")
 }
-/// A denied reservation (an exhausted budget) keeps Studio's own reason, like
-/// `budgets::error`; any other failure to reserve means Studio could not be reached,
-/// including the relay's 502-504 while Studio restarts.
-fn reservation_error(error: anyhow::Error) -> ModelError {
-    match error.downcast_ref::<crate::client::CapabilityError>() {
-        Some(denied) if !studio_unavailable(&error) => ModelError::other(format!(
-            "Hosted model reservation denied: {}",
-            denied.message
-        )),
-        _ => ModelError::other("Hosted model reservation is unavailable."),
-    }
-}
 /// Studio runs one replica rolled with `Recreate`, so every rollout or restart leaves it
 /// unreachable for several seconds. A hosted call that failed only because Studio could
 /// not reserve or admit it waits this long for Studio before it fails.
@@ -331,18 +319,52 @@ const UNAVAILABLE_BACKOFF_CAP: Duration = Duration::from_secs(8);
 
 /// Why one reservation-and-send attempt failed.
 enum Attempt {
-    /// Studio could not answer the reservation or the broker's admission, so no
-    /// provider request was sent. A later attempt reserves a fresh call.
+    /// Studio could not take the reservation or the broker's admission, so no provider
+    /// request was sent. A later attempt reserves a fresh call. The error carries no HTTP
+    /// status: Adam's harness retries a 5xx, and each retry would start the wait again.
     Unavailable(ModelError),
     Failed(ModelError),
 }
 
-/// Studio's relay or proxy reported it down (502, 503, 504), or the request got no
-/// answer. Studio's refusals (4xx), internal errors and local checks stay terminal.
+/// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
+/// keeps Studio's own reason, like `budgets::error`; any other failure is final.
+fn reservation_error(error: anyhow::Error) -> Attempt {
+    let unavailable = || ModelError::other("Hosted model reservation is unavailable.");
+    if studio_unavailable(&error) {
+        return Attempt::Unavailable(unavailable());
+    }
+    Attempt::Failed(
+        match error.downcast_ref::<crate::client::CapabilityError>() {
+            Some(denied) => ModelError::other(format!(
+                "Hosted model reservation denied: {}",
+                denied.message
+            )),
+            None => unavailable(),
+        },
+    )
+}
+
+/// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
+/// Studio's refusals (4xx), internal errors and local checks stay terminal, and so does a
+/// request that got no reply in time: Studio may already have issued that permit.
 fn studio_unavailable(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused) => matches!(refused.status.as_u16(), 502..=504),
-        None => error.chain().any(|cause| cause.is::<reqwest::Error>()),
+        None => error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .is_some_and(reqwest::Error::is_connect),
+    }
+}
+
+/// The broker answers 503 only when Studio could not admit the call, so nothing reached
+/// the provider. Like an unavailable reservation, it fails without that status once the
+/// wait runs out.
+fn broker_error(error: ModelError) -> Attempt {
+    if error.status_code() == Some(503) {
+        Attempt::Unavailable(ModelError::other("Hosted model broker is unavailable."))
+    } else {
+        Attempt::Failed(error)
     }
 }
 
@@ -402,7 +424,7 @@ pub(crate) async fn stream(
         .ok_or_else(broker_unavailable)?;
     let abort = request.abort.clone();
     wait_out_unavailability(abort.as_ref(), || {
-        reserve_and_send(config, &model, request.clone(), &scope, &bytes)
+        reserve_and_send(config, &model, &request, &scope, &bytes)
     })
     .await
 }
@@ -410,7 +432,7 @@ pub(crate) async fn stream(
 async fn reserve_and_send(
     config: &Config,
     model: &SharedModel,
-    mut request: ModelRequest,
+    request: &ModelRequest,
     scope: &Value,
     bytes: &[u8],
 ) -> Result<ModelStream, Attempt> {
@@ -420,17 +442,14 @@ async fn reserve_and_send(
     let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     let reserved = crate::budgets::execute("budget.reserve", args)
         .await
-        .map_err(|error| {
-            if studio_unavailable(&error) {
-                Attempt::Unavailable(reservation_error(error))
-            } else {
-                Attempt::Failed(reservation_error(error))
-            }
-        })?;
+        .map_err(reservation_error)?;
     let receipt: Receipt = serde_json::from_value(reserved)
         .map_err(|_| Attempt::Failed(ModelError::other("Invalid hosted model reservation.")))?;
     validate_receipt(&receipt, &call, bytes.len()).map_err(Attempt::Failed)?;
     observation.admitted(&call);
+    // Sending consumes the request, and a broker 503 sends again with a fresh permit, so
+    // only an admitted reservation pays for a copy.
+    let mut request = request.clone();
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
@@ -475,16 +494,9 @@ async fn reserve_and_send(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    // No replay of this permit: the broker owns single admission and wire accounting. Its
-    // 503 means Studio could not admit the call, so nothing reached the provider.
+    // No replay of this permit: the broker owns single admission and wire accounting.
     let stream = tokio::select! {biased;_=abort.cancelled()=>Err(ModelError::Aborted),_=tokio::time::sleep(deadline)=>{abort.cancel();Err(ModelError::Aborted)},result=remote.stream(request)=>result,}
-        .map_err(|error| {
-            if error.status_code() == Some(503) {
-                Attempt::Unavailable(error)
-            } else {
-                Attempt::Failed(error)
-            }
-        })?;
+        .map_err(broker_error)?;
     observation.headers();
     Ok(observation.stream(stream))
 }
@@ -558,20 +570,25 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     #[test]
     fn a_denied_reservation_keeps_studios_reason_and_never_reads_as_a_missing_key() {
         // Adam names every `Config` error "Model provider API key missing".
-        let exhausted = reservation_error(
+        let Attempt::Failed(exhausted) = reservation_error(
             crate::client::CapabilityError {
                 capability: "budget.reserve".into(),
                 status: reqwest::StatusCode::CONFLICT,
                 message: "The hosted model budget is exhausted.".into(),
             }
             .into(),
-        );
+        ) else {
+            panic!("a denied reservation was waited out");
+        };
         assert!(matches!(exhausted, ModelError::Other(_)), "{exhausted:?}");
         assert_eq!(
             exhausted.to_string(),
             "Hosted model reservation denied: The hosted model budget is exhausted."
         );
-        let unreachable = reservation_error(anyhow::anyhow!("connection reset"));
+        let Attempt::Failed(unreachable) = reservation_error(anyhow::anyhow!("connection reset"))
+        else {
+            panic!("an unclassified reservation failure was waited out");
+        };
         assert!(
             matches!(unreachable, ModelError::Other(_)),
             "{unreachable:?}"
@@ -625,8 +642,11 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         // The sandbox relay answers 503 while Studio restarts (observed 2026-11-07).
         for status in [502, 503, 504] {
             assert!(studio_unavailable(&refused(status)), "{status}");
+            let Attempt::Unavailable(error) = reservation_error(refused(status)) else {
+                panic!("relay {status} was final");
+            };
             assert_eq!(
-                reservation_error(refused(status)).to_string(),
+                error.to_string(),
                 "Hosted model reservation is unavailable."
             );
         }
@@ -642,6 +662,18 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             .await
             .unwrap_err();
         assert!(studio_unavailable(&refused_connection.into()));
+        // A request with no reply in time may already have been taken, so it is final.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let timed_out = reqwest::Client::builder()
+            .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap()
+            .post(format!("http://{}/", silent.local_addr().unwrap()))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(timed_out.is_timeout(), "{timed_out}");
+        assert!(!studio_unavailable(&timed_out.into()));
         assert!(!studio_unavailable(&anyhow::anyhow!("Model scope changed")));
     }
     #[tokio::test(start_paused = true)]
@@ -690,6 +722,35 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         })
         .await;
         assert!(matches!(cancelled, Err(ModelError::Aborted)));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_broker_outage_is_waited_out_once_not_once_per_harness_retry() {
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        // Adam's tool loop makes up to three model calls (`MODEL_CALL_MAX_ATTEMPTS`) while
+        // `classify_model_call_error` says `Retry`, which it does for any 5xx.
+        let started = tokio::time::Instant::now();
+        let mut calls = 0;
+        let last = loop {
+            calls += 1;
+            let result: ModelResult<()> = wait_out_unavailability(None, || async {
+                Err(broker_error(ModelError::ApiCall {
+                    provider: "openai.responses".into(),
+                    status: 503,
+                    message: "Service Unavailable".into(),
+                    body: String::new(),
+                    data: None,
+                    retryable: None,
+                }))
+            })
+            .await;
+            let error = adam_harness::HarnessError::from(result.unwrap_err());
+            if calls == 3 || classify_model_call_error(&error) != ModelCallErrorClass::Retry {
+                break error;
+            }
+        };
+        assert_eq!(calls, 1, "the harness retried the whole wait: {last}");
+        assert_eq!(last.to_string(), "Hosted model broker is unavailable.");
+        assert!(started.elapsed() <= UNAVAILABLE_WAIT);
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {

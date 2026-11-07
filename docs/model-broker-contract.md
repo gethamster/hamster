@@ -120,7 +120,9 @@ Studio consumes the permit atomically and records the wire digest. This digest i
 
 Broker requires exact enrolled connection UUID/revision, provider, model allowlist, tenant, nonempty scope, and finite limits. Hard pilot maxima are 2 MiB request bytes, 16 MiB response bytes, 64,000 output tokens, 30 minutes per call, four concurrent calls per tenant, and 60 admitted attempts per tenant per minute. Incoming headers and internal credentials are stripped. Upstream provider auth is created inside the broker. One provider 401 refresh is allowed internally; other uncertain upstream sends are not retried.
 
-A claim Studio does not answer (no connection, no reply within 5 seconds, or a 5xx while its single replica restarts) gets 503 and nothing is sent upstream. Any other claim failure gets 403. The native client waits up to 60 seconds for a 503, or for a reservation Studio did not answer, and reserves a fresh permit for each attempt. It never reuses the earlier permit.
+A claim Studio cannot take (no connection, or a 5xx while its single replica restarts) gets 503 and nothing is sent upstream. Any other claim failure gets 403, including a claim with no reply within 5 seconds: Studio may already have committed that lease, so a retry would strand its reservation. The native client waits up to 60 seconds for a 503, or for a reservation Studio did not take (no connection, or a 502-504 from the relay), and reserves a fresh permit for each attempt. It never reuses the earlier permit. When the wait runs out, the call fails without an HTTP status, so the harness does not retry it and start another wait.
+
+Each attempt records its own inference telemetry observation, so one logical call during a Studio restart can show as several failed calls before the one that succeeds.
 
 ## Revocation and accounting
 
