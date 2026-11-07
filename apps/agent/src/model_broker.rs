@@ -301,9 +301,20 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || receipt.output_tokens == 0
         || receipt.output_tokens > 64_000
     {
-        return Err(ModelError::config("Invalid hosted model reservation."));
+        return Err(ModelError::other("Invalid hosted model reservation."));
     }
     Ok(())
+}
+/// Adam labels `Config` as a missing provider key; a denied reservation (an exhausted
+/// budget) keeps Studio's own reason and stays terminal, like `budgets::error`.
+fn reservation_denied(error: anyhow::Error) -> ModelError {
+    match error.downcast_ref::<crate::client::CapabilityError>() {
+        Some(denied) => ModelError::other(format!(
+            "Hosted model reservation denied: {}",
+            denied.message
+        )),
+        None => ModelError::other("Hosted model reservation denied."),
+    }
 }
 /// Reserve even interactive calls; Studio denies absent finite policies and unsupported strict modes.
 pub(crate) async fn stream(
@@ -332,9 +343,9 @@ pub(crate) async fn stream(
     let receipt: Receipt = serde_json::from_value(
         crate::budgets::execute("budget.reserve", args)
             .await
-            .map_err(|_| ModelError::config("Hosted model reservation denied."))?,
+            .map_err(reservation_denied)?,
     )
-    .map_err(|_| ModelError::config("Invalid hosted model reservation."))?;
+    .map_err(|_| ModelError::other("Invalid hosted model reservation."))?;
     validate_receipt(&receipt, &call, bytes.len())?;
     observation.admitted(&call);
     request.max_output_tokens = Some(receipt.output_tokens);
@@ -441,6 +452,29 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         let abort = CancelToken::new();
         abort.cancel();
         assert!(source.resolve(None, Some(&abort)).await.is_err());
+    }
+    #[test]
+    fn a_denied_reservation_keeps_studios_reason_and_never_reads_as_a_missing_key() {
+        // Adam names every `Config` error "Model provider API key missing".
+        let exhausted = reservation_denied(
+            crate::client::CapabilityError {
+                capability: "budget.reserve".into(),
+                status: reqwest::StatusCode::CONFLICT,
+                message: "The hosted model budget is exhausted.".into(),
+            }
+            .into(),
+        );
+        assert!(matches!(exhausted, ModelError::Other(_)), "{exhausted:?}");
+        assert_eq!(
+            exhausted.to_string(),
+            "Hosted model reservation denied: The hosted model budget is exhausted."
+        );
+        let unreachable = reservation_denied(anyhow::anyhow!("connection reset"));
+        assert!(
+            matches!(unreachable, ModelError::Other(_)),
+            "{unreachable:?}"
+        );
+        assert_eq!(unreachable.to_string(), "Hosted model reservation denied.");
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
