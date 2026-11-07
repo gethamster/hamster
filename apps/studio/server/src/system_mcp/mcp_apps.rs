@@ -844,6 +844,7 @@ impl Card {
         Self::ALL.into_iter().find(|card| card.name() == name)
     }
 
+    /// The card's own name, which a result's `_meta` carries for the view.
     pub fn title(self) -> &'static str {
         match self {
             Card::OpenDecisions => "Decisions",
@@ -852,6 +853,16 @@ impl Card {
             Card::Capture => "Capture to Supabuild",
             Card::ShowThread => "Delivery thread",
             Card::GetGuidance => "Guidance",
+        }
+    }
+
+    /// The title `tools/list` gives the tool. ChatGPT labels a global entrypoint with it, so
+    /// `open_decisions` leads with the installation's organization: every connector would
+    /// otherwise add the same "Decisions" to the sidebar.
+    fn listed_title(self, organization: Option<&str>) -> String {
+        match (self, organization) {
+            (Card::OpenDecisions, Some(name)) => entrypoint_title(name),
+            _ => self.title().to_owned(),
         }
     }
 
@@ -888,12 +899,12 @@ impl Card {
     /// `show_thread` stays read-only though each read mints card approvals and prunes old ones
     /// (`approvals::mint`): those rows change nothing the person sees, and a write hint would
     /// make hosts ask before every card read, merge polling included.
-    fn annotations(self) -> ToolAnnotations {
+    fn annotations(self, title: &str) -> ToolAnnotations {
         let (read_only, open_world) = match self {
             Card::Capture => (false, true),
             _ => (true, false),
         };
-        ToolAnnotations::with_title(self.title())
+        ToolAnnotations::with_title(title)
             .read_only(read_only)
             .destructive(false)
             .idempotent(true)
@@ -964,7 +975,8 @@ impl Card {
         json!({"type":"object","anyOf":shapes})
     }
 
-    fn definition(self) -> Tool {
+    fn definition(self, organization: Option<&str>) -> Tool {
+        let title = self.listed_title(organization);
         let (invoking, invoked) = self.invocation();
         let mut meta = json!({
             "ui": {"resourceUri": *VIEW_URI, "visibility": ["model", "app"]},
@@ -975,9 +987,9 @@ impl Card {
             meta["openai/ui"] = json!({"entrypoints": [{"type":"global"},{"type":"thread"}]});
         }
         Tool::new(self.name(), self.description(), object(self.input_schema()))
-            .with_title(self.title())
+            .with_title(title.clone())
             .with_raw_output_schema(object(self.output_schema()).into())
-            .with_annotations(self.annotations())
+            .with_annotations(self.annotations(&title))
             .with_meta(MetaObject(object(meta)))
     }
 
@@ -1152,9 +1164,55 @@ fn object(value: Value) -> JsonObject {
     }
 }
 
-/// Card tool definitions as `tools/list` returns them.
-pub fn definitions() -> Vec<Tool> {
-    Card::ALL.into_iter().map(Card::definition).collect()
+/// Card tool definitions as `tools/list` returns them. `organization` is the connection's
+/// organization name, which titles `open_decisions`; `None` keeps the plain title.
+pub fn definitions(organization: Option<&str>) -> Vec<Tool> {
+    Card::ALL
+        .into_iter()
+        .map(|card| card.definition(organization))
+        .collect()
+}
+
+/// The longest organization name `open_decisions`'s title carries, in characters: a sidebar
+/// shortens a long label anyway, and the word after the name must stay in view.
+const ORGANIZATION_TITLE_CHARS: usize = 32;
+
+/// `open_decisions`'s title for an organization, "Acme decisions". A name is untrusted text
+/// that reaches a host's sidebar, so it is cut to one line, trimmed and shortened.
+fn entrypoint_title(organization: &str) -> String {
+    let line: String = organization
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let mut name: String = line.chars().take(ORGANIZATION_TITLE_CHARS).collect();
+    if line.chars().count() > ORGANIZATION_TITLE_CHARS {
+        name = format!("{}…", name.trim_end());
+    }
+    if name.is_empty() {
+        Card::OpenDecisions.title().to_owned()
+    } else {
+        format!("{name} decisions")
+    }
+}
+
+/// The name of the organization this grant is in, which tells installations apart in a
+/// host's sidebar. A failed lookup serves the plain title, as [`enabled`] serves the plain
+/// surface.
+pub async fn organization_name(state: &AppState, grant: &Grant) -> Option<String> {
+    match sqlx::query_scalar("SELECT name FROM organizations WHERE id=$1")
+        .bind(grant.org_id)
+        .fetch_optional(&state.pool)
+        .await
+    {
+        Ok(name) => name,
+        Err(error) => {
+            tracing::warn!(%error, "System MCP could not read the organization name for the card titles");
+            None
+        }
+    }
 }
 
 impl CaptureInput {

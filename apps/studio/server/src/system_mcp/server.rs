@@ -680,7 +680,11 @@ impl ServerHandler for SystemMcp {
     ) -> Result<ListToolsResult, ErrorData> {
         let mut listed = definitions();
         if let Some(host) = self.mcp_apps(&context).await {
-            listed.extend(mcp_apps::definitions());
+            let organization = match access(&context) {
+                Some(access) => mcp_apps::organization_name(&self.state, &access.grant).await,
+                None => None,
+            };
+            listed.extend(mcp_apps::definitions(organization.as_deref()));
             if mcp_apps::decides(&host) {
                 listed.push(mcp_apps::decide_definition());
                 listed.extend(mcp_apps::ChangeAction::ALL.map(mcp_apps::ChangeAction::definition));
@@ -694,7 +698,7 @@ impl ServerHandler for SystemMcp {
     fn get_tool(&self, name: &str) -> Option<Tool> {
         definitions()
             .into_iter()
-            .chain(mcp_apps::definitions())
+            .chain(mcp_apps::definitions(None))
             .chain([mcp_apps::decide_definition()])
             .chain(mcp_apps::ChangeAction::ALL.map(mcp_apps::ChangeAction::definition))
             .find(|tool| tool.name == name)

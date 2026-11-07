@@ -17,7 +17,7 @@ const PROJECT: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111)
 const PREVIEW_CHARS: usize = 219;
 
 fn tools_json() -> Vec<Value> {
-    definitions()
+    definitions(None)
         .into_iter()
         .map(|tool| serde_json::to_value(tool).unwrap())
         .collect()
@@ -577,6 +577,33 @@ fn index_fixtures_fit_their_card_schemas() {
         checked += 1;
     }
     assert!(checked > 20, "{checked} fixtures checked");
+}
+
+/// ChatGPT labels `open_decisions`'s global entrypoint with its title, so two installations
+/// must not both list "Decisions". The tool's name is a wire contract and never changes.
+#[test]
+fn open_decisions_title_names_the_organization() {
+    let tools: Vec<Value> = definitions(Some("  Acme\n Labs "))
+        .into_iter()
+        .map(|tool| serde_json::to_value(tool).unwrap())
+        .collect();
+    let open = &tools[0];
+    assert_eq!(open["name"], "open_decisions");
+    assert_eq!(open["title"], "Acme Labs decisions");
+    assert_eq!(open["annotations"]["title"], "Acme Labs decisions");
+    for (card, tool) in Card::ALL.into_iter().zip(&tools).skip(1) {
+        assert_eq!(tool["title"], card.title(), "{}", card.name());
+    }
+    assert_eq!(
+        tools_json()[0]["title"],
+        "Decisions",
+        "no organization: plain"
+    );
+    assert_eq!(entrypoint_title(" \n "), "Decisions");
+    assert_eq!(
+        entrypoint_title(&"x".repeat(40)),
+        format!("{}… decisions", "x".repeat(ORGANIZATION_TITLE_CHARS))
+    );
 }
 
 #[test]
