@@ -29,10 +29,16 @@ type AccessChannel = tower::util::AndThen<
     fn(http::Response<Body>) -> HttpErrorFuture<tonic::transport::Error>,
 >;
 
+/// The most of an Access refusal's body kept in its status; `describe` bounds it again
+/// for logs.
+const MAX_REFUSAL: usize = 4096;
+
 /// Access refuses a call with an HTTP error and a JSON body, not a gRPC status. Tonic
 /// would decode that body as a frame and report only "invalid compression flag: 123",
-/// so the refusal becomes the same `Internal` status carrying the HTTP status and body.
-/// An empty body keeps tonic's HTTP status mapping.
+/// so the refusal becomes the same `Internal` status carrying the HTTP status and the
+/// first `MAX_REFUSAL` bytes of its body. Access error bodies carry no secrets (its
+/// `ApiError` is a fixed code, never provider details or tokens), so they may reach
+/// logs. An empty body keeps tonic's HTTP status mapping.
 fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> HttpErrorFuture<E> {
     Box::pin(async move {
         let grpc = response
@@ -43,16 +49,28 @@ fn surface_http_errors<E: Send + 'static>(response: http::Response<Body>) -> Htt
         if response.status() == http::StatusCode::OK || grpc {
             return Ok(response);
         }
-        let (parts, body) = response.into_parts();
-        let body = http_body_util::BodyExt::collect(http_body_util::Limited::new(body, 4096))
-            .await
-            .map(|collected| collected.to_bytes());
-        let detail = match &body {
-            Ok(bytes) if bytes.is_empty() => {
-                return Ok(http::Response::from_parts(parts, Body::default()));
+        let (parts, mut body) = response.into_parts();
+        let mut detail = Vec::new();
+        let mut unreadable = false;
+        while detail.len() < MAX_REFUSAL {
+            match http_body_util::BodyExt::frame(&mut body).await {
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        let room = MAX_REFUSAL - detail.len();
+                        detail.extend_from_slice(&data[..data.len().min(room)]);
+                    }
+                }
+                Some(Err(_)) => {
+                    unreadable = true;
+                    break;
+                }
+                None => break,
             }
-            Ok(bytes) => String::from_utf8_lossy(bytes).chars().take(300).collect(),
-            Err(_) => "unreadable response body".to_owned(),
+        }
+        let detail = match (detail.is_empty(), unreadable) {
+            (true, false) => return Ok(http::Response::from_parts(parts, Body::default())),
+            (true, true) => "unreadable response body".into(),
+            (false, _) => String::from_utf8_lossy(&detail),
         };
         Ok(tonic::Status::internal(format!("HTTP {}: {detail}", parts.status)).into_http())
     })
@@ -477,6 +495,30 @@ mod http_error_tests {
         assert_eq!(
             status.message(),
             r#"HTTP 409 Conflict: {"error":{"code":"creation_intent_changed","message":"creation_intent_changed"}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_access_refusal_keeps_its_first_bytes() {
+        static BODY: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+            let mut body = br#"{"error":{"code":"too_large","message":""#.to_vec();
+            body.resize(8192, b'x');
+            body
+        });
+        let status = call(http::StatusCode::PAYLOAD_TOO_LARGE, &BODY[..]).await;
+        assert_eq!(status.code(), tonic::Code::Internal);
+        let prefix = "HTTP 413 Payload Too Large: ";
+        assert_eq!(
+            status.message(),
+            format!("{prefix}{}", String::from_utf8_lossy(&BODY[..4096]))
+        );
+        // Logs take `describe`'s bounded form.
+        assert!(describe(&status).starts_with(
+            r#"Internal error: HTTP 413 Payload Too Large: {"error":{"code":"too_large""#
+        ));
+        assert_eq!(
+            describe(&status).chars().count(),
+            "Internal error: ".len() + 300
         );
     }
 
