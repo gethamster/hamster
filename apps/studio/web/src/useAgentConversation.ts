@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
-import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, type AgentMessage } from "./agent-events";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, type AgentStreamCursor, type AgentMessage } from "./agent-events";
 
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
@@ -13,6 +13,7 @@ export function useAgentConversation(id?:string){
   setMessages([]);setError("");setBefore("");if(!id)return;
   let disposed=false;let streaming=false;let loading=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
+  let streamCursor:AgentStreamCursor|null=null;
   const publish=()=>{const known=new Set(events.map(eventKey));setMessages(agentMessages([...older.filter(event=>!known.has(eventKey(event))),...events]));};
   loadOlder.current=async()=>{
    if(!cursor.current)return;
@@ -25,12 +26,19 @@ export function useAgentConversation(id?:string){
     const conversation=await request(`/api/v1/conversations/${id}`,{signal:controller.signal});
     if(disposed)return;
     const incoming=conversation.events||[];
+    const snapshotCursor=conversation.streamCursor as AgentStreamCursor|undefined;
+    if(snapshotCursor&&(streamCursor?.sessionId!==snapshotCursor.sessionId||snapshotCursor.nextIndex>streamCursor.nextIndex))streamCursor=snapshotCursor;
     if(older.length===0&&conversation.before)setBefore(conversation.before);
     const merged=mergeAgentHistory(events,incoming);if(merged!==events){events=merged;publish();}
     if(conversation.agentSessionId&&!streaming){
      streaming=true;
-     void consumeNdjson(`/api/v1/conversations/${id}/stream?startIndex=0`,event=>{
-      if(disposed)return;
+     const sessionId=conversation.agentSessionId;
+     let nextIndex=agentStreamStart(streamCursor,sessionId);
+     const query=new URLSearchParams({startIndex:String(nextIndex),sessionId});
+     void consumeNdjson(`/api/v1/conversations/${id}/stream?${query}`,event=>{
+      if(disposed||event.$eve)return;
+      nextIndex++;
+      if(!streamCursor||streamCursor.sessionId!==sessionId||nextIndex>streamCursor.nextIndex)streamCursor={sessionId,nextIndex};
       const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
       if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"Agent execution failed.");
      },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(cause.message);}).finally(()=>{streaming=false;});

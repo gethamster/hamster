@@ -6,6 +6,7 @@ import { createServer } from 'vite';
 
 const requests = [];
 const streams = [];
+const streamQueries = [];
 const sockets = new Set();
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (response, body) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(body)); };
@@ -17,7 +18,7 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
       if (!path.startsWith('/api/v1/')) return next();
       if (path === '/api/v1/intelligence/presentation') return json(response, {});
       if (path.endsWith('/outbound-connections')) return json(response, { requests: [] });
-      const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', messages: [] };
+      const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', messages: [], agentSessionId: 'active-session', streamCursor: { sessionId: 'active-session', nextIndex: 7 } };
       if (path === '/api/v1/conversations') return json(response, [conversation]);
       if (path === '/api/v1/conversations/old') return json(response, conversation);
       if (path.endsWith('/messages')) {
@@ -28,7 +29,9 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
       if (path.endsWith('/stream')) {
         response.setHeader('Content-Type', 'application/x-ndjson');
         response.flushHeaders();
-        response.write(JSON.stringify({ type: 'message.completed', meta: { id: `reply-${streams.length}` }, data: { turnId: `turn-${streams.length}`, message: 'Reply received' } }) + '\n');
+        streamQueries.push(new URL(request.url, 'http://fixture').searchParams);
+        if (requests.length) response.write(JSON.stringify({ type: 'message.received', meta: { id: `received-${requests.length}` }, data: { turnId: `turn-${streams.length}`, message: requests.at(-1).body.text } }) + '\n');
+        response.write(JSON.stringify({ type: 'message.completed', meta: { id: `reply-${streams.length}` }, data: { turnId: `turn-${streams.length}`, message: streams.length ? 'Reply received' : 'Live history' } }) + '\n');
         streams.push(response);
         return; // Deliberately no EOF after the completed response event.
       }
@@ -50,33 +53,38 @@ async function waitFor(predicate) { for (let i = 0; i < 100; i++) { if (predicat
 try {
   await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
   await page.goto(`${server.resolvedUrls.local[0]}tests/conversation-recovery.html`);
+  await page.getByText('Live history', { exact: true }).waitFor();
+  assert.equal(streamQueries[0].get('sessionId'), 'active-session');
+  assert.equal(streamQueries[0].get('startIndex'), '7', 'Opening Chief resumes live events from the stored snapshot.');
   await input.fill('First message');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await waitFor(() => requests.length === 1);
   assert.equal(await input.isDisabled(), true, 'Delivery acknowledgement is still pending.');
+  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('First message', { exact: true }).count(), 1, 'The outgoing message appears before acknowledgement.');
+  await waitFor(() => streams[0].destroyed);
   requests[0].acknowledge();
   await page.getByText('Reply received', { exact: true }).waitFor();
   await settle();
-  assert.equal(streams[0].writableEnded, false, 'The HTTP reply stream remains open.');
+  assert.equal(streams[1].writableEnded, false, 'The HTTP reply stream remains open.');
   assert.equal(await input.isEditable(), true, 'An accepted message must not lock the composer until stream EOF.');
   assert.equal(await input.evaluate(element => document.activeElement === element), true, 'Accepted sends restore input focus.');
   assert.equal(await page.getByRole('button', { name: 'New conversation', exact: true }).isEnabled(), true);
   await page.keyboard.type('Second message');
   assert.equal(await input.inputValue(), 'Second message');
   await input.press('Enter');
-  await waitFor(() => requests.length === 2 && streams[0].destroyed);
+  await waitFor(() => requests.length === 2 && streams[1].destroyed);
   await settle();
   assert.equal(await input.isDisabled(), true, 'Cancelling the first stream must not release a newer pending send.');
   assert.equal(await input.inputValue(), 'Second message', 'Old stream cleanup cannot clear the newer draft.');
   assert.equal(requests[1].body.text, 'Second message');
   assert.notEqual(requests[1].body.operationId, requests[0].body.operationId);
   requests[1].acknowledge();
-  await waitFor(() => streams.length === 2);
+  await waitFor(() => streams.length === 3);
   await settle();
   assert.equal(await input.isEditable(), true);
   assert.equal(await input.evaluate(element => document.activeElement === element), true, 'Enter submission also restores focus while its stream remains open.');
   await page.keyboard.type('Keep this next draft');
-  streams[1].write('invalid stream event\n');
+  streams[2].write('invalid stream event\n');
   await page.getByRole('alert').waitFor();
   assert.equal(await input.isEditable(), true, 'An observation error does not undo accepted delivery.');
   assert.equal(await input.inputValue(), 'Keep this next draft');
