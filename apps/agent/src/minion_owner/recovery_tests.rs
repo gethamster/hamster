@@ -306,6 +306,14 @@ impl Placement for Scripted {
     }
 }
 
+/// A free port the owner can count up from: workspace ports start
+/// `WORKSPACE_PORT_OFFSET` above it, so an ephemeral port near 65535 is skipped.
+fn first_port() -> u16 {
+    std::iter::repeat_with(free_port)
+        .find(|port| *port <= u16::MAX - 1024)
+        .unwrap()
+}
+
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -411,8 +419,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         ingress_listen: "127.0.0.1:0".parse().unwrap(),
         ingress_url: "http://127.0.0.1:1".into(),
         vault_dir: root.join("oauth-vault"),
-        first_port: free_port(),
-        relay_first_port: free_port(),
+        first_port: first_port(),
+        relay_first_port: first_port(),
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),
@@ -2207,4 +2215,30 @@ async fn ending_the_owner_ends_its_readiness_waits() {
     })
     .await
     .expect("the probe task ends with its owner");
+}
+
+#[tokio::test]
+async fn owner_ports_near_the_top_of_the_range_fail_instead_of_overflowing() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let work = json!({"kind":"workspace","projectId":"project-2","organizationId":"org-1",
+        "generation":0});
+    // Workspace ports start 40 above the first port.
+    h.owner.config.first_port = u16::MAX - 10;
+    let error = h.owner.provision_workspace(&work).await.unwrap_err();
+    assert!(format!("{error:#}").contains("first port"), "{error:#}");
+    // Counting up from a held top port finds nothing.
+    h.owner.config.first_port = u16::MAX - 40;
+    h.owner
+        .store
+        .update(THREAD, |r| Record {
+            port: u16::MAX,
+            ..r
+        })
+        .unwrap();
+    let error = h.owner.provision_workspace(&work).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("no free owner port"),
+        "{error:#}"
+    );
+    assert!(h.placement.calls().is_empty(), "nothing is created");
 }

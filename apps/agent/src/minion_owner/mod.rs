@@ -181,6 +181,8 @@ const UNBOOTED: &str = "starting with no boot in progress";
 const BOOT: &str = "/sandbox/.system-minion/boot";
 /// The binding the entry consumed, which the answering agent serves.
 const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
+/// Workspace agent ports count up from this far above the first port.
+const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // access rate limit (120/min per tenant) caps this near 30 environments.
@@ -711,7 +713,7 @@ impl Owner {
     }
 
     /// The lowest port from `base` not held by any record.
-    fn free_port(&self, base: u16) -> u16 {
+    fn free_port(&self, base: u16) -> Result<u16> {
         let used: Vec<u16> = self
             .store
             .records
@@ -719,7 +721,9 @@ impl Owner {
             .flat_map(|r| [Some(r.port), r.relay_port])
             .flatten()
             .collect();
-        (base..).find(|port| !used.contains(port)).unwrap_or(base)
+        (base..=u16::MAX)
+            .find(|port| !used.contains(port))
+            .with_context(|| format!("no free owner port from {base}"))
     }
 
     /// Brings up a thread's next generation: the first one, a wake, or a
@@ -867,7 +871,7 @@ impl Owner {
                     format!("tm-{}-{generation}", compact(thread))
                 },
                 creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
-                port: self.free_port(self.config.first_port),
+                port: self.free_port(self.config.first_port)?,
                 workspace_id: Some(text(env, "workspaceId")?.to_owned()),
                 member_id: Some(authority.actor.clone()),
                 authority: Some(authority),
@@ -1512,7 +1516,12 @@ impl Owner {
                 Record {
                     name,
                     creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
-                    port: self.free_port(self.config.first_port + 40),
+                    port: self.free_port(
+                        self.config
+                            .first_port
+                            .checked_add(WORKSPACE_PORT_OFFSET)
+                            .context("the first port leaves no room for workspace ports")?,
+                    )?,
                     kind: Some("workspace".into()),
                     workspace_image_revision: self.config.workspace_image_revision.clone(),
                     replaced,
@@ -1945,9 +1954,10 @@ impl Owner {
         let record = self.store.get(key)?.clone();
         let authority = self.authority(key)?;
         let id = record.sandbox_id.clone().context("no recorded sandbox")?;
-        let relay_port = record
-            .relay_port
-            .unwrap_or_else(|| self.free_port(self.config.relay_first_port));
+        let relay_port = match record.relay_port {
+            Some(port) => port,
+            None => self.free_port(self.config.relay_first_port)?,
+        };
         let agent = tunnel::open(
             self.placement.clone(),
             authority.clone(),
