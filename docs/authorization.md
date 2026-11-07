@@ -127,8 +127,9 @@ only `team.preview`, `team.suspend` and `team.code_checkpoint`. A suspension end
 the conversation's harness session, so every activation names the runtime's session
 by its binding, and Studio admits those three on the current generation's binding
 key alone (a turn's calls of them pass the same way). Every other capability still
-needs the conversation's current session. When any generation declared a preview,
-completion counts as preview use, so the suspension right after it is held. A
+needs the conversation's current session. Only an open or an authorize with a port
+is preview use and holds a suspension; completion is not, so a delivered preview
+nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
 preview was used (or the thread completed) in the last 14 days, a rolling window
 that each open and each authorize with a port renews; some generation declared a
@@ -139,7 +140,7 @@ no model turn, but only while the starter can still execute the thread; a comple
 thread never restarts in another sandbox. When any condition fails, the lifecycle
 owner retires it and deletes its sandbox; its previews are then not found.
 Studio also suspends a completed thread its runtime left running (`idle_one`): once
-no preview was used for 70 minutes, or once a hold reaches 60 minutes, which Studio
+70 minutes have passed since both its completion and its last preview use, or once a hold reaches 60 minutes, which Studio
 starts itself for a completed thread in use without one. It names the draft
 checkpoint the thread holds and never invents one: a thread with none is skipped
 once, and if it is still running a period later it is recorded lost and retired.

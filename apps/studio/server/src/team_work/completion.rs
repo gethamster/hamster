@@ -187,12 +187,6 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
-    // Completion counts as preview use: the delivered preview's link holds the
-    // suspension that follows, and the thread's retention runs from it.
-    sqlx::query("UPDATE team_delivery_environments e SET last_preview_at=now() WHERE e.thread_id=$1 AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0)")
-        .bind(binding.thread)
-        .execute(&mut **tx)
-        .await?;
     Ok(())
 }
 

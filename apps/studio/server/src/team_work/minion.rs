@@ -386,19 +386,21 @@ const HOLD_CEILING: &str = "60 minutes";
 fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
-/// Environment `e` of a completed thread its backstop may suspend: no preview used
-/// for a `backstop_period`, or a hold that reached `HOLD_CEILING`.
+/// Environment `e` (with its work `w`) of a completed thread its backstop may suspend:
+/// neither a preview open nor its completion within a `backstop_period`, or a hold
+/// that reached `HOLD_CEILING`.
 fn past_hold() -> String {
     format!(
-        "(COALESCE(e.last_preview_at,e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
+        "(COALESCE({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
+        super::preview::RETAINED_FROM,
         backstop_period()
     )
 }
 
 /// Suspend one completed thread its runtime left running, as `workspace::idle_one`
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
-/// idle loop is otherwise its only suspender. It qualifies once no preview was used
-/// for 70 minutes, past any hold (10 minutes of use, held at most 60), or once its
+/// idle loop is otherwise its only suspender. It qualifies 70 minutes after both its
+/// completion and its last preview open, past any hold (10 minutes of use, held at most 60), or once its
 /// hold reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its
 /// runtime has died; use with no hold started starts one here, as the runtime's
 /// suspension request would. The suspension names the draft checkpoint the thread
@@ -456,7 +458,7 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     };
     let mut tx = state.pool.begin().await?;
-    let changed = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {}", past_hold()))
+    let changed = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {}", past_hold()))
         .bind(thread).bind(generation).execute(&mut *tx).await?;
     if changed.rows_affected() == 1 {
         sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")

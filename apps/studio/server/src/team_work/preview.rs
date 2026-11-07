@@ -193,17 +193,32 @@ fn item(
     data
 }
 
+/// The later of thread environment `e`'s last preview open and its work `w`'s last
+/// completion (its newest delivery result). Only an open stamps `last_preview_at`, so a
+/// completion never reads as preview use; retention and the idle backstop still run
+/// from it.
+macro_rules! retained_from {
+    () => {
+        "GREATEST(e.last_preview_at,(SELECT max(d.created_at) FROM resources d WHERE d.org_id=w.org_id AND d.parent_id=e.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId'))"
+    };
+}
+pub(super) const RETAINED_FROM: &str = retained_from!();
+
 /// A completed thread whose previews were used within 14 days keeps its stopped
 /// sandbox, so a link wakes it, as Hamster Studio keeps a delivered sandbox until it
-/// has been idle 14 days. Completion counts as use, so the days run from the later of
-/// completion and the last open. Its sandbox cannot be created again, so a wake still
+/// has been idle 14 days. The days run from the later of completion and the last open
+/// (`RETAINED_FROM`). Its sandbox cannot be created again, so a wake still
 /// pending after 15 minutes ends it too, and so does the end of its starter's grant.
-/// `e` is the thread's environment. The grant clause repeats the revocation, expiry,
-/// token and active-account checks of `agent_access::active_grant` in SQL, because
-/// the owner's desired state decides every environment in one query; keep the two in
-/// step. It leaves out that function's policy check and its filter on smoke-test
-/// accounts, both of which `starter_can_run` applies before any link opens.
-pub(super) const RETAINED: &str = "(e.last_preview_at>now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active))";
+/// `e` is the thread's environment and `w` its work. The grant clause repeats the
+/// revocation, expiry, token and active-account checks of `agent_access::active_grant`
+/// in SQL, because the owner's desired state decides every environment in one query;
+/// keep the two in step. It leaves out that function's policy check and its filter on
+/// smoke-test accounts, both of which `starter_can_run` applies before any link opens.
+pub(super) const RETAINED: &str = concat!(
+    "(",
+    retained_from!(),
+    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active))"
+);
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer

@@ -202,20 +202,32 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .execute(&state.pool)
         .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
-    // Completion counts as preview use, so the suspension right after it is held and
-    // the delivered link still opens.
+    // Completing is not opening the preview: the suspension right after it is not
+    // held, so the thread never reads as held for a preview nobody opened.
     let (live, _) = super::super::minion::active(state, binding).await?;
     let mut held = state.pool.begin().await?;
     assert!(
-        super::super::minion::request_suspension(
+        !super::super::minion::request_suspension(
             &mut held,
             &live,
             &json!({"operationId":"after-completion","generation":2,"draftCheckpoint":"a".repeat(64)})
         )
         .await?,
-        "a suspension after completion is held"
+        "a suspension after completion is not held"
     );
     held.rollback().await?;
+    // The delivered link still opens: retention runs from completion.
+    let retained: bool = sqlx::query_scalar(&format!(
+        "SELECT {} FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.thread_id=$1",
+        super::super::preview::RETAINED
+    ))
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    assert!(
+        retained,
+        "a delivered thread is retained from its completion"
+    );
     let reconciled: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT reconciled_at FROM team_delivery_recoveries WHERE thread_id=$1 AND generation=2",
     )
