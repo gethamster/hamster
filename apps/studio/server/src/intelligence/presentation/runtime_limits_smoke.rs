@@ -69,7 +69,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     let proof = json!({"authority":"emitting-step","scope":{"organizationId":org,"conversationId":id,"sessionId":session},"eventId":"runtime-limit-event","inputRequestIds":[request["requestId"]],"respondentId":actor,"targetId":target,"targetVersion":target_version,"policyRevision":context.policy_revision,"audience":context.audience});
     assert!(
         matches!(
-            native_inputs(state, actor, id).await,
+            inputs_for(state, actor, id).await,
             Err(AppError::Unavailable(_))
         ),
         "An internal callback with no committed emitting proof has no human delivery authority"
@@ -153,7 +153,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         .execute(&state.pool).await?;
     sqlx::query("ALTER TABLE intelligence_native_inputs ADD CONSTRAINT intelligence_native_inputs_delivery_ids_check CHECK(cardinality(delivery_ids) BETWEEN 1 AND 100)")
         .execute(&state.pool).await?;
-    match native_inputs(state, actor, id).await {
+    match inputs_for(state, actor, id).await {
         Err(AppError::Database(error)) => assert_eq!(
             error
                 .as_database_error()
@@ -168,7 +168,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         .execute(&state.pool).await?;
     sqlx::query("ALTER TABLE intelligence_native_inputs ADD CONSTRAINT intelligence_native_inputs_delivery_ids_check CHECK(cardinality(delivery_ids) BETWEEN 0 AND 100)")
         .execute(&state.pool).await?;
-    let cards = native_inputs(state, actor, id).await?;
+    let cards = inputs_for(state, actor, id).await?;
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0]["canReply"], true);
     let row = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1")
@@ -312,12 +312,12 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         .is_err()
     );
     tx.rollback().await?;
-    assert!(native_inputs(state, outsider, id).await.is_err());
+    assert!(inputs_for(state, outsider, id).await.is_err());
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(org)
         .execute(&state.pool)
         .await?;
-    let later = native_inputs(state, actor, id).await?;
+    let later = inputs_for(state, actor, id).await?;
     assert_eq!(later.len(), 1);
     assert_eq!(
         later[0]["canReply"], false,
@@ -332,4 +332,14 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     };
     serving.abort();
     Ok(())
+}
+
+/// The cards `GET /api/v1/conversations/{id}/inputs` answers for `actor`.
+async fn inputs_for(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Vec<Value>> {
+    native_inputs(
+        state,
+        actor,
+        &conversations::load(state, actor, id, "read").await?,
+    )
+    .await
 }

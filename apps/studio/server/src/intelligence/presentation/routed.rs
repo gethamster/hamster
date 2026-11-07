@@ -168,7 +168,7 @@ async fn private_routed(
     let conversation = conversations::load(state, asker, id, "read").await?;
     let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
     owner.conversation_id = Some(id);
-    capture_native_inputs(state, &owner).await?;
+    capture_native_inputs(state, &owner, &conversation).await?;
     let context = private_respondent_context(state, actor, &conversation).await?;
     Ok((conversation, context))
 }

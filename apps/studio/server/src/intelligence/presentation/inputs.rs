@@ -21,13 +21,13 @@ use sqlx::{Row, postgres::PgRow};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 /// Read the authoritative stream through the owning conversation binding, never browser claims.
+/// `conversation` is the one `conversations::load`ed for `read` as `context`'s actor.
 #[rustfmt::skip]
-pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->AppResult<()> {
-    let id=context.conversation_id.ok_or(AppError::Invalid("Select a conversation.".into()))?;
-    let conversation=conversations::load(state,context.actor_id,id,"read").await?;
+pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext,conversation:&conversations::Conversation)->AppResult<()> {
+    let id=conversation.id;
     if conversation.org!=context.organization_id {return Err(AppError::Forbidden);}
     let Some(session)=conversation.session.as_deref() else{return Ok(())};
-    let history=conversations::history_as(state,context.actor_id,id).await?;
+    let history=conversations::history_of(state,context.actor_id,conversation).await?;
     let events=history["events"].as_array().ok_or(AppError::Unavailable("Native input history is unavailable.".into()))?;
     let (pending,resolved)=reduce_inputs(events)?;
     for (request_id,request) in pending {
@@ -37,17 +37,17 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
             continue;
         }
         let event=native_request_event(events,&request_id)?;
-        let routed=match crate::intelligence::outreach::respondent_for_request(state,&conversation,&request,event).await {
+        let routed=match crate::intelligence::outreach::respondent_for_request(state,conversation,&request,event).await {
             // A teammate's lapsed private route holds back only its own question, never the asker's conversation.
             Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)|AppError::Conflict(_)) if crate::intelligence::outreach::names_private_route(&mut *state.pool.acquire().await?,&request).await? => continue,
             routed=>routed?,
         };
-        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,&conversation,events,&request_id,&request).await?};
+        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,conversation,events,&request_id,&request).await?};
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
         let private=routed.is_some();
-        let mut scoped=if private {routed::private_respondent_context(state,respondent,&conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
+        let mut scoped=if private {routed::private_respondent_context(state,respondent,conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
@@ -55,7 +55,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         let revision:i64=sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE").bind(conversation.org).fetch_one(&mut *tx).await?;
         if revision!=scoped.policy_revision {return Err(AppError::Forbidden);}
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
-        let snapshot=super::runtime_limits::capture(state,&mut tx,&scoped,&conversation,&request).await?;
+        let snapshot=super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await?;
         sqlx::query("INSERT INTO intelligence_native_inputs(id,org_id,conversation_id,session_id,input_request_id,respondent_id,target_id,target_version,audience,policy_revision,native_request,source_snapshot,input_event_id,delivery_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(conversation_id,session_id,input_request_id) DO NOTHING").bind(Uuid::new_v4()).bind(conversation.org).bind(id).bind(session).bind(&request_id).bind(respondent).bind(target).bind(version).bind(&scoped.audience).bind(scoped.policy_revision).bind(&request).bind(snapshot).bind(event_id).bind(deliveries).execute(&mut *tx).await?;
         let input_id:Uuid=sqlx::query_scalar("SELECT id FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(&request_id).fetch_one(&mut *tx).await?;
         crate::intelligence::outreach::attach_input_in_tx(state,&mut tx,input_id).await?;
@@ -65,7 +65,7 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext)->A
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
     }
     // A read is when answers held behind a lapsed teammate route can go.
-    if let Err(error)=routed::flush_held(state,&conversation).await {
+    if let Err(error)=routed::flush_held(state,conversation).await {
         tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
     }
     Ok(())
@@ -234,17 +234,19 @@ pub(super) async fn inputs(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
+    let conversation = conversations::load(&state, user.user_id, id, "read").await?;
     Ok(Json(
-        json!({"inputs":native_inputs(&state,user.user_id,id).await?}),
+        json!({"inputs":native_inputs(&state,user.user_id,&conversation).await?}),
     ))
 }
 
+/// The conversation's native input cards for `actor`, who `load`ed `conversation` for `read`.
 pub(super) async fn native_inputs(
     state: &AppState,
     actor: Uuid,
-    id: Uuid,
+    conversation: &conversations::Conversation,
 ) -> AppResult<Vec<Value>> {
-    let conversation = conversations::load(state, actor, id, "read").await?;
+    let id = conversation.id;
     let mut context = browser_context(
         state,
         actor,
@@ -253,7 +255,7 @@ pub(super) async fn native_inputs(
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context).await?;
+    capture_native_inputs(state, &context, conversation).await?;
     let rows=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 ORDER BY created_at DESC LIMIT 100").bind(id).bind(conversation.org).fetch_all(&state.pool).await?;
     let mut result = vec![];
     for row in rows {
@@ -265,7 +267,7 @@ pub(super) async fn native_inputs(
         let reason = if sensitive {
             Some("This action contains private fields and cannot be reviewed here.")
         } else {
-            input_reason(state, &context, &conversation, &row).await?
+            input_reason(state, &context, conversation, &row).await?
         };
         // Revalidate source access before projecting its prompt, even when replies are stale.
         let scoped = ExecutionContext {
@@ -533,7 +535,8 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context).await?;
+    let readable = conversations::load(state, actor, id, "read").await?;
+    capture_native_inputs(state, &context, &readable).await?;
     reply_in(state, &context, &conversation, input).await
 }
 
@@ -808,7 +811,8 @@ pub(crate) async fn channel_reply(
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context).await?;
+    let readable = conversations::load(state, actor, id, "read").await?;
+    capture_native_inputs(state, &context, &readable).await?;
     let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4").bind(id).bind(conversation.org).bind(&conversation.session).bind(request_id).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     if request["kind"] != "question" || request["action"]["toolName"] != "ask_question" {
         return Err(AppError::Forbidden);
@@ -851,7 +855,7 @@ pub(crate) async fn channel_requests(
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context).await?;
+    capture_native_inputs(state, &context, &conversation).await?;
     Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved' ORDER BY input_request_id")
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }

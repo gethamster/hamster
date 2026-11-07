@@ -62,7 +62,7 @@ async fn presentation(
             return Err(AppError::Forbidden);
         }
         context.conversation_id = Some(id);
-        inputs::native_inputs(&state, user.user_id, id).await?
+        inputs::native_inputs(&state, user.user_id, &conversation).await?
     } else {
         vec![]
     };

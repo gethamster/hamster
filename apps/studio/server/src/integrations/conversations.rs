@@ -1095,6 +1095,17 @@ pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Va
     history_with(state, actor, id, Freshness::Required, None).await
 }
 
+/// `history_as` for a conversation the caller has just `load`ed for `read` as `actor`, so a
+/// caller that needs the conversation itself loads and authorizes it once. The sync follows
+/// that load's route, so only `load` (never `authorized`) may produce it.
+pub async fn history_of(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &Conversation,
+) -> AppResult<Value> {
+    history_from(state, actor, conversation, Freshness::Required, None).await
+}
+
 async fn history_with(
     state: &AppState,
     actor: Uuid,
@@ -1106,9 +1117,20 @@ async fn history_with(
         Freshness::Required => load(state, actor, id, "read").await?,
         Freshness::BestEffort => authorized(state, actor, id, "read").await?,
     };
+    history_from(state, actor, &conversation, freshness, before).await
+}
+
+async fn history_from(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &Conversation,
+    freshness: Freshness,
+    before: Option<&str>,
+) -> AppResult<Value> {
+    let id = conversation.id;
     let mut projection = conversation.projection();
     if freshness == Freshness::Required && conversation.session.is_some() && before.is_none() {
-        transcripts::sync(state, &conversation, actor).await?;
+        transcripts::sync(state, conversation, actor).await?;
     }
     // Read the cursor before history, so concurrent syncing can only cause harmless replay.
     if let Some(generation) = transcripts::active(&state.pool, id).await? {
