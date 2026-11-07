@@ -16,6 +16,7 @@ mod code_checkpoint;
 mod completion;
 pub(crate) mod preview;
 mod recovery;
+pub use recovery::{ContinuationBackfill, backfill_continuations};
 pub(crate) mod screenshot;
 mod start_image;
 mod validation;
@@ -1803,6 +1804,8 @@ mod tests {
 
 #[cfg(test)]
 mod browser_message_tests;
+#[cfg(test)]
+mod continuation_backfill_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
