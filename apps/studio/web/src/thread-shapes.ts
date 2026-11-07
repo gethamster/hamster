@@ -237,6 +237,25 @@ export interface KnowledgeProposal {
   file: { id: string; path: string; content: string };
 }
 
+/** The commit, preview and validation ids a delivery readback ties a preview or acceptance to. */
+export interface BackendEvidence {
+  validation_id?: string;
+  commit_sha?: string;
+  preview_id?: string;
+  artifact_digest?: string;
+}
+
+/** The delivery readback a thread's detail carries; the server fills only the parts it has read. */
+export interface ThreadBackend {
+  inputsPending?: boolean;
+  acceptanceEligible?: boolean;
+  summary?: { status?: string };
+  checkpoint?: { payload?: BackendEvidence };
+  preview?: BackendEvidence & { state?: string; url?: string };
+  acceptance?: { payload?: BackendEvidence };
+  [field: string]: unknown;
+}
+
 /** A thread as its own read, a command or a create gives it. */
 export interface ThreadDetail extends ThreadFields {
   approvedRevision: number | null;
@@ -258,7 +277,7 @@ export interface ThreadDetail extends ThreadFields {
   discussions: DiscussionDetail[];
   /** The full team-work status (`team_work::status`), of which a summary carries the attention. */
   teamWork: TeamWorkStatus;
-  backend?: Record<string, unknown>;
+  backend?: ThreadBackend;
   executionArtifactVersions?: unknown;
   executionBrief?: string;
   conversationId?: string | null;

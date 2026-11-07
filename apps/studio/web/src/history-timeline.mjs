@@ -8,7 +8,13 @@ function createdBy(event, file) {
     event.title === `Feedback recorded · prototype v${file.revision}`
   );
 }
-/** Keep each artifact with its creation event; older snapshots may lack that event. */
+/**
+ * Keep each artifact with its creation event; older snapshots may lack that event.
+ * @param {any[]} events
+ * @param {any[]} artifacts
+ * @param {any[]} [customArtifacts]
+ * @param {{ approvals?: unknown[], signoffs?: unknown[], members?: { id: string, name: string }[], lifecycleEvents?: unknown[] }} [related]
+ */
 export function historyTimeline(events, artifacts, customArtifacts = [], { approvals = [], signoffs = [], members = [], lifecycleEvents = [] } = {}) {
   const effective = new Map([...artifacts, ...customArtifacts].map(file => [file.id, file]));
   artifacts = artifacts.filter(file => !customArtifacts.some(custom => custom.id === file.id));

@@ -14,9 +14,10 @@ import { Button } from "@/components/ui/button";
 import { PageTabs } from "./components/PageTabs";
 import { jobsFor } from "./jobs.mjs";
 import type { ThreadCommand } from "./api";
+import type { ThreadDetail } from "./thread-shapes";
 import "./prototype-panel.css";
 
-export function PrototypePanel({thread,command,currentUserId}:{thread:any;command?:ThreadCommand;currentUserId:string}) {
+export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDetail;command?:ThreadCommand;currentUserId:string}) {
   const [view,setView]=useState<"preview"|"changes">("preview");
   const [refresh,setRefresh]=useState(0);
   const [revising,setRevising]=useState(false);
@@ -28,12 +29,12 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:any;comman
   const [revisionText,setRevisionText,clearRevision]=useLocalDraft([thread.id,"prototype",version?.id||"none","revision"]);
   const repository=jobsFor(thread).build.repository;
   const record=thread.records.prototypes.find((p:any)=>p.revision===version?.number);
-  const previewUrl=record?.url || record?.previewUrl || version?.preview?.url;
+  const previewUrl=record?.url || version?.preview?.url;
   const validUrl=isolatedPreviewUrl(previewUrl);
   const changes=record?.changes || version?.changes || [];
   const currentSelection=version?.id===lifecycle.currentVersionId;
   const exactPreview=!!(version?.commit&&version?.id&&version?.previewId&&version?.artifactDigest);
-  const executionReady=!thread.backend?.inputsPending&&thread.backend?.checkpoint?.payload?.validation_id===lifecycle.currentVersionId&&!["running","queued","waiting"].includes(thread.backend?.summary?.status);
+  const executionReady=!thread.backend?.inputsPending&&thread.backend?.checkpoint?.payload?.validation_id===lifecycle.currentVersionId&&!["running","queued","waiting"].includes(thread.backend?.summary?.status ?? "");
   const currentExecution=currentSelection&&executionReady&&thread.backend?.checkpoint?.payload?.commit_sha===version?.commit;
   const activePreview=currentExecution&&exactPreview&&thread.backend?.preview?.state==="ready"&&thread.backend?.preview?.validation_id===version?.id&&thread.backend?.preview?.commit_sha===version?.commit&&thread.backend?.preview?.preview_id===version?.previewId&&thread.backend?.preview?.artifact_digest===version?.artifactDigest&&isolatedPreviewUrl(thread.backend?.preview?.url)===validUrl;
   const activeUrl=activePreview?validUrl:null;

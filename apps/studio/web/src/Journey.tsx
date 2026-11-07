@@ -5,11 +5,10 @@ import { ArtifactMessageLinks } from "./components/ArtifactMessageLinks";
 import { historyTimeline, formatHistoryDate } from "./history-timeline.mjs";
 import { lifecycleFor } from "./lifecycle.mjs";
 import { jobsFor } from "./jobs.mjs";
-import { createThread } from "./workflow.mjs";
+import type { ThreadDetail } from "./thread-shapes";
 import "./journey.css";
-type Thread = ReturnType<typeof createThread>;
 export function Journey({ thread, onOpenArtifact }: {
-  thread: Thread;
+  thread: ThreadDetail;
   onOpenArtifact: (id: string) => void;
 }) {
   const events = historyTimeline(thread.records.events, thread.records.artifacts, jobsFor(thread).artifacts, { approvals: thread.records.approvals, signoffs: jobsFor(thread).signoffs, members: thread.members, lifecycleEvents: lifecycleFor(thread)?.events ?? [] });

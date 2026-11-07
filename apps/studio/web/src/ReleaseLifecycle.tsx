@@ -9,10 +9,8 @@ import { ChatComposer } from "./components/ChatComposer";
 import { Button } from "@/components/ui/button";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
-import { createThread } from "./workflow.mjs";
+import type { ThreadDetail } from "./thread-shapes";
 import "./release-lifecycle.css";
-
-type Thread = ReturnType<typeof createThread>;
 
 export function ReleaseLifecycle({
   thread,
@@ -21,7 +19,7 @@ export function ReleaseLifecycle({
   onError,
   onFollowUp,
 }: {
-  thread: Thread;
+  thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
   onError: (message: string) => void;
