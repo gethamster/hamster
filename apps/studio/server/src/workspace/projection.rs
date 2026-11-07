@@ -46,12 +46,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
-        let mut item = json!({"id":r.get::<Uuid,_>("id"),"authorId":r.get::<Uuid,_>("author_id"),"author":r.get::<String,_>("name"),"text":r.get::<String,_>("text"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
-        if r.get::<Uuid, _>("author_id") == actor
-            && let Some(retry) = undelivered.remove(&r.get::<String, _>("operation_id"))
-        {
-            item["undelivered"] = retry;
-        }
         let provenance = r.get::<Value, _>("provenance");
         if let Some(source) = provenance["sourceId"]
             .as_str()
@@ -60,10 +54,11 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         {
             continue;
         }
-        if let Some(provenance) = provenance.as_object() {
-            for (key, value) in provenance {
-                item[key] = value.clone();
-            }
+        let mut item = message(&r);
+        if r.get::<Uuid, _>("author_id") == actor
+            && let Some(retry) = undelivered.remove(&r.get::<String, _>("operation_id"))
+        {
+            item["undelivered"] = retry;
         }
         if let Some(files) = files.remove(&r.get::<Uuid, _>("id")) {
             item["attachments"] = json!(files);
@@ -86,30 +81,15 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                     json!(state.authz.check(actor, org, doc_id, "edit").await.is_ok());
                 let reviews=sqlx::query("SELECT id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=$1 ORDER BY created_at,id").bind(doc_id).fetch_all(&state.pool).await?;
                 let current = doc["version"].as_i64().unwrap_or(1);
-                let reviews=reviews.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"reviewerId":r.get::<Uuid,_>("reviewer_id"),"requestedBy":r.get::<Uuid,_>("requested_by"),"checkpointId":r.get::<Uuid,_>("checkpoint_id"),"version":r.get::<i64,_>("document_version"),"status":r.get::<String,_>("status"),"comment":r.get::<String,_>("comment"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"decidedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("decided_at")})).collect::<Vec<_>>();
-                let active = reviews
-                    .iter()
-                    .filter(|r| r["version"] == current && r["status"] != "cancelled")
-                    .collect::<Vec<_>>();
-                let status = if active.is_empty() {
-                    "draft"
-                } else if active.iter().all(|r| r["status"] == "approved") {
-                    "approved"
-                } else {
-                    "pending"
-                };
+                let reviews = reviews.iter().map(review).collect::<Vec<_>>();
+                let (reviews, status) = current_reviews(reviews, current);
                 doc["id"] = json!(doc_id);
                 doc["documentId"] = json!(doc_id);
                 doc["threadId"] = json!(id);
                 doc["kind"] = json!(crate::knowledge_files::artifacts::kind_of(
                     &reference.get::<String, _>("kind")
                 ));
-                doc["reviews"] = json!(
-                    reviews
-                        .iter()
-                        .filter(|r| r["version"] == current)
-                        .collect::<Vec<_>>()
-                );
+                doc["reviews"] = json!(reviews);
                 doc["status"] = json!(status);
                 doc["revision"] = json!(row.get::<i32, _>("revision"));
                 doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
@@ -630,6 +610,60 @@ pub(crate) async fn source_access(
         }
     }
     Ok((true, versions))
+}
+
+/// A thread message as people read it: its identity, author, text and time, with its
+/// provenance (a forward's source, destination and delivery) as fields of its own.
+pub(super) fn message(row: &sqlx::postgres::PgRow) -> Value {
+    let mut item = json!({"id":row.get::<Uuid,_>("id"),"authorId":row.get::<Uuid,_>("author_id"),"author":row.get::<String,_>("name"),"text":row.get::<String,_>("text"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+    if let Some(provenance) = row.get::<Value, _>("provenance").as_object() {
+        for (key, value) in provenance {
+            item[key] = value.clone();
+        }
+    }
+    item
+}
+
+/// A `workspace_reviews` row as an artifact lists it.
+pub(super) fn review(row: &sqlx::postgres::PgRow) -> Value {
+    json!({"id":row.get::<Uuid,_>("id"),"reviewerId":row.get::<Uuid,_>("reviewer_id"),"requestedBy":row.get::<Uuid,_>("requested_by"),"checkpointId":row.get::<Uuid,_>("checkpoint_id"),"version":row.get::<i64,_>("document_version"),"status":row.get::<String,_>("status"),"comment":row.get::<String,_>("comment"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"decidedAt":row.get::<Option<chrono::DateTime<chrono::Utc>>,_>("decided_at")})
+}
+
+/// An artifact's reviews of its current version, and the status they give it: approved once
+/// every review that wasn't cancelled approved it, pending while any is open, else a draft.
+pub(super) fn current_reviews(reviews: Vec<Value>, current: i64) -> (Vec<Value>, &'static str) {
+    let reviews: Vec<Value> = reviews
+        .into_iter()
+        .filter(|r| r["version"] == current)
+        .collect();
+    let active: Vec<&Value> = reviews
+        .iter()
+        .filter(|r| r["status"] != "cancelled")
+        .collect();
+    let status = if active.is_empty() {
+        "draft"
+    } else if active.iter().all(|r| r["status"] == "approved") {
+        "approved"
+    } else {
+        "pending"
+    };
+    (reviews, status)
+}
+
+/// A thread's team-work attention (none without team work) with the stage and state a person
+/// sees for the thread, from `lifecycle`. A thread's status and the thread list both give this.
+pub(crate) fn thread_attention(
+    attention: Option<Value>,
+    phase: &str,
+    execution: Option<&str>,
+    source_access: bool,
+) -> Value {
+    let mut attention = attention.unwrap_or_else(|| json!({"waitingFor": null}));
+    let (stage, state) = lifecycle(phase, execution, &attention, source_access);
+    let (stage, state) = (stage.to_owned(), state.to_owned());
+    attention["stage"] = json!(stage);
+    attention["state"] = json!(state);
+    attention
 }
 
 /// The stage and state a person sees for a thread, from its phase, its execution's status and

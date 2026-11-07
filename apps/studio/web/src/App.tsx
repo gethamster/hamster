@@ -6,9 +6,9 @@ import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
-import { conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
+import { conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList, singleFlight } from "./thread-list-merge.mjs";
+import { mergeThreadList, newerThread } from "./thread-list-merge.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -93,6 +93,11 @@ function WorkspaceApp() {
   const organizationGeneration = useRef(0);
   const [items,setItems] = useState<Thread[]>([]);
   const itemsRef = useRef(items); itemsRef.current = items;
+  // The list holds summaries; the open thread's full detail (messages, members, records) is read on its own.
+  const [detail,setDetail] = useState<Thread|null>(null);
+  const detailRef = useRef(detail); detailRef.current = detail;
+  const listPending = useRef(false), listGeneration = useRef(0);
+  const detailPending = useRef(false), detailGeneration = useRef(0);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
   const createdRef = useRef<string[]>([]);
   const [loading,setLoading] = useState(true);
@@ -136,19 +141,22 @@ function WorkspaceApp() {
     if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
   }
   useEffect(()=>{
-    let disposed=false;
     setItems([]);setLoading(true);setLoaded(false);createdRef.current=[];
-    const refresh=singleFlight(async()=>{
-      if(!orgId){setLoading(false);return;}
+    if(!orgId){setLoading(false);return;}
+    const controller=new AbortController();
+    // A list slower than the poll interval is not requested again until it answers.
+    const refresh=async()=>{
+      if(listPending.current)return;listPending.current=true;const current=++listGeneration.current;
       try {
         const issued=createdRef.current.length;
-        const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`);
-        if(!disposed){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[],createdRef.current.slice(issued)));setLoading(false);setLoaded(true);}
-      } catch(error){if(!disposed){setNotice((error as Error).message);setLoading(false);}}
-    });
+        const response=await request(`/api/v1/threads?orgId=${encodeURIComponent(orgId)}`,{signal:controller.signal});
+        if(current===listGeneration.current&&!controller.signal.aborted){setItems(previous=>mergeThreadList(previous,Array.isArray(response)?response:response.threads||[],createdRef.current.slice(issued)));setLoading(false);setLoaded(true);}
+      } catch(error){if(current===listGeneration.current&&!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
+      finally{if(current===listGeneration.current)listPending.current=false;}
+    };
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{disposed=true;window.clearInterval(timer);};
+    return ()=>{listGeneration.current++;listPending.current=false;controller.abort();window.clearInterval(timer);};
   },[orgId]);
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
@@ -172,18 +180,40 @@ function WorkspaceApp() {
       setNativeRecordId(new URLSearchParams(window.location.hash.slice(1)).get("record"));setSelected(new URLSearchParams(window.location.hash.slice(1)).get("thread"));setSection(isSignalsHash(window.location.hash)?"Signals":window.location.hash === "#system"?"System":isKnowledgeHash(window.location.hash)?"Knowledge":"Threads");setCreating(false);};
     window.addEventListener("hashchange",route);return()=>window.removeEventListener("hashchange",route);
   },[session.projects]);
+  // Everything the page derives from threads sees the open thread's full detail in place of its summary.
+  const threads = useMemo(()=>detail?items.map(item=>item.id===detail.id?detail:item):items,[items,detail]);
   const conversations = useMemo(()=>{
-    const graph:any[]=reconcileConversations([],items);
+    const graph:any[]=reconcileConversations([],threads);
     for(const node of graph){
-      const owner=items.find(item=>item.id===node.ownerId);
+      const owner=threads.find(item=>item.id===node.ownerId);
       if(node.object){const record=[...(owner?.records?.artifacts||[]),...(owner?.jobs?.artifacts||[])].find(record=>record.id===node.object.recordId);node.messages=node.object.kind==="artifact"?record?.messages||[]:owner?.messages||[];}
     }
-    for(const item of items)for(const discussion of item.discussions||[]) graph.push({...discussion,ownerId:item.id,parentId:graph.find(node=>node.object?.recordId===discussion.parentId)?.id||discussion.parentId||item.id,object:null,recordIds:[],handoff:discussion.handoff||"",messages:discussion.messages||[]});
+    for(const item of threads)for(const discussion of item.discussions||[]) graph.push({...discussion,ownerId:item.id,parentId:graph.find(node=>node.object?.recordId===discussion.parentId)?.id||discussion.parentId||item.id,object:null,recordIds:[],handoff:discussion.handoff||"",messages:conversationMessages(discussion)});
     return graph;
-  },[items]);
+  },[threads]);
   const conversation=conversations.find(node=>node.id===selected);
-  const thread=items.find(item=>item.id===(conversation?.ownerId||selected));
-  useEffect(() => { if (section === "Threads" && thread?.projectId) setProjectId(thread.projectId); }, [section, thread?.id, thread?.projectId, setProjectId]);
+  const openId:string|null=conversation?.ownerId??null;
+  // A detail read for another thread (or none open) is dropped before it is shown.
+  if(detail&&detail.id!==openId)setDetail(null);
+  const listed=threads.find(item=>item.id===openId);
+  const thread=detail&&detail.id===openId?detail:undefined;
+  useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
+  useEffect(()=>{
+    if(!openId)return;
+    const controller=new AbortController();
+    // A detail slower than the poll interval is not requested again until it answers.
+    const refresh=async()=>{
+      if(detailPending.current)return;detailPending.current=true;const current=++detailGeneration.current;
+      try {
+        const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
+        if(current===detailGeneration.current&&!controller.signal.aborted)setDetail((previous:Thread|null)=>previous?.id===next.id?newerThread(previous,next):next);
+      } catch(error){if(current===detailGeneration.current&&!controller.signal.aborted)setNotice((error as Error).message);}
+      finally{if(current===detailGeneration.current)detailPending.current=false;}
+    };
+    void refresh();
+    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
+    return ()=>{detailGeneration.current++;detailPending.current=false;controller.abort();window.clearInterval(timer);};
+  },[openId]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records?.artifacts?.find((record:any)=>record.id===conversation.object.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined);
   const contextResource=conversation?conversationResource(conversation):undefined;
@@ -199,12 +229,12 @@ function WorkspaceApp() {
   function backToThreads(){setNativeRecordId(null);setSelected(null);setCreating(false);setSection("Threads");history.replaceState(null,"",window.location.pathname);}
   function openIntelligenceSource(id:string){
     if(intelligence.records.some(record=>record.id===id)){openNativeRecord(id);return;}
-    const owner=items.find(item=>item.id===id||item.records.artifacts.some((record:any)=>record.id===id||record.documentId===id));
+    const owner=threads.find(item=>item.id===id||item.records.artifacts.some((record:any)=>record.id===id||record.documentId===id));
     if(owner){const artifact=owner.records.artifacts.find((record:any)=>record.id===id||record.documentId===id);if(artifact)openRecord(owner.id,"artifact",artifact.id);else openThread(owner.id);}
     else window.location.hash=new URLSearchParams({document:id}).toString();
   }
-  const navigationNodes=hierarchyNavigation(conversations,items);
-  const pins:PinTarget[]=items.flatMap(item=>[
+  const navigationNodes=hierarchyNavigation(conversations,threads);
+  const pins:PinTarget[]=threads.flatMap(item=>[
     ...(item.pinned?[{section:"Threads" as const,threadId:item.id,id:item.id,title:item.title}]:[]),
     ...(item.records.artifacts||[]).filter((record:any)=>record.pinned).map((record:any)=>record.id).flatMap((id:string)=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
     ,...(item.discussions||[]).filter((discussion:any)=>discussion.pinned).map((discussion:any)=>({section:"Threads" as const,threadId:item.id,id:discussion.id,title:discussion.title}))
@@ -224,18 +254,26 @@ function WorkspaceApp() {
     catch(error){setNotice((error as Error).message);}
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
+  /** A full thread from a command, a re-read or a create: the list shows it, and so does the open
+   * thread (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
+  function applyThread(next:Thread,opening=false){
+    const place=(list:Thread[])=>list.some(item=>item.id===next.id)?list.map(item=>item.id===next.id?newerThread(item,next):item):[next,...list];
+    itemsRef.current=place(itemsRef.current);setItems(place);
+    setDetail((previous:Thread|null)=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
+  }
   async function dispatch(id:string,action:string,payload:Record<string,unknown>={}){
-    const current=itemsRef.current.find(item=>item.id===id);
+    const listedThread=itemsRef.current.find(item=>item.id===id);
+    const open=detailRef.current?.id===id?detailRef.current:undefined;
+    const current=open&&listedThread?newerThread(listedThread,open):open||listedThread;
     try{
       const next=await apiCommand(id,current?.version,action,payload);
-      itemsRef.current=itemsRef.current.map(item=>item.id===next.id?next:item);
-      setItems(itemsRef.current);return next;
+      applyThread(next);return next;
     }catch(error){
-      if((error as any).status===409){const latest=await request(`/api/v1/threads/${id}`);setItems(previous=>previous.map(item=>item.id===id?latest:item));}
+      if((error as any).status===409)applyThread(await request(`/api/v1/threads/${encodeURIComponent(id)}`));
       throw error;
     }
   }
-  const listItems:any[]=conversationRows(conversations,items,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
+  const listItems:any[]=conversationRows(conversations,threads,session.user.id).map((row:any)=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,threads.find(item=>item.id===row.ownerId)!)}));
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map((row:any)=>row.id));
   const visible:any[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:any)=>entry.row);
   const grouped:Map<string,any[]>=visible.reduce((result:Map<string,any[]>,item:any)=>{const label=group==="Status"?item.status:group==="Type"?threadTypeGroup(item):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
@@ -253,7 +291,7 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);setItems(previous=>[next,...previous]);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
@@ -295,7 +333,7 @@ function WorkspaceApp() {
         knowledgeActive={section === "Knowledge"}
         pins={availablePins.map((target) => {
           const node = conversations.find((node) => node.id === target.id);
-          const thread = items.find(
+          const thread = threads.find(
             (item) => item.id === (node?.ownerId || target.threadId),
           )!;
           return {
@@ -341,7 +379,7 @@ function WorkspaceApp() {
 
         {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a session.</div>}
         {section === "Knowledge" && <KnowledgePage key={`knowledge:${orgId}`} orgId={orgId} />}
-        {section === "Threads" && !creating && !thread && !nativeRecordId && (
+        {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"
             title="Threads"
@@ -398,7 +436,7 @@ function WorkspaceApp() {
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
-        {section === "Threads" && (creating || thread) && (
+        {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
             {creating ? (
               <NewThreadPage
@@ -433,7 +471,7 @@ function WorkspaceApp() {
                   if (discussion) openThread(discussion.id);
                 }}
                 onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
-                onRetryMessage={async message => { const next=await resendCommand(thread.id,message); itemsRef.current=itemsRef.current.map(item=>item.id===next.id?next:item); setItems(itemsRef.current); }}
+                onRetryMessage={async message => applyThread(await resendCommand(thread.id,message))}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}
@@ -452,9 +490,7 @@ function WorkspaceApp() {
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
             ) : (
-              <div className="empty-detail">
-                Choose a thread or start something new.
-              </div>
+              <LoadingPulse label="Loading thread…" />
             )}
           </section>
         )}

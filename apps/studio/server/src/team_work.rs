@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
-mod attention;
+pub(crate) mod attention;
 mod code_checkpoint;
 mod completion;
 pub(crate) mod preview;
@@ -126,14 +126,13 @@ pub(crate) async fn status(
         Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
         None => (None, "discovery", None),
     };
-    let mut attention = attention::attention(state, thread, actor)
-        .await?
-        .unwrap_or_else(|| json!({"waitingFor": null}));
     let (source_access, _) = crate::workspace::source_access(state, actor, org, thread).await?;
-    let (stage, shown) = crate::workspace::lifecycle(phase, execution, &attention, source_access);
-    let (stage, shown) = (stage.to_owned(), shown.to_owned());
-    attention["stage"] = json!(stage);
-    attention["state"] = json!(shown);
+    let attention = crate::workspace::thread_attention(
+        attention::attention(state, thread, actor).await?,
+        phase,
+        execution,
+        source_access,
+    );
     let progress = work.as_ref().map(|r| r.get::<String, _>("progress"));
     let pull_request = match &progress {
         Some(summary) if summary.contains("/pull/") => {

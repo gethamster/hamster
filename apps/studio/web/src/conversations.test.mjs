@@ -5,6 +5,7 @@ import {
   conversationRows,
   conversationForRecord,
   decodeConversations,
+  conversationMessages,
 } from "./conversations.mjs";
 const item = {
   id: "work",
@@ -316,4 +317,23 @@ test("a message Chief did not receive keeps its original command for a retry", (
   assert.deepEqual(decodeConversations(JSON.stringify(graph))[0].messages[0].undelivered, undelivered);
   const bad = [{ ...graph[0], messages: [{ ...messages[0], undelivered: { action: "message" } }] }];
   assert.equal(decodeConversations(JSON.stringify(bad)), null);
+});
+
+test("a list summary's forwarded latest message still marks its root and discussion rows", () => {
+  const forwarded = (id, sourceId, destinationId) => ({ id, authorId: "u1", author: "Ada", text: "Please review", at: "2026-11-07T10:00:00Z", sourceId, destinationId, deliveryId: `d-${id}` });
+  const summary = {
+    id: "work", title: "Calculator", state: "Working", stage: "Working", records: { artifacts: [] },
+    lastMessage: forwarded("m1", "talk", "work"),
+    discussions: [{ id: "talk", ownerId: "work", parentId: null, title: "Pricing", handoff: "", pinned: false, lastMessage: forwarded("m2", "work", "talk") }],
+  };
+  const graph = reconcileConversations([], [summary]);
+  for (const discussion of summary.discussions)
+    graph.push({ ...discussion, ownerId: summary.id, parentId: summary.id, object: null, recordIds: [], messages: conversationMessages(discussion) });
+  const rows = conversationRows(graph, [summary], "u1");
+  for (const id of ["work", "talk"]) {
+    const row = rows.find((value) => value.id === id);
+    assert.equal(row.state, "Needs you");
+    assert.equal(row.stage, "New message");
+  }
+  assert.deepEqual(conversationMessages({ id: "quiet", lastMessage: null }), []);
 });

@@ -7,7 +7,7 @@ use super::*;
 
 const IN_PROGRESS: &str = "Execution in progress";
 
-/// Stored signals that explain a wait. Read in one statement per thread.
+/// Stored signals that explain a wait. Read in one statement for any number of threads.
 struct Signals {
     state: String,
     progress: String,
@@ -31,7 +31,7 @@ struct Delivery {
     next_attempt_at: chrono::DateTime<chrono::Utc>,
 }
 
-const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
+const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
@@ -43,60 +43,76 @@ const SIGNALS: &str = "SELECT w.state,w.progress,w.actor_id,\
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL ORDER BY id LIMIT 1) q ON true \
  LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
- WHERE w.thread_id=$1";
+ WHERE w.thread_id=ANY($1)";
 
-async fn signals(state: &AppState, thread: Uuid) -> AppResult<Option<Signals>> {
-    let Some(r) = sqlx::query(SIGNALS)
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let question = match (
-        r.get::<Option<Uuid>, _>("question_id"),
-        r.get::<Option<String>, _>("question"),
-        r.get::<Option<Uuid>, _>("respondent_id"),
-    ) {
-        (Some(id), Some(text), Some(respondent)) => Some((id, text, respondent)),
-        _ => None,
-    };
-    let delivery = match (
-        r.get::<Option<Uuid>, _>("delivery_id"),
-        r.get::<Option<String>, _>("delivery_state"),
-        r.get::<Option<i32>, _>("attempts"),
-        r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("next_attempt_at"),
-    ) {
-        (Some(id), Some(state), Some(attempts), Some(next_attempt_at)) => Some(Delivery {
-            id,
-            state,
-            attempts,
-            failure_code: r.get("failure_code"),
-            next_attempt_at,
-        }),
-        _ => None,
-    };
-    // Settings → Providers connections count; the legacy columns stay a fallback.
-    let subscribed = r.get::<bool, _>("legacy_subscribed")
-        || crate::providers::has_coding_subscription(
-            &state.pool,
-            r.get("org_id"),
-            r.get("actor_id"),
-        )
+async fn signals(
+    state: &AppState,
+    threads: &[Uuid],
+) -> AppResult<std::collections::HashMap<Uuid, Signals>> {
+    let rows = sqlx::query(SIGNALS)
+        .bind(threads)
+        .fetch_all(&state.pool)
         .await?;
-    Ok(Some(Signals {
-        state: r.get("state"),
-        progress: r.get("progress"),
-        starter: r.get("actor_id"),
-        subscribed,
-        proposals: r.get("proposals"),
-        environment: r.get("phase"),
-        lost_reason: r.get("lost_reason"),
-        wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
-        question,
-        delivery,
-        last_delivery: r.get("last_delivery_id"),
-    }))
+    let mut subscriptions = std::collections::HashMap::<(Uuid, Uuid), bool>::new();
+    let mut signals = std::collections::HashMap::with_capacity(rows.len());
+    for r in rows {
+        let question = match (
+            r.get::<Option<Uuid>, _>("question_id"),
+            r.get::<Option<String>, _>("question"),
+            r.get::<Option<Uuid>, _>("respondent_id"),
+        ) {
+            (Some(id), Some(text), Some(respondent)) => Some((id, text, respondent)),
+            _ => None,
+        };
+        let delivery = match (
+            r.get::<Option<Uuid>, _>("delivery_id"),
+            r.get::<Option<String>, _>("delivery_state"),
+            r.get::<Option<i32>, _>("attempts"),
+            r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("next_attempt_at"),
+        ) {
+            (Some(id), Some(state), Some(attempts), Some(next_attempt_at)) => Some(Delivery {
+                id,
+                state,
+                attempts,
+                failure_code: r.get("failure_code"),
+                next_attempt_at,
+            }),
+            _ => None,
+        };
+        // Settings → Providers connections count; the legacy columns stay a fallback.
+        let starter = (r.get("org_id"), r.get("actor_id"));
+        let subscribed = r.get::<bool, _>("legacy_subscribed")
+            || match subscriptions.get(&starter) {
+                Some(subscribed) => *subscribed,
+                None => {
+                    let subscribed = crate::providers::has_coding_subscription(
+                        &state.pool,
+                        starter.0,
+                        starter.1,
+                    )
+                    .await?;
+                    subscriptions.insert(starter, subscribed);
+                    subscribed
+                }
+            };
+        signals.insert(
+            r.get("thread_id"),
+            Signals {
+                state: r.get("state"),
+                progress: r.get("progress"),
+                starter: starter.1,
+                subscribed,
+                proposals: r.get("proposals"),
+                environment: r.get("phase"),
+                lost_reason: r.get("lost_reason"),
+                wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
+                question,
+                delivery,
+                last_delivery: r.get("last_delivery_id"),
+            },
+        );
+    }
+    Ok(signals)
 }
 
 /// `None` when the thread has no team work.
@@ -105,7 +121,20 @@ pub(crate) async fn attention(
     thread: Uuid,
     viewer: Uuid,
 ) -> AppResult<Option<Value>> {
-    Ok(signals(state, thread).await?.map(|s| derive(&s, viewer)))
+    Ok(attentions(state, &[thread], viewer).await?.remove(&thread))
+}
+
+/// Each thread's attention for one viewer, keyed by thread; threads without team work are absent.
+pub(crate) async fn attentions(
+    state: &AppState,
+    threads: &[Uuid],
+    viewer: Uuid,
+) -> AppResult<std::collections::HashMap<Uuid, Value>> {
+    Ok(signals(state, threads)
+        .await?
+        .into_iter()
+        .map(|(thread, signals)| (thread, derive(&signals, viewer)))
+        .collect())
 }
 
 /// A required human action by `actor` (anyone authorized when `None`).

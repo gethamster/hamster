@@ -27,7 +27,8 @@
     "test:settings-organization": "node tests/settings-organization.browser.mjs",
     "test:markdown-links": "node tests/markdown-links.browser.mjs",
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
-    "test:provider-signin": "node tests/provider-signin.browser.mjs"
+    "test:provider-signin": "node tests/provider-signin.browser.mjs",
+    "test:thread-list": "node tests/thread-list.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

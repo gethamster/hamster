@@ -193,6 +193,11 @@ function workflowMessage({ id, authorId, author, text, at, sourceId, destination
     ...(undelivered ? { undelivered } : {}),
   };
 }
+/** A thread's or discussion's messages: the full transcript of a thread detail, or just the
+ * latest message of a list summary (enough for its row's "Needs you" and "New message"). */
+export function conversationMessages(value) {
+  return value.messages ?? (value.lastMessage ? [value.lastMessage] : []);
+}
 /** @param {string | null} [parentId] */
 export function reconcileConversations(
   existingGraph,
@@ -211,8 +216,8 @@ export function reconcileConversations(
           parentId: null,
           title: item.title,
           object: null,
-          messages: (item.messages ?? []).map(workflowMessage),
-          workflowMessageCount: (item.messages ?? []).length,
+          messages: conversationMessages(item).map(workflowMessage),
+          workflowMessageCount: conversationMessages(item).length,
           handoff: "",
           recordIds: [],
         },
@@ -226,16 +231,16 @@ export function reconcileConversations(
               messages:
                 node.workflowMessageCount === undefined
                   ? [
-                      ...(item.messages ?? []).map(workflowMessage),
+                      ...conversationMessages(item).map(workflowMessage),
                       ...node.messages,
                     ]
                   : [
                       ...node.messages,
-                      ...(item.messages ?? [])
+                      ...conversationMessages(item)
                         .slice(node.workflowMessageCount)
                         .map(workflowMessage),
                     ],
-              workflowMessageCount: (item.messages ?? []).length,
+              workflowMessageCount: conversationMessages(item).length,
             }
           : node,
       );

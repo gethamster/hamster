@@ -4,8 +4,9 @@ pub(crate) mod attachments;
 mod attachments_smoke;
 pub(crate) mod commands;
 pub use commands::{Command, execute as execute_command};
+mod list;
 #[cfg(test)]
-mod list_tests;
+mod list_smoke;
 mod projection;
 mod reviews;
 #[cfg(test)]
@@ -21,9 +22,9 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-use futures::{StreamExt, stream};
-pub(crate) use projection::{lifecycle, source_access};
+pub use list::list_threads;
 pub use projection::{project_thread, record_backend_state};
+pub(crate) use projection::{source_access, thread_attention};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -100,49 +101,6 @@ async fn threads(
     Ok(Json(
         list_threads(&state, user.user_id, query.org_id, query.project_id).await?,
     ))
-}
-
-/// How many of a page's threads are projected at once. Projections share the server's
-/// 12-connection pool with every other request, and a thread with a backend run also reads
-/// Horde and Releases (75-second client timeout), so a page keeps at most four in flight.
-const THREAD_PROJECTIONS: usize = 4;
-
-pub async fn list_threads(
-    state: &AppState,
-    actor: Uuid,
-    org: Option<Uuid>,
-    project: Option<Uuid>,
-) -> AppResult<Value> {
-    // Apply the canonical policy predicate before the page limit, so hidden
-    // resources cannot displace visible resources or disclose pagination state.
-    let ids=sqlx::query_scalar::<_,Uuid>("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 500")
-        .bind(actor).bind(org).bind(project).fetch_all(&state.pool).await?;
-    project_page(ids, |id| project_thread(state, actor, id)).await
-}
-
-/// The page's threads, projected `THREAD_PROJECTIONS` at a time and listed in page order,
-/// without those the actor can no longer read. Any other failure fails the page. A slow
-/// thread holds only its own slot: the others keep starting while it waits.
-async fn project_page<F, P>(ids: Vec<Uuid>, project: F) -> AppResult<Value>
-where
-    F: Fn(Uuid) -> P,
-    P: Future<Output = AppResult<Value>>,
-{
-    let mut items: Vec<Option<Value>> = vec![None; ids.len()];
-    let mut projections = stream::iter(ids.into_iter().enumerate())
-        .map(|(index, id)| {
-            let projection = project(id);
-            async move { (index, projection.await) }
-        })
-        .buffer_unordered(THREAD_PROJECTIONS);
-    while let Some((index, projection)) = projections.next().await {
-        match projection {
-            Ok(value) => items[index] = Some(value),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(json!(items.into_iter().flatten().collect::<Vec<_>>()))
 }
 async fn thread(
     State(state): State<AppState>,

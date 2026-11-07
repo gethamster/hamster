@@ -131,10 +131,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(waiting["respondentId"], json!(actor));
     assert_eq!(status["attention"]["state"], "Needs you");
     // Another viewer sees the wait without being told it needs them.
-    let other = derive(
-        &signals(&state, thread).await?.expect("team work"),
-        Uuid::new_v4(),
-    );
+    let other = attention(&state, thread, Uuid::new_v4())
+        .await?
+        .expect("team work");
     assert_eq!(other["state"], "Working");
     assert_eq!(other["stage"], "Waiting for an answer");
 
