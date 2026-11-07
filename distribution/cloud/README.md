@@ -71,6 +71,17 @@ workspace also needs the `github-user` and `github-installation` provider
 profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
 other profiles.
 
+The gateway imports a profile only when its id is missing, so updating the example
+does not change an installed one. Installations that followed the release steps of
+#804 (Before/After screenshots) re-imported `github-user` with an
+`uploads.github.com:443` read-write endpoint and added `uploads.github.com:443` to
+the hosted thread network ceiling (`hosted_network.operator_ceiling.tcp_allow`) for
+`gh pr edit --attach`. Studio now writes a thread's walkthrough to the pull request
+itself as the GitHub App, and nothing uses that host. On those installations,
+replace the tenant workspace's `github-user` profile with the current example, which
+has no `uploads.github.com` endpoint, and remove `uploads.github.com:443` from the
+hosted ceiling.
+
 The chart sets private module URLs for the Horde bridge, Releases and
 Signals; credentials and the legacy Adam session endpoint come from the environment Secret.
 The legacy endpoint must already support Studio's native session API and
