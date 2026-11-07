@@ -12,7 +12,7 @@ import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
-import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
+import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
 export function Providers() {
@@ -29,6 +29,9 @@ export function Providers() {
   const [error,setError] = useState('');
   const [removing,setRemoving] = useState<string>();
   const [signIn,setSignIn] = useState<ProviderSignIn>();
+  // A rejected code restarts the sign-in at a new link without starting a new attempt.
+  const [signInLink,setSignInLink] = useState('');
+  const [code,setCode] = useState('');
   const signInWindow = useRef<Window|null>(null);
   const operation = useRef(crypto.randomUUID());
   const mounted = useRef(true);
@@ -76,8 +79,17 @@ export function Providers() {
     await act(async()=>{try{
       const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);
       if(popup)popup.location.href=attempt.authorizationUrl;
+      setSignInLink(attempt.authorizationUrl);setCode('');
       setSignIn(attempt);
     }catch(failure){popup?.close();throw failure;}});
+  }
+  async function submitCode(){
+    if(!signIn)return;
+    await act(async()=>{
+      const result=await submitProviderSignInCode(signIn.attemptId,code);
+      setCode('');
+      if(result.status==='retry'){setSignInLink(result.authorizationUrl);setError(result.message);}
+    });
   }
   async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);signInWindow.current?.close();setSignIn(undefined);}
   return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
@@ -97,7 +109,7 @@ export function Providers() {
         </Button>)}
       </div>
     </>}
-    {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void beginSignIn();return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
+    {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void (signIn?submitCode():beginSignIn());return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
       <SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
@@ -108,8 +120,9 @@ export function Providers() {
       {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
         ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
         : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
-      {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
-      <div className="settings-form-actions">{!signingIn&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError((failure as Error).message)):close()}>Cancel</Button></div>
+      {signIn&&<div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<code className="text-sm">{signIn.userCode}</code>}<a href={signInLink} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>}
+      {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
+      <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError((failure as Error).message)):close()}>Cancel</Button></div>
     </form>}
     {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
     {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{

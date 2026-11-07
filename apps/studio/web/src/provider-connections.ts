@@ -19,7 +19,7 @@ export function connectProvider(provider: LibraryProvider, method: string, scope
 export function changeProvider(connection: ProviderConnection, action: 'select'|'revoke') {
   return post(`/api/v1/providers/${connection.id}`,{action,revision:connection.revision});
 }
-export type ProviderSignIn = { attemptId: string; authorizationUrl: string; userCode?: string };
+export type ProviderSignIn = { attemptId: string; authorizationUrl: string; userCode?: string; codeEntry?: boolean };
 export function startProviderSignIn(provider: LibraryProvider, method: string, scope: ProviderScope, name: string, operationId: string, existing?: ProviderConnection) {
   return post<ProviderSignIn>('/api/v1/providers/oauth/start', {libraryId:provider.id,method,scope,name,operationId,...(existing?{connectionId:existing.id,revision:existing.revision}:{})});
 }
@@ -28,4 +28,8 @@ export function providerSignInStatus(attemptId: string, signal?: AbortSignal) {
 }
 export function cancelProviderSignIn(attemptId: string) {
   return post(`/api/v1/providers/oauth/${attemptId}/cancel`,{});
+}
+/** Hands the code the provider's page showed back to the sign-in; `retry` means sign in again at the new link. */
+export function submitProviderSignInCode(attemptId: string, code: string) {
+  return post<{status:'pending'}|{status:'retry';authorizationUrl:string;message:string}>(`/api/v1/providers/oauth/${attemptId}/code`,{code});
 }
