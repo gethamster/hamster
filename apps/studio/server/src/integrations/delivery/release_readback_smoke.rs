@@ -433,10 +433,17 @@ async fn current_projection_branches(
         stopped["status"] = json!(status);
         stopped["run"]["checkpoint"]["current"] = json!(false);
         owner.lock().unwrap().summary = stopped;
-        // The thread's projection derives stage and state from the refreshed status.
+        // The thread's projection derives stage and state from the refreshed status, and its
+        // team work's attention says the same, not the stale stored status and phase.
         let view = crate::workspace::project_thread(state, actor, thread).await?;
         assert_eq!(view["state"], "Needs you");
         assert_eq!(view["stage"], stage);
+        assert_eq!(
+            view["teamWork"]["attention"]["stage"], stage,
+            "{}",
+            view["teamWork"]
+        );
+        assert_eq!(view["teamWork"]["attention"]["state"], "Needs you");
         assert_eq!(view["phase"], "building");
         assert!(view["prototype"].is_null());
     }

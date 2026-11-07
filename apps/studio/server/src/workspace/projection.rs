@@ -228,20 +228,17 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     // The status takes this detail's source access and questions rather than reading them
     // again. The refresh above can rewrite the evidence only by moving pending inputs' sources
     // into its current ones (`prepare_inputs`), so the sources checked above still cover it.
+    // It words its attention from this refreshed phase and status, once, and the detail's
+    // stage and state are that attention's.
     let view = crate::team_work::ExecutionView {
         source_access,
         asked,
+        phase,
+        execution: result["backend"]["summary"]["status"].as_str(),
     };
     let team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
-    let (stage, status) = lifecycle(
-        phase,
-        result["backend"]["summary"]["status"].as_str(),
-        &team_work["attention"],
-        source_access,
-        asked,
-    );
-    result["stage"] = json!(stage);
-    result["state"] = json!(status);
+    result["stage"] = team_work["attention"]["stage"].clone();
+    result["state"] = team_work["attention"]["state"].clone();
     result["knowledgeProposals"] =
         crate::knowledge_files::acceptance::proposals(state, actor, org, id).await?;
     result["teamWork"] = team_work;

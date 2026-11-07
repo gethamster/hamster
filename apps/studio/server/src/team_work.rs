@@ -78,11 +78,16 @@ pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) ->
 }
 /// What a thread's detail already decided about its viewer and the thread's execution, so its
 /// status reuses that instead of reading the same evidence and questions again.
-pub(crate) struct ExecutionView {
+pub(crate) struct ExecutionView<'a> {
     /// Whether the viewer may read every source artifact of the execution (`source_access`).
     pub(crate) source_access: bool,
     /// Whether an open execution question is assigned to the viewer.
     pub(crate) asked: bool,
+    /// The thread's phase and execution status after the detail's live refresh. The status
+    /// words its stage and state from these instead of the stored ones, so the detail's stage
+    /// and its team work's attention agree and the live status wins.
+    pub(crate) phase: &'a str,
+    pub(crate) execution: Option<&'a str>,
 }
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
@@ -99,7 +104,7 @@ pub(crate) async fn status_with(
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
-    view: Option<ExecutionView>,
+    view: Option<ExecutionView<'_>>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
     // previewHeld: Studio is holding the runtime's suspension while a member uses
@@ -147,8 +152,9 @@ pub(crate) async fn status_with(
             respondents.push(member);
         }
     }
-    // The thread's title, phase and last recorded execution status, as the thread list reads
-    // them, so a status names its thread and gives the same stage and state the list does.
+    // The thread's title, and the phase and last recorded execution status the thread list
+    // reads. Without a detail's `ExecutionView`, the status words its stage and state from
+    // these, as the list does; a detail passes its refreshed phase and status instead.
     // No current path writes that stored status: commands store only their receipts' keys and
     // the detail's live refresh doesn't write back, so for an execution that predates the
     // Run-build retirement, it goes stale as soon as that execution changes state (see
@@ -164,24 +170,23 @@ pub(crate) async fn status_with(
         Some((title, phase, execution)) => (Some(title), phase.as_str(), execution.as_deref()),
         None => (None, "discovery", None),
     };
-    let ExecutionView {
-        source_access,
-        asked,
-    } = match view {
+    let view = match view {
         Some(view) => view,
         None => ExecutionView {
             source_access: crate::workspace::source_access(state, actor, org, thread).await?,
             asked: crate::workspace::open_questions(state, actor, &[thread])
                 .await?
                 .contains(&thread),
+            phase,
+            execution,
         },
     };
     let attention = crate::workspace::thread_attention(
         attention::attention(state, thread, actor).await?,
-        phase,
-        execution,
-        source_access,
-        asked,
+        view.phase,
+        view.execution,
+        view.source_access,
+        view.asked,
     );
     let progress = work.as_ref().map(|r| r.get::<String, _>("progress"));
     let pull_request = match &progress {
