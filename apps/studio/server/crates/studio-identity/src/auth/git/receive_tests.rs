@@ -23,7 +23,7 @@ fn every_command_is_checked_and_original_wire_bytes_are_preserved() {
             }
             carry = commands.feed(Bytes::copy_from_slice(chunk)).unwrap();
         }
-        assert!(commands.main);
+        assert!(commands.refs.contains("refs/heads/main"));
         assert_eq!(commands.refs.len(), 2);
         assert_eq!(&commands.bytes[..], &bytes[..bytes.len() - 8]);
     }
@@ -61,7 +61,10 @@ async fn prelude_returns_without_reading_or_buffering_the_pack() {
     .await
     .unwrap()
     .unwrap();
-    assert!(!result.main);
+    assert_eq!(
+        result.refs,
+        HashSet::from(["refs/heads/feature".to_owned()])
+    );
     assert_eq!(&result.bytes[..], &prefix);
     assert!(result.carry.is_empty());
 }
@@ -204,6 +207,20 @@ async fn postgres_receive_enforces_live_merge_grants_before_forwarding_any_ref()
         drop(calls);
         let audits:i64=sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE actor_id=$1 AND action='git.push.authorized'").bind(user).fetch_one(&pool).await?;
         assert_eq!(audits,2,"empty authentication probes are not push attempts");
+        // Merge Git guards the repository's own base branch, not a branch named main.
+        sqlx::query("UPDATE our_git_repositories SET base_branch='trunk' WHERE id=$1").bind(repository).execute(&pool).await?;
+        let mut trunk = update("refs/heads/trunk"); trunk.extend(b"0000PACK");
+        assert_eq!(receive_request(&state,&headers,Body::from(trunk),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"the base branch needs Merge Git");
+        let mut delete = packet(&format!("{} {} refs/heads/trunk", "1".repeat(40), "0".repeat(40))); delete.extend(b"0000");
+        assert_eq!(receive_request(&state,&request_headers("/team/app.git/git-receive-pack","merger"),Body::from(delete),&config,Some(&identity)).await.err(),Some(StatusCode::FORBIDDEN),"and is never deleted");
+        assert_eq!(received.lock().await.len(),4);
+        let mut main = update("refs/heads/main"); main.extend(b"0000PACK");
+        let response = receive_request(&state,&headers,Body::from(main.clone()),&config,Some(&identity)).await.map_err(|status| anyhow::anyhow!("receive failed: {status}"))?;
+        let _ = axum::body::to_bytes(response.into_body(),1024).await?;
+        let calls = received.lock().await;
+        assert_eq!(calls.len(),5); assert_eq!(calls[4].1,main);
+        assert_eq!(calls[4].0[header::AUTHORIZATION],"Bearer member","another branch named main is an ordinary branch");
+        drop(calls);
         git_task.abort(); identity_task.abort(); Ok(())
     }).await
 }
@@ -284,7 +301,7 @@ async fn invalid_server_merger_credential_does_not_reject_the_users_credential()
 async fn empty_rpc_probe_preserves_bytes_without_requesting_merge_authority() {
     let probe = read_commands(Body::from("0000")).await.unwrap();
     assert_eq!(&probe.bytes[..], b"0000");
-    assert!(!probe.main);
+    assert!(probe.refs.is_empty());
     assert!(probe.updates.is_empty());
     assert!(probe.carry.is_empty());
     assert!(

@@ -27,14 +27,16 @@ and suspended membership apply to Git as they do to other project operations.
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
 | Write Git | Push branches permitted by the Git host and submit changes for review |
-| Merge Git | Push fast-forward updates to `main` and approve reviewed Source changes or imported revisions |
+| Merge Git | Push fast-forward updates to the repository's base branch and approve reviewed Source changes or imported revisions |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
-workflow. A person with both Write Git and Merge Git can push a fast-forward
-update directly to `main`, without creating a Studio thread. Every push checks
-the current project grants; a multi-ref push that includes `main` requires Merge
-Git before any ref is forwarded. Branch-only pushes require Write Git.
-Studio refuses any push that deletes `main`, whatever the pusher's grants.
+workflow. The base branch is the one the repository was enrolled or created with
+(`main` unless chosen otherwise). A person with both Write Git and Merge Git can
+push a fast-forward update directly to it, without creating a Studio thread. Every
+push checks the current project grants; a multi-ref push that includes the base
+branch requires Merge Git before any ref is forwarded. Other branches, including
+one named `main` in a repository whose base branch differs, require Write Git.
+Studio refuses any push that deletes the base branch, whatever the pusher's grants.
 Force-pushes, branch deletion, and protected tag rewrites remain prohibited by
 the Git host. GitHub retains its existing authorization.
 
@@ -61,17 +63,17 @@ The receive-pack route also passes through Studio, which reads only the bounded
 Git command prelude and streams the pack unchanged. Configure the existing
 `STUDIO_OUR_GIT_MERGE_TOKEN` and list its authenticated service principal in
 `STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON`. This separate service list names
-installation principals allowed to merge, not people. Keep the host's `main`
+installation principals allowed to merge, not people. Keep the host's base-branch
 create and update rule restricted to those merger services, remove human bypass
-lists, and give no principal a bypass for deleting `main`. Repositories Studio
-created before its `system-source-no-delete` rule existed carry a `system-source-main`
-rule that also lists `delete` with the merger bypass; replace it with the rules
-repository creation now sets.
-An authorized human `main` push uses that merger credential only after the
+lists, and give no principal a bypass for deleting the base branch. Repositories
+Studio created before its `system-source-no-delete` rule existed carry a
+`system-source-main` rule that also lists `delete` with the merger bypass; replace
+it with the rules repository creation now sets.
+An authorized human base-branch push uses that merger credential only after the
 current Write Git and Merge Git checks. Studio records the human actor and ref
 commands as an authorized attempt; the Git receive result determines whether
 the push actually succeeded. Other host protections still evaluate normally.
-The merger principal must not bypass protected refs beyond `main`.
+The merger principal must not bypass protected refs beyond the base branch.
 
 Install the receive-pack proxy before any broader canonical-repository nginx
 regex; route both URL families through it. Keep request buffering disabled.

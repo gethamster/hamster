@@ -38,21 +38,19 @@ async fn receive_request(
     let prelude = tokio::time::timeout(Duration::from_secs(30), read_commands(body))
         .await
         .map_err(|_| StatusCode::REQUEST_TIMEOUT)??;
-    // Merge Git advances the base branch; it never deletes it, for anyone.
-    if prelude.deletes("refs/heads/main") {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let actor = authorize_verified(
+    let bases = base_refs(
         state,
-        &headers,
-        config,
-        identity,
-        &target,
-        &principal,
-        prelude.main,
+        target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
     )
     .await?;
-    let delegated = if prelude.main && actor.is_some() {
+    // Merge Git advances the base branch; it never deletes it, for anyone.
+    if bases.iter().any(|base| prelude.deletes(base)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let base = bases.iter().any(|base| prelude.refs.contains(base));
+    let actor =
+        authorize_verified(state, &headers, config, identity, &target, &principal, base).await?;
+    let delegated = if base && actor.is_some() {
         Some(merger_authorization(&client, config).await?)
     } else {
         None
@@ -76,6 +74,20 @@ async fn receive_request(
         delegated,
     )
     .await
+}
+
+/// The refs of the base branches Studio guards in `repository`: each Our Git
+/// enrollment of it names one, and every one of them needs Merge Git. A repository
+/// Studio never enrolled has none; humans cannot push to it (`scope`), and installation
+/// services keep their host-level authority there.
+async fn base_refs(state: &AppState, repository: &str) -> Result<Vec<String>, StatusCode> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT 'refs/heads/'||base_branch FROM our_git_repositories WHERE full_name=$1",
+    )
+    .bind(repository)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
 fn normalized_headers(headers: &HeaderMap) -> Result<HeaderMap, StatusCode> {
@@ -158,7 +170,7 @@ struct Prelude {
     bytes: Bytes,
     carry: Bytes,
     stream: BodyDataStream,
-    main: bool,
+    refs: HashSet<String>,
     updates: Vec<serde_json::Value>,
 }
 impl Prelude {
@@ -179,7 +191,6 @@ struct Commands {
     cursor: usize,
     length: Option<usize>,
     refs: HashSet<String>,
-    main: bool,
     updates: Vec<serde_json::Value>,
 }
 impl Commands {
@@ -214,7 +225,6 @@ impl Commands {
                     if self.refs.len() >= MAX_COMMANDS || !self.refs.insert(name.to_owned()) {
                         return Err(StatusCode::BAD_REQUEST);
                     }
-                    self.main |= name == "refs/heads/main";
                     self.updates
                         .push(serde_json::json!({"ref":name,"old":old,"new":new}));
                 }
@@ -289,7 +299,7 @@ async fn read_commands(body: Body) -> Result<Prelude, StatusCode> {
                 bytes: commands.bytes.freeze(),
                 carry,
                 stream: input,
-                main: commands.main,
+                refs: commands.refs,
                 updates: commands.updates,
             });
         }
