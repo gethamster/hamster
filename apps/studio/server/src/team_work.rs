@@ -151,6 +151,15 @@ pub(crate) async fn status(
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
+/// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
+/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/instructions.md);
+/// a branch naming the whole thread id is its own too. Another thread's pull request linked
+/// in its summary isn't. Both the source-change card (which offers Approve and merge) and
+/// the walkthrough on the pull request decide by this one rule.
+pub(crate) fn delivery_branch(branch: &str, thread: Uuid) -> bool {
+    let id = thread.to_string();
+    branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)
+}
 /// Marks the project's threads whose summary links the pull request `url` as changed, so the
 /// events sweep re-reads them and announces its merge: a pull request merging is no team-work
 /// change of its own.
@@ -1464,6 +1473,37 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pull_request_is_the_threads_only_on_its_delivery_branch() {
+        let thread: Uuid = "4ab24ef5-c3dd-4e44-b42d-8a34254dad5c".parse().unwrap();
+        for branch in [
+            "system/4ab24ef5-green-get-started-button",
+            "feature/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c",
+        ] {
+            assert!(delivery_branch(branch, thread), "{branch}");
+        }
+        for branch in [
+            "system/4ab24ef-green",
+            "system/4ab24ef5c3dd",
+            "system/4ab24ef5x",
+            "system/4ab24e-green",
+            "system/4ab24ef6-green",
+            "feature/4ab24ef5-green",
+            "main",
+        ] {
+            assert!(!delivery_branch(branch, thread), "{branch}");
+        }
+        // The agent mints the branch from its instructions, so they name the same length.
+        let instructions = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../agent/delivery/instructions.md"
+        ))
+        .unwrap();
+        assert!(
+            instructions.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
+            "the delivery instructions name the branch delivery_branch accepts"
+        );
+    }
     #[test]
     fn workspace_observations_follow_replacements_and_new_sessions() {
         let prior =

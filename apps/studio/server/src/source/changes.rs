@@ -424,14 +424,6 @@ fn stale() -> AppError {
     AppError::Conflict("Source changed. Review the current revision before approving it.".into())
 }
 
-/// Whether a pull request's head branch is this thread's own: the delivery agent names it
-/// `system/<short thread id>-<slug>` (apps/agent/delivery/instructions.md); a branch naming the
-/// whole thread id is its own too. Another thread's pull request linked in its summary isn't.
-fn delivery_branch(branch: &str, thread: Uuid) -> bool {
-    let id = thread.to_string();
-    branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)
-}
-
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
@@ -464,7 +456,7 @@ pub(crate) async fn thread_change(
                     Some((repository, number)) => {
                         let change =
                             github::detail(&member, org, project, repository, number, true).await?;
-                        delivery_branch(&change.branch, thread).then_some(change)
+                        crate::team_work::delivery_branch(&change.branch, thread).then_some(change)
                     }
                     None => None,
                 },
@@ -626,21 +618,6 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A thread's pull request is its own only on its delivery branch.
-    #[test]
-    fn a_pull_request_is_a_thread_change_only_on_its_delivery_branch() {
-        let thread: Uuid = "1a2b3c4d-0000-4000-8000-00000000000a".parse().unwrap();
-        for (branch, own) in [
-            ("system/1a2b3c4d-csv-export", true),
-            ("feature/1a2b3c4d-0000-4000-8000-00000000000a", true),
-            ("system/1a2b3c4e-csv-export", false),
-            ("system/1a2b3c4dx", false),
-            ("main", false),
-        ] {
-            assert_eq!(delivery_branch(branch, thread), own, "{branch}");
-        }
-    }
     #[test]
     fn change_ids_are_bounded_provider_identities() {
         assert!(matches!(

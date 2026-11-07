@@ -42,7 +42,7 @@ paste or paraphrase their content) and asks the session to run the
 repository's own tests (`node --test` for /sandbox/app), or, when it has none, its
 own build or check command, named in the task.
 For a repository, the task also asks the session to work on a new branch named
-`system/<short thread id>-<short slug>` from the default branch, commit with a
+`system/<first 8 characters of the thread id>-<short slug>` from the default branch, commit with a
 clear message, `git push -u origin` that branch and open a pull request with
 `gh pr create` whose body is for a human reviewer: what changed and why, in plain
 words, and how it was validated. Name the accepted scope by its title; leave out

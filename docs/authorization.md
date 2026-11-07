@@ -166,7 +166,8 @@ project repository's contents and pull requests: a parentless commit of the PNGs
 under `refs/system/screenshots/<thread>` (outside branches and tags) and one marked
 Walkthrough section in the description, linking them by commit under their escaped
 captions. It does so only
-for a pull request from the thread's own `system/<short thread id>` branch in that
+for a pull request from the thread's own `system/<first 8 characters of the thread id>-…`
+branch (or one naming the full thread id) in that
 repository, and a failure never touches the completion. GitHub's attachment upload
 accepts no third-party App token, so the thread itself never uploads them.
 

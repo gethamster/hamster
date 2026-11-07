@@ -61,7 +61,9 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
     let pull = app.pull_request(&token, &full_name, number).await?;
     // Only the thread's own pull request, from its branch in this repository: the summary is
     // the agent's text, and names nothing Studio would otherwise change.
-    if pull.head_repository != repository || !thread_branch(&pull.head_ref, thread) {
+    if pull.head_repository != repository
+        || !crate::team_work::delivery_branch(&pull.head_ref, thread)
+    {
         tracing::warn!(%thread, number, "The pull request the thread names isn't from its branch; its screenshots stay off it");
         return Ok(());
     }
@@ -97,15 +99,6 @@ async fn add(state: &AppState, org: Uuid, thread: Uuid) -> AppResult<()> {
             .await?;
     }
     Ok(())
-}
-
-/// Whether `branch` is the thread's: `system/<short thread id>-<slug>`, the id at least 7
-/// hex digits from its start.
-fn thread_branch(branch: &str, thread: Uuid) -> bool {
-    branch
-        .strip_prefix("system/")
-        .map(|rest| rest.split('-').next().unwrap_or_default())
-        .is_some_and(|short| short.len() >= 7 && thread.simple().to_string().starts_with(short))
 }
 
 /// The marked Walkthrough section: each (item, image URL) in order under its caption, a
@@ -261,26 +254,6 @@ mod tests {
             "https://github.com/acme/app/pull/x",
         ] {
             assert_eq!(pull_request_number(url), None, "{url}");
-        }
-    }
-
-    #[test]
-    fn only_the_threads_own_branch_gets_its_screenshots() {
-        let thread = Uuid::parse_str("4ab24ef5-c3dd-4e44-b42d-8a34254dad5c").unwrap();
-        for branch in [
-            "system/4ab24ef5-green-get-started-button",
-            "system/4ab24ef-green",
-            "system/4ab24ef5c3dd",
-        ] {
-            assert!(thread_branch(branch, thread), "{branch}");
-        }
-        for branch in [
-            "system/4ab24e-green",
-            "system/5ab24ef5-green",
-            "feature/4ab24ef5-green",
-            "main",
-        ] {
-            assert!(!thread_branch(branch, thread), "{branch}");
         }
     }
 }
