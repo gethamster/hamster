@@ -23,6 +23,7 @@ use crate::{
     agent_access::{self, Grant},
     error::{AppError, AppResult},
 };
+use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -384,17 +385,7 @@ pub(crate) async fn system_graph(
             Vec::new(),
         )));
     };
-    let snapshot = load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
-    Ok(graph::cached(project, revision, || {
-        graph::Graph::build(
-            revision,
-            snapshot
-                .files
-                .iter()
-                .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
-                .collect(),
-        )
-    }))
+    retrieval::published_graph(state, project, Some(revision), &Storage::configured()?).await
 }
 
 /// Trusted identity supplied by either the existing grant boundary or native context.
@@ -506,20 +497,37 @@ async fn authorize_file(
     Ok(())
 }
 
+async fn readable_files(
+    state: &AppState,
+    authority: &Authority<'_>,
+    ids: Vec<Uuid>,
+) -> AppResult<BTreeSet<Uuid>> {
+    let visible: Vec<Option<Uuid>> = futures::stream::iter(ids)
+        .map(|id| async move {
+            match authorize_file(state, authority, id, "read").await {
+                Ok(()) => Ok(Some(id)),
+                Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+        .buffer_unordered(8)
+        .try_collect()
+        .await?;
+    Ok(visible.into_iter().flatten().collect())
+}
+
 async fn filter_snapshot(
     state: &AppState,
     authority: &Authority<'_>,
     snapshot: &mut Snapshot,
 ) -> AppResult<()> {
-    let mut visible = Vec::with_capacity(snapshot.files.len());
-    for file in std::mem::take(&mut snapshot.files) {
-        match authorize_file(state, authority, file.0, "read").await {
-            Ok(()) => visible.push(file),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    snapshot.files = visible;
+    let visible = readable_files(
+        state,
+        authority,
+        snapshot.files.iter().map(|file| file.0).collect(),
+    )
+    .await?;
+    snapshot.files.retain(|file| visible.contains(&file.0));
     Ok(())
 }
 
@@ -1137,12 +1145,15 @@ pub(crate) async fn load_unchecked(
             "Published manifest identity mismatch.".into(),
         ));
     }
-    let mut files = Vec::with_capacity(manifest.files.len());
-    for file in manifest.files {
-        let bytes = storage.read(&file.object).await?;
-        let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
-        files.push((file.id, file.path, content, file.object));
-    }
+    let files = futures::stream::iter(manifest.files)
+        .map(|file| async move {
+            let bytes = storage.read(&file.object).await?;
+            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+            Ok::<_, AppError>((file.id, file.path, content, file.object))
+        })
+        .buffered(8)
+        .try_collect()
+        .await?;
     Ok(Snapshot {
         revision,
         parent_revision: manifest.parent_revision,

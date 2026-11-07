@@ -25,6 +25,10 @@ impl ObjectRef {
 }
 
 impl Storage {
+    pub(super) fn identity(&self) -> &str {
+        &self.identity
+    }
+
     /// Configure the owning service, never the agent workload, with S3 credentials.
     pub fn configured() -> AppResult<Self> {
         let env = |key| {

@@ -1087,3 +1087,17 @@ fn selection_without_terms_is_unchanged_by_request_text() {
     assert!(read.vocabulary.is_empty());
     assert!(c.graph.vocabulary().is_empty());
 }
+
+#[test]
+fn graph_cache_separates_projects_revisions_and_storage() {
+    let project = Uuid::new_v4();
+    let revision = Uuid::new_v4();
+    let cached = graph::cached(project, revision, "store-a", || {
+        graph::Graph::build(revision, Vec::new())
+    });
+    let hit = graph::cached_graph(project, revision, "store-a").unwrap();
+    assert!(std::sync::Arc::ptr_eq(&cached, &hit));
+    assert!(graph::cached_graph(project, revision, "store-b").is_none());
+    assert!(graph::cached_graph(project, Uuid::new_v4(), "store-a").is_none());
+    assert!(graph::cached_graph(Uuid::new_v4(), revision, "store-a").is_none());
+}

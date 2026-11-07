@@ -55,6 +55,34 @@ struct Neighbors {
 
 const STANDINGS: [&str; 4] = ["accepted", "proposed", "historical", "reference"];
 
+/// Reuses an immutable published graph before reading any object-store content.
+/// The current head is resolved for every request that does not pin a revision.
+pub(super) async fn published_graph(
+    state: &AppState,
+    project: Uuid,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<Arc<Graph>> {
+    let revision = match revision {
+        Some(revision) => revision,
+        None => head(state, project).await?.ok_or(AppError::NotFound)?,
+    };
+    if let Some(graph) = graph::cached_graph(project, revision, storage.identity()) {
+        return Ok(graph);
+    }
+    let snapshot = load_unchecked(state, project, Some(revision), storage).await?;
+    Ok(graph::cached(project, revision, storage.identity(), || {
+        Graph::build(
+            revision,
+            snapshot
+                .files
+                .into_iter()
+                .map(|(id, path, content, _)| (id, path, content))
+                .collect(),
+        )
+    }))
+}
+
 /// Builds (or reuses) the derived graph for an authorized exact revision.
 pub(crate) async fn graph_at(
     state: &AppState,
@@ -63,31 +91,21 @@ pub(crate) async fn graph_at(
     storage: &Storage,
 ) -> AppResult<Arc<Graph>> {
     authorize(state, authority, "read").await?;
-    let mut snapshot = load_unchecked(state, authority.project_id, revision, storage).await?;
-    let revision = snapshot.revision;
-    let graph = graph::cached(authority.project_id, revision, || {
-        Graph::build(
-            revision,
-            snapshot
-                .files
-                .iter()
-                .map(|(id, path, content, _)| (*id, path.clone(), content.clone()))
-                .collect(),
-        )
-    });
-    // Cache only caller-independent data. Rebuild the caller's view after checking
-    // live resource policies so warmed graphs cannot retain revoked access.
-    filter_snapshot(state, authority, &mut snapshot).await?;
+    let graph = published_graph(state, authority.project_id, revision, storage).await?;
+    // Only immutable corpus data is cached. Every read checks each file's current
+    // policy before deriving the caller's view, including on a warm cache hit.
+    let visible = readable_files(state, authority, graph.nodes.keys().copied().collect()).await?;
     authorize(state, authority, "read").await?;
-    if snapshot.files.len() == graph.nodes.len() {
+    if visible.len() == graph.nodes.len() {
         return Ok(graph);
     }
     Ok(Arc::new(Graph::build(
-        revision,
-        snapshot
-            .files
-            .into_iter()
-            .map(|(id, path, content, _)| (id, path, content))
+        graph.revision,
+        graph
+            .nodes
+            .values()
+            .filter(|node| visible.contains(&node.id))
+            .map(|node| (node.id, node.path.clone(), node.content.clone()))
             .collect(),
     )))
 }
