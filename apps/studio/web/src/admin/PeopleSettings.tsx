@@ -23,6 +23,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const busy = identityBusy || membershipBusy;
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
   const recoveryId = useId();
@@ -91,7 +92,10 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       </FormSection>
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
-        <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`} actions={<Button variant="secondary" disabled={busy} onClick={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setNotice('Invitation revoked.'); })}>Revoke invitation</Button>} />)}</DividedList>
+        <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}
+          actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
+          panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${invitation.subject}`} message={`Revoke the invitation for ${invitation.subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) { setConfirmRevoke(null); setNotice('Invitation revoked.'); } })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
