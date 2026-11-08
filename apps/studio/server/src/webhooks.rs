@@ -4,7 +4,8 @@
 //! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
 //! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
 //! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
-//! webhooks reuse it unchanged.
+//! webhooks reuse it unchanged. `cargo dev` explicitly allows loopback callbacks
+//! on a loopback-bound server with a local origin; signatures and delivery checks remain.
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
@@ -188,12 +189,13 @@ pub enum Delivery {
     Failed(Failure),
 }
 
-/// Which callback addresses may be contacted. Production is always [`AddressPolicy::Public`].
+/// Which callback addresses may be contacted. Default installations use public HTTPS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddressPolicy {
     Public,
-    /// Tests only: plain HTTP to a loopback listener.
-    #[cfg(test)]
+    /// Explicit local-development server: public HTTPS plus loopback callbacks.
+    Development,
+    /// Plain HTTP must resolve entirely to loopback, even in development.
     Loopback,
 }
 
@@ -212,7 +214,39 @@ impl Default for Sender {
     }
 }
 
+fn loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 impl Sender {
+    /// cargo dev opts in explicitly, and only a loopback-bound, local-origin server
+    /// can honor the opt-in. Ordinary installations keep public HTTPS callbacks.
+    pub fn for_config(config: &crate::config::Config) -> Self {
+        Self::development(
+            studio_core::env::var("STUDIO_DEV_WEBHOOKS").as_deref() == Ok("loopback"),
+            config.bind,
+            config.origin(),
+        )
+    }
+
+    fn development(enabled: bool, bind: SocketAddr, origin: &str) -> Self {
+        let local = enabled
+            && bind.ip().is_loopback()
+            && url::Url::parse(origin).is_ok_and(|url| loopback_host(&url));
+        Self {
+            policy: if local {
+                AddressPolicy::Development
+            } else {
+                AddressPolicy::Public
+            },
+            retry_waits: RETRY_WAITS,
+        }
+    }
     /// Tests only: deliver to a loopback HTTP listener without waiting between retries.
     #[cfg(test)]
     pub fn loopback() -> Self {
@@ -227,7 +261,9 @@ impl Sender {
         let parsed = url::Url::parse(url).context("invalid callback URL")?;
         let scheme_ok = match self.policy {
             AddressPolicy::Public => parsed.scheme() == "https",
-            #[cfg(test)]
+            AddressPolicy::Development => {
+                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback_host(&parsed))
+            }
             AddressPolicy::Loopback => parsed.scheme() == "http",
         };
         if !scheme_ok {
@@ -347,6 +383,15 @@ impl Sender {
 
     /// A client that connects only to a vetted address of the URL's host.
     async fn pinned(&self, url: &url::Url) -> Result<reqwest::Client> {
+        let loopback = Self {
+            policy: AddressPolicy::Loopback,
+            retry_waits: self.retry_waits,
+        };
+        let addresses = if self.policy == AddressPolicy::Development && url.scheme() == "http" {
+            &loopback
+        } else {
+            self
+        };
         let port = url
             .port_or_known_default()
             .context("callback has no port")?;
@@ -356,12 +401,12 @@ impl Sender {
             .connect_timeout(CONNECT_TIMEOUT);
         match url.host().context("callback has no host")? {
             url::Host::Domain(host) => {
-                let address = self.vetted_address(host, port).await?;
+                let address = addresses.vetted_address(host, port).await?;
                 // Connect to the vetted address only; TLS still verifies the host name.
                 client = client.resolve(host, address);
             }
-            url::Host::Ipv4(ip) => self.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
-            url::Host::Ipv6(ip) => self.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
+            url::Host::Ipv4(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V4(ip)])?,
+            url::Host::Ipv6(ip) => addresses.vet(&ip.to_string(), &[IpAddr::V6(ip)])?,
         }
         Ok(client.build()?)
     }
@@ -417,7 +462,7 @@ impl Sender {
     fn vet(&self, host: &str, ips: &[IpAddr]) -> Result<()> {
         let allowed = |ip: IpAddr| match self.policy {
             AddressPolicy::Public => is_public(ip),
-            #[cfg(test)]
+            AddressPolicy::Development => is_public(ip) || ip.is_loopback(),
             AddressPolicy::Loopback => ip.is_loopback(),
         };
         if let Some(bad) = ips.iter().find(|ip| !allowed(**ip)) {

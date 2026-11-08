@@ -572,7 +572,7 @@ pub async fn handle(
     let (operation, result) = if method == "events/subscribe" {
         (
             "events.subscribe",
-            subscribe(&scoped, grant, &params, &Sender::default()).await,
+            subscribe(&scoped, grant, &params, &Sender::for_config(&state.config)).await,
         )
     } else {
         (

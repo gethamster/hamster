@@ -87,7 +87,7 @@ pub(super) struct Outgoing {
 
 /// Runs forever, one sweep per interval.
 pub async fn run(state: AppState) {
-    let sender = Sender::default();
+    let sender = Sender::for_config(&state.config);
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

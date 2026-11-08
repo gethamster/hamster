@@ -217,6 +217,13 @@ installation"). A quick tunnel's name changes every time it starts, so keep the
 tunnel running for the whole test, or start a fresh slot with the new origin.
 A named Cloudflare tunnel gives a stable hostname that survives restarts.
 
+`cargo dev` enables local webhook receivers at `http://localhost`, `http://127.0.0.1`
+and IPv6 loopback addresses, so MCP Events can be evaluated without a public tunnel.
+It sets `STUDIO_DEV_WEBHOOKS=loopback` only for its Studio process. Studio honors
+that setting only with a loopback bind and local public origin. Normal installations
+retain HTTPS/public-address checks; challenge verification, signatures, DNS address
+checks, redirect refusal and retry behavior still apply locally.
+
 ## Installation commands
 
 From the repository root, run `cargo run --locked --bin system -- --help`. Installed commands retain their existing behavior. `system resources export DIRECTORY` exports the embedded Compose, Helm, and example resources without needing a checkout. Private installation state must remain outside the entire source checkout.

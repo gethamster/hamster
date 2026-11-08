@@ -82,7 +82,14 @@ pub async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    execute_with(state, grant, operation, args, &Sender::default()).await
+    execute_with(
+        state,
+        grant,
+        operation,
+        args,
+        &Sender::for_config(&state.config),
+    )
+    .await
 }
 
 pub(super) async fn execute_with(
@@ -150,7 +157,7 @@ async fn save(
     Json(input): Json<Webhook>,
 ) -> AppResult<Json<Value>> {
     let grant = owned(&state, &user, id).await?;
-    configure(&state, &grant, input, &Sender::default()).await?;
+    configure(&state, &grant, input, &Sender::for_config(&state.config)).await?;
     agent_access::audit_operation(&state, &grant, "events.webhook.save", &json!({}), true).await?;
     show(State(state), user, Path(id)).await
 }
