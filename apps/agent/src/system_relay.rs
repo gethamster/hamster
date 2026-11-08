@@ -22,18 +22,6 @@ pub(crate) fn url() -> String {
     format!("http://127.0.0.1:{}/", system_identity::SYSTEM_RELAY_PORT)
 }
 
-/// A peer's response ran past the reader's limit: it answered, unlike a broken read.
-#[derive(Debug)]
-pub(crate) struct TooLarge;
-
-impl std::fmt::Display for TooLarge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("response too large")
-    }
-}
-
-impl std::error::Error for TooLarge {}
-
 /// Bound a peer's response while reading, including chunked bodies.
 pub(crate) async fn read_body(
     mut response: reqwest::Response,
@@ -41,9 +29,10 @@ pub(crate) async fn read_body(
 ) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if chunk.len() > limit.saturating_sub(bytes.len()) {
-            return Err(TooLarge.into());
-        }
+        anyhow::ensure!(
+            chunk.len() <= limit.saturating_sub(bytes.len()),
+            "response too large"
+        );
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)

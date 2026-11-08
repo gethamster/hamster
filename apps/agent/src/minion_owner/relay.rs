@@ -193,10 +193,11 @@ impl Callbacks {
             Err(_) => None,
         };
         // Studio's own answers, a refusal included, pass through as they are, as do the
-        // vault callback's own 502 when System's authorize step fails and the ingress's
-        // 4xx for a callback it will not forward. A forwarded callback that got no answer
-        // (no connection, a timeout, a broken reply) is a 503 even when Studio may have
-        // acted, unlike the model relay, which says whether the broker may have the call.
+        // vault callback's own 502 when System's authorize step fails, the ingress's 4xx
+        // for a callback it will not forward and its `answered` status for a reply it
+        // cannot carry back. A forwarded callback that got no answer (no connection, no
+        // status in time) is a 503 even when Studio may have acted, unlike the model
+        // relay, which says whether the broker may have the call.
         // A callback is a Studio operation, not a paid provider send, and this cannot tell
         // a restarting Studio from a lost reply, so it lets the caller wait and retry. The
         // known cost: a relayed reservation Studio took but did not answer leaves an
@@ -549,9 +550,9 @@ mod tests {
 
     /// The owner's own refusal of a callback it will not forward is final, so the caller
     /// fails at once instead of waiting it out as an outage (`model_broker` waits out
-    /// 502-504). A reply it cannot carry (not UTF-8, over the limit) keeps Studio's
-    /// status, apart from a success, which becomes a final 500. A Studio that gives no
-    /// answer to a forwarded callback, or breaks off its reply, is still a 503.
+    /// 502-504). A reply it cannot carry (not UTF-8, over the limit, broken off after its
+    /// status) keeps Studio's status, apart from a success, which becomes a final 500. A
+    /// Studio that gives no answer to a forwarded callback is still a 503.
     #[tokio::test]
     async fn a_callback_the_owner_refuses_is_a_4xx_and_an_unanswered_one_is_503() {
         async fn studio(status: u16, body: Vec<u8>) -> MockServer {
@@ -642,8 +643,8 @@ mod tests {
                 truncated,
                 callback.clone(),
                 None,
-                503,
-                "Studio breaks off its reply",
+                500,
+                "Studio breaks off its successful reply",
             ),
             (down, callback, None, 503, "Studio refuses the connection"),
         ] {

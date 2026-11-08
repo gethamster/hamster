@@ -217,25 +217,22 @@ impl Ingress {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("application/json")
             .to_owned();
-        let body = match crate::system_relay::read_body(response, LIMIT).await {
-            Ok(body) => body,
-            Err(error) if error.is::<crate::system_relay::TooLarge>() => {
-                return Ok(reply(
-                    answered(status),
-                    "application/json",
-                    Bytes::from(r#"{"error":"Studio's reply is too large"}"#),
-                ));
-            }
-            Err(error) => return Err(error),
+        let Ok(body) = crate::system_relay::read_body(response, LIMIT).await else {
+            return Ok(reply(
+                answered(status),
+                "application/json",
+                Bytes::from(r#"{"error":"Studio's reply could not be read"}"#),
+            ));
         };
         Ok(reply(status, &content_type, Bytes::from(body)))
     }
 }
 
-/// The status for a reply Studio gave that the host cannot carry back. Studio answered,
-/// so its status stands: a refusal stays final and an outage is still waited out. A
-/// success the caller cannot read is a final failure, as it is on the direct transport,
-/// so the caller reconciles its operation ID.
+/// The status for a reply Studio gave that the host cannot carry back: not UTF-8, over the
+/// limit, or broken off after its status. Studio answered, so its status stands: a refusal
+/// stays final and an outage is still waited out. A success the caller cannot read is a
+/// final failure, as it is on the direct transport, so the caller reconciles its operation
+/// ID instead of sending it again (a second reservation or charge).
 fn answered(status: StatusCode) -> StatusCode {
     if status.is_success() {
         StatusCode::INTERNAL_SERVER_ERROR
