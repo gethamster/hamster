@@ -4,7 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--archive-extra <project>] [--apply <confirmation>]]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
         ["transcripts", "backfill"] => backfill().await,
         ["memory", "reindex"] => reindex_memory().await,
         ["foundry", "cutover", org, actor] => foundry_cutover(org, actor, None, None).await,
-        ["foundry", "cutover", org, actor, "--archive-extra", project] => {
+        ["foundry", "cutover", org, actor, "--keep-extra", project] => {
             foundry_cutover(org, actor, Some(project), None).await
         }
         ["foundry", "cutover", org, actor, "--apply", confirmation] => {
@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
             "cutover",
             org,
             actor,
-            "--archive-extra",
+            "--keep-extra",
             project,
             "--apply",
             confirmation,
@@ -62,7 +62,7 @@ async fn main() -> anyhow::Result<()> {
 async fn foundry_cutover(
     org: &str,
     actor: &str,
-    extra_project: Option<&str>,
+    retained_project: Option<&str>,
     confirmation: Option<&str>,
 ) -> anyhow::Result<()> {
     let pool = PgPoolOptions::new()
@@ -74,7 +74,7 @@ async fn foundry_cutover(
         &pool,
         org.parse()?,
         actor.parse()?,
-        extra_project.map(str::parse).transpose()?,
+        retained_project.map(str::parse).transpose()?,
         confirmation,
     )
     .await?;
