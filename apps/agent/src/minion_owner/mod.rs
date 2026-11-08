@@ -1497,6 +1497,26 @@ impl Owner {
             }
         }
         if allow_wake
+            && let Some(revision) = self.config.workspace_image_revision.clone()
+            && let Some(record) = prior.as_ref().filter(|record| {
+                record.sandbox_id.is_some()
+                    && record.workspace_image_revision.as_ref() != Some(&revision)
+            })
+        {
+            let target_name = cleanup::next_name(&record.name, generation)?;
+            self.store.update(&key, |r| Record {
+                promotion: Some(state::Promotion {
+                    target_name,
+                    target_id: None,
+                    generation,
+                    requests: vec![],
+                    workspace_image_revision: Some(revision),
+                }),
+                ..r
+            })?;
+            return self.promote(work).await;
+        }
+        if allow_wake
             && prior
                 .as_ref()
                 .filter(|record| {

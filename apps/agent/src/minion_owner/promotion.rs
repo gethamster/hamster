@@ -1,4 +1,4 @@
-//! Durable replacement of a normal environment after a Docker capability request.
+//! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
 use super::state::Promotion;
 use super::{Create, ENTRY, Owner, Record, compact, text, workspace_key};
@@ -24,6 +24,33 @@ pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec
         "-c".into(),
         format!("{HELPER} run {id} '{arguments}'; exec /usr/local/bin/kata-workspace hold {id}"),
     ])
+}
+
+/// Transfer preserves mutable runtime state, while these two directories belong to
+/// the destination image. Keep their snapshot until the owner commits the transfer.
+fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
+    let script = if restore {
+        r#"test -f "$1/ready"
+rm -rf "$2/.adam/compile" "$2/.adam/discovery"
+cp -a "$1/compile" "$2/.adam/compile"
+cp -a "$1/discovery" "$2/.adam/discovery""#
+    } else {
+        r#"if [ ! -f "$1/ready" ]; then
+    rm -rf "$1"
+    mkdir -m 700 "$1"
+    cp -a "$2/.adam/compile" "$1/compile"
+    cp -a "$2/.adam/discovery" "$1/discovery"
+    touch "$1/ready"
+fi"#
+    };
+    vec![
+        "sh".into(),
+        "-ec".into(),
+        script.into(),
+        "sh".into(),
+        snapshot.into(),
+        "/sandbox".into(),
+    ]
 }
 
 impl Owner {
@@ -78,6 +105,7 @@ impl Owner {
                     target_id: None,
                     generation,
                     requests,
+                    workspace_image_revision: None,
                 }),
                 ..r
             })?;
@@ -114,16 +142,28 @@ impl Owner {
             .authority
             .clone()
             .context("source authority missing")?;
+        let image_update = intent.workspace_image_revision.is_some();
         ensure!(
-            source_authority.runtime == Runtime::Standard,
+            image_update || source_authority.runtime == Runtime::Standard,
             "only normal sandboxes are promoted"
         );
+        if image_update {
+            ensure!(workspace, "only workspace images are refreshed");
+            ensure!(
+                intent.workspace_image_revision == self.config.workspace_image_revision,
+                "workspace image changed during transfer"
+            );
+        }
         let source_id = source
             .sandbox_id
             .as_deref()
             .context("source sandbox identity missing")?;
         let target_authority = Authority {
-            runtime: Runtime::Docker,
+            runtime: if image_update {
+                source_authority.runtime
+            } else {
+                Runtime::Docker
+            },
             ..source_authority.clone()
         };
         let providers = self.environment_providers(work, workspace, &source_authority.actor);
@@ -189,6 +229,13 @@ impl Owner {
             anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
         }
         if intent.target_id.is_none() {
+            let argv = if workspace {
+                vec![ENTRY, "/usr/local/bin/system-agent"]
+            } else {
+                vec![ENTRY]
+            };
+            let command = command(&intent.target_name, target_authority.runtime, &argv)?;
+            let command = command.iter().map(String::as_str).collect::<Vec<_>>();
             let (target, report) = self
                 .placement
                 .create_with_start_image(
@@ -197,13 +244,11 @@ impl Owner {
                         request_id: Some(&operation),
                         name: &intent.target_name,
                         template: &template,
-                        policy: self.config.placement_policy(Runtime::Docker, workspace)?,
+                        policy: self
+                            .config
+                            .placement_policy(target_authority.runtime, workspace)?,
                         providers: &providers,
-                        command: if workspace {
-                            &[ENTRY, "/usr/local/bin/system-agent"]
-                        } else {
-                            &[ENTRY]
-                        },
+                        command: &command,
                     },
                 )
                 .await?;
@@ -213,7 +258,7 @@ impl Owner {
                 start_image: report.map(|report| super::state::StartImage {
                     sandbox_id: target.id,
                     report,
-                    promoted: true,
+                    promoted: !image_update,
                 }),
                 ..r
             })?;
@@ -230,7 +275,19 @@ impl Owner {
         self.placement
             .start(&source_authority, &source.name, source_id)
             .await?;
+        let definitions = format!("/tmp/system-image-{operation}");
         let transfer = async {
+            if image_update {
+                self.placement
+                    .exec(
+                        &target_authority,
+                        &intent.target_name,
+                        target_id,
+                        definition_command(&definitions, false),
+                        vec![],
+                    )
+                    .await?;
+            }
             self.placement
                 .transfer_workspace(
                     &source_authority,
@@ -253,15 +310,28 @@ impl Owner {
                     == b"openshell-kata-workspace/1\n",
                 "target helper protocol mismatch"
             );
-            self.placement
-                .exec(
-                    &target_authority,
-                    &intent.target_name,
-                    target_id,
-                    vec!["docker".into(), "info".into()],
-                    vec![],
-                )
-                .await?;
+            if target_authority.runtime == Runtime::Docker {
+                self.placement
+                    .exec(
+                        &target_authority,
+                        &intent.target_name,
+                        target_id,
+                        vec!["docker".into(), "info".into()],
+                        vec![],
+                    )
+                    .await?;
+            }
+            if image_update {
+                self.placement
+                    .exec(
+                        &target_authority,
+                        &intent.target_name,
+                        target_id,
+                        definition_command(&definitions, true),
+                        vec![],
+                    )
+                    .await?;
+            }
             Ok::<(), anyhow::Error>(())
         }
         .await;
@@ -296,8 +366,12 @@ impl Owner {
             name: intent.target_name.clone(),
             creation_request_id: Some(operation),
             sandbox_id: Some(target_id.to_owned()),
-            authority: Some(target_authority),
+            authority: Some(target_authority.clone()),
             promotion: None,
+            workspace_image_revision: intent
+                .workspace_image_revision
+                .clone()
+                .or_else(|| source.workspace_image_revision.clone()),
             replaced,
             // Recorded with the target's creation, after `source` was read.
             start_image: self.store.get(&key)?.start_image.clone(),
@@ -308,7 +382,12 @@ impl Owner {
             .insert("workspaceTransferred".into(), json!(true));
         // Only a fully copied, checked destination can become the durable active record.
         self.store.put(&key, target)?;
-        self.store.record(json!({"event":"docker_promotion_committed","subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
+        let event = if image_update {
+            "workspace_image_updated"
+        } else {
+            "docker_promotion_committed"
+        };
+        self.store.record(json!({"event":event,"subject":key,"sandboxId":target_id,"interruptedCommands":intent.requests,"automaticReplay":false}));
         // The source is no longer writable; cleanup retries use the retained record.
         if let Err(error) = self
             .placement
@@ -316,6 +395,20 @@ impl Owner {
             .await
         {
             self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
+        }
+        if image_update
+            && let Err(error) = self
+                .placement
+                .exec(
+                    &target_authority,
+                    &intent.target_name,
+                    target_id,
+                    vec!["rm".into(), "-rf".into(), definitions],
+                    vec![],
+                )
+                .await
+        {
+            self.store.record(json!({"event":"image_definition_cleanup_pending","subject":key,"error":error.to_string()}));
         }
         if workspace {
             self.boot_workspace(text(work, "projectId")?, target_id, intent.generation)
@@ -345,5 +438,64 @@ mod tests {
             super::command("tm-test", Runtime::Docker, &[ENTRY]).unwrap(),
             [ENTRY]
         );
+    }
+
+    #[test]
+    fn image_definitions_survive_transfer_retries_without_replacing_session_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("sandbox");
+        let snapshot = temp.path().join("snapshot");
+        for name in ["compile", "discovery", "sessions"] {
+            std::fs::create_dir_all(root.join(".adam").join(name)).unwrap();
+        }
+        let compiled = root.join(".adam/compile/compiled-agent-manifest.json");
+        let discovery = root.join(".adam/discovery/agent-discovery-manifest.json");
+        let session = root.join(".adam/sessions/current");
+        std::fs::write(&compiled, "new compiled definition").unwrap();
+        std::fs::write(&discovery, "new discovery definition").unwrap();
+        // A partially written snapshot from a failed attempt is replaced safely.
+        std::fs::create_dir_all(snapshot.join("compile")).unwrap();
+        std::fs::write(snapshot.join("compile/partial"), "partial").unwrap();
+        let execute = |restore| {
+            let mut arguments = definition_command(snapshot.to_str().unwrap(), restore);
+            arguments[5] = root.to_str().unwrap().to_owned();
+            assert!(
+                std::process::Command::new(&arguments[0])
+                    .args(&arguments[1..])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        execute(false);
+        std::fs::write(&compiled, "old source definition").unwrap();
+        std::fs::write(&discovery, "old source discovery").unwrap();
+        std::fs::write(&session, "retained session").unwrap();
+        // After interruption, staging must never overwrite the image snapshot.
+        execute(false);
+        execute(true);
+        execute(true);
+        assert_eq!(
+            std::fs::read_to_string(compiled).unwrap(),
+            "new compiled definition"
+        );
+        assert_eq!(
+            std::fs::read_to_string(discovery).unwrap(),
+            "new discovery definition"
+        );
+        assert_eq!(
+            std::fs::read_to_string(session).unwrap(),
+            "retained session"
+        );
+        assert!(!snapshot.join("compile/partial").exists());
+    }
+
+    #[test]
+    fn existing_promotion_records_keep_the_docker_destination() {
+        let intent: Promotion = serde_json::from_value(json!({
+            "targetName":"next", "targetId":null, "generation":4, "requests":[]
+        }))
+        .unwrap();
+        assert!(intent.workspace_image_revision.is_none());
     }
 }
