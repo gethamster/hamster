@@ -927,6 +927,25 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             _ => {}
         }
     }
+    if action == "activate" {
+        for source in result["restoreRepositories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let source = &source["repository"];
+            if source["provider"] == "our_git" {
+                let repository = id(source, "repositoryId")?;
+                crate::source::ensure_our_git_profile(
+                    state,
+                    env.get("org_id"),
+                    env.get("project_id"),
+                    repository,
+                )
+                .await?;
+            }
+        }
+    }
     activation_identity(state, result).await
 }
 

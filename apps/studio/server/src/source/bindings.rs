@@ -210,7 +210,9 @@ pub(crate) async fn thread_source(
     } else {
         None
     };
-    if let Some(id) = checkout_id {
+    if let Some(id) = checkout_id
+        && !recorded(&mut tx, thread).await?.1.contains_key(id)
+    {
         let selected = available(state, &mut tx, context, project)
             .await?
             .into_iter()
@@ -261,35 +263,48 @@ pub(crate) async fn thread_source(
         .find(|binding| binding.repository_id == id)
         .ok_or(AppError::NotFound)?;
     let previous = repositories.iter().find(|b| b.repository_id == id);
-    let pending = if let Some(previous) = previous {
-        if !same_repository(previous, &selected) {
-            return Err(AppError::Conflict(
-                "The repository remote changed after checkout.".into(),
-            ));
-        }
+    if previous.is_some_and(|binding| !same_repository(binding, &selected)) {
+        return Err(AppError::Conflict(
+            "The repository remote changed after checkout.".into(),
+        ));
+    }
+    let pending = if paths.contains_key(id) {
         environment.get::<i64, _>("provider_revision")
             != environment.get::<i64, _>("applied_provider_revision")
     } else {
-        if repositories.len() >= 10 {
-            return Err(AppError::Invalid(
-                "This Thread has reached the checkout limit.".into(),
-            ));
-        }
-        let base = basename(&selected);
-        let directory = if repositories
-            .iter()
-            .any(|b| path(b, &paths).eq_ignore_ascii_case(base))
-        {
-            format!(
-                "{}--{}",
-                base.get(..200).unwrap_or(base),
-                selected.repository_id
-            )
+        let directory = if let Some(previous) = previous {
+            basename(previous).to_owned()
         } else {
-            base.to_owned()
+            if repositories.len() >= 10 {
+                return Err(AppError::Invalid(
+                    "This Thread has reached the checkout limit.".into(),
+                ));
+            }
+            let base = basename(&selected);
+            let directory = if repositories
+                .iter()
+                .any(|b| path(b, &paths).eq_ignore_ascii_case(base))
+            {
+                format!(
+                    "{}--{}",
+                    base.get(..200).unwrap_or(base),
+                    selected.repository_id
+                )
+            } else {
+                base.to_owned()
+            };
+            if repositories
+                .iter()
+                .any(|b| path(b, &paths).eq_ignore_ascii_case(&directory))
+            {
+                return Err(AppError::Conflict(
+                    "The checkout directory is already in use.".into(),
+                ));
+            }
+            repositories.push(selected.clone());
+            directory
         };
         paths.insert(id.to_owned(), json!(directory));
-        repositories.push(selected.clone());
         sqlx::query(
             "INSERT INTO thread_source_bindings(thread_id,project_id,repositories,checkout_paths) VALUES($1,$2,$3,$4)
              ON CONFLICT(thread_id) DO UPDATE SET repositories=excluded.repositories,checkout_paths=excluded.checkout_paths"
