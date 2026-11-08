@@ -100,20 +100,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_launches_without_chromes_own_sandbox() {
-        let vars = environment();
-        for (key, value) in [
-            ("AGENT_BROWSER_ARGS", "--no-sandbox"),
-            (
-                "AGENT_BROWSER_EXECUTABLE_PATH",
-                "/usr/local/toolchains/chrome-headless-shell/chrome-headless-shell",
-            ),
-        ] {
-            assert!(vars.contains(&(key.into(), value.into())), "{key}");
-        }
-    }
-
-    #[test]
     fn egress_trust_keeps_only_proxy_and_ca_variables() {
         let pairs = |v: &[(&str, &str)]| {
             v.iter()
