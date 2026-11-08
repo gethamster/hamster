@@ -252,7 +252,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories,checkout_paths) VALUES($1,$2,$3,$4)")
         .bind(thread).bind(project)
-        .bind(json!([{"provider":"github","repositoryId":"2","fullName":"fixture/repo","baseBranch":"main"}]))
+        .bind(json!([{"provider":"github","repositoryId":"2","fullName":"fixture/repo","defaultBranch":"main"}]))
         .bind(json!({"2":"repo"})).execute(pool).await?;
     assert_eq!(
         authorize_remote("Fixture/Repo.git").await,
