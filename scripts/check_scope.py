@@ -184,6 +184,8 @@ def affected(path):
         jobs.update(('agent_runtime', 'studio_runtime', 'system_runtime'))
     if under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay'):
         jobs.add('sandbox_access')
+    if under(path, 'packages/sandbox-credential-relay'):
+        jobs.update(('studio_runtime', 'studio_database'))
     if under(path, 'packages/model-broker'):
         jobs.add('model_broker')
     if under(path, 'packages/sandbox-preview'):

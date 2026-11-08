@@ -17,6 +17,7 @@ FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288
 WORKDIR /src/apps/studio/server
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
+COPY packages/sandbox-credential-relay /src/packages/sandbox-credential-relay
 COPY packages/product-inventory /src/packages/product-inventory
 COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./

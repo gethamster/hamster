@@ -29,6 +29,7 @@
     "packages/identity",
     "packages/product-inventory",
     "packages/provider-library",
+    "packages/sandbox-credential-relay",
     "scripts/dependency-preparation-package.py",
     "scripts/local-dependency-preparation.py",
     "scripts/managed-component.py",
