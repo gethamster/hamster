@@ -10,7 +10,7 @@ export type NativeInput = {
 export type IntelligenceRecord = {id:string;kind:string;title:string;body?:string;version:number;parentId?:string|null;data?:Record<string,any>;evidence?:{id:string;sourceId:string;sourceVersion:number;body:string;stale?:boolean}[]};
 export type IntelligencePresentation = {inputs:NativeInput[];records:IntelligenceRecord[]};
 const empty = ():IntelligencePresentation=>({inputs:[],records:[]});
-export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,active=true) {
+export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,{active=true,poll=true}={}) {
   const [value,setValue]=useState<IntelligencePresentation>(empty);
   const [error,setError]=useState("");
   // Empty states describe a presentation that loaded; a failed load reports `error` instead.
@@ -19,6 +19,8 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
   const refresh=useCallback(()=>setRevision(current=>current+1),[]);
   useEffect(()=>{
     setValue(empty());setError("");setLoaded(false);
+  },[orgId,resourceId,conversationId,active]);
+  useEffect(()=>{
     if(!orgId||!active)return;
     const abort=new AbortController();
     const params=new URLSearchParams({orgId});
@@ -33,9 +35,9 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
       catch(cause){if(!abort.signal.aborted){setValue(empty());setError((cause as Error).message);setLoaded(false);}}
       finally{pending=false;}
     };
-    void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
+    void load();const timer=poll?window.setInterval(()=>{if(!document.hidden)void load();},3000):undefined;
     return()=>{abort.abort();window.clearInterval(timer);};
-  },[orgId,resourceId,conversationId,active,revision]);
+  },[orgId,resourceId,conversationId,active,poll,revision]);
   return {...value,error,loaded,refresh};
 }
 export type PendingOperation<T=unknown>={operationId:string;value:T};

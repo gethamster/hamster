@@ -93,11 +93,16 @@ export async function consumeNdjson(path: string, onEvent: (event: any) => void,
   if (!reader) return;
   const decoder = new TextDecoder();
   let pending = '';
-  while (true) {
-    const { done, value } = await reader.read();
-    pending += decoder.decode(value, { stream: !done });
-    const lines = pending.split('\n'); pending = lines.pop() || '';
-    for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
-    if (done) { if (pending.trim()) onEvent(JSON.parse(pending)); break; }
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      const lines = pending.split('\n'); pending = lines.pop() || '';
+      for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));
+      if (done) { if (pending.trim()) onEvent(JSON.parse(pending)); break; }
+    }
+  } finally {
+    // Parsing or consumer errors can leave a response open. Release it before reconnecting.
+    await reader.cancel().catch(() => {});
   }
 }
