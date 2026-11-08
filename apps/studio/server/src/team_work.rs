@@ -1512,6 +1512,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE team_work SET state='running',updated_at=now() WHERE thread_id=$1 AND state='queued'").bind(thread).execute(&mut *tx).await?;
+        minion::delivered(&mut tx, thread).await?;
     } else if matches!(
         &result,
         Err(AppError::Forbidden
