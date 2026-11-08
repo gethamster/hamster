@@ -730,7 +730,6 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
-    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image the result carries no widget-only walkthrough for');
     if (cell.images) check(await frame.locator('img').count() === cell.images, `${await frame.locator('img').count()} images, not the walkthrough's ${cell.images}`);
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
@@ -858,10 +857,10 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
-      // A delivered thread without a Source change (its work is a GitHub pull request) and no widget-only walkthrough:
-      // its pull request, then its open preview, and its title opens Studio.
-      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, titleLink: true, actions: ['Open pull request', 'Open preview'] },
-      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      // A delivered thread without a Source change (its work is a GitHub pull request): its pull request, then its open
+      // preview, and its title opens Studio; inline, three thumbnails, fullscreen, the walkthrough at full size.
+      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, images: 3, titleLink: true, actions: ['Open pull request', 'Open preview'] },
+      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, images: 3, actions: ['Open pull request', 'Open preview'] },
       // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
       // fullscreen, the walkthrough at full size (a Before / After pair and one more), the change and the composer.
       ...[

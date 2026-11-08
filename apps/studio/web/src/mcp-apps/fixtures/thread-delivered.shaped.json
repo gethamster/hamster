@@ -44,11 +44,43 @@
   },
   "content": [
     {
+      "type": "text",
+      "text": "Delivered. Pull request: https://github.com/acme/tessera-app/pull/92. Preview: {origin}/sandbox-previews/open/4ab24ef5-c3dd-4e44-b42d-8a34254dad5c/3000. Studio: {origin}/#thread=4ab24ef5-c3dd-4e44-b42d-8a34254dad5c"
+    },
+    {
+      "type": "text",
+      "text": "Walkthrough image 1 of 3, captioned by the delivery agent: \"Before · The home page's Get started button\""
+    },
+    {
+      "type": "image",
+      "data": "/9j/4AAQSkZJRg==",
+      "mimeType": "image/jpeg"
+    },
+    {
+      "type": "text",
+      "text": "Walkthrough image 2 of 3, captioned by the delivery agent: \"After · The home page's Get started button, now green\""
+    },
+    {
+      "type": "image",
+      "data": "/9j/4AAQSkZJRg==",
+      "mimeType": "image/jpeg"
+    },
+    {
+      "type": "text",
+      "text": "Walkthrough image 3 of 3, captioned by the delivery agent: \"The same button on a phone\""
+    },
+    {
       "type": "image",
       "data": "/9j/4AAQSkZJRg==",
       "mimeType": "image/jpeg"
     }
   ],
   "isError": false,
-  "_meta": { "supabuild/card": { "kind": "thread", "title": "Delivery thread" } }
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    },
+    "supabuild/walkthrough": "{walkthrough}"
+  }
 }
