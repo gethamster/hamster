@@ -115,7 +115,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(discovered.len(), 20);
     let original = discovered
         .iter()
-        .find(|change| change["id"] == format!("thread:{thread}"))
+        .find(|change| change["id"] == format!("thread:{thread}:{repository}"))
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
@@ -201,7 +201,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "main"])?;
     git(&repo, &["merge", "--ff-only", &branch])?;
     assert_eq!(git(&repo, &["rev-parse", "main"])?, next);
-    let merged = super::thread(&state, org, project, thread, false).await?;
+    let merged = super::thread(&state, org, project, thread, Some(repository), false).await?;
     assert_eq!(merged.state, "merged");
     assert!(!merged.can_review);
     let accepted = Uuid::new_v4();

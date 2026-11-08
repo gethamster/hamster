@@ -4,7 +4,7 @@ use crate::{AppState, source::git::Checkout};
 use serde_json::Value;
 use uuid::Uuid;
 
-const SELECT: &str = "SELECT jsonb_build_object('id',s.id,'provider',s.provider,'repositoryId',s.repository_id,'repository',COALESCE(g.full_name,r.full_name,s.repository_id),'branch',s.branch_ref,'commit',s.commit_sha,'reference',s.approval_reference) FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id LEFT JOIN our_git_repositories g ON s.provider='our_git' AND g.id::text=s.repository_id AND g.project_id=s.project_id LEFT JOIN project_repositories r ON s.provider='github' AND r.repository_id::text=s.repository_id AND r.project_id=s.project_id";
+const SELECT: &str = "SELECT jsonb_build_object('id',s.id,'provider',s.provider,'repositoryId',s.repository_id,'repository',COALESCE(g.full_name,r.full_name,s.repository_id),'branch',s.branch_ref,'commit',s.commit_sha,'reference',s.approval_reference) FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id LEFT JOIN our_git_repositories g ON s.provider='our_git' AND g.id::text=s.repository_id AND (g.project_id=s.project_id OR g.access_project_id=s.project_id) LEFT JOIN project_repositories r ON s.provider='github' AND r.repository_id::text=s.repository_id AND r.project_id=s.project_id";
 
 pub(super) async fn list(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
@@ -73,8 +73,11 @@ pub(super) async fn detail(
     if change.provider == "github" {
         return super::github::accepted(state, org, project, change).await;
     }
-    let remote: String=sqlx::query_scalar("SELECT c.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id WHERE r.project_id=$1 AND r.id::text=$2 AND c.org_id=$3 AND c.state='active'")
-        .bind(project).bind(&change.repository_id).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    let remote: Option<String> = sqlx::query_scalar("SELECT c.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id JOIN projects p ON p.id=r.project_id WHERE r.project_id=$1 AND r.id::text=$2 AND c.org_id=$3 AND c.state='active' AND r.selected AND p.archived_at IS NULL AND c.public_config ? 'remote'")
+        .bind(project).bind(&change.repository_id).bind(org).fetch_optional(&state.pool).await?;
+    let Some(remote) = remote else {
+        return Ok(change);
+    };
     let checkout = Checkout::fetch(&remote, &change.base_branch, &change.base_branch).await?;
     let diff = checkout
         .run(

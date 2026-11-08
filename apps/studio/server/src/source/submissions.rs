@@ -19,7 +19,50 @@ use uuid::Uuid;
 pub(super) struct Input {
     pub(super) operation_id: Uuid,
     pub(super) thread_id: Uuid,
+    pub(super) repository_id: Option<Uuid>,
     pub(super) head_sha: String,
+}
+
+pub(super) async fn repositories(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<RepositoryBinding>> {
+    let value: Option<Value> = sqlx::query_scalar("SELECT b.repositories FROM thread_source_bindings b JOIN resources r ON r.id=b.thread_id AND r.project_id=b.project_id WHERE b.thread_id=$1 AND b.project_id=$2 AND r.org_id=$3 AND r.kind='thread'")
+        .bind(thread).bind(project).bind(org).fetch_optional(&state.pool).await?;
+    let bindings: Vec<RepositoryBinding> =
+        serde_json::from_value(value.unwrap_or_else(|| json!([])))
+            .map_err(|_| AppError::Invalid("Invalid thread source binding.".into()))?;
+    Ok(bindings
+        .into_iter()
+        .filter(|binding| binding.provider == Provider::OurGit)
+        .collect())
+}
+
+pub(super) async fn recorded_repository(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    repository: Option<Uuid>,
+) -> AppResult<RepositoryBinding> {
+    let bindings = repositories(state, org, project, thread).await?;
+    match repository {
+        Some(id) => bindings
+            .into_iter()
+            .find(|binding| binding.repository_id.parse::<Uuid>().ok() == Some(id)),
+        None => match bindings.as_slice() {
+            [binding] => Some(binding.clone()),
+            [] => None,
+            _ => {
+                return Err(AppError::Conflict(
+                    "Choose the repository to review.".into(),
+                ));
+            }
+        },
+    }
+    .ok_or(AppError::NotFound)
 }
 
 pub(super) async fn repository(
@@ -27,28 +70,31 @@ pub(super) async fn repository(
     org: Uuid,
     project: Uuid,
     thread: Uuid,
+    repository: Option<Uuid>,
 ) -> AppResult<RepositoryBinding> {
-    let value: Option<Value> = sqlx::query_scalar("SELECT b.repositories FROM thread_source_bindings b JOIN resources r ON r.id=b.thread_id AND r.project_id=b.project_id JOIN projects p ON p.id=b.project_id WHERE b.thread_id=$1 AND b.project_id=$2 AND p.org_id=$3 AND r.kind='thread'")
-        .bind(thread).bind(project).bind(org).fetch_optional(&state.pool).await?;
-    let repositories: Vec<RepositoryBinding> =
-        serde_json::from_value(value.ok_or(AppError::NotFound)?)
-            .map_err(|_| AppError::Invalid("Invalid thread source binding.".into()))?;
-    let [binding] = repositories.as_slice() else {
-        return Err(AppError::Invalid(
-            "This thread needs one Our Git repository.".into(),
-        ));
-    };
-    if binding.provider != Provider::OurGit {
-        return Err(AppError::Invalid(
-            "This thread does not use Our Git.".into(),
-        ));
-    }
-    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE r.id::text=$1 AND r.project_id=$2 AND p.org_id=$3 AND p.state='active' AND p.public_config->>'remote'=$4 AND r.base_branch=$5)")
-        .bind(&binding.repository_id).bind(project).bind(org).bind(&binding.remote).bind(&binding.base_branch).fetch_one(&state.pool).await?;
-    if !active {
-        return Err(AppError::Forbidden);
-    }
-    Ok(binding.clone())
+    let binding = recorded_repository(state, org, project, thread, repository).await?;
+    let mut tx = state.pool.begin().await?;
+    require_live(&mut tx, org, project, &binding).await?;
+    tx.commit().await?;
+    Ok(binding)
+}
+
+/// Check the recorded checkout against the current Source connection. Keep the
+/// project and connection rows stable until a source mutation is admitted.
+pub(super) async fn require_live(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org: Uuid,
+    project: Uuid,
+    binding: &RepositoryBinding,
+) -> AppResult<()> {
+    let repository = binding
+        .repository_id
+        .parse::<Uuid>()
+        .map_err(|_| AppError::Forbidden)?;
+    let active: Option<Uuid> = sqlx::query_scalar("SELECT r.id FROM our_git_repositories r JOIN projects w ON w.id=r.project_id JOIN provider_connections p ON p.id=r.id WHERE r.id=$1 AND w.id=$2 AND w.org_id=$3 AND w.archived_at IS NULL AND r.selected AND p.org_id=w.org_id AND p.library_id='our-git' AND p.state='active' AND p.public_config->>'remote'=$4 AND r.base_branch=$5 FOR SHARE OF r,w,p")
+        .bind(repository).bind(project).bind(org).bind(&binding.remote).bind(&binding.base_branch)
+        .fetch_optional(&mut **tx).await?;
+    active.map(|_| ()).ok_or(AppError::Forbidden)
 }
 
 pub(super) async fn list(
@@ -93,15 +139,22 @@ pub(super) async fn submit_as(
     {
         return Err(AppError::Invalid("Provide the exact thread commit.".into()));
     }
-    let binding = repository(state, org, project, input.thread_id).await?;
-    if let Some(row) =
-        sqlx::query("SELECT project_id,thread_id,head_sha FROM source_submissions WHERE id=$1")
-            .bind(input.operation_id)
-            .fetch_optional(&state.pool)
-            .await?
+    let binding = repository(state, org, project, input.thread_id, input.repository_id).await?;
+    let repository_id: Uuid = binding
+        .repository_id
+        .parse()
+        .map_err(|_| AppError::Forbidden)?;
+    super::require_repository_access(state, actor, org, project, &binding, "git_write").await?;
+    if let Some(row) = sqlx::query(
+        "SELECT project_id,thread_id,repository_id,head_sha FROM source_submissions WHERE id=$1",
+    )
+    .bind(input.operation_id)
+    .fetch_optional(&state.pool)
+    .await?
     {
         if row.get::<Uuid, _>("project_id") != project
             || row.get::<Uuid, _>("thread_id") != input.thread_id
+            || row.get::<Uuid, _>("repository_id") != repository_id
             || row.get::<String, _>("head_sha") != input.head_sha
         {
             return Err(AppError::Conflict("Submission identity was reused.".into()));
@@ -136,8 +189,20 @@ pub(super) async fn submit_as(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "git_write")
         .await?;
-    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
-        .bind(input.operation_id).bind(project).bind(input.thread_id).bind(binding.repository_id.parse::<Uuid>().map_err(|_|AppError::Forbidden)?).bind(base).bind(head).bind(tree).bind(actor).execute(&mut *tx).await?;
+    super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_write")
+        .await?;
+    require_live(&mut tx, org, project, &binding).await?;
+    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING")
+        .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
+        .bind(base).bind(&head).bind(tree).bind(actor).execute(&mut *tx).await?;
+    if inserted.rows_affected() == 0 {
+        let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
+            .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
+            .bind(head).fetch_one(&mut *tx).await?;
+        if !matches {
+            return Err(AppError::Conflict("Submission identity was reused.".into()));
+        }
+    }
     tx.commit().await?;
     Ok(json!({"id":input.operation_id}))
 }
@@ -173,12 +238,23 @@ pub(super) async fn approve_as(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
-    let row=sqlx::query("SELECT s.head_sha,s.state FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<String, _>("head_sha") != input.head_sha {
         return Err(AppError::Conflict(
             "Approve the exact submitted commit.".into(),
         ));
     }
+    let binding = recorded_repository(
+        state,
+        org,
+        project,
+        row.get("thread_id"),
+        Some(row.get("repository_id")),
+    )
+    .await?;
+    super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_merge")
+        .await?;
+    require_live(&mut tx, org, project, &binding).await?;
     if row.get::<String, _>("state") == "held" {
         return Err(AppError::Conflict(
             "Source changed. Reconcile the thread and submit again.".into(),
@@ -208,10 +284,12 @@ pub(super) async fn detail(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
-    let row=sqlx::query("SELECT s.thread_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row=sqlx::query("SELECT s.thread_id,s.repository_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let thread: Uuid = row.get("thread_id");
-    let binding = repository(&state, org, project, thread).await?;
+    let binding = repository(&state, org, project, thread, Some(row.get("repository_id"))).await?;
+    super::require_repository_access(&state, user.user_id, org, project, &binding, "git_read")
+        .await?;
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
@@ -226,6 +304,8 @@ pub(super) async fn detail(
             None,
             None,
         )
+        .await?;
+    super::require_repository_access(&state, user.user_id, org, project, &binding, "git_read")
         .await?;
     Ok(Json(
         json!({"id":id,"headSha":head,"treeSha":row.get::<String,_>("tree_sha"),"diff":diff}),

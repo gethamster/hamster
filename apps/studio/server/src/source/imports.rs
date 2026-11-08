@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +31,7 @@ async fn selected(
     user: CurrentUser,
     org: Uuid,
     project: Uuid,
+    repository: Option<Uuid>,
 ) -> AppResult<RepositoryBinding> {
     state
         .authz
@@ -38,17 +39,27 @@ async fn selected(
         .await?;
     let mut tx = state.pool.begin().await?;
     let repositories = bindings::project_selection(&mut tx, project, org).await?;
-    let [binding] = repositories.as_slice() else {
-        return Err(AppError::Invalid(
-            "Select one Our Git repository first.".into(),
-        ));
-    };
-    if binding.provider != Provider::OurGit {
-        return Err(AppError::Invalid(
-            "Select an Our Git repository first.".into(),
-        ));
+    let binding = match repository {
+        Some(id) => repositories.into_iter().find(|binding| {
+            binding.provider == Provider::OurGit
+                && binding.repository_id.parse::<Uuid>().ok() == Some(id)
+        }),
+        None => match repositories.as_slice() {
+            [binding] if binding.provider == Provider::OurGit => Some(binding.clone()),
+            _ => None,
+        },
     }
-    let binding = binding.clone();
+    .ok_or_else(|| AppError::Invalid("Choose the Our Git repository to review.".into()))?;
+    super::require_repository_access_in(
+        state,
+        &mut tx,
+        user.user_id,
+        org,
+        project,
+        &binding,
+        "git_read",
+    )
+    .await?;
     tx.commit().await?;
     Ok(binding)
 }
@@ -85,12 +96,19 @@ async fn inspect(
     Ok((checkout, head, commit, tree))
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct RepositoryQuery {
+    repository_id: Option<Uuid>,
+}
+
 pub(super) async fn review(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project, commit)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<RepositoryQuery>,
 ) -> AppResult<Json<Value>> {
-    let binding = selected(&state, user, org, project).await?;
+    let binding = selected(&state, user, org, project, query.repository_id).await?;
     let (checkout, head, commit, tree) = inspect(&binding, &commit).await?;
     let diff = checkout
         .run(
@@ -107,6 +125,8 @@ pub(super) async fn review(
             None,
             None,
         )
+        .await?;
+    super::require_repository_access(&state, user.user_id, org, project, &binding, "git_read")
         .await?;
     Ok(Json(
         json!({"repositoryId":binding.repository_id,"baseSha":head,"commitSha":commit,"treeSha":tree,"diff":diff}),
@@ -141,12 +161,13 @@ pub(super) async fn approve(
             "Approve the exact reviewed commit and tree.".into(),
         ));
     }
-    let binding = selected(&state, user, org, project).await?;
-    if binding.repository_id != input.repository_id {
-        return Err(AppError::Conflict(
-            "The selected repository changed. Review it again.".into(),
-        ));
-    }
+    let repository = input
+        .repository_id
+        .parse::<Uuid>()
+        .map_err(|_| AppError::NotFound)?;
+    let binding = selected(&state, user, org, project, Some(repository)).await?;
+    super::require_repository_access(&state, user.user_id, org, project, &binding, "git_merge")
+        .await?;
     let branch = format!("refs/heads/{}", binding.base_branch);
     let reference = format!("our_git:import:{}", input.operation_id);
     let prior_response = |row: sqlx::postgres::PgRow| -> AppResult<Json<Value>> {
@@ -182,16 +203,23 @@ pub(super) async fn approve(
         ));
     }
     let mut tx = state.pool.begin().await?;
-    state
-        .authz
-        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
-        .await?;
-    let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 AND org_id=$2 FOR UPDATE")
-            .bind(project)
-            .bind(org)
-            .fetch_optional(&mut *tx)
-            .await?;
+    super::require_repository_access_in(
+        &state,
+        &mut tx,
+        user.user_id,
+        org,
+        project,
+        &binding,
+        "git_merge",
+    )
+    .await?;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL FOR UPDATE",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
@@ -201,10 +229,9 @@ pub(super) async fn approve(
         tx.commit().await?;
         return Ok(result);
     }
-    if bindings::project_selection(&mut tx, project, org)
+    if !bindings::project_selection(&mut tx, project, org)
         .await?
-        .as_slice()
-        != [binding.clone()]
+        .contains(&binding)
     {
         return Err(AppError::Conflict(
             "The selected repository changed. Review it again.".into(),

@@ -29,9 +29,51 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     let Some(row)=sqlx::query("SELECT s.*,p.org_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.state='approved' ORDER BY s.updated_at FOR UPDATE OF s SKIP LOCKED LIMIT 1")
         .fetch_optional(&mut *tx).await? else {return Ok(())};
     let id: Uuid = row.get("id");
+    match reconcile_submission(state, &mut tx, row).await {
+        Ok(()) => tx.commit().await.map_err(Into::into),
+        Err(error) => {
+            tx.rollback().await?;
+            // An unavailable repository must not block approvals for the other
+            // repositories. Keep the approved inputs so this one can retry.
+            sqlx::query(
+                "UPDATE source_submissions SET updated_at=now() WHERE id=$1 AND state='approved'",
+            )
+            .bind(id)
+            .execute(&state.pool)
+            .await?;
+            Err(error)
+        }
+    }
+}
+
+async fn reconcile_submission(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: sqlx::postgres::PgRow,
+) -> AppResult<()> {
+    let id: Uuid = row.get("id");
     let project: Uuid = row.get("project_id");
     let thread: Uuid = row.get("thread_id");
-    let binding = submissions::repository(state, row.get("org_id"), project, thread).await?;
+    let org = row.get("org_id");
+    let binding = submissions::recorded_repository(
+        state,
+        org,
+        project,
+        thread,
+        Some(row.get("repository_id")),
+    )
+    .await?;
+    super::require_repository_access_in(
+        state,
+        tx,
+        row.get("approved_by"),
+        org,
+        project,
+        &binding,
+        "git_merge",
+    )
+    .await?;
+    submissions::require_live(tx, org, project, &binding).await?;
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
@@ -49,8 +91,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     if let Some(merge) = merge {
         if actual != merge {
             if actual != base {
-                hold(&mut tx, id).await?;
-                tx.commit().await?;
+                hold(tx, id).await?;
                 return Ok(());
             }
             let rebuilt = commit(&checkout, &base, &head, &tree, id, date).await?;
@@ -94,20 +135,18 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
         .await?;
         sqlx::query("UPDATE source_submissions SET state='merged',updated_at=now() WHERE id=$1")
             .bind(id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     } else {
         if actual != base {
-            hold(&mut tx, id).await?;
-            tx.commit().await?;
+            hold(tx, id).await?;
             return Ok(());
         }
         let current = checkout
             .run(&["rev-parse", "refs/heads/submission"], None, None)
             .await?;
         if current != head {
-            hold(&mut tx, id).await?;
-            tx.commit().await?;
+            hold(tx, id).await?;
             return Ok(());
         }
         let merge = commit(&checkout, &base, &head, &tree, id, date).await?;
@@ -115,10 +154,9 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
         sqlx::query("UPDATE source_submissions SET merge_sha=$2,updated_at=now() WHERE id=$1")
             .bind(id)
             .bind(merge)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     }
-    tx.commit().await?;
     Ok(())
 }
 async fn hold(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: Uuid) -> AppResult<()> {

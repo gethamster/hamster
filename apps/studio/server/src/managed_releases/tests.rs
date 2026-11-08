@@ -164,9 +164,14 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         user_id: stranger,
         session_id: Uuid::new_v4(),
     };
-    let result = overview(State(state.clone()), user, Path((org, project)))
-        .await?
-        .0;
+    let result = overview(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
     assert_eq!(result["available"], true);
     assert_eq!(result["configuration"]["source"]["branch"], "main");
     assert!(!result.to_string().contains("PRIVATE_REFERENCE"));
@@ -179,6 +184,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             State(state.clone()),
             user,
             Path((org, project)),
+            Query(Default::default()),
             Json(unchanged)
         )
         .await?
@@ -192,6 +198,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         State(state.clone()),
         user,
         Path((org, project)),
+        Query(Default::default()),
         Json(input(1)),
     )
     .await?
@@ -203,6 +210,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             State(state.clone()),
             user,
             Path((org, project)),
+            Query(Default::default()),
             Json(input(2))
         )
         .await,
@@ -213,6 +221,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             State(state.clone()),
             outsider,
             Path((org, project)),
+            Query(Default::default()),
             Json(input(1))
         )
         .await,
@@ -225,6 +234,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         State(state.clone()),
         user,
         Path((org, project, build_id.clone())),
+        Query(Default::default()),
     )
     .await?
     .0;
@@ -235,6 +245,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         State(state.clone()),
         user,
         Path((org, project, build_id.clone(), digest.clone())),
+        Query(Default::default()),
     )
     .await?;
     assert_eq!(response.headers()["content-disposition"], "attachment");
@@ -249,17 +260,30 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         artifacts::download(
             State(state.clone()),
             outsider,
-            Path((org, project, build_id, digest))
+            Path((org, project, build_id, digest)),
+            Query(Default::default()),
         )
         .await,
         Err(AppError::Forbidden)
     ));
     assert!(matches!(
-        overview(State(state.clone()), outsider, Path((org, project))).await,
+        overview(
+            State(state.clone()),
+            outsider,
+            Path((org, project)),
+            Query(Default::default())
+        )
+        .await,
         Err(AppError::Forbidden)
     ));
     assert!(matches!(
-        overview(State(state.clone()), user, Path((org, Uuid::new_v4()))).await,
+        overview(
+            State(state.clone()),
+            user,
+            Path((org, Uuid::new_v4())),
+            Query(Default::default())
+        )
+        .await,
         Err(AppError::NotFound)
     ));
     // SAFETY: this ignored database probe runs alone in its own process.
@@ -267,7 +291,13 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({"repo":{"organizationId":Uuid::new_v4(),"tenantId":"tenant","releasesToken":"managed-fixture"}}).to_string());
     }
     assert!(matches!(
-        overview(State(state.clone()), user, Path((org, project))).await,
+        overview(
+            State(state.clone()),
+            user,
+            Path((org, project)),
+            Query(Default::default())
+        )
+        .await,
         Err(AppError::Forbidden)
     ));
     // SAFETY: this ignored probe runs alone, and enrollment is installation configuration.
@@ -286,6 +316,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         State(state.clone()),
         user,
         Path((org, initial_project)),
+        Query(Default::default()),
         Json(initial),
     )
     .await?
@@ -309,9 +340,14 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             .to_string(),
         );
     }
-    let connected = overview(State(state.clone()), user, Path((org, initial_project)))
-        .await?
-        .0;
+    let connected = overview(
+        State(state.clone()),
+        user,
+        Path((org, initial_project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
     assert_eq!(connected["available"], true);
     assert_eq!(connected["configurationEditable"], false);
     assert_eq!(connected["variablesChanged"], false);
@@ -321,6 +357,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
             State(state.clone()),
             user,
             Path((org, initial_project)),
+            Query(Default::default()),
             Json(input(1))
         )
         .await,

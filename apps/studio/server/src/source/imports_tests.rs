@@ -104,6 +104,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         State(state.clone()),
         user,
         Path((org, project, pinned.clone())),
+        Query(Default::default()),
     )
     .await?
     .0;
@@ -131,7 +132,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 user_id: Uuid::new_v4(),
                 session_id: Uuid::new_v4()
             },
-            Path((org, project, pinned.clone()))
+            Path((org, project, pinned.clone())),
+            Query(Default::default())
         )
         .await,
         Err(AppError::Forbidden)

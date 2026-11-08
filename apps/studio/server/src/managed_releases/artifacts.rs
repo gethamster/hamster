@@ -7,6 +7,7 @@ pub(super) async fn download(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project, build, digest)): Path<(Uuid, Uuid, String, String)>,
+    Query(query): Query<RepositoryQuery>,
 ) -> AppResult<Response> {
     if [&build, &digest]
         .iter()
@@ -14,11 +15,8 @@ pub(super) async fn download(
     {
         return Err(AppError::NotFound);
     }
-    let client = client_for(&state, &user, org, project)
-        .await?
-        .ok_or_else(|| {
-            AppError::Unavailable("Managed Releases is not configured for this project.".into())
-        })?;
+    let scope = resolve(&state, &user, org, project, &query).await?;
+    let (client, _) = scope.configured(org)?.ok_or_else(unavailable)?;
     let (upstream, size) = client.artifact(&build, &digest).await?;
     let body = stream::try_unfold((upstream, size), |(mut response, remaining)| async move {
         let chunk = response

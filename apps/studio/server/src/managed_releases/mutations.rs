@@ -79,14 +79,12 @@ pub(super) async fn save(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<RepositoryQuery>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
     input.validate()?;
-    let client = client_for(&state, &user, org, project)
-        .await?
-        .ok_or_else(|| {
-            AppError::Unavailable("Managed Releases is not configured for this project.".into())
-        })?;
+    let resolution = resolve(&state, &user, org, project, &query).await?;
+    let (client, scope) = resolution.configured(org)?.ok_or_else(unavailable)?;
     if !client.configuration_editable {
         return Err(AppError::Forbidden);
     }
@@ -98,11 +96,11 @@ pub(super) async fn save(
                 "Release settings changed. Reload before saving.".into(),
             ));
         }
-        let source = selected_source(&state, org, project)
+        let source = selected_source(&state, org, project, scope.repository_id.as_deref())
             .await?
             .ok_or_else(|| {
                 AppError::Invalid(
-                    "Select one repository in Source before configuring Releases.".into(),
+                    "Choose the repository whose Releases settings you want to configure.".into(),
                 )
             })?;
         configuration = json!({"revision":0,"source":{
@@ -110,6 +108,13 @@ pub(super) async fn save(
             "repository_id":source["repositoryId"],"remote":source["remote"],"branch":source["branch"],
             "credential_env":null,"credential_broker":"studio"
         }});
+    }
+    if let Some(repository) = &scope.repository_id
+        && configuration["source"]["repository_id"] != repository.as_str()
+    {
+        return Err(AppError::Conflict(
+            "The configured release source does not match the repository.".into(),
+        ));
     }
     if configuration["revision"].as_u64() != Some(input.expected_revision) {
         return Err(AppError::Conflict(
@@ -124,6 +129,7 @@ pub(super) async fn save(
             "Configure an artifact destination before enabling publication.".into(),
         ));
     }
+    let project = scope.credentials_project_id;
     let (variables, secrets, publication, deployment) = if matches!(input.mode, Mode::Disabled) {
         (
             configuration
