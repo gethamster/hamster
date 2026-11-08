@@ -469,13 +469,22 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
     let (tenant, backend) = project_binding(state, job.org_id, job.project_id).await?;
     let client = Clients::configured(job.org_id)?;
     if let Some(incident) = job.incident_id {
-        let value = client
+        let value = match client
             .signals_read(
                 &backend,
                 &tenant,
                 &["v1", "incidents", &incident.to_string()],
             )
-            .await?;
+            .await
+        {
+            Ok(value) => value,
+            Err(AppError::Unavailable(_) | AppError::NotFound) => {
+                return Ok(
+                    json!({"limitations":"Signals could not read details for the recorded incident."}),
+                );
+            }
+            Err(error) => return Err(error),
+        };
         if value["id"] != incident.to_string()
             || value["project_id"] != backend
             || value["tenant_id"] != tenant
@@ -488,7 +497,13 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
             "last_failure_at":value["last_failure_at"]
         });
         let metric = if job.reference["metric"].is_object() {
-            metric_evidence(&client, &backend, &tenant, &job.reference["metric"]).await?
+            match metric_evidence(&client, &backend, &tenant, &job.reference["metric"]).await {
+                Ok(value) => value,
+                Err(AppError::Unavailable(_) | AppError::NotFound) => json!({
+                    "limitations":"The metric series was unavailable while analyzing this incident."
+                }),
+                Err(error) => return Err(error),
+            }
         } else {
             Value::Null
         };
@@ -690,6 +705,49 @@ mod tests {
         assert!(parse_analysis(&reply(json!(["evidence-1"]))).is_some());
         assert!(parse_analysis(&reply(json!(["made-up"]))).is_none());
         assert!(parse_analysis(&reply(json!([]))).is_none());
+    }
+
+    #[tokio::test]
+    async fn postgres_signal_discovery_claims_each_incident_once() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("signals_discovery", |pool| async move {
+            let (org, project, actor, incident) =
+                (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Signals test','signals-test')")
+                .bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Signals test','signals-test')")
+                .bind(project).bind(org).execute(&pool).await?;
+            let event = |incident| SignalEvent {
+                event_id: Uuid::new_v4(),
+                tenant_id: "tenant".into(),
+                project_id: "project".into(),
+                event_type: "signal.incident.opened.v1".into(),
+                occurred_at: Utc::now(),
+                payload: json!({"incident_id":incident,"finding_id":"same-finding"}),
+            };
+            let mut tx = pool.begin().await?;
+            let first = insert_job(&mut tx, &event_job(org, project, event(incident)).unwrap()).await?;
+            let replay = insert_job(&mut tx, &event_job(org, project, event(incident)).unwrap()).await?;
+            let recurrence = insert_job(&mut tx, &event_job(org, project, event(Uuid::new_v4())).unwrap()).await?;
+            assert_eq!(first.id, replay.id);
+            assert_ne!(first.id, recurrence.id);
+            tx.commit().await?;
+
+            let grant = agent_access::Grant {
+                id: Uuid::new_v4(), org_id: org, project_id: project, actor_id: actor,
+                client_id: "discovery-test".into(),
+            };
+            let mut tx = pool.begin().await?;
+            let claimed = claim(&mut tx, &grant).await?.unwrap();
+            tx.commit().await?;
+            let mut tx = pool.begin().await?;
+            assert!(claim(&mut tx, &grant).await?.is_none());
+            sqlx::query("UPDATE signals_discovery_jobs SET state='started' WHERE id=$1")
+                .bind(claimed.id).execute(&mut *tx).await?;
+            let next = claim(&mut tx, &grant).await?.unwrap();
+            assert_ne!(claimed.id, next.id);
+            tx.commit().await?;
+            Ok(())
+        }).await
     }
 
     #[test]
