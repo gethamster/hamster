@@ -19,9 +19,21 @@ pub(super) async fn lease(
     headers: HeaderMap,
     Json(input): Json<Request>,
 ) -> AppResult<(HeaderMap, Json<Value>)> {
-    let (project, org) =
-        authorize_source_service(&state, &tenant, &backend, &headers, true).await?;
-    if let Some(source) = selected_source(&state, org, project).await?
+    let scope = authorize_source_service(&state, &tenant, &backend, &headers, true).await?;
+    let project = scope.project;
+    let org = scope.org;
+    if scope
+        .repository_id
+        .as_deref()
+        .is_some_and(|id| id != input.repository_id)
+    {
+        return Err(AppError::Forbidden);
+    }
+    let selected_repository = scope
+        .repository_id
+        .as_deref()
+        .or_else(|| scope.preparation.then_some(input.repository_id.as_str()));
+    if let Some(source) = selected_source(&state, org, project, selected_repository).await?
         && source["provider"] == "our_git"
     {
         if source["repositoryId"] != input.repository_id
@@ -69,12 +81,21 @@ pub(super) async fn lease(
     ))
 }
 
+#[derive(sqlx::FromRow)]
+pub(super) struct ServiceScope {
+    pub(super) project: Uuid,
+    pub(super) org: Uuid,
+    pub(super) credentials_project: Uuid,
+    pub(super) repository_id: Option<String>,
+    pub(super) preparation: bool,
+}
+
 pub(super) async fn authorize_service(
     state: &AppState,
     tenant: &str,
     backend: &str,
     headers: &HeaderMap,
-) -> AppResult<(Uuid, Uuid)> {
+) -> AppResult<ServiceScope> {
     authorize_source_service(state, tenant, backend, headers, false).await
 }
 
@@ -84,11 +105,16 @@ async fn authorize_source_service(
     backend: &str,
     headers: &HeaderMap,
     preparation: bool,
-) -> AppResult<(Uuid, Uuid)> {
-    let rows:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT id,org_id FROM projects WHERE (backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL) LIMIT 2")
-        .bind(tenant).bind(backend).fetch_all(&state.pool).await?;
-    let [(project, org)] = rows.as_slice() else {
-        return Err(AppError::Unauthorized);
+) -> AppResult<ServiceScope> {
+    let mapped: Option<ServiceScope> = sqlx::query_as("SELECT owner.id AS project,owner.org_id AS org,s.credentials_project_id AS credentials_project,s.repository_id,false AS preparation FROM source_release_scopes s JOIN projects owner ON owner.id=s.project_id AND owner.archived_at IS NULL JOIN projects credentials ON credentials.id=s.credentials_project_id AND credentials.org_id=owner.org_id WHERE s.backend_tenant_id=$1 AND s.backend_project_id=$2")
+        .bind(tenant).bind(backend).fetch_optional(&state.pool).await?;
+    let mut scope = if let Some(scope) = mapped {
+        scope
+    } else {
+        let rows: Vec<ServiceScope> = sqlx::query_as("SELECT id AS project,org_id AS org,id AS credentials_project,NULL::text AS repository_id,false AS preparation FROM projects WHERE archived_at IS NULL AND ((backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL)) LIMIT 2")
+            .bind(tenant).bind(backend).fetch_all(&state.pool).await?;
+        let [scope] = <[ServiceScope; 1]>::try_from(rows).map_err(|_| AppError::Unauthorized)?;
+        scope
     };
     let supplied = headers
         .get(header::AUTHORIZATION)
@@ -99,15 +125,16 @@ async fn authorize_source_service(
         bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
     };
     if preparation && client::preparation_token().as_deref().is_some_and(equal) {
-        return Ok((*project, *org));
+        scope.preparation = true;
+        return Ok(scope);
     }
-    if !client::token_for(*org, tenant, backend)?
+    if !client::token_for(scope.org, tenant, backend)?
         .as_deref()
         .is_some_and(equal)
     {
         return Err(AppError::Unauthorized);
     }
-    Ok((*project, *org))
+    Ok(scope)
 }
 
 #[derive(Deserialize)]
@@ -127,10 +154,15 @@ pub(super) async fn approval(
     headers: HeaderMap,
     Json(input): Json<ApprovalRequest>,
 ) -> AppResult<Json<Value>> {
-    let (project, org) = authorize_service(&state, &tenant, &backend, &headers).await?;
-    let source = selected_source(&state, org, project)
-        .await?
-        .ok_or(AppError::Forbidden)?;
+    let scope = authorize_service(&state, &tenant, &backend, &headers).await?;
+    let source = selected_source(
+        &state,
+        scope.org,
+        scope.project,
+        scope.repository_id.as_deref(),
+    )
+    .await?
+    .ok_or(AppError::Forbidden)?;
     if source["provider"] != "our_git"
         || source["repositoryId"] != input.repository_id
         || source["remote"] != input.remote
@@ -138,7 +170,9 @@ pub(super) async fn approval(
     {
         return Err(AppError::Forbidden);
     }
-    let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_merged_revisions WHERE project_id=$1 AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4 AND tree_sha=$5)")
-        .bind(project).bind(input.repository_id).bind(format!("refs/heads/{}",input.branch)).bind(input.commit_sha).bind(input.tree_sha).fetch_one(&state.pool).await?;
+    let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_merged_revisions WHERE project_id IN ($1,$6) AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4 AND tree_sha=$5)")
+        .bind(scope.project).bind(input.repository_id).bind(format!("refs/heads/{}",input.branch))
+        .bind(input.commit_sha).bind(input.tree_sha).bind(scope.credentials_project)
+        .fetch_one(&state.pool).await?;
     Ok(Json(json!({"approved":approved})))
 }

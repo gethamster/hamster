@@ -49,11 +49,20 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let merger = member(&pool, org, &["git_read", "git_write", "git_merge"]).await?;
     let administrator = member(&pool, org, &["manage_org"]).await?;
 
+    let repository = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner)
+        .bind(json!({"remote":"https://forge.example/fixture/permissions.git"})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/permissions','main',true)")
+        .bind(repository).bind(project).execute(&pool).await?;
     let ours = Uuid::new_v4();
     let github = Uuid::new_v4();
-    for (id, provider) in [(ours, "our_git"), (github, "github")] {
-        sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,$3,'fixture','refs/heads/main',$4,$5,$6,now())")
-            .bind(id).bind(project).bind(provider).bind("a".repeat(40))
+    for (id, provider, repository_id) in [
+        (ours, "our_git", repository.to_string()),
+        (github, "github", "42".into()),
+    ] {
+        sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,$3,$4,'refs/heads/main',$5,$6,$7,now())")
+            .bind(id).bind(project).bind(provider).bind(repository_id).bind("a".repeat(40))
             .bind("b".repeat(40)).bind(format!("fixture:{provider}")).execute(&pool).await?;
     }
     let changes = list(
@@ -102,6 +111,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             Json(submissions::Input {
                 operation_id: Uuid::new_v4(),
                 thread_id: Uuid::new_v4(),
+                repository_id: None,
                 head_sha: "invalid".into(),
             })
         )
@@ -116,6 +126,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             Json(submissions::Input {
                 operation_id: Uuid::new_v4(),
                 thread_id: Uuid::new_v4(),
+                repository_id: None,
                 head_sha: "invalid".into(),
             })
         )
@@ -123,13 +134,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         Err(AppError::Invalid(_))
     ));
 
-    let repository = Uuid::new_v4();
     let thread = Uuid::new_v4();
     let submission = Uuid::new_v4();
-    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,'{}','active')")
-        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(owner).execute(&pool).await?;
-    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'fixture/permissions','main')")
-        .bind(repository).bind(project).execute(&pool).await?;
     sqlx::query(
         "INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)",
     )
@@ -139,6 +145,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     .bind(owner)
     .execute(&pool)
     .await?;
+    sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
+        .bind(thread).bind(project)
+        .bind(json!([{"provider":"our_git","repositoryId":repository,"fullName":"fixture/permissions","defaultBranch":"main","remote":"https://forge.example/fixture/permissions.git"}]))
+        .execute(&pool).await?;
     let head = "c".repeat(40);
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
         .bind(submission).bind(project).bind(thread).bind(repository)

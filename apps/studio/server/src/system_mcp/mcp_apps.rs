@@ -425,7 +425,7 @@ impl ChangeAction {
         let (properties, required) = match self {
             ChangeAction::Submit => (
                 json!({
-                    "change_id": {"type":"string","pattern":"^thread:[0-9a-fA-F-]{36}$","description":"The thread's live change, thread:<threadId>"},
+                    "change_id": {"type":"string","pattern":"^thread:[0-9a-fA-F-]{36}(:[0-9a-fA-F-]{36})?$","description":"The thread's live change, thread:<threadId>"},
                     "head_sha": head, "operation_id": operation, "approval": approval,
                 }),
                 &["change_id", "head_sha", "operation_id", "approval"][..],
@@ -692,6 +692,7 @@ impl Kind {
                     "questions": array(),
                     "deliveries": array(),
                     "recovery": {},
+                    "sourceChanges": {"type":"array","items":{"type":"object"},"description":"Source changes across the Thread’s repositories."},
                     "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they administer the organization. Its state, exact revision, changed files and what the person may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),

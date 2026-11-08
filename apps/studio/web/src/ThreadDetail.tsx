@@ -513,7 +513,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} decisions={thread.acceptedKnowledge} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>

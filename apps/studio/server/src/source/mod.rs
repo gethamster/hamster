@@ -15,16 +15,23 @@ mod changes;
 pub(crate) mod github;
 mod github_observer;
 mod our_git;
+pub(crate) use our_git::ensure_our_git_profile;
 mod project_source;
 mod providers;
 pub(crate) mod readiness;
 mod revisions;
 mod selection;
-pub(crate) use changes::{approve_as_member, github_thread_merge, submit_as_member, thread_change};
-pub(crate) use project_source::{ProjectSource, project_sources};
+pub(crate) use changes::{
+    approve_as_member, github_thread_merge, submit_as_member, thread_changes,
+};
+pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod status;
 mod submissions;
-pub(crate) use bindings::thread_repositories;
+pub(crate) use bindings::{
+    authorize_remote, git_author, require_our_git_access, require_repository_access,
+    require_repository_access_in, restore_sources, thread_repositories, thread_source,
+};
+pub(crate) use git::hardened;
 pub(crate) use providers::providers_in;
 
 use crate::AppState;

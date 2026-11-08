@@ -29,6 +29,9 @@ pub struct Run {
     pub operation_id: String,
     /// The command as argv, e.g. ["npm","test"] or ["python3","-m","pytest"].
     pub command: Vec<String>,
+    /// An absolute checkout path returned by repository_checkout.
+    #[serde(default)]
+    pub directory: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,18 +240,29 @@ fn store(root: &Path, record: &Record) -> anyhow::Result<()> {
 /// A replay of the same operation returns the stored record without rerunning.
 pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyhow::Result<Record> {
     valid(input)?;
+    let directory = input.directory.as_deref().unwrap_or(workspace);
+    ensure!(
+        directory == workspace
+            || (directory.parent() == Some(workspace)
+                && directory
+                    .symlink_metadata()
+                    .is_ok_and(|entry| entry.is_dir())
+                && directory.join(".git").is_dir()),
+        "Use a repository path returned by repository_checkout"
+    );
+    let working_directory = directory.display().to_string();
     if let Some(prior) = load(root, &input.operation_id)? {
         ensure!(
-            prior.command == input.command,
-            "This operation ID already names a different validation command"
+            prior.command == input.command
+                && prior.environment["workingDirectory"] == working_directory,
+            "This operation ID already names a different validation command or directory"
         );
         return Ok(prior);
     }
     let revisions = revisions(workspace);
     let program = &input.command[0];
     let started_at = now();
-    let mut environment =
-        json!({"os":os(),"workingDirectory":workspace.display().to_string(),"path":path});
+    let mut environment = json!({"os":os(),"workingDirectory":working_directory,"path":path});
     let (exit_code, missing_toolchain, output) = match resolve(program, path) {
         None => (None, Some(program.clone()), String::new()),
         Some(executable) => {
@@ -256,7 +270,7 @@ pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyh
             environment["toolchainVersion"] = json!(version(&executable).await);
             let child = tokio::process::Command::new(&executable)
                 .args(&input.command[1..])
-                .current_dir(workspace)
+                .current_dir(directory)
                 .env_clear()
                 .envs(crate::sandbox_env::command_env(
                     Some(&root.join("home")),
@@ -361,6 +375,39 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn validation_runs_in_one_checkout_and_rejects_a_different_retry_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("repos");
+        let first = workspace.join("first");
+        let second = workspace.join("second");
+        for directory in [&first, &second] {
+            std::fs::create_dir_all(directory.join(".git")).unwrap();
+        }
+        let input = Run {
+            operation_id: "check-first".into(),
+            command: vec!["pwd".into()],
+            directory: Some(first.clone()),
+        };
+        let record = run(temp.path(), &workspace, SANDBOX_PATH, &input)
+            .await
+            .unwrap();
+        assert!(record.passed());
+        assert_eq!(
+            record.environment["workingDirectory"],
+            first.to_str().unwrap()
+        );
+        let retry = Run {
+            directory: Some(second),
+            ..input
+        };
+        assert!(
+            run(temp.path(), &workspace, SANDBOX_PATH, &retry)
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn missing_toolchain_is_read_from_not_found_exits() {

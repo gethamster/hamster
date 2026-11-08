@@ -18,13 +18,14 @@ pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppR
 
 pub(super) async fn list(
     state: &AppState,
+    actor: Uuid,
     org: Uuid,
     project: Uuid,
 ) -> AppResult<(Vec<Change>, Vec<String>)> {
     let mut changes = recorded(state, org, project).await?;
     let threads: Vec<(Uuid, String)> = sqlx::query_as("SELECT r.id,COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r JOIN projects p ON p.id=r.project_id JOIN thread_source_bindings b ON b.thread_id=r.id LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 20")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
-    let results = list_threads(state, org, project, threads).await;
+    let results = list_threads(state, actor, org, project, threads).await;
     let mut errors = Vec::new();
     for result in results {
         match result {
@@ -33,7 +34,9 @@ pub(super) async fn list(
                     && item.head_sha != item.base_sha.clone().unwrap_or_default() =>
             {
                 if !changes.iter().any(|existing| {
-                    existing.thread_id == item.thread_id && existing.head_sha == item.head_sha
+                    existing.thread_id == item.thread_id
+                        && existing.repository_id == item.repository_id
+                        && existing.head_sha == item.head_sha
                 }) {
                     changes.push(item);
                 }
@@ -53,21 +56,51 @@ pub(super) async fn list(
 
 async fn list_threads(
     state: &AppState,
+    actor: Uuid,
     org: Uuid,
     project: Uuid,
     threads: Vec<(Uuid, String)>,
 ) -> Vec<AppResult<Change>> {
-    // Keep each immutable source binding and its live authorization check. Only
-    // branches with the same validated binding share their metadata reads.
+    // Group the checkouts of different threads by repository so branch discovery
+    // does one metadata request per source instead of fetching Git objects.
     let mut groups: Vec<(RepositoryBinding, Vec<(Uuid, String)>)> = Vec::new();
     let mut results = Vec::new();
     for (thread, title) in threads {
-        match submissions::repository(state, org, project, thread).await {
-            Ok(binding) => {
-                if let Some((_, threads)) = groups.iter_mut().find(|(value, _)| *value == binding) {
-                    threads.push((thread, title));
-                } else {
-                    groups.push((binding, vec![(thread, title)]));
+        match submissions::repositories(state, org, project, thread).await {
+            Ok(bindings) => {
+                let mut tx = match state.pool.begin().await {
+                    Ok(tx) => tx,
+                    Err(error) => {
+                        results.push(Err(error.into()));
+                        continue;
+                    }
+                };
+                for binding in bindings {
+                    let access = crate::source::require_repository_access_in(
+                        state, &mut tx, actor, org, project, &binding, "git_read",
+                    )
+                    .await;
+                    match access {
+                        Ok(()) => {}
+                        Err(AppError::Forbidden | AppError::NotFound) => continue,
+                        Err(error) => {
+                            results.push(Err(error));
+                            continue;
+                        }
+                    }
+                    match submissions::require_live(&mut tx, org, project, &binding).await {
+                        Ok(()) => {
+                            if let Some((_, threads)) =
+                                groups.iter_mut().find(|(repo, _)| *repo == binding)
+                            {
+                                threads.push((thread, title.clone()));
+                            } else {
+                                groups.push((binding, vec![(thread, title.clone())]));
+                            }
+                        }
+                        Err(AppError::Forbidden) => {}
+                        Err(error) => results.push(Err(error)),
+                    }
                 }
             }
             Err(error) => results.push(Err(error)),
@@ -152,13 +185,30 @@ pub(super) async fn submission(
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let mut change = project_submission(&row);
     if detail {
-        let binding = submissions::repository(
+        let id = change
+            .repository_id
+            .parse()
+            .map_err(|_| AppError::NotFound)?;
+        let binding = match submissions::repository(
             state,
             org,
             project,
             change.thread_id.ok_or(AppError::NotFound)?,
+            Some(id),
         )
-        .await?;
+        .await
+        {
+            Ok(binding) => binding,
+            Err(AppError::NotFound | AppError::Forbidden) => {
+                change.can_review = false;
+                change.can_approve = false;
+                change
+                    .blockers
+                    .push("This repository is no longer connected to this project.".into());
+                return Ok(change);
+            }
+            Err(error) => return Err(error),
+        };
         let checkout = Checkout::fetch(
             binding.remote.as_deref().ok_or(AppError::Forbidden)?,
             &binding.base_branch,
@@ -190,9 +240,10 @@ pub(super) async fn thread(
     org: Uuid,
     project: Uuid,
     thread: Uuid,
+    repository: Option<Uuid>,
     detail: bool,
 ) -> AppResult<Change> {
-    let binding = submissions::repository(state, org, project, thread).await?;
+    let binding = submissions::repository(state, org, project, thread, repository).await?;
     let title: String = sqlx::query_scalar("SELECT COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=$1 AND r.project_id=$2")
         .bind(thread).bind(project).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let branch = format!("threads/{thread}");
@@ -260,7 +311,7 @@ fn project_thread_change(
     branch: metadata::Branch,
 ) -> Change {
     let mut change = Change {
-        id: format!("thread:{thread}"),
+        id: format!("thread:{thread}:{}", binding.repository_id),
         provider: "our_git".into(),
         title,
         repository_id: binding.repository_id,

@@ -19,6 +19,7 @@ const TOKEN_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "SYSTEM_CODEX_ACCESS_TOKEN",
 ];
+const GITHUB_TOKEN_KEYS: &[&str] = &["GITHUB_INSTALLATION_TOKEN", "GITHUB_USER_TOKEN"];
 const ACCOUNT_KEY: &str = "CODEX_ACCOUNT_ID";
 const MAX_BYTES: u64 = 32_768;
 
@@ -32,24 +33,40 @@ fn validate(values: &BTreeMap<String, String>) -> Result<()> {
         if key == ACCOUNT_KEY {
             ensure!(valid_account(value), "Invalid provider account identifier");
         } else {
-            ensure!(
-                TOKEN_KEYS.contains(&key.as_str()),
-                "Unknown provider environment key"
-            );
-            let identity = value
-                .strip_prefix("openshell:resolve:env:")
-                .or_else(|| value.strip_prefix("sk-OPENSHELL-RESOLVE-ENV-"))
-                .context("Provider environment must contain only OpenShell references")?;
-            ensure!(
-                !identity.is_empty()
-                    && identity.len() < 2048
-                    && identity
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
-                "Invalid OpenShell provider reference"
-            );
+            ensure!(token_key(key), "Unknown provider environment key");
+            validate_reference(value)?;
         }
     }
+    Ok(())
+}
+
+fn git_token_key(key: &str) -> bool {
+    GITHUB_TOKEN_KEYS.contains(&key)
+        || key.strip_prefix("OUR_GIT_TOKEN_").is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn token_key(key: &str) -> bool {
+    TOKEN_KEYS.contains(&key) || git_token_key(key)
+}
+
+fn validate_reference(value: &str) -> Result<()> {
+    let identity = value
+        .strip_prefix("openshell:resolve:env:")
+        .or_else(|| value.strip_prefix("sk-OPENSHELL-RESOLVE-ENV-"))
+        .context("Provider environment must contain only OpenShell references")?;
+    ensure!(
+        !identity.is_empty()
+            && identity.len() < 2048
+            && identity
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte)),
+        "Invalid OpenShell provider reference"
+    );
     Ok(())
 }
 
@@ -61,11 +78,15 @@ pub fn main(args: &[String]) -> Result<()> {
         [flag, account] if flag == "--codex-account" => Some(account.clone()),
         _ => anyhow::bail!("usage: provider-environment [--codex-account ID]"),
     };
-    let mut values: BTreeMap<String, String> = TOKEN_KEYS
-        .iter()
-        .copied()
-        .chain([ACCOUNT_KEY])
-        .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+    let mut values: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.into_string().ok()?;
+            if key == ACCOUNT_KEY || token_key(&key) {
+                Some((key, value.into_string().ok()?))
+            } else {
+                None
+            }
+        })
         .collect();
     if let Some(account) = account {
         values.entry(ACCOUNT_KEY.to_owned()).or_insert(account);
@@ -123,13 +144,20 @@ fn read(path: &Path, key: &str) -> Result<Option<Option<String>>> {
 }
 
 pub(crate) fn var(key: &str) -> Result<Option<String>> {
-    if crate::minion::active()
+    // Git invokes its helper from a coding process that has a clean environment.
+    if (crate::minion::active() || git_token_key(key))
         && let Some(value) = read(Path::new(PATH), key)?
     {
         // A present snapshot is authoritative even when a key was revoked.
         return Ok(value);
     }
-    Ok(std::env::var(key).ok())
+    let value = std::env::var(key).ok();
+    if git_token_key(key)
+        && let Some(reference) = &value
+    {
+        validate_reference(reference)?;
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -196,5 +224,29 @@ mod tests {
         let link = root.path().join("link.json");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(read(&link, TOKEN_KEYS[0]).is_err());
+    }
+
+    #[test]
+    fn preserves_distinct_git_references_and_rejects_invalid_aliases() {
+        let first = "OUR_GIT_TOKEN_0123456789abcdef0123456789abcdef";
+        let second = "OUR_GIT_TOKEN_11111111111111111111111111111111";
+        let placeholder = |key: &str| format!("openshell:resolve:env:v1_{key}");
+        let values = [
+            first,
+            second,
+            "GITHUB_INSTALLATION_TOKEN",
+            "GITHUB_USER_TOKEN",
+        ]
+        .map(|key| (key.to_owned(), placeholder(key)))
+        .into();
+        assert!(validate(&values).is_ok());
+        for invalid in [
+            "OUR_GIT_TOKEN",
+            "OUR_GIT_TOKEN_123",
+            "OUR_GIT_TOKEN_FF123456789abcdef0123456789abcdef",
+        ] {
+            assert!(validate(&BTreeMap::from([(invalid.into(), placeholder(invalid))])).is_err());
+        }
+        assert!(validate(&BTreeMap::from([(first.into(), "real-secret".into())])).is_err());
     }
 }

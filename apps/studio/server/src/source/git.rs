@@ -143,7 +143,7 @@ pub(super) fn our_git_token() -> AppResult<String> {
 /// runs no hooks, never prompts, follows no redirect, refuses the `file` and
 /// `ext` transports, and sends `authorization` (when given) as an HTTP header,
 /// so the credential is never in a URL, the repository config or the arguments.
-pub(super) fn hardened(directory: &Path, authorization: Option<&str>) -> Command {
+pub(crate) fn hardened(directory: &Path, authorization: Option<&str>) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(directory)

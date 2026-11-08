@@ -64,9 +64,14 @@ pub(super) async fn page(
         }
         Err(error) => return Err(error),
     };
-    let projects = state.authz.accessible_projects(user.user_id).await?;
-    // An organization admin with no project yet creates one on the consent page; anyone
-    // else is told an admin has to add them to one first.
+    let projects: Vec<_> = state
+        .authz
+        .accessible_projects(user.user_id)
+        .await?
+        .into_iter()
+        .filter(|project| project["archived"] != true)
+        .collect();
+    // An organization admin with no active project can create one here.
     let creatable = if projects.is_empty() {
         admin_organizations(&state, user.user_id).await?
     } else {

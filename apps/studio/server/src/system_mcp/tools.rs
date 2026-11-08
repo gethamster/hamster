@@ -657,7 +657,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
-        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
+        ("forbidden", _) if route.entity() == "source" => "Ask an organization admin to change the project's repository settings. Call read source for the Studio link.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -676,11 +676,12 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 10] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     "title",
     "results",
     "progress",
     "pullRequest",
+    "pullRequests",
     "questions",
     "validationRuns",
     "recovery",
@@ -689,6 +690,7 @@ pub(super) const THREAD_UNTRUSTED: [&str; 10] = [
     "previews",
     // Its title and branch are the thread's own words.
     "sourceChange",
+    "sourceChanges",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
@@ -727,6 +729,20 @@ pub fn thread_next_step(status: &Value) -> String {
         }
         line
     };
+    if let Some(changes) = status["sourceChanges"]
+        .as_array()
+        .filter(|items| items.len() > 1)
+    {
+        let links = changes
+            .iter()
+            .filter_map(|item| link(&item["studioUrl"]))
+            .collect::<Vec<_>>();
+        return with_links(format!(
+            "Review the Thread’s {} repository changes in Studio. {}",
+            changes.len(),
+            links.join(" ")
+        ));
+    }
     let change = &status["sourceChange"];
     let review = link(&change["studioUrl"]).unwrap_or(studio);
     let delivered = status["state"] == "completed";
@@ -788,8 +804,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     result["structuredContent"]["suggestion"] = suggestion.clone();
 }
 
-/// `read /` on a project that can't start delivery yet: what to tell the person before
-/// they ask for code changes, so a client sees it on connecting, before any delivery ask.
+/// Show the member's coding subscription setup before they ask for delivery.
 pub fn with_source(result: &mut Value, source: &Value) {
     if source["ready"] != false {
         return;
@@ -797,9 +812,7 @@ pub fn with_source(result: &mut Value, source: &Value) {
     if let Some(next) = source["nextStep"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
-        result["content"][0]["text"] = json!(format!(
-            "{text}\n## Before delivery\n\nThis project can't start delivery yet (read source has the details). Before the person asks for code changes: {next}\n"
-        ));
+        result["content"][0]["text"] = json!(format!("{text}\n## Before delivery\n\n{next}\n"));
     }
     result["structuredContent"]["source"] = source.clone();
 }

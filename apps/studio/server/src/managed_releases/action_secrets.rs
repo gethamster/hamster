@@ -16,9 +16,10 @@ pub(super) async fn lease(
     if input.action_id.len() != 64 || !input.action_id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::Forbidden);
     }
-    let (project, org) =
-        source_credentials::authorize_service(&state, &tenant, &backend, &headers).await?;
-    let client = client::Client::configured(org, &tenant, &backend)?.ok_or(AppError::Forbidden)?;
+    let scope = source_credentials::authorize_service(&state, &tenant, &backend, &headers).await?;
+    let project = scope.credentials_project;
+    let client =
+        client::Client::configured(scope.org, &tenant, &backend)?.ok_or(AppError::Forbidden)?;
     let detail = client.get_segments(&["actions", &input.action_id]).await?;
     let action = &detail["action"];
     let build = &detail["build"];
@@ -29,6 +30,10 @@ pub(super) async fn lease(
         .ok_or(AppError::Forbidden)?;
     if action["state"] != "running"
         || build["state"] != "succeeded"
+        || scope
+            .repository_id
+            .as_deref()
+            .is_some_and(|id| build["configuration"]["source"]["repository_id"] != id)
         || configuration["mode"] == "disabled"
         || configuration["revision"] != build["configuration"]["revision"]
     {

@@ -100,7 +100,12 @@ pub fn write_knowledge(files: &Files, bundle: &Value) -> Result<bool> {
 
 /// Writes a thread's code checkpoint under `code/`: System's receipt and each part,
 /// checked against its own digest. The entry's restore verifies the whole archive.
-pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) -> Result<()> {
+pub fn write_code_checkpoint(
+    files: &Files,
+    receipt: &Value,
+    parts: &[Value],
+    directories: Option<&[String]>,
+) -> Result<()> {
     use base64::Engine;
     use sha2::Digest;
     let count = receipt["parts"].as_u64().context("checkpoint part count")?;
@@ -109,8 +114,7 @@ pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) ->
             && parts.len() as u64 == count,
         "checkpoint part count differs"
     );
-    let root = files.path("code");
-    std::fs::create_dir_all(&root)?;
+    let mut archive = Vec::new();
     for (index, part) in parts.iter().enumerate() {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(part["data"].as_str().context("checkpoint part data")?)?;
@@ -120,9 +124,29 @@ pub fn write_code_checkpoint(files: &Files, receipt: &Value, parts: &[Value]) ->
                     == part["sha256"].as_str(),
             "checkpoint part {index} is corrupt"
         );
+        archive.extend_from_slice(&bytes);
+    }
+    anyhow::ensure!(
+        receipt["size"].as_u64() == Some(archive.len() as u64)
+            && receipt["digest"].as_str() == Some(&format!("{:x}", sha2::Sha256::digest(&archive))),
+        "checkpoint archive is corrupt"
+    );
+    let mut receipt = receipt.clone();
+    if let Some(directories) = directories
+        && let Some(filtered) = crate::code_checkpoint::restrict(&archive, directories)?
+    {
+        archive = filtered;
+        receipt["digest"] = serde_json::json!(format!("{:x}", sha2::Sha256::digest(&archive)));
+        receipt["size"] = serde_json::json!(archive.len());
+    }
+    let root = files.path("code");
+    std::fs::create_dir_all(&root)?;
+    let size = crate::code_checkpoint::PART_BYTES;
+    receipt["parts"] = serde_json::json!(archive.len().div_ceil(size));
+    for (index, bytes) in archive.chunks(size).enumerate() {
         std::fs::write(root.join(format!("part-{index:04}")), bytes)?;
     }
-    std::fs::write(root.join("checkpoint.json"), serde_json::to_vec(receipt)?)?;
+    std::fs::write(root.join("checkpoint.json"), serde_json::to_vec(&receipt)?)?;
     Ok(())
 }
 
@@ -219,134 +243,6 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
     Ok((
         session.public_key(),
         serde_json::from_value(activation["systemPrincipal"].clone())?,
-    ))
-}
-
-/// The project's GitHub repositories (`owner/name:branch`, space separated).
-/// Names were validated by Studio; anything else is dropped rather than passed
-/// to the shell.
-fn repository_environment(activation: &Value) -> String {
-    let safe = |value: &str, extra: &[u8]| {
-        !value.is_empty()
-            && value.len() <= 255
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b) || extra.contains(&b))
-    };
-    let repositories: Vec<String> = activation["repositories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|repository| {
-            if repository["provider"]
-                .as_str()
-                .is_some_and(|provider| provider != "github")
-            {
-                return None;
-            }
-            let name = repository["fullName"].as_str()?;
-            let branch = repository["defaultBranch"].as_str()?;
-            (safe(name, b"/") && name.matches('/').count() == 1 && safe(branch, b"/"))
-                .then(|| format!("{name}:{branch}"))
-        })
-        .collect();
-    if repositories.is_empty() {
-        return String::new();
-    }
-    format!(
-        "SYSTEM_REPOSITORIES={}\n",
-        shell_quote(&repositories.join(" "))
-    )
-}
-
-/// The git author for the member who started the thread, for commits to any
-/// provider's repository. A display name may contain spaces or non-ASCII
-/// letters; the shell quoting keeps it literal, so only control characters and
-/// unexpected email bytes are dropped.
-fn author_environment(activation: &Value) -> String {
-    let has_repositories = activation["repositories"]
-        .as_array()
-        .is_some_and(|repositories| !repositories.is_empty());
-    let author = &activation["gitAuthor"];
-    let (Some(name), Some(email)) = (author["name"].as_str(), author["email"].as_str()) else {
-        return String::new();
-    };
-    let name = name.trim();
-    let valid_name = !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control);
-    let valid_email = email.len() <= 255
-        && email.matches('@').count() == 1
-        && !email.starts_with('@')
-        && !email.ends_with('@')
-        && email
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.@+".contains(&b));
-    if !has_repositories || !valid_name || !valid_email {
-        return String::new();
-    }
-    format!(
-        "SYSTEM_GIT_AUTHOR_NAME={}\nSYSTEM_GIT_AUTHOR_EMAIL={}\n",
-        shell_quote(name),
-        shell_quote(email)
-    )
-}
-
-/// A separately scoped Our Git credential serves one repository per project.
-fn our_git_environment(activation: &Value) -> Result<String> {
-    let repositories: Vec<&Value> = activation["repositories"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|repository| repository["provider"] == "our_git")
-        .collect();
-    if repositories.is_empty() {
-        return Ok(String::new());
-    }
-    if repositories.len() != 1 {
-        bail!("Our Git delivery requires one repository per project");
-    }
-    let repository = repositories[0];
-    let name = repository["fullName"]
-        .as_str()
-        .context("Our Git repository name")?;
-    let branch = repository["defaultBranch"]
-        .as_str()
-        .context("Our Git source branch")?;
-    let remote = repository["remote"].as_str().context("Our Git remote")?;
-    let safe = |value: &str| {
-        !value.is_empty()
-            && value.len() <= 255
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-._/".contains(&byte))
-            && !value.starts_with(['-', '/'])
-            && !value.ends_with(['.', '/'])
-            && !value.contains("..")
-            && !value.contains("//")
-            && value
-                .split('/')
-                .all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
-    };
-    let url = url::Url::parse(remote).context("Our Git remote URL")?;
-    if !safe(name)
-        || name.matches('/').count() != 1
-        || !safe(branch)
-        || remote.len() > 2048
-        || remote
-            .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte == b'|')
-        || !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != format!("/{name}.git")
-    {
-        bail!("Invalid Our Git repository binding");
-    }
-    Ok(format!(
-        "SYSTEM_OUR_GIT_REPOSITORIES={}\n",
-        shell_quote(&format!("{name}|{branch}|{remote}"))
     ))
 }
 
@@ -495,22 +391,26 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
-    environment.push_str(&repository_environment(activation));
-    environment.push_str(&our_git_environment(activation)?);
-    environment.push_str(&author_environment(activation));
-    if let Some(thread) = binding.thread_id() {
-        let id = uuid::Uuid::parse_str(thread).context("thread source branch identity")?;
-        environment.push_str(&format!(
-            "SYSTEM_SOURCE_BRANCH={}\n",
-            shell_quote(&format!("threads/{id}"))
-        ));
-    }
     environment.push_str(&codex_account_environment(activation));
     environment.push_str(&project_environment(activation)?);
     private_file(&files.path("binding.json"), &serde_json::to_vec(binding)?)?;
     private_file(&files.path("minion.env"), environment.as_bytes())?;
     // binding.json is uploaded first and `ready` last (see `Owner::boot`).
     let mut names = vec!["binding.json", "minion.env"];
+    if let Some(repositories) = activation["restoreRepositories"]
+        .as_array()
+        .filter(|r| !r.is_empty())
+    {
+        let mut repositories = repositories.clone();
+        for repository in &mut repositories {
+            repository["gitAuthor"] = activation["gitAuthor"].clone();
+        }
+        private_file(
+            &files.path("repositories.json"),
+            &serde_json::to_vec(&repositories)?,
+        )?;
+        names.push("repositories.json");
+    }
     if binding.thread_id().is_some()
         && let Some(scope) = conversation_session(activation)?
     {
@@ -857,67 +757,5 @@ mod tests {
         assert_eq!(placed["sessionId"], "harness-session");
         activation["session"]["sessionId"] = json!("");
         assert!(conversation_session(&activation).is_err());
-    }
-}
-
-#[cfg(test)]
-mod repository_tests {
-    use super::*;
-
-    #[test]
-    fn our_git_boot_keeps_the_exact_remote_and_rejects_retargeting() {
-        let mut activation = serde_json::json!({"repositories":[{"provider":"our_git","fullName":"org/project","defaultBranch":"main","remote":"https://git.example/org/project.git"}]});
-        assert_eq!(repository_environment(&activation), "");
-        activation["gitAuthor"] =
-            serde_json::json!({"name":"Ada O'Neil","email":"ada@example.com"});
-        assert_eq!(
-            author_environment(&activation),
-            "SYSTEM_GIT_AUTHOR_NAME='Ada O'\\''Neil'\nSYSTEM_GIT_AUTHOR_EMAIL='ada@example.com'\n"
-        );
-        activation["gitAuthor"]["name"] = serde_json::json!("Ada\nSYSTEM_X=1");
-        assert_eq!(author_environment(&activation), "");
-        assert_eq!(
-            our_git_environment(&activation).unwrap(),
-            "SYSTEM_OUR_GIT_REPOSITORIES='org/project|main|https://git.example/org/project.git'\n"
-        );
-        for remote in [
-            "https://git.example/other/project.git",
-            "https://token@git.example/org/project.git",
-            "https://git.example/org/project.git?token=x",
-            "https://git.example/org/project.git\n",
-        ] {
-            activation["repositories"][0]["remote"] = serde_json::json!(remote);
-            assert!(our_git_environment(&activation).is_err(), "{remote:?}");
-        }
-        activation["repositories"][0]["remote"] =
-            serde_json::json!("https://git.example/org/project.git");
-        activation["repositories"][0]["defaultBranch"] =
-            serde_json::json!("main|https://other.example");
-        assert!(our_git_environment(&activation).is_err());
-    }
-
-    #[test]
-    fn repositories_reach_the_entry_only_when_shell_safe() {
-        let activation = serde_json::json!({
-            "repositories": [
-                {"fullName": "acme/web", "defaultBranch": "main"},
-                {"fullName": "acme/api", "defaultBranch": "release/2026"},
-                {"fullName": "acme/x;rm -rf /", "defaultBranch": "main"},
-                {"fullName": "noslash", "defaultBranch": "main"},
-            ],
-            "gitAuthor": {"name": "octo-cat", "email": "42+octo-cat@users.noreply.github.com"},
-        });
-        assert_eq!(
-            repository_environment(&activation),
-            "SYSTEM_REPOSITORIES='acme/web:main acme/api:release/2026'\n"
-        );
-        assert_eq!(
-            author_environment(&activation),
-            "SYSTEM_GIT_AUTHOR_NAME='octo-cat'\nSYSTEM_GIT_AUTHOR_EMAIL='42+octo-cat@users.noreply.github.com'\n"
-        );
-        assert_eq!(
-            repository_environment(&serde_json::json!({"repositories": []})),
-            ""
-        );
     }
 }

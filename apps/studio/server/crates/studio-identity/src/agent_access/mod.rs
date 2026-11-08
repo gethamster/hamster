@@ -320,11 +320,12 @@ fn random() -> AppResult<String> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 async fn project(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Uuid> {
-    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let org: Uuid =
+        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1 AND archived_at IS NULL")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
     state.authz.check(actor, org, id, "read").await?;
     Ok(org)
 }

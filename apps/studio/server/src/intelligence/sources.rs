@@ -95,6 +95,7 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
     .await?;
     let ordinary = retained::ordinary(state, context).await?;
     let mut tx = state.pool.begin().await?;
+    super::research::revalidate(state, &mut tx, context, conversation).await?;
     for resource in ids {
         let visible = if ordinary {
             retained::readable(state, &mut tx, context, resource).await?
@@ -114,14 +115,16 @@ pub async fn revalidate_conversation(
     actor: Uuid,
     conversation: Uuid,
 ) -> AppResult<()> {
-    let row = sqlx::query("SELECT org_id,thread_id FROM agent_conversations WHERE id=$1")
-        .bind(conversation)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let row =
+        sqlx::query("SELECT org_id,thread_id,project_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
     let mut context =
         super::browser_context(state, actor, row.get("org_id"), row.get("thread_id")).await?;
     context.conversation_id = Some(conversation);
+    context.project_id = context.project_id.or(row.get("project_id"));
     revalidate(state, &context).await
 }
 

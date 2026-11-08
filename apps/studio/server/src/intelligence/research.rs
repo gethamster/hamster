@@ -1,6 +1,8 @@
-//! Operator-approved read-only source access. Content never supplies authority.
+//! Read-only access to connected repositories and operator-approved sources.
+mod connected;
 mod public;
 mod repository;
+pub(super) use connected::revalidate;
 
 use super::{ExecutionContext, knowledge};
 use crate::{
@@ -135,7 +137,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let sources = configured()?;
     if capability == "research.list" {
-        let mut result = vec![];
+        let mut result = connected::list(state, ctx).await?;
         for source in sources
             .iter()
             .filter(|s| s.organization_id == ctx.organization_id)
@@ -161,7 +163,10 @@ pub async fn execute(
         }
         return Ok(json!({"sources":result}));
     }
-    let id = argument(&args, "sourceId", 64)?;
+    let id = argument(&args, "sourceId", 128)?;
+    if id.starts_with("repository:") {
+        return connected::execute(state, ctx, id, capability, &args).await;
+    }
     let source = sources
         .iter()
         .find(|s| s.organization_id == ctx.organization_id && s.id == id)

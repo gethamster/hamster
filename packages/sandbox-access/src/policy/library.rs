@@ -24,6 +24,7 @@ impl Policy {
         &mut self,
         target: &DynamicMessage,
     ) -> anyhow::Result<Option<Operation>> {
+        let mut our_git_profile_config = None;
         let name = match self.method.as_str() {
             "GetProviderProfile" | "DeleteProviderProfile" => {
                 closed(
@@ -80,23 +81,27 @@ impl Policy {
                 closed(&item, &["profile"])?;
                 let profile = nested(&item, "profile")?;
                 ensure!(text(&profile, "id")? == id, "profile target changed");
+                let annotations = map(&profile, "annotations")?;
+                let library = annotations.get("system.library").map(String::as_str);
+                let scope = self.owner.provider_execution_scope;
                 ensure!(
-                    map(&profile, "annotations")?
-                        .get("system.library")
-                        .map(String::as_str)
-                        == Some("codex"),
-                    "only Codex recipe upgrades are supported"
-                );
-                ensure!(
-                    self.owner.provider_execution_scope
-                        == system_provider_library::ExecutionScope::Process,
-                    "Codex process recipe required"
+                    library == Some("our-git")
+                        || (library == Some("codex")
+                            && scope == system_provider_library::ExecutionScope::Process),
+                    "unsupported provider recipe upgrade"
                 );
                 system_provider_library::wire::validate_profile_for_scope(
                     &profile.encode_to_vec(),
                     self.owner.provider_execution_scope,
                 )
                 .map_err(anyhow::Error::msg)?;
+                if library == Some("our-git") {
+                    our_git_profile_config = Some(serde_json::from_str(
+                        annotations
+                            .get("system.config")
+                            .context("missing Our Git configuration")?,
+                    )?);
+                }
                 connection_name(profile_id(&id).context("invalid profile")?)
             }
             "ConfigureProviderRefresh" => {
@@ -322,6 +327,7 @@ impl Policy {
             method: self.method.clone(),
             request_id: None,
             update_profile: None,
+            our_git_profile_config,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,

@@ -25,11 +25,12 @@ export type BuildDetails = {
   actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null }[];
   publications: { id: string; state: string; failure_code: string | null }[];
 };
-export type ReleaseOverview = { available: boolean; configuration: ReleaseConfiguration | null; configurationEditable?: boolean; builds: ReleaseBuild[]; source?: { provider: string; repositoryId: string; name: string; branch: string } | null; publicationAvailable?: boolean; postBuildAvailable?: boolean; variablesChanged?: boolean };
+export type ReleaseOverview = { available: boolean; configuration: ReleaseConfiguration | null; configurationEditable?: boolean; repositories?: { repositoryId: string; name: string }[]; builds: ReleaseBuild[]; source?: { provider: string; repositoryId: string; name: string; branch: string } | null; publicationAvailable?: boolean; postBuildAvailable?: boolean; variablesChanged?: boolean };
 export type BuildSettings = { mode: 'disabled' | 'build_only' | 'publish' | 'deploy'; publicationMethod?: 'destination' | 'recipe'; recipe: string; platform: string; requiredChecks: string[]; expectedRevision: number; environment?: string };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases`;
-export const loadReleases = (org: string, project: string, signal?: AbortSignal) => request<ReleaseOverview>(path(org, project), { signal });
-export const saveReleaseSettings = (org: string, project: string, input: BuildSettings) => request<ReleaseConfiguration>(path(org, project), { method: 'PUT', body: JSON.stringify(input) });
-export const loadBuildDetails = (org: string, project: string, build: string, signal?: AbortSignal) => request<BuildDetails>(`${path(org, project)}/builds/${encodeURIComponent(build)}`, { signal });
+const query = (repository?: string | null) => repository ? `?repositoryId=${encodeURIComponent(repository)}` : '';
+export const loadReleases = (org: string, project: string, signal?: AbortSignal, repository?: string | null) => request<ReleaseOverview>(`${path(org, project)}${query(repository)}`, { signal });
+export const saveReleaseSettings = (org: string, project: string, input: BuildSettings, repository?: string | null) => request<ReleaseConfiguration>(`${path(org, project)}${query(repository)}`, { method: 'PUT', body: JSON.stringify(input) });
+export const loadBuildDetails = (org: string, project: string, build: string, signal?: AbortSignal, repository?: string | null) => request<BuildDetails>(`${path(org, project)}/builds/${encodeURIComponent(build)}${query(repository)}`, { signal });
 
-export const artifactDownload = (org: string, project: string, build: string, digest: string) => `${path(org, project)}/builds/${encodeURIComponent(build)}/artifacts/${encodeURIComponent(digest)}`;
+export const artifactDownload = (org: string, project: string, build: string, digest: string, repository?: string | null) => `${path(org, project)}/builds/${encodeURIComponent(build)}/artifacts/${encodeURIComponent(digest)}${query(repository)}`;

@@ -212,7 +212,7 @@ pub(crate) async fn for_sandbox(
     thread: Uuid,
     sandbox: &str,
 ) -> AppResult<Value> {
-    let row = sqlx::query("SELECT id,digest,size,parts,generation,sandbox_id,created_at FROM team_code_checkpoints WHERE thread_id=$1 ORDER BY created_at DESC LIMIT 1")
+    let row = sqlx::query("SELECT id,digest,size,parts,generation,sandbox_id,created_at,repositories FROM team_code_checkpoints WHERE thread_id=$1 ORDER BY created_at DESC LIMIT 1")
         .bind(thread).fetch_optional(&mut **tx).await?;
     Ok(match row {
         Some(row) if row.get::<String, _>("sandbox_id") != sandbox => json!({
@@ -222,6 +222,7 @@ pub(crate) async fn for_sandbox(
             "parts": row.get::<i64, _>("parts"),
             "generation": row.get::<i64, _>("generation"),
             "savedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+            "repositories": row.get::<Value, _>("repositories"),
         }),
         _ => Value::Null,
     })

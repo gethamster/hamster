@@ -40,7 +40,7 @@ const tabOf = (view: string): SignalTab => view === "issues" ? "incidents" : vie
 
 export function SignalsPage({ orgId, active = true }: { orgId: string; active?: boolean }) {
   const { session } = useAuth();
-  const projects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [orgId, session.projects]);
+  const projects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [orgId, session.projects]);
   const [project, setProject] = useProjectSelection(orgId, projects);
   const [route, setRoute] = useState<Route>(() => signalsRoute(window.location.hash));
   const previousProject = useRef(project);

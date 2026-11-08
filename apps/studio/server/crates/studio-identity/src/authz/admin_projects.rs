@@ -157,7 +157,7 @@ pub(super) async fn connect(
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
-    let row = sqlx::query("SELECT backend_tenant_id,backend_project_id FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE").bind(org).bind(project).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query("SELECT backend_tenant_id,backend_project_id FROM projects WHERE org_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE").bind(org).bind(project).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let (tenant, backend_project) =
         studio_core::project_bindings::resolve_repository(org, &input.repository_id)?;
     let current: Option<String> = row.get("backend_project_id");

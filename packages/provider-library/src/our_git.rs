@@ -5,6 +5,12 @@ use crate::{
 use serde_json::json;
 use std::{collections::BTreeSet, net::IpAddr};
 
+pub const OUR_GIT_TOKEN_KEY: &str = "OUR_GIT_TOKEN";
+
+pub fn our_git_token_alias(connection: &str) -> String {
+    format!("{OUR_GIT_TOKEN_KEY}_{connection}")
+}
+
 pub(super) fn resolve(
     method: &str,
     connection: &str,
@@ -34,8 +40,8 @@ pub(super) fn resolve(
         || remote.password().is_some()
         || remote.query().is_some()
         || remote.fragment().is_some()
-        || parts.len() != 2
-        || !parts[1].ends_with(".git")
+        || parts.len() < 2
+        || !parts.last().is_some_and(|part| part.ends_with(".git"))
         || parts.iter().any(|part| {
             part.is_empty()
                 || [".", "..", ".git"].contains(part)
@@ -114,7 +120,7 @@ pub(super) fn resolve(
     };
     let encoded = serde_json::to_string(public).map_err(|_| "Invalid Our Git configuration.")?;
     let mut profile = json!({"id":profile_name(connection),"displayName":"Our Git","category":4,"inferenceCapable":false,
-        "credentials":[{"name":"OUR_GIT_TOKEN","envVars":["OUR_GIT_TOKEN"],"required":true,"authStyle":"bearer","headerName":"authorization"}],
+        "credentials":[{"name":OUR_GIT_TOKEN_KEY,"envVars":[our_git_token_alias(connection),OUR_GIT_TOKEN_KEY],"required":true,"authStyle":"bearer","headerName":"authorization"}],
         "endpoints":[{"host":host,"port":remote.port_or_known_default(),"protocol":"rest","enforcement":1,"path":format!("{base}/**"),"rules":rules,"allowedIps":addresses}],
         "binaries":binaries.into_iter().map(|path|json!({"path":path})).collect::<Vec<_>>(),
         "annotations":{"system.library":"our-git","system.method":"token","system.config":encoded}});
@@ -132,7 +138,7 @@ pub(super) fn resolve(
         execution_scope,
         profile,
         config,
-        credentials: vec!["OUR_GIT_TOKEN".into()],
+        credentials: vec![our_git_token_alias(connection)],
         refresh: None,
     })
 }
@@ -151,7 +157,11 @@ mod tests {
         for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
             let resolved =
                 crate::resolve_for_scope("our-git", "token", ID, &public, scope).unwrap();
-            assert_eq!(resolved.credentials, ["OUR_GIT_TOKEN"]);
+            assert_eq!(resolved.credentials, [our_git_token_alias(ID)]);
+            assert_eq!(
+                resolved.profile["credentials"][0]["envVars"],
+                json!([our_git_token_alias(ID), OUR_GIT_TOKEN_KEY])
+            );
             assert_eq!(resolved.profile["inferenceCapable"], false);
             let endpoint = &resolved.profile["endpoints"][0];
             assert_eq!(endpoint["host"], "git.example.test");

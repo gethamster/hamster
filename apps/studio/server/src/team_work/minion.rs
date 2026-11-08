@@ -807,13 +807,37 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             );
             activation["codexRevision"] = json!(revision.unwrap_or(0));
             activation["codexAuth"] = Value::Null;
-            let (repositories, author) =
-                crate::source::thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id"))
-                    .await?;
+            let actor = env.get::<Uuid, _>("actor_id");
             activation["codeCheckpoint"] =
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
-            activation["repositories"] = repositories;
-            activation["gitAuthor"] = author;
+            let mut restore = if activation["codeCheckpoint"].is_object() {
+                crate::source::restore_sources(
+                    &mut tx,
+                    thread,
+                    env.get("project_id"),
+                    env.get("org_id"),
+                    actor,
+                )
+                .await?
+            } else {
+                json!([])
+            };
+            if let (Some(entries), Some(saved)) = (
+                restore.as_array_mut(),
+                activation["codeCheckpoint"]["repositories"].as_array(),
+            ) {
+                entries.retain(|entry| {
+                    entry["directory"].as_str().is_some_and(|directory| {
+                        let path = format!("repos/{directory}");
+                        saved.iter().any(|repository| repository["dir"] == path)
+                    })
+                });
+            }
+            if let Some(receipt) = activation["codeCheckpoint"].as_object_mut() {
+                receipt.remove("repositories");
+            }
+            activation["restoreRepositories"] = restore;
+            activation["gitAuthor"] = crate::source::git_author(&mut tx, actor).await?;
             activation["codexAccountId"] = json!(
                 crate::providers::selected_codex_account(
                     &state.pool,
@@ -926,6 +950,25 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             "ready" => crate::platform_telemetry::sandbox(true),
             "lost" => crate::platform_telemetry::sandbox(false),
             _ => {}
+        }
+    }
+    if action == "activate" {
+        for source in result["restoreRepositories"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let source = &source["repository"];
+            if source["provider"] == "our_git" {
+                let repository = id(source, "repositoryId")?;
+                crate::source::ensure_our_git_profile(
+                    state,
+                    env.get("org_id"),
+                    env.get("project_id"),
+                    repository,
+                )
+                .await?;
+            }
         }
     }
     activation_identity(state, result).await

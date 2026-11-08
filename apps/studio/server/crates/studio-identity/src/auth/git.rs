@@ -512,7 +512,7 @@ async fn authorize_human(
         };
         targets.push((scope(&mut transaction, config, &target).await?, "git_read"));
     }
-    for ((org, resource), action) in targets {
+    for ((org, resource, previous), action) in targets {
         match state
             .authz
             .check_in_tx(&mut transaction, user, org, resource, action)
@@ -523,6 +523,23 @@ async fn authorize_human(
                 return Err(StatusCode::FORBIDDEN);
             }
             Err(error) => return Err(unavailable(error)),
+        }
+        if let Some(previous) = previous {
+            // A transfer keeps the previous project's per-repository Git grant.
+            // Check it as policy even though that archived project cannot be written.
+            let allowed: bool = sqlx::query_scalar(
+                "SELECT authz_permission_valid($1,$2,$3,$4,false,ARRAY[]::uuid[])",
+            )
+            .bind(org)
+            .bind(user)
+            .bind(previous)
+            .bind(action)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            if !allowed {
+                return Err(StatusCode::FORBIDDEN);
+            }
         }
     }
     transaction
@@ -536,17 +553,21 @@ async fn scope(
     connection: &mut sqlx::PgConnection,
     config: &Config,
     target: &Target,
-) -> Result<(Uuid, Uuid), StatusCode> {
+) -> Result<(Uuid, Uuid, Option<Uuid>), StatusCode> {
     if let Some(repository) = &target.repository {
-        let rows = sqlx::query("SELECT p.org_id,p.id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git'")
+        let rows = sqlx::query("SELECT p.org_id,p.id,r.access_project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git'")
             .bind(repository).fetch_all(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         if rows.len() != 1 {
             return Err(StatusCode::FORBIDDEN);
         }
-        Ok((rows[0].get("org_id"), rows[0].get("id")))
+        Ok((
+            rows[0].get("org_id"),
+            rows[0].get("id"),
+            rows[0].get("access_project_id"),
+        ))
     } else {
         let org = config.organization.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        Ok((org, org))
+        Ok((org, org, None))
     }
 }
 

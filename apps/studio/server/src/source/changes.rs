@@ -52,7 +52,7 @@ pub(super) struct Change {
 }
 
 enum ChangeId {
-    Thread(Uuid),
+    Thread(Uuid, Option<Uuid>),
     Submission(Uuid),
     Revision(Uuid),
     Github(i64, u64),
@@ -62,7 +62,14 @@ impl ChangeId {
     fn parse(id: &str) -> AppResult<Self> {
         let parts = id.split(':').collect::<Vec<_>>();
         match parts.as_slice() {
-            ["thread", id] => id.parse().map(Self::Thread).map_err(|_| AppError::NotFound),
+            ["thread", id] => id
+                .parse()
+                .map(|thread| Self::Thread(thread, None))
+                .map_err(|_| AppError::NotFound),
+            ["thread", id, repository] => Ok(Self::Thread(
+                id.parse().map_err(|_| AppError::NotFound)?,
+                Some(repository.parse().map_err(|_| AppError::NotFound)?),
+            )),
             ["submission", id] => id
                 .parse()
                 .map(Self::Submission)
@@ -90,6 +97,7 @@ struct Permissions {
     write: bool,
     merge: bool,
     github: bool,
+    archived: bool,
 }
 
 impl Permissions {
@@ -102,6 +110,13 @@ impl Permissions {
     }
 
     fn apply(self, change: Change) -> Change {
+        if self.archived {
+            return Change {
+                can_review: false,
+                can_approve: false,
+                ..change
+            };
+        }
         if change.provider != "our_git" {
             return change;
         }
@@ -125,25 +140,90 @@ async fn authorize(
             .permissions(actor, org, project, &["git_read", "git_write", "git_merge"]),
         state.authz.permissions(actor, org, org, &["manage_org"]),
     )?;
+    let archived: Option<bool> = sqlx::query_scalar(
+        "SELECT archived_at IS NOT NULL FROM projects WHERE id=$1 AND org_id=$2",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
     let permissions = Permissions {
         read: git.allows("git_read"),
         write: git.allows("git_write"),
         merge: git.allows("git_merge"),
         github: organization.allows("manage_org"),
+        archived: archived.unwrap_or(false),
     };
     if !permissions.read && !permissions.github {
         return Err(AppError::Forbidden);
     }
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
-            .bind(project)
-            .bind(org)
-            .fetch_one(&state.pool)
-            .await?;
-    if !exists {
+    if archived.is_none() {
         return Err(AppError::NotFound);
     }
     Ok(permissions)
+}
+
+async fn repository_permissions(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+    permissions: Permissions,
+) -> AppResult<Permissions> {
+    if permissions.archived {
+        return Ok(permissions);
+    }
+    super::require_our_git_access(state, actor, org, project, repository, "git_read").await?;
+    let allowed = |action| async move {
+        match super::require_our_git_access(state, actor, org, project, repository, action).await {
+            Ok(()) => Ok(true),
+            Err(AppError::Forbidden) => Ok(false),
+            Err(error) => Err(error),
+        }
+    };
+    let (write, merge) = tokio::try_join!(
+        async {
+            if permissions.write {
+                allowed("git_write").await
+            } else {
+                Ok(false)
+            }
+        },
+        async {
+            if permissions.merge {
+                allowed("git_merge").await
+            } else {
+                Ok(false)
+            }
+        }
+    )?;
+    Ok(Permissions {
+        write,
+        merge,
+        ..permissions
+    })
+}
+
+async fn visible_change(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    change: &Change,
+    permissions: Permissions,
+) -> AppResult<Permissions> {
+    if !permissions.allows(&change.provider) {
+        return Err(AppError::Forbidden);
+    }
+    if change.provider != "our_git" {
+        return Ok(permissions);
+    }
+    let repository = change
+        .repository_id
+        .parse()
+        .map_err(|_| AppError::NotFound)?;
+    repository_permissions(state, actor, org, project, repository, permissions).await
 }
 
 #[derive(Default, Deserialize)]
@@ -168,7 +248,7 @@ pub(super) async fn list(
                     .await
                     .map(|changes| (changes, vec![]))
             } else {
-                our_git::list(&state, org, project).await
+                our_git::list(&state, user.user_id, org, project).await
             }
         },
         async {
@@ -215,11 +295,15 @@ pub(super) async fn list(
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
     }
-    let changes: Vec<_> = changes
-        .into_iter()
-        .map(|change| current.apply(change))
-        .collect();
-    Ok(Json(json!({"changes":changes,"errors":errors})))
+    let mut visible = Vec::new();
+    for change in changes {
+        match visible_change(&state, user.user_id, org, project, &change, current).await {
+            Ok(access) => visible.push(access.apply(change)),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Json(json!({"changes":visible,"errors":errors})))
 }
 
 fn public_error(error: &AppError) -> String {
@@ -240,10 +324,8 @@ pub(super) async fn detail(
     require_change(&state, user.user_id, org, project, &id).await?;
     let value = load(&state, org, project, id, true).await?;
     let permissions = authorize(&state, user.user_id, org, project).await?;
-    if !permissions.allows(&value.provider) {
-        return Err(AppError::Forbidden);
-    }
-    Ok(Json(permissions.apply(value)))
+    let access = visible_change(&state, user.user_id, org, project, &value, permissions).await?;
+    Ok(Json(access.apply(value)))
 }
 
 async fn require_change(
@@ -254,15 +336,33 @@ async fn require_change(
     id: &ChangeId,
 ) -> AppResult<Permissions> {
     let permissions = authorize(state, actor, org, project).await?;
-    let provider = match id {
-        ChangeId::Github(..) => "github".to_owned(),
-        ChangeId::Thread(_) | ChangeId::Submission(_) => "our_git".to_owned(),
-        ChangeId::Revision(id) => sqlx::query_scalar::<_, String>(
-            "SELECT s.provider FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3",
+    let (provider, repository): (String, Option<String>) = match id {
+        ChangeId::Github(..) => ("github".into(), None),
+        ChangeId::Thread(thread, repository) => {
+            if !permissions.read {
+                return Err(AppError::Forbidden);
+            }
+            let binding = submissions::recorded_repository(state, org, project, *thread, *repository).await?;
+            ("our_git".into(), Some(binding.repository_id))
+        }
+        ChangeId::Submission(id) => (
+            "our_git".into(),
+            sqlx::query_scalar("SELECT repository_id::text FROM source_submissions WHERE id=$1 AND project_id=$2")
+                .bind(id).bind(project).fetch_optional(&state.pool).await?,
+        ),
+        ChangeId::Revision(id) => sqlx::query_as(
+            "SELECT s.provider,s.repository_id FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3",
         ).bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?,
     };
     if !permissions.allows(&provider) {
         return Err(AppError::Forbidden);
+    }
+    if provider == "our_git" {
+        let repository = repository
+            .ok_or(AppError::NotFound)?
+            .parse()
+            .map_err(|_| AppError::NotFound)?;
+        return repository_permissions(state, actor, org, project, repository, permissions).await;
     }
     Ok(permissions)
 }
@@ -275,7 +375,9 @@ async fn load(
     detail: bool,
 ) -> AppResult<Change> {
     match id {
-        ChangeId::Thread(id) => our_git::thread(state, org, project, id, detail).await,
+        ChangeId::Thread(thread, repository) => {
+            our_git::thread(state, org, project, thread, repository, detail).await
+        }
         ChangeId::Submission(id) => our_git::submission(state, org, project, id, detail).await,
         ChangeId::Revision(id) => accepted::detail(state, org, project, id, detail).await,
         ChangeId::Github(repository, number) => {
@@ -313,9 +415,12 @@ async fn review_as(
     input: ReviewInput,
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
-    require_change(state, actor, org, project, &id).await?;
+    let access = require_change(state, actor, org, project, &id).await?;
+    if access.archived {
+        return Err(AppError::Forbidden);
+    }
     match id {
-        ChangeId::Thread(thread) => {
+        ChangeId::Thread(thread, repository_id) => {
             submissions::submit_as(
                 state,
                 actor,
@@ -324,6 +429,7 @@ async fn review_as(
                 submissions::Input {
                     operation_id: input.operation_id,
                     thread_id: thread,
+                    repository_id,
                     head_sha: input.head_sha,
                 },
             )
@@ -382,7 +488,10 @@ async fn approve_as(
     input: ApprovalInput,
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
-    require_change(state, actor, org, project, &id).await?;
+    let access = require_change(state, actor, org, project, &id).await?;
+    if access.archived {
+        return Err(AppError::Forbidden);
+    }
     match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(state, org, project, id, true).await?;
@@ -415,7 +524,7 @@ async fn approve_as(
             }
             Ok(change)
         }
-        ChangeId::Thread(_) => Err(AppError::Conflict(
+        ChangeId::Thread(..) => Err(AppError::Conflict(
             "Review the exact change before approving it.".into(),
         )),
         ChangeId::Revision(_) => Err(AppError::Conflict(
@@ -431,12 +540,88 @@ fn stale() -> AppError {
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
-/// The change a delivery thread made, as its status shows it, read on the member's own
-/// policy. On Our Git (needs their `git_read`): the frozen submission while it waits for
-/// approval or merges, otherwise the live branch. Otherwise the pull request the thread's
-/// delivery opened (`pull_request`), in one of the project's selected GitHub repositories
-/// (needs their `manage_org`, as the Releases page does). `None` for a thread without either,
-/// or still working with nothing submitted, which never reads Git. Never the diff itself.
+/// The changes made by this thread, on the member's current Source permissions.
+pub(crate) async fn thread_changes(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    pull_requests: &[String],
+) -> AppResult<Vec<Value>> {
+    use futures::{StreamExt, stream};
+
+    let member = crate::member_state(state).await?;
+    let permissions = match authorize(&member, actor, org, project).await {
+        Ok(permissions) => permissions,
+        Err(AppError::Forbidden | AppError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut results = Vec::new();
+    if permissions.read {
+        let repositories = submissions::repositories(&member, org, project, thread).await?;
+        let member = &member;
+        results.extend(
+            stream::iter(repositories)
+                .map(|binding| async move {
+                    let repository = binding
+                        .repository_id
+                        .parse()
+                        .map_err(|_| AppError::NotFound)?;
+                    if !permissions.archived {
+                        super::require_our_git_access(
+                            member, actor, org, project, repository, "git_read",
+                        )
+                        .await?;
+                    }
+                    our_git_change(member, org, project, thread, repository).await
+                })
+                .buffered(4)
+                .collect::<Vec<_>>()
+                .await,
+        );
+    }
+    if permissions.github {
+        results.extend(
+            github::thread_changes(&member, org, project, thread, pull_requests)
+                .await?
+                .into_iter()
+                .map(|result| result.map(Some)),
+        );
+    }
+    let mut changes = Vec::new();
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(Some(change)) => changes.push(change),
+            Ok(None) | Err(AppError::NotFound | AppError::Forbidden) => {}
+            Err(error) => {
+                tracing::warn!(%thread, %error, "A repository change could not be read");
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    if changes.is_empty() {
+        return failure.map_or(Ok(Vec::new()), Err);
+    }
+    let permissions = authorize(&member, actor, org, project).await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+        .bind(project)
+        .bind(org)
+        .fetch_one(&member.pool)
+        .await?;
+    let mut visible = Vec::new();
+    for change in changes {
+        match visible_change(&member, actor, org, project, &change, permissions).await {
+            Ok(access) => visible.push(summary(access.apply(change), access, &name)),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(visible)
+}
+
+#[cfg(test)]
 pub(crate) async fn thread_change(
     state: &AppState,
     actor: Uuid,
@@ -445,39 +630,12 @@ pub(crate) async fn thread_change(
     thread: Uuid,
     pull_request: Option<&str>,
 ) -> AppResult<Option<Value>> {
-    let member = crate::member_state(state).await?;
-    let permissions = match authorize(&member, actor, org, project).await {
-        Ok(permissions) => permissions,
-        Err(AppError::Forbidden | AppError::NotFound) => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let change = match submissions::repository(&member, org, project, thread).await {
-        Ok(_) if permissions.read => our_git_change(&member, org, project, thread).await?,
-        Ok(_) => None,
-        Err(AppError::NotFound | AppError::Invalid(_) | AppError::Forbidden) => {
-            match pull_request.filter(|_| permissions.github) {
-                Some(url) => match github::pull_request(&member, org, project, url).await? {
-                    Some((repository, number)) => {
-                        let change =
-                            github::detail(&member, org, project, repository, number, true).await?;
-                        crate::team_work::delivery_branch(&change.branch, thread).then_some(change)
-                    }
-                    None => None,
-                },
-                None => None,
-            }
-        }
-        Err(error) => return Err(error),
-    };
-    let Some(change) = change else {
-        return Ok(None);
-    };
-    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
-        .bind(project)
-        .bind(org)
-        .fetch_one(&member.pool)
-        .await?;
-    Ok(Some(summary(permissions.apply(change), permissions, &name)))
+    let pull_requests: Vec<_> = pull_request.into_iter().map(str::to_owned).collect();
+    Ok(
+        thread_changes(state, actor, org, project, thread, &pull_requests)
+            .await?
+            .pop(),
+    )
 }
 
 /// An Our Git thread's change: its latest submission while that is current (pending at the
@@ -488,12 +646,10 @@ async fn our_git_change(
     org: Uuid,
     project: Uuid,
     thread: Uuid,
+    repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 ORDER BY created_at DESC LIMIT 1)")
-        .bind(thread).bind(project).fetch_one(&member.pool).await?;
-    if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
-        return Ok(None);
-    }
+    let latest: Option<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind(thread).bind(project).bind(repository).fetch_optional(&member.pool).await?;
     let submission = match latest {
         Some(id) => Some(our_git::submission(member, org, project, id, true).await?),
         None => None,
@@ -507,11 +663,12 @@ async fn our_git_change(
         }
         // A pending submission here is stale: the live branch moved past it.
         submission => {
-            let live = match our_git::thread(member, org, project, thread, true).await {
-                Ok(live) => Some(live),
-                Err(AppError::NotFound) => None,
-                Err(error) => return Err(error),
-            };
+            let live =
+                match our_git::thread(member, org, project, thread, Some(repository), true).await {
+                    Ok(live) => Some(live),
+                    Err(AppError::NotFound | AppError::Forbidden) => None,
+                    Err(error) => return Err(error),
+                };
             match (live, submission) {
                 (Some(live), None) => Some(live),
                 (Some(live), Some(submission))
@@ -541,14 +698,17 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         .take(LISTED_FILES)
         .map(|file| json!({"path": file["path"], "additions": file["additions"], "deletions": file["deletions"]}))
         .collect();
-    let access = if change.provider == "github" {
+    let access = if permissions.archived {
+        json!({"review": false, "approve": false})
+    } else if change.provider == "github" {
         json!({"review": false, "approve": permissions.github})
     } else {
         json!({"review": permissions.write, "approve": permissions.merge})
     };
     json!({
         "id": change.id, "provider": change.provider, "state": change.state,
-        "title": change.title, "repository": change.repository, "branch": change.branch,
+        "title": change.title, "repositoryId": change.repository_id,
+        "repository": change.repository, "branch": change.branch,
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
         "canReview": change.can_review, "canApprove": change.can_approve, "access": access,
@@ -628,6 +788,14 @@ mod tests {
             ChangeId::parse("github:123:4"),
             Ok(ChangeId::Github(123, 4))
         ));
+        let thread = Uuid::new_v4();
+        let repository = Uuid::new_v4();
+        assert!(
+            matches!(ChangeId::parse(&format!("thread:{thread}")), Ok(ChangeId::Thread(id, None)) if id == thread)
+        );
+        assert!(
+            matches!(ChangeId::parse(&format!("thread:{thread}:{repository}")), Ok(ChangeId::Thread(id, Some(repo))) if id == thread && repo == repository)
+        );
         for invalid in [
             "github:0:4",
             "github:1:0",
@@ -675,6 +843,7 @@ mod tests {
             write: true,
             merge: false,
             github: true,
+            archived: false,
         };
         let github = summary(permissions.apply(change("github")), permissions, "Shop");
         assert_eq!(github["access"], json!({"review": false, "approve": true}));

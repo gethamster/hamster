@@ -385,6 +385,8 @@ impl Placement for SandboxAccess {
             .collect::<Vec<_>>();
         for provider in &current {
             let managed = provider.starts_with("system-provider-")
+                || provider.starts_with("github-repo-")
+                || provider.starts_with("github-user-")
                 || provider.starts_with("claude-sub-")
                 || provider.starts_with("openrouter-")
                 || provider.starts_with("tuara-")

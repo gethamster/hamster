@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 
-/// Most repositories a project's threads clone.
+/// Most repositories a GitHub project can link.
 pub(crate) const MAX_PROJECT_REPOSITORIES: usize = 10;
 
 #[derive(Deserialize)]
@@ -121,12 +121,13 @@ pub(crate) async fn replace(
         .authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE")
-            .bind(org)
-            .bind(project)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE org_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?;
     if exists.is_none() {
         return Err(AppError::NotFound);
     }
@@ -198,7 +199,7 @@ pub(crate) async fn github_providers_in(
 #[cfg(test)]
 mod branch_tests {
     use super::*;
-    use crate::source::thread_repositories;
+    use crate::source::project_source::project_sources_in;
     #[test]
     fn source_base_branches_are_supported_by_thread_boot() {
         for valid in ["main", "release/2026.11", "feature_a/part-b"] {
@@ -224,39 +225,26 @@ mod branch_tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; run alone"]
-    async fn postgres_thread_source_uses_the_selected_project_branch() -> anyhow::Result<()> {
+    async fn postgres_project_source_uses_the_current_selected_branch() -> anyhow::Result<()> {
         let scratch = studio_db::test_util::TestSchema::create("source_branches", 4).await?;
-        let result=async {
-            let actor=Uuid::new_v4();let org=Uuid::new_v4();let project=Uuid::new_v4();let other=Uuid::new_v4();
-            let thread=Uuid::new_v4();let other_thread=Uuid::new_v4();
-            let mut tx=scratch.pool().begin().await?;
-            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Source fixture')").bind(actor).execute(&mut *tx).await?;
+        let result = async {
+            let org = Uuid::new_v4();
+            let project = Uuid::new_v4();
+            let mut tx = scratch.pool().begin().await?;
             sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Source fixture','source-fixture')").bind(org).execute(&mut *tx).await?;
-            for (id,name) in [(project,"first"),(other,"second")] {
-                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3)").bind(id).bind(org).bind(name).execute(&mut *tx).await?;
-            }
-            for (id,project) in [(thread,project),(other_thread,other)] {
-                sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)").bind(id).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
-            }
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'First','first')").bind(project).bind(org).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&mut *tx).await?;
             sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')").bind(project).bind(org).execute(&mut *tx).await?;
-            let bindings = thread_repositories(&mut tx,thread,actor).await?.0;
-            assert_eq!(bindings[0]["defaultBranch"],"main");
-            assert_eq!(bindings[0]["provider"],"github");
-            assert_eq!(bindings[0]["repositoryId"],"2");
+            let sources = project_sources_in(&mut tx, project, org).await?;
+            assert_eq!(sources[0].binding.base_branch, "main");
+            assert_eq!(sources[0].binding.provider, crate::source::Provider::Github);
+            assert_eq!(sources[0].binding.repository_id, "2");
             sqlx::query("UPDATE project_repositories SET base_branch='release/2026' WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
-            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
-            let later = Uuid::new_v4();
-            sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id) VALUES($1,$2,$3,'thread',$4)").bind(later).bind(org).bind(project).bind(actor).execute(&mut *tx).await?;
-            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
+            assert_eq!(project_sources_in(&mut tx, project, org).await?[0].binding.base_branch, "release/2026");
             sqlx::query("DELETE FROM project_repositories WHERE project_id=$1").bind(project).execute(&mut *tx).await?;
-            assert_eq!(thread_repositories(&mut tx,thread,actor).await?.0[0]["defaultBranch"],"main");
-            assert_eq!(thread_repositories(&mut tx,later,actor).await?.0[0]["defaultBranch"],"release/2026");
-            assert_eq!(thread_repositories(&mut tx,other_thread,actor).await?.0,json!([]));
-            sqlx::query("UPDATE thread_source_bindings SET repositories='[{}]'::jsonb WHERE thread_id=$1").bind(thread).execute(&mut *tx).await?;
-            assert!(matches!(thread_repositories(&mut tx,thread,actor).await,Err(AppError::Unavailable(_))));
+            assert!(project_sources_in(&mut tx, project, org).await?.is_empty());
             tx.rollback().await?;
-            Ok::<(),anyhow::Error>(())
+            Ok::<(), anyhow::Error>(())
         }.await;
         scratch.drop().await?;
         result

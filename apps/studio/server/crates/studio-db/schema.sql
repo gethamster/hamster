@@ -1460,6 +1460,18 @@ CREATE TABLE public.intelligence_records (
 );
 
 --
+-- Name: intelligence_repository_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.intelligence_repository_sources (
+    conversation_id uuid NOT NULL,
+    repository_id text NOT NULL,
+    provider text NOT NULL,
+    access_project_id uuid NOT NULL,
+    CONSTRAINT intelligence_repository_sources_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text])))
+);
+
+--
 -- Name: intelligence_skill_revisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2063,6 +2075,7 @@ CREATE TABLE public.our_git_repositories (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     legacy_policy boolean DEFAULT false NOT NULL,
     policy_checked_at timestamp with time zone,
+    access_project_id uuid,
     CONSTRAINT our_git_repositories_base_branch_check CHECK (((length(base_branch) >= 1) AND (length(base_branch) <= 255))),
     CONSTRAINT our_git_repositories_full_name_check CHECK (((length(full_name) >= 3) AND (length(full_name) <= 255)))
 );
@@ -2224,6 +2237,7 @@ CREATE TABLE public.projects (
     backend_project_id text,
     delivery_variable_environment text DEFAULT ''::text NOT NULL,
     delivery_variable_revision bigint DEFAULT 1 NOT NULL,
+    archived_at timestamp with time zone,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -2404,6 +2418,20 @@ CREATE TABLE public.source_merged_revisions (
     CONSTRAINT source_merged_revisions_provider_check CHECK ((provider = ANY (ARRAY['github'::text, 'our_git'::text]))),
     CONSTRAINT source_merged_revisions_repository_id_check CHECK (((length(repository_id) >= 1) AND (length(repository_id) <= 256))),
     CONSTRAINT source_merged_revisions_tree_sha_check CHECK ((tree_sha ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))
+);
+
+--
+-- Name: source_release_scopes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_release_scopes (
+    project_id uuid NOT NULL,
+    provider text NOT NULL,
+    repository_id text NOT NULL,
+    backend_tenant_id text NOT NULL,
+    backend_project_id text NOT NULL,
+    credentials_project_id uuid NOT NULL,
+    CONSTRAINT source_release_scopes_provider_check CHECK ((provider = ANY (ARRAY['our_git'::text, 'github'::text])))
 );
 
 --
@@ -2780,6 +2808,7 @@ CREATE TABLE public.thread_source_bindings (
     project_id uuid NOT NULL,
     repositories jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
 );
 
@@ -3761,6 +3790,13 @@ ALTER TABLE ONLY public.intelligence_records
     ADD CONSTRAINT intelligence_records_pkey PRIMARY KEY (resource_id);
 
 --
+-- Name: intelligence_repository_sources intelligence_repository_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.intelligence_repository_sources
+    ADD CONSTRAINT intelligence_repository_sources_pkey PRIMARY KEY (conversation_id, provider, repository_id);
+
+--
 -- Name: intelligence_skill_revisions intelligence_skill_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4388,6 +4424,20 @@ ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_provider_repository_id_b_key UNIQUE (project_id, provider, repository_id, branch_ref, commit_sha);
 
 --
+-- Name: source_release_scopes source_release_scopes_backend_tenant_id_backend_project_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_release_scopes
+    ADD CONSTRAINT source_release_scopes_backend_tenant_id_backend_project_id_key UNIQUE (backend_tenant_id, backend_project_id);
+
+--
+-- Name: source_release_scopes source_release_scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_release_scopes
+    ADD CONSTRAINT source_release_scopes_pkey PRIMARY KEY (project_id, provider, repository_id);
+
+--
 -- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5000,7 +5050,7 @@ CREATE INDEX organization_outbound_provider ON public.intelligence_organization_
 -- Name: our_git_project_selection; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX our_git_project_selection ON public.our_git_repositories USING btree (project_id) WHERE selected;
+CREATE INDEX our_git_project_selection ON public.our_git_repositories USING btree (project_id) WHERE selected;
 
 --
 -- Name: project_repositories_installation; Type: INDEX; Schema: public; Owner: -
@@ -6232,6 +6282,20 @@ ALTER TABLE ONLY public.intelligence_records
     ADD CONSTRAINT intelligence_records_supersedes_id_fkey FOREIGN KEY (supersedes_id) REFERENCES public.intelligence_records(resource_id);
 
 --
+-- Name: intelligence_repository_sources intelligence_repository_sources_access_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.intelligence_repository_sources
+    ADD CONSTRAINT intelligence_repository_sources_access_project_id_fkey FOREIGN KEY (access_project_id) REFERENCES public.projects(id);
+
+--
+-- Name: intelligence_repository_sources intelligence_repository_sources_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.intelligence_repository_sources
+    ADD CONSTRAINT intelligence_repository_sources_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
+
+--
 -- Name: intelligence_skill_revisions intelligence_skill_revisions_authored_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6638,6 +6702,13 @@ ALTER TABLE ONLY public.model_interactive_budgets
     ADD CONSTRAINT model_interactive_budgets_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 --
+-- Name: our_git_repositories our_git_repositories_access_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.our_git_repositories
+    ADD CONSTRAINT our_git_repositories_access_project_id_fkey FOREIGN KEY (access_project_id) REFERENCES public.projects(id) NOT VALID;
+
+--
 -- Name: our_git_repositories our_git_repositories_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6923,6 +6994,20 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.source_merged_revisions
     ADD CONSTRAINT source_merged_revisions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_release_scopes source_release_scopes_credentials_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_release_scopes
+    ADD CONSTRAINT source_release_scopes_credentials_project_id_fkey FOREIGN KEY (credentials_project_id) REFERENCES public.projects(id);
+
+--
+-- Name: source_release_scopes source_release_scopes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_release_scopes
+    ADD CONSTRAINT source_release_scopes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: source_review_operations source_review_operations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

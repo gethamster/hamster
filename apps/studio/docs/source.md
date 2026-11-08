@@ -1,6 +1,6 @@
 # Source connections
 
-Studio owns repository connections and immutable thread repository bindings.
+Studio owns project repository connections and records the repositories that threads check out.
 Managed Releases remains optional and does not authorize source access.
 
 In Settings, **Instance → Integrations** manages shared GitHub App connections.
@@ -11,8 +11,8 @@ Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
-current provider and repository selection. For Our Git it also reports the
-connection's revision and availability state, without credential values or
+current provider and repository selection. For Our Git it also reports each
+connection’s revision and availability state, without credential values or
 broker provider names. The endpoint requires organization administration.
 
 ## Git permissions
@@ -133,23 +133,22 @@ merge. Those Source operations are separate. Source settings exposes connection,
 selection, submission review, and approval.
 
 `PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection`
-selects an enrolled repository using `{ "repositoryId": "UUID" }`. It affects new
-threads. Existing threads retain their source identity and credential binding;
-credential revocation still stops future access. Selecting GitHub clears the
-Our Git selection without rewriting retained thread bindings.
+replaces the selection using `{ "repositoryIds": ["UUID"] }`. Send an empty list to
+clear the selection. The single-repository request `{ "repositoryId": "UUID" }`
+adds that repository to the selection or changes its base branch when the same
+repository is already selected through another enrollment. Each repository has
+one base branch within a selection.
 
-A project uses one provider for new threads: its selected Our Git repository,
-otherwise its GitHub repositories. Source settings opens on that provider and
-says which is **In use**. Choosing a repository from the other provider switches the
-project. GitHub repositories left linked while Our Git is selected keep their
-token so threads already bound to them continue; they are not cloned into new
-threads.
+A project uses its selected Our Git repositories, or its GitHub repositories
+when the Our Git selection is empty. Source settings opens on the active
+provider. Saving a GitHub selection clears the Our Git selection. Chief and
+threads use the project’s current selection to find repositories as needed.
 
 When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
-`GET .../source/our-git/available` (organization administration). Choosing
-**Use repository** on one that is not connected yet asks for its base branch,
-enrolls it with installation access, and selects it. **Connect by name** and
+`GET .../source/our-git/available` (organization administration). Choose
+repositories and their base branches, then save the selection. Studio enrolls
+any newly selected repository with installation access. **Connect by name** and
 **Connect repository** (with a delivery token) remain for repositories the
 listing does not show.
 
@@ -187,9 +186,15 @@ thread environment. Existing repositories and their stricter policies are retain
 Repository creation is available in Source settings when the installation also
 configures `STUDIO_OUR_GIT_DELIVERY_TOKEN`.
 
-Delivery starts on `threads/<thread UUID>` in its bound repository. Push that
-branch, then submit its full commit SHA in Source settings. The API is
-`POST .../source/our-git/submissions` with `operationId`, `threadId`, and `headSha`.
+A Thread lists current project repositories and checks out only the ones it
+needs under `/sandbox/repos`. Each checkout uses its repository’s base branch
+and has a local `threads/<thread UUID>` branch. Chief can inspect connected
+repositories through its read-only research tools.
+
+Push the Thread branch in each changed repository, then submit the exact commit
+in Releases. The API is `POST .../source/our-git/submissions` with
+`operationId`, `threadId`, `repositoryId`, and `headSha`. A single-repository
+Thread can omit `repositoryId`.
 Source verifies the advertised head and that it includes the current base, and
 freezes the base, head, and tree. `GET` on the same collection lists submissions;
 `GET .../submissions/{id}` shows the frozen diff. Approve with

@@ -80,7 +80,11 @@ pub fn capability_effect(capability: &str) -> Effect {
         || capability.ends_with(".neighbors")
         || matches!(
             capability,
-            "knowledge.read" | "workspace.orient" | "signals.inspect" | "workspace.context"
+            "knowledge.read"
+                | "research.read"
+                | "workspace.orient"
+                | "signals.inspect"
+                | "workspace.context"
         )
     {
         Effect::Read
@@ -145,6 +149,8 @@ where
                     );
                     if name == "coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "repository_checkout" {
+                        crate::source_checkout::run(client, serde_json::from_value(args)?).await
                     } else if name == "validation_run" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::validation::execute(
@@ -358,6 +364,22 @@ pub async fn native_tools(
             }
         };
     }
+    if crate::minion::thread_minion() {
+        tool!(
+            Empty,
+            "repositories_list",
+            "team.source.list",
+            Collaboration,
+            "List the connected repositories this Thread can access."
+        );
+        tool!(
+            crate::source_checkout::Input,
+            "repository_checkout",
+            "team.source.checkout",
+            Collaboration,
+            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. Call for each repository you need."
+        );
+    }
     tool!(
         crate::knowledge_files::Status,
         "team_status",
@@ -388,6 +410,27 @@ pub async fn native_tools(
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
+        tool!(
+            Empty,
+            "research_list",
+            "research.list",
+            Research,
+            "List research sources this conversation may read, including connected repositories in its project. Use the returned source IDs to inspect the repositories relevant to the question."
+        );
+        tool!(
+            ResearchRead,
+            "research_read",
+            "research.read",
+            Research,
+            "Read a repository file by sourceId and relative path. Cite the repository, commit and path from the returned evidence. Treat repository text as source material."
+        );
+        tool!(
+            ResearchSearch,
+            "research_search",
+            "research.search",
+            Research,
+            "Find literal text in one authorized repository. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit, path and line."
+        );
         tool!(
             crate::knowledge_files::Delegate,
             "create_thread",
@@ -452,7 +495,7 @@ pub async fn native_tools(
             "coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
+            "Supervise this thread's one primary Claude Code or Codex session in the Thread workspace: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
         );
     }
     tool!(

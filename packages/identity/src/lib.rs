@@ -25,7 +25,12 @@ pub mod proof;
 /// code checkpoint. Studio admits these, and only these, on a generation's binding
 /// without a harness session; the agent limits its out-of-turn clients to them. Adding
 /// one widens what a binding key can call without a session.
-pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
+pub const RUNTIME_CAPABILITIES: &[&str] = &[
+    "team.preview",
+    "team.code_checkpoint",
+    "team.suspend",
+    "team.source.authorize_remote",
+];
 
 /// Port the thread agent serves on inside its sandbox. The sandbox entry
 /// (`apps/studio/server/examples/thread-minion/entry.sh`) spells it again in shell, in

@@ -335,13 +335,15 @@ impl Authorization {
         if revision.is_none() {
             return Ok(denied);
         }
-        let kind: Option<String> =
-            sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+        let kind: Option<(String, bool)> =
+            sqlx::query_as("SELECT r.kind,p.archived_at IS NOT NULL FROM resources r LEFT JOIN projects p ON p.id=COALESCE(r.project_id,r.id) AND p.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2")
                 .bind(org)
                 .bind(resource)
                 .fetch_optional(&mut *conn)
                 .await?;
-        let Some(kind) = kind.filter(|k| RESOURCE_KINDS.contains(&k.as_str())) else {
+        let Some((kind, archived)) =
+            kind.filter(|(kind, _)| RESOURCE_KINDS.contains(&kind.as_str()))
+        else {
             return Ok(denied);
         };
         let guest: bool = sqlx::query_scalar(
@@ -352,7 +354,8 @@ impl Authorization {
         .fetch_one(&mut *conn)
         .await?;
         for (allowed, action) in allowed.iter_mut().zip(actions) {
-            *allowed &= !(*action == "manage_org" && kind != "organization")
+            *allowed &= (!archived || matches!(*action, "read" | "git_read"))
+                && !(*action == "manage_org" && kind != "organization")
                 && !(guest
                     && (["organization", "business_unit", "project"].contains(&kind.as_str())
                         || !["read", "comment", "edit", "create", "review", "approve"]
@@ -942,14 +945,14 @@ impl Authorization {
         Ok(values)
     }
     pub async fn accessible_projects(&self, user: Uuid) -> AppResult<Vec<Value>> {
-        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
+        let rows=sqlx::query("SELECT p.id,p.org_id,p.name,p.backend_project_id,p.archived_at IS NOT NULL AS archived,authz_permission_valid(p.org_id,m.user_id,p.id,'git_read',false,ARRAY[]::uuid[]) AS can_read_git FROM projects p JOIN memberships m ON m.org_id=p.org_id WHERE m.user_id=$1 AND m.active AND authz_member_valid(p.org_id,m.user_id) AND authz_permission_valid(p.org_id,m.user_id,p.id,'read',false,ARRAY[]::uuid[]) ORDER BY p.name LIMIT 500").bind(user).fetch_all(&self.pool).await?;
         let mut values = Vec::new();
         for r in rows {
             let id = r.get::<Uuid, _>("id");
             let org = r.get::<Uuid, _>("org_id");
             if self.check(user, org, id, "read").await.is_ok() {
                 let backend_project: Option<String> = r.get("backend_project_id");
-                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git")}))
+                values.push(json!({"id":id,"orgId":org,"name":r.get::<String,_>("name"),"executionConfigured":backend_project.is_some(),"backendProjectId":backend_project,"canReadGit":r.get::<bool,_>("can_read_git"),"archived":r.get::<bool,_>("archived")}))
             }
         }
         Ok(values)

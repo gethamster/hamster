@@ -134,7 +134,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   }, []);
   // The server enforces every page; the nav only hides pages the session cannot use.
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
-  const projects = session.projects.filter(p => p.orgId === orgId);
+  const projects = session.projects.filter(p => p.orgId === orgId && !p.archived);
   const hasProject = projects.length > 0;
   const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions.

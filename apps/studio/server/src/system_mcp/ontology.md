@@ -48,15 +48,9 @@ person asks to share feedback with this project.
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
-- **Check the project before delivery.** Before `create discovery` asks for code changes,
-  `read source`. While `ready` is false, tell the person its `nextStep`. Only an organization
-  admin sets the project up: when `canConfigure` is true the person is one, so take them
-  through it (connecting GitHub happens in Studio at `studioUrl`; to choose repositories,
-  `read source/repositories`, ask which ones and which base branch each uses, then
-  `update source/repositories`); otherwise tell them an admin has to set it up. Then
-  `read source` again. Ask for delivery only once it is `ready`: until then Chief starts no
-  thread. Once it is ready, pick the person's request back up without being asked again:
-  message the Discovery ask Chief refused, saying the project is set up.
+- **Start delivery in the project.** A thread can start with an empty workspace and check
+  out any project repository it is authorized to use when it needs one. Use `read source`
+  for repository and coding subscription setup when the work needs them.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -118,7 +112,7 @@ doing the work.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person reviews it; the text after the status names the next step from it. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person reviews it; the text after the status names the next step from it. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message. |
@@ -126,22 +120,21 @@ doing the work.
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
 | delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, its sandbox is deleted (work not pushed is lost), and it takes no more messages, answers or retries. Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
-Threads can't be created here. To start one, `create discovery` once `read source` is `ready`.
+To start a thread, `create discovery` with the delivery request in the body.
 
 ## source
 
-The project's code: the repositories its delivery threads clone and open pull requests in.
-Delivery needs a connected GitHub account and at least one repository, each with the base
-branch threads start from, and the person's own coding subscription (Claude Code or Codex),
-which coding sessions run on and which every member connects for themselves. Only an organization admin sets these up: GitHub is connected in
-Studio at `studioUrl`, and repositories can be chosen here or there. A member who isn't an admin
-gets `forbidden` on `source/repositories`: tell them an admin has to set it up.
+The project's connected repositories and their base branches. Chief can research them
+with the conversation's permissions, and threads can check them out as needed. An
+organization admin connects source in Studio at `studioUrl` and can also choose GitHub
+repositories here. Each member connects their own coding subscription (Claude Code or
+Codex) to run coding sessions.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source` | none | Whether the project can start delivery: `ready`, `provider`, `appConfigured` (false when Studio's GitHub App isn't set up: an operator fixes that, not the person), `githubConnected`, `repositories` (each with its `fullName` and `baseBranch`), `missing` (each step a person still has to take, in order), `studioUrl`, where they take them, `codingSubscription` (whether the person connected their own Claude Code or Codex), `canConfigure` (whether you are an organization admin, who can set up the project's source) and `nextStep`, what to tell the person or, once ready, how to continue a waiting request. `read /` also shows it while the project isn't ready. |
-| read | `source/repositories` | none | The same, plus `available`: every repository the connected GitHub accounts grant Studio's GitHub App, each with its `fullName`, `account`, `defaultBranch`, `private`, whether it is `selected` and its `baseBranch`; `notGranted`, selected repositories GitHub no longer grants (the project is then not `ready`); and `unreachableAccounts`, connected GitHub accounts that didn't answer. Show them to the person to choose from. |
-| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's repositories with exactly these, from one GitHub account, at most 10, each branch checked to exist; returns the same as the read. New threads use them; existing threads keep theirs. Sending the same list again changes nothing. A project on Our Git is refused (`conflict`): switching it to GitHub is done in Studio. |
+| read | `source` | none | Shows that a thread can start (`ready`) and reports setup options in `nextStep`. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured`, `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
+| read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories Studio's GitHub App can access, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. `notGranted` lists selected repositories GitHub no longer grants and `unreachableAccounts` lists accounts that didn't answer. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's selected GitHub repositories with this list, from one account, at most 10, each branch checked to exist. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
 ## knowledge
 

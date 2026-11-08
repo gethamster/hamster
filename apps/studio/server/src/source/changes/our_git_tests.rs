@@ -57,7 +57,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "-b", &branch])?;
     let head = commit(&repo, "first change")?;
     let (remote, server, network_requests) =
-        http_fixture(root.path().to_path_buf(), repo.clone()).await?;
+        http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
     sqlx::query(
         "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Source changes','source-changes')",
     )
@@ -115,7 +115,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(discovered.len(), 20);
     let original = discovered
         .iter()
-        .find(|change| change["id"] == format!("thread:{thread}"))
+        .find(|change| change["id"] == format!("thread:{thread}:{repository}"))
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
@@ -172,6 +172,81 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         1
     );
+    // Two repositories can have exactly the same branch and head commit. Each
+    // review still uses its own repository and operation identity.
+    let sibling = tempfile::tempdir()?;
+    let second_repo = sibling.path().join("repo");
+    git(
+        sibling.path(),
+        &[
+            "clone",
+            "--mirror",
+            repo.to_str().unwrap(),
+            second_repo.to_str().unwrap(),
+        ],
+    )?;
+    let (second_remote, second_server, _) =
+        http_fixture(sibling.path().to_path_buf(), second_repo, "other").await?;
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+        .bind(second).bind(format!("source-{second}")).bind(org).bind(actor)
+        .bind(json!({"remote":second_remote})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/other','main',true)")
+        .bind(second).bind(project).execute(&pool).await?;
+    sqlx::query("UPDATE thread_source_bindings SET repositories=repositories || $2,checkout_paths=$3 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(json!([{"provider":"our_git","repositoryId":second,"fullName":"fixture/other","defaultBranch":"main","remote":second_remote}]))
+        .bind(json!({second.to_string():"other"})).execute(&pool).await?;
+    let changes = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
+    let ids = changes["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|change| change["id"].as_str())
+        .collect::<Vec<_>>();
+    let second_id = format!("thread:{thread}:{second}");
+    assert!(ids.contains(&frozen.id.as_str()));
+    assert!(ids.contains(&second_id.as_str()));
+    let first = changes::detail(
+        State(state.clone()),
+        user,
+        Path((org, project, format!("thread:{thread}"))),
+    )
+    .await?
+    .0;
+    assert_eq!(first.repository_id, repository.to_string());
+    assert!(matches!(
+        changes::review(
+            State(state.clone()),
+            user,
+            Path((org, project, second_id.clone())),
+            Json(review()),
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
+    let second_review = changes::review(
+        State(state.clone()),
+        user,
+        Path((org, project, second_id)),
+        Json(changes::ReviewInput {
+            operation_id: Uuid::new_v4(),
+            head_sha: head.clone(),
+        }),
+    )
+    .await?
+    .0;
+    assert_eq!(second_review.repository_id, second.to_string());
+    assert_eq!(second_review.head_sha, frozen.head_sha);
+    second_server.abort();
+
     let next = commit(&repo, "second change")?;
     let stale = changes::detail(
         State(state.clone()),
@@ -201,7 +276,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "main"])?;
     git(&repo, &["merge", "--ff-only", &branch])?;
     assert_eq!(git(&repo, &["rev-parse", "main"])?, next);
-    let merged = super::thread(&state, org, project, thread, false).await?;
+    let merged = super::thread(&state, org, project, thread, Some(repository), false).await?;
     assert_eq!(merged.state, "merged");
     assert!(!merged.can_review);
     let accepted = Uuid::new_v4();
@@ -255,12 +330,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 struct HttpFixture {
     root: std::path::PathBuf,
     repo: std::path::PathBuf,
+    name: &'static str,
     git_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn http_fixture(
     root: std::path::PathBuf,
     repo: std::path::PathBuf,
+    name: &'static str,
 ) -> anyhow::Result<(
     String,
     tokio::task::JoinHandle<()>,
@@ -270,6 +347,7 @@ async fn http_fixture(
     let state = HttpFixture {
         root,
         repo,
+        name,
         git_requests: git_requests.clone(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -283,7 +361,7 @@ async fn http_fixture(
         .unwrap();
     });
     Ok((
-        format!("http://{address}/fixture/repo.git"),
+        format!("http://{address}/fixture/{name}.git"),
         server,
         git_requests,
     ))
@@ -304,7 +382,7 @@ async fn source_http(
     }
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or("").to_owned();
-    if let Some(operation) = path.strip_prefix("/fixture/repo/api/") {
+    if let Some(operation) = path.strip_prefix(&format!("/fixture/{}/api/", state.name)) {
         let params: std::collections::HashMap<String, String> =
             url::form_urlencoded::parse(query.as_bytes())
                 .into_owned()
@@ -343,7 +421,10 @@ async fn source_http(
             .env("GIT_HTTP_EXPORT_ALL", "1")
             .env("REQUEST_METHOD", method)
             .env("QUERY_STRING", query)
-            .env("PATH_INFO", path.replace("/fixture/repo.git", "/repo"))
+            .env(
+                "PATH_INFO",
+                path.replace(&format!("/fixture/{}.git", state.name), "/repo"),
+            )
             .env("CONTENT_TYPE", content_type)
             .env("CONTENT_LENGTH", body.len().to_string())
             .env("REMOTE_USER", "source")

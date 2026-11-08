@@ -336,6 +336,34 @@ fn parse(bytes: &[u8]) -> anyhow::Result<(Manifest, &[u8])> {
     Ok((manifest, bundles))
 }
 
+/// Remove bundles for sources the replacement sandbox is no longer allowed to read.
+pub(crate) fn restrict(bytes: &[u8], directories: &[String]) -> anyhow::Result<Option<Vec<u8>>> {
+    let (mut manifest, bundles) = parse(bytes)?;
+    if manifest
+        .repositories
+        .iter()
+        .all(|entry| entry.state.dir == "app" || directories.contains(&entry.state.dir))
+    {
+        return Ok(None);
+    }
+    manifest
+        .repositories
+        .retain(|entry| entry.state.dir == "app" || directories.contains(&entry.state.dir));
+    let mut allowed = Vec::new();
+    for entry in &mut manifest.repositories {
+        let offset = allowed.len();
+        allowed.extend_from_slice(&bundles[entry.offset..entry.offset + entry.length]);
+        entry.offset = offset;
+    }
+    let manifest = serde_json::to_vec(&manifest)?;
+    let mut result = Vec::with_capacity(12 + manifest.len() + allowed.len());
+    result.extend_from_slice(MAGIC);
+    result.extend_from_slice(&u32::try_from(manifest.len())?.to_be_bytes());
+    result.extend_from_slice(&manifest);
+    result.extend_from_slice(&allowed);
+    Ok(Some(result))
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Restored {

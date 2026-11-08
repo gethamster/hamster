@@ -217,6 +217,12 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
     }
+    if provider_write
+        && method == "GetProviderProfile"
+        && context.actor_id == uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)
+    {
+        crate::source_credentials::rekey(&app, &binding, runtime, &operation.sandbox_ref).await?;
+    }
     // A restart with a new operator image converges the
     // template before its next placement. Existing sandboxes keep their image.
     let mut start_image = None;
@@ -575,6 +581,9 @@ fn authorize_body(
     if let Some(port) = operation.forward_port {
         object.insert("forward_port".into(), json!(port));
     }
+    if let Some(config) = &operation.our_git_profile_config {
+        object.insert("our_git_profile_config".into(), config.clone());
+    }
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
     if !operation.providers.is_empty() {
         object.insert("providers".into(), json!(operation.providers));
@@ -847,6 +856,7 @@ mod authorize_body_tests {
             method: "CreateSandbox".into(),
             request_id: None,
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: template.map(str::to_owned),
             forward_port: None,
@@ -908,6 +918,7 @@ mod runtime_tests {
             method: "CreateSandbox".into(),
             request_id: Some(id.to_string()),
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,
@@ -964,6 +975,7 @@ mod runtime_tests {
             method: "CreateSandbox".into(),
             request_id: Some(id.to_string()),
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,

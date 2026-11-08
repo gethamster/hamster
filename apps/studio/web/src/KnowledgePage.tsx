@@ -1,5 +1,5 @@
 import { useProjectSelection } from "./components/useProjectSelection";
-import { useEffect, useState, useRef } from "react";
+import { useMemo, useEffect, useState, useRef } from "react";
 import { ApiError, apiSession, request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
@@ -31,9 +31,11 @@ const standings = [["", "All"], ...STANDING_GROUPS];
 /** Browse canonical OKF documents and open their content in the shared panels. */
 export function KnowledgePage({ orgId, active = true }: { orgId?: string; active?: boolean }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>(() =>
+  const [projects, setProjects] = useState<{ id: string; name: string; archived?: boolean }[]>(() =>
     (apiSession()?.projects || []).filter(project => !orgId || project.orgId === orgId));
-  const [selectedProject, selectProject] = useProjectSelection(orgId || "", projects);
+  const activeProjects = useMemo(() => projects.filter(project => !project.archived), [projects]);
+  const [selectedProject, selectProject] = useProjectSelection(orgId || "", activeProjects);
+  const archived = projects.some(project => project.id === route.project && project.archived);
   const stacked = useStackedPanes();
   const lastRouteProject = useRef<string | null>(null);
   const [query, setQuery] = useState("");
@@ -67,7 +69,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    void request<{ id: string; name: string }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`, { signal: controller.signal })
+    void request<{ id: string; name: string; archived?: boolean }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`, { signal: controller.signal })
       .then(items => { if (!controller.signal.aborted) setProjects(items); })
       .catch(failure => {
         if (controller.signal.aborted) return;
@@ -139,7 +141,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
       <ListPanel className="knowledge-page" title="Knowledge"
         actions={<>
           <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!route.project} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
-          <Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>
+          <Button variant="ghost" size="icon" aria-label="Add knowledge" disabled={!route.project || archived} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project }); }}><Plus size={18} /></Button>
         </>}
         search={<SearchInput label="Search knowledge" value={query} onChange={setQuery} />}
         filters={[{ ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: standing, onChange: setStanding,

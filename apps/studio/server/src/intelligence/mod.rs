@@ -221,6 +221,9 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "team.source.list"
+            | "team.source.checkout"
+            | "team.source.authorize_remote"
             | "team.screenshot"
             | "terminology.check"
     )
@@ -238,6 +241,9 @@ fn minion_authority_excludes_chief_operations() {
         "knowledge.accepted",
         "team.get",
         "team.suspend",
+        "team.source.list",
+        "team.source.checkout",
+        "team.source.authorize_remote",
         "team.screenshot",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
@@ -302,7 +308,7 @@ fn native_assertion(
 /// signs with the binding id as its session, which is no harness session, so every other
 /// capability from it is refused here. A held turn's client signs with that turn's real
 /// session, so Studio can't tell its later calls from the turn's; the agent limiting that
-/// client to these three is its own restraint, not a boundary, since its key can sign any
+/// client to these operations is its own restraint, not a boundary, since its key can sign any
 /// session.
 async fn native_context(
     state: &AppState,
@@ -537,6 +543,9 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "team.source.list",
+        "team.source.checkout",
+        "team.source.authorize_remote",
         "team.screenshot",
         "terminology.check",
         "knowledge.draft",

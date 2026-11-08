@@ -79,8 +79,7 @@ pub(super) async fn execute(
             })
         })
         .collect();
-    // A selected repository GitHub no longer grants (and whose account did answer) can't be
-    // cloned: the project isn't really ready until an admin fixes it.
+    // Report repositories GitHub no longer grants without blocking delivery in the project.
     let revoked = revoked(&selected, &available, &unreachable);
     let mut result = readiness_as(state, grant, true).await?;
     result["available"] = json!(repositories);
@@ -90,16 +89,15 @@ pub(super) async fn execute(
             .map(|(_, account)| account)
             .collect::<Vec<_>>()
     );
-    if !revoked.is_empty() {
+    if result["provider"] == "github" && !revoked.is_empty() {
         let step = format!(
             "{} {} no longer granted to Studio's GitHub App: grant access again in GitHub, or choose other repositories.",
             revoked.join(", "),
             if revoked.len() == 1 { "is" } else { "are" }
         );
         result["notGranted"] = json!(revoked);
-        result["ready"] = json!(false);
         result["sourceReady"] = json!(false);
-        if let Some(missing) = result["missing"].as_array_mut() {
+        if let Some(missing) = result["sourceMissing"].as_array_mut() {
             missing.push(json!(step));
         }
         crate::source::readiness::for_member(&mut result, true);
@@ -134,6 +132,34 @@ async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult
         grant.project_id,
     )
     .await?;
+    if !admin {
+        let mut tx = state.pool.begin().await?;
+        let mut repositories = Vec::new();
+        for source in
+            crate::source::project_sources_in(&mut tx, grant.project_id, grant.org_id).await?
+        {
+            match crate::source::require_repository_access_in(
+                state,
+                &mut tx,
+                grant.actor_id,
+                grant.org_id,
+                grant.project_id,
+                &source.binding,
+                "git_read",
+            )
+            .await
+            {
+                Ok(()) => repositories.push(json!({
+                    "fullName": source.binding.full_name,
+                    "baseBranch": source.binding.base_branch,
+                })),
+                Err(AppError::Forbidden | AppError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        tx.commit().await?;
+        result["repositories"] = json!(repositories);
+    }
     crate::source::readiness::with_subscription(
         &state.pool,
         grant.org_id,

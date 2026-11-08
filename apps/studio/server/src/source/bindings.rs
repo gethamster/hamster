@@ -1,74 +1,510 @@
-//! One immutable repository selection per delivery thread; credentials stay live.
-use super::{Provider, RepositoryBinding, config::valid_branch};
-use crate::error::{AppError, AppResult};
-use serde_json::{Value, json};
+//! A Thread records repositories as they are checked out. Project Source is the live catalog.
+use super::{Provider, RepositoryBinding, project_source::project_sources_in};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-async fn retained(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+type Repositories = Vec<RepositoryBinding>;
+
+pub(super) async fn recorded(
+    tx: &mut PgConnection,
     thread: Uuid,
-) -> AppResult<Option<Value>> {
-    Ok(sqlx::query_scalar("SELECT b.repositories FROM thread_source_bindings b JOIN resources r ON r.id=b.thread_id AND r.project_id=b.project_id WHERE b.thread_id=$1 AND r.kind='thread'")
-        .bind(thread).fetch_optional(&mut **tx).await?)
+) -> AppResult<(Repositories, Map<String, Value>)> {
+    let row: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT repositories,checkout_paths FROM thread_source_bindings WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match row {
+        Some((repositories, paths)) => Ok((
+            serde_json::from_value(repositories).map_err(anyhow::Error::from)?,
+            serde_json::from_value(paths).map_err(anyhow::Error::from)?,
+        )),
+        None => Ok((Vec::new(), Map::new())),
+    }
 }
 
-/// Capture the current project selection once. Retries, replacement sandboxes,
-/// and later project edits keep this thread's original repository identities.
 pub(crate) async fn thread_repositories(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     actor: Uuid,
 ) -> AppResult<(Value, Value)> {
-    let repositories = match retained(tx, thread).await? {
-        Some(value) => value,
-        None => {
-            let repositories = json!(selected(tx, thread).await?);
-            sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) SELECT id,project_id,$2 FROM resources WHERE id=$1 AND kind='thread' ON CONFLICT(thread_id) DO NOTHING")
-                .bind(thread).bind(repositories).execute(&mut **tx).await?;
-            // A concurrent activation may have won. Always return its committed
-            // binding rather than the selection this caller attempted to insert.
-            retained(tx, thread).await?.ok_or(AppError::NotFound)?
+    let (repositories, _) = recorded(tx, thread).await?;
+    Ok((json!(repositories), git_author(tx, actor).await?))
+}
+
+pub(crate) async fn project_selection(
+    tx: &mut PgConnection,
+    project: Uuid,
+    org: Uuid,
+) -> AppResult<Repositories> {
+    Ok(project_sources_in(tx, project, org)
+        .await?
+        .into_iter()
+        .map(|source| source.binding)
+        .collect())
+}
+
+/// The old project's grant is an additional requirement for a transferred repository.
+/// Read the grant policy here, independently of whether that workspace still admits writes.
+pub(crate) async fn require_repository_access_in(
+    state: &AppState,
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    binding: &RepositoryBinding,
+    action: &str,
+) -> AppResult<()> {
+    match binding.provider {
+        Provider::Github => {
+            state
+                .authz
+                .check_in_tx(tx, actor, org, project, action)
+                .await
         }
-    };
-    let bindings: Vec<RepositoryBinding> = serde_json::from_value(repositories)
-        .map_err(|_| AppError::Unavailable("The retained source binding is invalid.".into()))?;
-    if bindings.len() > 10
-        || (bindings
-            .iter()
-            .any(|binding| binding.provider == Provider::OurGit)
-            && bindings.len() != 1)
-        || bindings.iter().any(|binding| {
-            binding.repository_id.is_empty()
-                || binding.repository_id.len() > 256
-                || binding.repository_id.chars().any(char::is_control)
-                || binding.full_name.split('/').count() != 2
-                || binding.full_name.split('/').any(str::is_empty)
-                || !binding
-                    .full_name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
-                || !valid_branch(&binding.base_branch)
-                || !valid_remote(binding)
-        })
+        Provider::OurGit => {
+            let id = Uuid::parse_str(&binding.repository_id).map_err(|_| AppError::NotFound)?;
+            require_our_git_access_in(state, tx, actor, org, project, id, action).await
+        }
+    }
+}
+
+pub(crate) async fn require_our_git_access_in(
+    state: &AppState,
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+    action: &str,
+) -> AppResult<()> {
+    state
+        .authz
+        .check_in_tx(tx, actor, org, project, action)
+        .await?;
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT r.access_project_id IS NULL OR authz_permission_valid($2,$3,r.access_project_id,$4,false,ARRAY[]::uuid[])
+         FROM our_git_repositories r JOIN projects p ON p.id=r.project_id
+         WHERE r.id=$1 AND p.org_id=$2 AND p.id=$5"
+    ).bind(repository).bind(org).bind(actor).bind(action).bind(project).fetch_optional(&mut *tx).await?;
+    if allowed != Some(true) {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_our_git_access(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+    action: &str,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    require_our_git_access_in(state, &mut tx, actor, org, project, repository, action).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(crate) async fn require_repository_access(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    binding: &RepositoryBinding,
+    action: &str,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    require_repository_access_in(state, &mut tx, actor, org, project, binding, action).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+fn basename(binding: &RepositoryBinding) -> &str {
+    binding.full_name.rsplit('/').next().unwrap_or_default()
+}
+
+fn path<'a>(binding: &'a RepositoryBinding, paths: &'a Map<String, Value>) -> &'a str {
+    paths
+        .get(&binding.repository_id)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| basename(binding))
+}
+
+/// Recheck the current checkout and its readers before the Git helper supplies
+/// a credential, including while the owner is reconciling provider attachments.
+pub(crate) async fn authorize_remote(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let actor = context.actor_id;
+    let org = context.organization_id;
+    let remote = RemoteRequest::parse(args).ok_or(AppError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "execute")
+        .await?;
+    let live_generation: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
+         JOIN team_work w ON w.thread_id=e.thread_id
+         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
+           AND e.phase IN ('starting','active','suspend_requested')
+           AND w.state NOT IN ('failed','completed','stopped'))",
+    )
+    .bind(thread)
+    .bind(generation)
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !live_generation {
+        return Err(AppError::Forbidden);
+    }
+    let (recorded, _) = recorded(&mut tx, thread).await?;
+    let binding = recorded
+        .iter()
+        .find(|binding| remote.matches(binding))
+        .ok_or(AppError::Forbidden)?;
+    let selected = project_selection(&mut tx, project, org).await?;
+    if !selected
+        .iter()
+        .any(|current| same_repository(binding, current))
+        || !allowed_to_attach(&mut tx, thread, project, org, actor, binding).await?
     {
-        return Err(AppError::Unavailable(
-            "The retained source binding is invalid.".into(),
+        return Err(AppError::Forbidden);
+    }
+    let can_write = match require_repository_access_in(
+        state,
+        &mut tx,
+        actor,
+        org,
+        project,
+        binding,
+        "git_write",
+    )
+    .await
+    {
+        Ok(()) => true,
+        Err(AppError::Forbidden | AppError::NotFound) => false,
+        Err(error) => return Err(error),
+    };
+    tx.commit().await?;
+    Ok(json!({"canWrite":can_write}))
+}
+
+enum RemoteRequest<'a> {
+    Github(&'a str),
+    OurGit { remote: url::Url, repository: Uuid },
+}
+
+impl<'a> RemoteRequest<'a> {
+    fn parse(args: &'a Value) -> Option<Self> {
+        match (
+            args["path"].as_str(),
+            args["ourGitRemote"].as_str(),
+            args["credentialId"].as_str(),
+        ) {
+            (Some(path), None, None) if path.len() <= 256 => {
+                Some(Self::Github(path.strip_suffix(".git")?))
+            }
+            (None, Some(remote), Some(id)) if remote.len() <= 2048 && id.len() == 32 => {
+                Some(Self::OurGit {
+                    remote: url::Url::parse(remote).ok()?,
+                    repository: Uuid::parse_str(id).ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn matches(&self, binding: &RepositoryBinding) -> bool {
+        match (self, binding.provider) {
+            (Self::Github(name), Provider::Github) => binding.full_name.eq_ignore_ascii_case(name),
+            (Self::OurGit { remote, repository }, Provider::OurGit) => {
+                Uuid::parse_str(&binding.repository_id).ok().as_ref() == Some(repository)
+                    && binding
+                        .remote
+                        .as_deref()
+                        .and_then(|url| url::Url::parse(url).ok())
+                        .as_ref()
+                        == Some(remote)
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn same_repository(left: &RepositoryBinding, right: &RepositoryBinding) -> bool {
+    left.provider == right.provider
+        && left.repository_id == right.repository_id
+        && left.full_name == right.full_name
+        && left.remote == right.remote
+}
+
+async fn available(
+    state: &AppState,
+    tx: &mut PgConnection,
+    context: &crate::intelligence::ExecutionContext,
+    project: Uuid,
+) -> AppResult<Repositories> {
+    let mut allowed = Vec::new();
+    for binding in project_selection(tx, project, context.organization_id).await? {
+        let mut readable = true;
+        for actor in std::iter::once(&context.actor_id).chain(&context.audience) {
+            match require_repository_access_in(
+                state,
+                tx,
+                *actor,
+                context.organization_id,
+                project,
+                &binding,
+                "git_read",
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => {
+                    readable = false;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if readable {
+            allowed.push(binding);
+        }
+    }
+    Ok(allowed)
+}
+
+pub(crate) async fn thread_source(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    let Some(project) = context.project_id else {
+        return Ok(json!({"repositories":[]}));
+    };
+    let org = context.organization_id;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
+        .await?;
+    let checkout_id = if operation == "team.source.checkout" {
+        Some(
+            args["repositoryId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or_else(|| {
+                    AppError::Invalid("Provide a repository ID from the Thread's project.".into())
+                })?,
+        )
+    } else {
+        None
+    };
+    if let Some(id) = checkout_id
+        && !recorded(&mut tx, thread).await?.1.contains_key(id)
+    {
+        let selected = available(state, &mut tx, context, project)
+            .await?
+            .into_iter()
+            .find(|binding| binding.repository_id == id)
+            .ok_or(AppError::NotFound)?;
+        // Profile reconciliation can call back into Studio. Do not keep the organization
+        // lock while waiting, and recheck source authorization before recording checkout.
+        if selected.provider == Provider::OurGit {
+            tx.commit().await?;
+            let repository = Uuid::parse_str(id).map_err(|_| AppError::NotFound)?;
+            super::ensure_our_git_profile(state, org, project, repository).await?;
+            tx = state.pool.begin().await?;
+            state
+                .authz
+                .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
+                .await?;
+        }
+    }
+    // A follow-up can start before the previous turn requests suspension.
+    // The owner keeps serving and reconciling providers until the turn quiesces.
+    let environment = sqlx::query(
+        "SELECT e.provider_revision,e.applied_provider_revision FROM team_delivery_environments e
+         JOIN team_work w ON w.thread_id=e.thread_id
+         WHERE e.thread_id=$1 AND e.generation=$2
+           AND e.phase IN ('active','suspend_requested') AND w.project_id=$3
+           AND w.state NOT IN ('failed','completed','stopped') FOR UPDATE OF e",
+    )
+    .bind(thread)
+    .bind(generation)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Forbidden)?;
+    let allowed = available(state, &mut tx, context, project).await?;
+    let (mut repositories, mut paths) = recorded(&mut tx, thread).await?;
+    let Some(id) = checkout_id else {
+        let result = allowed
+            .iter()
+            .map(|binding| {
+                json!({
+                    "repositoryId":binding.repository_id,"fullName":binding.full_name,
+                    "provider":binding.provider,
+                    "baseBranch":binding.base_branch
+                })
+            })
+            .collect::<Vec<_>>();
+        tx.commit().await?;
+        return Ok(json!({"repositories":result}));
+    };
+    let selected = allowed
+        .into_iter()
+        .find(|binding| binding.repository_id == id)
+        .ok_or(AppError::NotFound)?;
+    let previous = repositories.iter().find(|b| b.repository_id == id);
+    if previous.is_some_and(|binding| !same_repository(binding, &selected)) {
+        return Err(AppError::Conflict(
+            "The repository remote changed after checkout.".into(),
         ));
     }
-    Ok((json!(bindings), git_author(tx, actor).await?))
+    let pending = if paths.contains_key(id) {
+        environment.get::<i64, _>("provider_revision")
+            != environment.get::<i64, _>("applied_provider_revision")
+    } else {
+        let directory = if let Some(previous) = previous {
+            basename(previous).to_owned()
+        } else {
+            if repositories.len() >= 10 {
+                return Err(AppError::Invalid(
+                    "This Thread has reached the checkout limit.".into(),
+                ));
+            }
+            let base = basename(&selected);
+            let directory = if repositories
+                .iter()
+                .any(|b| path(b, &paths).eq_ignore_ascii_case(base))
+            {
+                format!(
+                    "{}--{}",
+                    base.get(..200).unwrap_or(base),
+                    selected.repository_id
+                )
+            } else {
+                base.to_owned()
+            };
+            if repositories
+                .iter()
+                .any(|b| path(b, &paths).eq_ignore_ascii_case(&directory))
+            {
+                return Err(AppError::Conflict(
+                    "The checkout directory is already in use.".into(),
+                ));
+            }
+            repositories.push(selected.clone());
+            directory
+        };
+        paths.insert(id.to_owned(), json!(directory));
+        sqlx::query(
+            "INSERT INTO thread_source_bindings(thread_id,project_id,repositories,checkout_paths) VALUES($1,$2,$3,$4)
+             ON CONFLICT(thread_id) DO UPDATE SET repositories=excluded.repositories,checkout_paths=excluded.checkout_paths"
+        ).bind(thread).bind(project).bind(json!(repositories)).bind(json!(paths)).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_delivery_environments SET provider_revision=provider_revision+1 WHERE thread_id=$1")
+            .bind(thread).execute(&mut *tx).await?;
+        true
+    };
+    let author = git_author(&mut tx, context.actor_id).await?;
+    let directory = path(&selected, &paths);
+    tx.commit().await?;
+    Ok(json!({"repository":selected,"directory":directory,"pending":pending,"gitAuthor":author}))
+}
+
+/// Restore only recorded checkouts whose source and starter's grant still exist.
+pub(crate) async fn restore_sources(
+    tx: &mut PgConnection,
+    thread: Uuid,
+    project: Uuid,
+    org: Uuid,
+    actor: Uuid,
+) -> AppResult<Value> {
+    let (recorded, paths) = recorded(tx, thread).await?;
+    if recorded.is_empty() {
+        return Ok(json!([]));
+    }
+    let live = project_selection(tx, project, org).await?;
+    let mut result = Vec::new();
+    for binding in recorded {
+        let Some(current) = live
+            .iter()
+            .find(|current| same_repository(&binding, current))
+        else {
+            continue;
+        };
+        if !allowed_to_attach(tx, thread, project, org, actor, current).await? {
+            continue;
+        }
+        result.push(json!({"repository":binding,"directory":path(&binding,&paths)}));
+    }
+    Ok(json!(result))
+}
+
+pub(super) async fn allowed_to_attach(
+    tx: &mut PgConnection,
+    thread: Uuid,
+    project: Uuid,
+    org: Uuid,
+    actor: Uuid,
+    binding: &RepositoryBinding,
+) -> AppResult<bool> {
+    let scope = if binding.provider == Provider::OurGit {
+        let repository = Uuid::parse_str(&binding.repository_id).map_err(|_| AppError::NotFound)?;
+        sqlx::query_scalar("SELECT COALESCE(access_project_id,project_id) FROM our_git_repositories WHERE id=$1 AND project_id=$2")
+            .bind(repository).bind(project).fetch_optional(&mut *tx).await?
+    } else {
+        Some(project)
+    };
+    let Some(scope) = scope else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT authz_permission_valid($1,$2,$3,'git_read',false,ARRAY[]::uuid[])
+          AND authz_permission_valid($1,$2,$4,'git_read',false,ARRAY[]::uuid[])
+          AND NOT EXISTS (
+              SELECT 1 FROM memberships m
+              WHERE m.org_id=$1 AND m.active
+                AND authz_permission_valid($1,m.user_id,$5,'read',false,ARRAY[]::uuid[])
+                AND NOT (authz_permission_valid($1,m.user_id,$3,'git_read',false,ARRAY[]::uuid[])
+                   AND authz_permission_valid($1,m.user_id,$4,'git_read',false,ARRAY[]::uuid[]))
+          )",
+    )
+    .bind(org)
+    .bind(actor)
+    .bind(project)
+    .bind(scope)
+    .bind(thread)
+    .fetch_one(&mut *tx)
+    .await?)
 }
 
 /// Commits are authored as the member who started the thread, for every
 /// provider. A linked GitHub account wins so commits mirrored from Our Git to
 /// GitHub attribute to the same person; otherwise their Studio identity.
-async fn git_author(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    actor: Uuid,
-) -> AppResult<Value> {
+pub(crate) async fn git_author(tx: &mut PgConnection, actor: Uuid) -> AppResult<Value> {
     let github: Option<(i64, String)> =
         sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
             .bind(actor)
-            .fetch_optional(&mut **tx)
+            .fetch_optional(&mut *tx)
             .await?;
     if let Some((id, login)) = github {
         return Ok(
@@ -78,7 +514,7 @@ async fn git_author(
     let member: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT name,email FROM users WHERE id=$1 AND active")
             .bind(actor)
-            .fetch_optional(&mut **tx)
+            .fetch_optional(&mut *tx)
             .await?;
     Ok(match member {
         Some((name, Some(email))) if !name.trim().is_empty() && !email.is_empty() => {
@@ -86,97 +522,4 @@ async fn git_author(
         }
         _ => Value::Null,
     })
-}
-
-#[derive(sqlx::FromRow)]
-struct SelectedOurGit {
-    id: Uuid,
-    full_name: String,
-    base_branch: String,
-    public_config: Value,
-    state: String,
-    org_id: Option<Uuid>,
-    tenant_id: String,
-    library_id: String,
-}
-
-async fn selected(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    thread: Uuid,
-) -> AppResult<Vec<RepositoryBinding>> {
-    let project:Option<(Uuid,Uuid)>=sqlx::query_as("SELECT p.id,p.org_id FROM projects p JOIN resources r ON r.project_id=p.id WHERE r.id=$1 AND r.kind='thread' FOR SHARE OF p")
-        .bind(thread).fetch_optional(&mut **tx).await?;
-    let (project, org) = project.ok_or(AppError::NotFound)?;
-    project_selection(tx, project, org).await
-}
-
-/// The repositories a project's environments use now: its selected Our Git
-/// repository, else its linked GitHub repositories ordered by name.
-pub(crate) async fn project_selection(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    project: Uuid,
-    org: Uuid,
-) -> AppResult<Vec<RepositoryBinding>> {
-    let selected = sqlx::query_as::<_, SelectedOurGit>("SELECT s.id,s.full_name,s.base_branch,p.public_config,p.state,p.org_id,p.tenant_id,p.library_id FROM our_git_repositories s JOIN provider_connections p ON p.id=s.id WHERE s.project_id=$1 AND s.selected")
-        .bind(project).fetch_optional(&mut **tx).await?;
-    if let Some(selected) = selected {
-        if selected.state != "active"
-            || selected.org_id != Some(org)
-            || selected.library_id != "our-git"
-            || studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
-                .ok()
-                .as_deref()
-                != Some(selected.tenant_id.as_str())
-        {
-            return Err(AppError::Unavailable(
-                "The selected Our Git connection is unavailable.".into(),
-            ));
-        }
-        let remote = selected.public_config["remote"].as_str().ok_or_else(|| {
-            AppError::Unavailable("The selected Our Git remote is invalid.".into())
-        })?;
-        return Ok(vec![RepositoryBinding {
-            provider: Provider::OurGit,
-            repository_id: selected.id.to_string(),
-            full_name: selected.full_name,
-            base_branch: selected.base_branch,
-            remote: Some(remote.into()),
-        }]);
-    }
-    let selected:Vec<(i64,String,String)>=sqlx::query_as("SELECT repository_id,full_name,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 ORDER BY full_name")
-        .bind(project).fetch_all(&mut **tx).await?;
-    Ok(selected
-        .into_iter()
-        .map(|(id, full_name, base_branch)| RepositoryBinding {
-            provider: Provider::Github,
-            repository_id: id.to_string(),
-            full_name,
-            base_branch,
-            remote: None,
-        })
-        .collect())
-}
-
-fn valid_remote(binding: &RepositoryBinding) -> bool {
-    if binding.provider == Provider::Github {
-        return binding.remote.is_none();
-    }
-    if Uuid::parse_str(&binding.repository_id).is_err() {
-        return false;
-    }
-    let Some(remote) = binding.remote.as_ref() else {
-        return false;
-    };
-    let Ok(url) = url::Url::parse(remote) else {
-        return false;
-    };
-    remote.len() <= 2048
-        && !remote.bytes().any(|byte| byte.is_ascii_whitespace())
-        && matches!(url.scheme(), "https" | "http")
-        && url.host_str().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && url.path() == format!("/{}.git", binding.full_name)
 }

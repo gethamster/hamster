@@ -94,19 +94,119 @@ async fn list_repository(app: &GitHubApp, repository: &Repository) -> AppResult<
     let write = app
         .can_review_and_merge(repository.installation_id as u64)
         .await?;
+    Ok(list_pull_requests(app, repository, &token)
+        .await?
+        .iter()
+        .filter(|row| valid_pr(row, repository))
+        .map(|row| project(row, repository, write))
+        .collect())
+}
+
+async fn list_pull_requests(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+) -> AppResult<Vec<Value>> {
     let path = format!(
         "{}/pulls?state=all&sort=updated&direction=desc&per_page=50&base={}",
         repo_path(repository),
         crate::github::app::urlencode(&repository.branch)
     );
-    let rows = app.review_request(Method::GET, &path, &token, None).await?;
-    Ok(rows
-        .as_array()
-        .ok_or_else(|| AppError::Unavailable("GitHub returned invalid changes.".into()))?
+    let rows = app.review_request(Method::GET, &path, token, None).await?;
+    serde_json::from_value(rows)
+        .map_err(|_| AppError::Unavailable("GitHub returned invalid changes.".into()))
+}
+
+pub(super) async fn thread_changes(
+    state: &AppState,
+    org: Uuid,
+    project_id: Uuid,
+    thread: Uuid,
+    links: &[String],
+) -> AppResult<Vec<AppResult<Change>>> {
+    let checkouts: Vec<String> = sqlx::query_scalar("SELECT source->>'repositoryId' FROM thread_source_bindings b JOIN resources t ON t.id=b.thread_id AND t.project_id=b.project_id CROSS JOIN LATERAL jsonb_array_elements(b.repositories) source WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.kind='thread' AND source->>'provider'='github'")
+        .bind(thread).bind(org).bind(project_id).fetch_all(&state.pool).await?;
+    let linked: Vec<_> = links
         .iter()
-        .filter(|row| valid_pr(row, repository))
-        .map(|row| project(row, repository, write))
+        .filter_map(|url| crate::github::pull_request_number(url))
+        .collect();
+    let repositories = repositories(state, org, project_id).await?;
+    let targets = repositories.into_iter().filter_map(|repository| {
+        let checked_out = checkouts.contains(&repository.repository_id.to_string());
+        let numbers: std::collections::BTreeSet<_> = linked
+            .iter()
+            .filter(|(name, number)| *number > 0 && repository.full_name.eq_ignore_ascii_case(name))
+            .map(|(_, number)| *number)
+            .collect();
+        (checked_out || !numbers.is_empty()).then_some((repository, checked_out, numbers))
+    });
+    Ok(stream::iter(targets)
+        .map(|(repository, checked_out, numbers)| async move {
+            let result = thread_repository_changes(&repository, thread, checked_out, numbers).await;
+            match result {
+                Ok(changes) => changes,
+                Err(error) => vec![Err(error)],
+            }
+        })
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .flatten()
         .collect())
+}
+
+async fn thread_repository_changes(
+    repository: &Repository,
+    thread: Uuid,
+    checked_out: bool,
+    mut numbers: std::collections::BTreeSet<u64>,
+) -> AppResult<Vec<AppResult<Change>>> {
+    let app = GitHubApp::configured()?;
+    let token = app
+        .review_token(
+            repository.installation_id as u64,
+            repository.repository_id as u64,
+            false,
+        )
+        .await?;
+    let write = app
+        .can_review_and_merge(repository.installation_id as u64)
+        .await?;
+    let mut changes = Vec::new();
+    if checked_out {
+        match list_pull_requests(app, repository, &token).await {
+            Ok(rows) => numbers.extend(
+                rows.iter()
+                    .filter(|row| {
+                        valid_pr(row, repository) && is_thread_pr(row, repository, thread)
+                    })
+                    .filter_map(|row| row["number"].as_u64()),
+            ),
+            Err(error) => changes.push(Err(error)),
+        }
+    }
+    for number in numbers {
+        let result = async {
+            let row = read_pr(app, repository, number, &token).await?;
+            if !is_thread_pr(&row, repository, thread) {
+                return Err(AppError::NotFound);
+            }
+            let mut change = project(&row, repository, write);
+            attach_details(app, repository, number, &token, &mut change).await?;
+            Ok(change)
+        }
+        .await;
+        changes.push(result);
+    }
+    Ok(changes)
+}
+
+fn is_thread_pr(row: &Value, repository: &Repository, thread: Uuid) -> bool {
+    row["head"]["repo"]["id"].as_i64() == Some(repository.repository_id)
+        && row["head"]["ref"]
+            .as_str()
+            .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread))
 }
 
 fn valid_pr(row: &Value, repository: &Repository) -> bool {
@@ -476,7 +576,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         .await?;
     // Hold the selected source and connection through the external operation.
     // Configuration changes take an exclusive project lock before switching sources.
-    let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
+    let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
         .bind(project_id).bind(org).bind(id).bind(repository.installation_id).fetch_optional(&mut *tx).await?;
     if selected.is_none() {
         return Err(AppError::NotFound);

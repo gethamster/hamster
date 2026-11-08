@@ -44,92 +44,17 @@ mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.cod
 set -a
 . "$state/current/minion.env"
 set +a
-# The project's GitHub repositories persist in the thread environment: cloned on
-# the first boot, fetched on later ones. git only ever sees credential
-# placeholders; the gateway substitutes the member's token (to push as them) or
-# the project's installation token (clone and fetch only).
-# github:begin
-if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
-  GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
-  export GIT_CONFIG_GLOBAL
-  mkdir -p /sandbox/.coding /sandbox/repos
-  git config --global credential.helper \
-    '!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GITHUB_USER_TOKEN:-$GITHUB_INSTALLATION_TOKEN}"; }; f'
-  git config --global init.defaultBranch main
-  if [ -n "${SYSTEM_GIT_AUTHOR_NAME:-}" ]; then
-    git config --global user.name "$SYSTEM_GIT_AUTHOR_NAME"
-    git config --global user.email "$SYSTEM_GIT_AUTHOR_EMAIL"
-  fi
-  for entry in $SYSTEM_REPOSITORIES; do
-    name=${entry%%:*}
-    branch=${entry#*:}
-    dir=/sandbox/repos/${name#*/}
-    if [ -d "$dir/.git" ]; then
-      git -C "$dir" fetch --quiet origin || echo "fetching $name failed" >&2
-    else
-      git clone --quiet --branch "$branch" "https://github.com/$name.git" "$dir" \
-        || echo "cloning $name failed" >&2
-    fi
-    # origin/HEAD names the branch cloned, not the remote's default: the Before
-    # base (walkthrough_base) and code checkpoints read it as the base branch.
-    if [ -d "$dir/.git" ]; then
-      git -C "$dir" remote set-head origin "$branch" || echo "setting $name's base branch failed" >&2
-    fi
-  done
+export SYSTEM_MINION_CONFIG="$state/current/binding.json"
+# Recovery uses the same repository authorization as a regular checkout.
+"$agent" system-relay &
+relay_pid=$!
+agent_pid=
+trap 'kill ${agent_pid:+"$agent_pid"} "$relay_pid" 2>/dev/null || true' EXIT INT TERM
+# Only previously requested checkouts needed by recovery are placed by the owner.
+if [ -f "$state/current/repositories.json" ]; then
+  "$agent" source-restore "$state/current/repositories.json" ||
+    echo "A repository could not be prepared for code recovery" >&2
 fi
-# github:end
-# Our Git uses the repository-scoped bearer placeholder supplied by OpenShell.
-# Neither a merge credential nor a real token is part of this boot document.
-# The placeholder never enters git config: `git config --list` output reaches the
-# model, and a placeholder in a model request body is refused by the proxy. A git
-# credential helper reads it at run time instead. Our Git accepts the token as a
-# Basic password, and the gateway substitutes the placeholder in that header.
-# our-git:begin
-if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
-  : "${OUR_GIT_TOKEN:?Our Git credential is unavailable}"
-  GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
-  export GIT_CONFIG_GLOBAL
-  mkdir -p /sandbox/.coding /sandbox/repos
-  # Coding sessions do not inherit OUR_GIT_TOKEN; the helper falls back to this file.
-  printf '%s' "$OUR_GIT_TOKEN" > /sandbox/.coding/our-git-token
-  chmod 600 /sandbox/.coding/our-git-token
-  printf '%s\n' "$SYSTEM_OUR_GIT_REPOSITORIES" | while IFS='|' read -r name branch remote; do
-    dir=/sandbox/repos/${name#*/}
-    # An empty value resets helpers inherited from other sections (the GitHub one).
-    git config --global --replace-all "credential.$remote.helper" ''
-    git config --global --add "credential.$remote.helper" \
-      '!f() { test "$1" = get || exit 0; echo username=x; echo "password=${OUR_GIT_TOKEN:-$(cat /sandbox/.coding/our-git-token)}"; }; f'
-    git config --global "credential.$remote.useHttpPath" true
-    if [ -d "$dir/.git" ]; then
-      [ "$(git -C "$dir" remote get-url origin)" = "$remote" ] || {
-        echo "Our Git repository does not match the retained checkout" >&2
-        exit 1
-      }
-      # Earlier boots stored the placeholder in the repository config; remove it.
-      if git -C "$dir" config --local --get-all "http.$remote.extraHeader" | grep -q 'openshell:resolve:'; then
-        git -C "$dir" config --local --unset-all "http.$remote.extraHeader"
-      fi
-      git -C "$dir" -c http.followRedirects=false fetch --quiet origin
-    else
-      git -c http.followRedirects=false clone --quiet --branch "$branch" "$remote" "$dir"
-    fi
-    # As for GitHub: origin/HEAD names the branch cloned, not the remote's default.
-    git -C "$dir" remote set-head origin "$branch"
-    git -C "$dir" config http.followRedirects false
-    git -C "$dir" config user.name "${SYSTEM_GIT_AUTHOR_NAME:-System delivery}"
-    git -C "$dir" config user.email "${SYSTEM_GIT_AUTHOR_EMAIL:-delivery@localhost}"
-    if [ -n "${SYSTEM_SOURCE_BRANCH:-}" ]; then
-      if git -C "$dir" show-ref --verify --quiet "refs/heads/$SYSTEM_SOURCE_BRANCH"; then
-        git -C "$dir" switch --quiet "$SYSTEM_SOURCE_BRANCH"
-      elif git -C "$dir" show-ref --verify --quiet "refs/remotes/origin/$SYSTEM_SOURCE_BRANCH"; then
-        git -C "$dir" switch --quiet --track "origin/$SYSTEM_SOURCE_BRANCH"
-      else
-        git -C "$dir" switch --quiet --create "$SYSTEM_SOURCE_BRANCH" "origin/$branch"
-      fi
-    fi
-  done
-fi
-# our-git:end
 # A replacement sandbox continues from the thread's last code checkpoint, which
 # the owner placed in this boot. Restore only writes into pristine clones and an
 # absent application, and reports to /sandbox/.coding/restore.json; a failed
@@ -193,7 +118,6 @@ if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
   git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
     commit --quiet -m "Example application"
 fi
-SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
 # Native calls keep Studio model budgets for local providers too.
@@ -203,13 +127,10 @@ SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
-export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
+export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
-"$agent" system-relay &
-relay_pid=$!
 "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
   --public-url "$ADAM_PUBLIC_URL" --no-schedules &
 agent_pid=$!
-trap 'kill "$agent_pid" "$relay_pid" 2>/dev/null || true' EXIT INT TERM
 wait "$agent_pid"

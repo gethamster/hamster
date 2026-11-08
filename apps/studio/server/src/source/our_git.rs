@@ -70,6 +70,64 @@ pub(super) fn installation_access_available() -> bool {
     studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
 
+/// Move a selected repository to a distinct workload alias without rewriting its token.
+pub(crate) async fn ensure_our_git_profile(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> AppResult<()> {
+    let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+        .map_err(|_| AppError::Unavailable("Our Git needs sandbox access.".into()))?;
+    let public: Option<sqlx::types::Json<system_provider_library::Configuration>> =
+        sqlx::query_scalar(
+            "SELECT c.public_config FROM our_git_repositories r
+             JOIN provider_connections c ON c.id=r.id
+             JOIN projects p ON p.id=r.project_id AND p.org_id=c.org_id
+             WHERE r.id=$1 AND p.id=$2 AND p.org_id=$3 AND c.tenant_id=$4 AND r.selected
+               AND c.library_id='our-git' AND c.method='token' AND c.state='active'",
+        )
+        .bind(repository)
+        .bind(project)
+        .bind(org)
+        .bind(tenant)
+        .fetch_optional(&state.pool)
+        .await?;
+    let sqlx::types::Json(public) = public.ok_or(AppError::Forbidden)?;
+    let scope = crate::sandbox_access::provider_execution_scope().map_err(AppError::Internal)?;
+    let resolved = system_provider_library::resolve_for_scope(
+        "our-git",
+        "token",
+        &repository.simple().to_string(),
+        &public,
+        scope,
+    )
+    .map_err(AppError::Invalid)?;
+    let access = crate::sandbox_access::SandboxAccess::from_env()
+        .ok_or_else(|| AppError::Unavailable("Our Git needs sandbox access.".into()))?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        access.ensure_our_git_profile(
+            &resolved,
+            crate::integrations::sandbox_access::SYSTEM_PLACEMENT_ACTOR,
+            org,
+        ),
+    )
+    .await;
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, %repository, "Our Git provider profile is unavailable");
+            Err(AppError::Unavailable(
+                "The Our Git provider profile is unavailable.".into(),
+            ))
+        }
+        Err(_) => Err(AppError::Unavailable(
+            "Preparing the Our Git provider profile timed out.".into(),
+        )),
+    }
+}
+
 /// Enroll with the installation's delivery credential without sending it to a browser.
 pub(super) async fn enroll_installation(
     State(state): State<AppState>,
@@ -262,12 +320,13 @@ pub(super) async fn reserve(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
-            .bind(project)
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await?;
     if !exists {
         return Err(AppError::NotFound);
     }
@@ -345,7 +404,10 @@ pub(super) async fn activate(
         access.connect_provider(
             &name,
             &resolved,
-            BTreeMap::from([("OUR_GIT_TOKEN".into(), input.token)]),
+            BTreeMap::from([(
+                system_provider_library::our_git_token_alias(&id.simple().to_string()),
+                input.token,
+            )]),
             BTreeMap::new(),
             None,
             1,
