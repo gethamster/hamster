@@ -48,8 +48,39 @@ async fn selected(
             [binding] if binding.provider == Provider::OurGit => Some(binding.clone()),
             _ => None,
         },
-    }
-    .ok_or_else(|| AppError::Invalid("Choose the Our Git repository to review.".into()))?;
+    };
+    let Some(binding) = binding else {
+        let linked: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT r.id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id
+             WHERE p.id=$1 AND p.org_id=$2 AND p.archived_at IS NULL AND r.selected
+               AND ($3::uuid IS NULL OR r.id=$3) LIMIT 2",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(repository)
+        .fetch_all(&mut *tx)
+        .await?;
+        if let [id] = linked.as_slice() {
+            super::require_our_git_access_in(
+                state,
+                &mut tx,
+                user.user_id,
+                org,
+                project,
+                *id,
+                "git_read",
+            )
+            .await?;
+            return Err(AppError::Unavailable(
+                "The selected Our Git connection is unavailable.".into(),
+            ));
+        }
+        return Err(if repository.is_some() {
+            AppError::NotFound
+        } else {
+            AppError::Invalid("Choose the Our Git repository to review.".into())
+        });
+    };
     super::require_repository_access_in(
         state,
         &mut tx,
