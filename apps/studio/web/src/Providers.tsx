@@ -13,6 +13,7 @@ import { SettingsRow, SettingsSection, SettingsStatus } from './components/Setti
 import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
+import { singleFlight } from './single-flight.mjs';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
 export function Providers() {
@@ -36,11 +37,9 @@ export function Providers() {
   const busyRef = useRef(false);
   const loadGeneration = useRef(0);
   useEffect(()=>{ const controller=new AbortController(); mounted.current=true;
-    // Providers slower than the poll interval are not requested again until they answer.
-    let pending=false;
-    const poll=()=>{if(pending)return;pending=true;void refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);}).finally(()=>{pending=false;});};
-    const load=()=>{if(!document.hidden && !busyRef.current)poll();};
-    poll();
+    const poll=singleFlight(()=>refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError((failure as Error).message);}));
+    const load=()=>{if(!document.hidden && !busyRef.current)void poll();};
+    void poll();
     const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
     return()=>{mounted.current=false;controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load);};},[]);
   // Keyed by the attempt, not the object: a retry's new link keeps the same attempt.

@@ -16,6 +16,7 @@ import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess,
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
+import { singleFlight } from './single-flight.mjs';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -56,17 +57,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    // A list slower than the poll interval is not requested again until it answers.
-    let pending = false;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
+    const load = singleFlight(async () => {
       try {
         await refresh(controller.signal);
       } catch (failure) {
         if (!controller.signal.aborted) setError((failure as Error).message);
-      } finally { pending = false; }
-    };
+      }
+    });
     void load();
     const timer = window.setInterval(() => { if (!document.hidden && !mutating.current) void load(); }, 10000);
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };

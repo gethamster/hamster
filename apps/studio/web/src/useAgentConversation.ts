@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
 import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, type AgentStreamCursor, type AgentMessage } from "./agent-events";
+import { singleFlight } from "./single-flight.mjs";
 
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
@@ -11,7 +12,7 @@ export function useAgentConversation(id?:string){
  const loadOlder=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
   setMessages([]);setError("");setBefore("");if(!id)return;
-  let disposed=false;let streaming=false;let loading=false;let events:any[]=[];let older:any[]=[];
+  let disposed=false;let streaming=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
   let streamCursor:AgentStreamCursor|null=null;
   const publish=()=>{const known=new Set(events.map(eventKey));setMessages(agentMessages([...older.filter(event=>!known.has(eventKey(event))),...events]));};
@@ -21,8 +22,8 @@ export function useAgentConversation(id?:string){
    if(disposed)return;
    older=mergeAgentHistory(older,page.events||[]);setBefore(page.before||"");publish();
   };
-  const load=async()=>{
-   if(loading)return;loading=true;try{
+  const load=singleFlight(async()=>{
+   try{
     const conversation=await request(`/api/v1/conversations/${id}`,{signal:controller.signal});
     if(disposed)return;
     const incoming=conversation.events||[];
@@ -43,8 +44,8 @@ export function useAgentConversation(id?:string){
       if(["turn.failed","session.failed"].includes(event.type))setError(event.data?.message||"Agent execution failed.");
      },controller.signal).catch(cause=>{if(!disposed&&cause.name!=="AbortError")setError(cause.message);}).finally(()=>{streaming=false;});
     }
-   }catch(cause){if(!disposed)setError((cause as Error).message);}finally{loading=false;}
-  };
+   }catch(cause){if(!disposed)setError((cause as Error).message);}
+  });
   void load();const timer=window.setInterval(()=>void load(),3000);
   return()=>{disposed=true;controller.abort();window.clearInterval(timer);};
  },[id]);

@@ -10,6 +10,7 @@ import { PageContent } from "./components/PageContent";
 import { MarkdownView } from "./MarkdownView";
 import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { isNearBottom } from "./scroll-pin.mjs";
+import { singleFlight } from "./single-flight.mjs";
 import { PageHeader } from "./components/PageHeader";
 import { PanelActions } from "./components/PanelActions";
 import { ListPanel } from "./components/ListPanel";
@@ -212,10 +213,8 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   useEffect(()=>{
     if(!active||!conversationId||historyOpen)return;const abort=new AbortController();
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
-    let loading=false;
-    const load=async()=>{
-      if(loading||delivery.current||stream.current&&!stream.current.signal.aborted)return;
-      loading=true;
+    const load=singleFlight(async()=>{
+      if(delivery.current||stream.current&&!stream.current.signal.aborted)return;
       try{
         const conversation=await readSnapshot(conversationId,abort.signal);
         if(conversation&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
@@ -228,8 +227,8 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         }
       }catch(cause){
         if(!abort.signal.aborted)setLoadError((cause as Error).message);
-      }finally{loading=false;}
-    };
+      }
+    });
     const resume=()=>{
       if(document.hidden)return;
       refreshPanels();
