@@ -67,6 +67,12 @@ current selection and resource authority after export and under the claim lock.
 The key is returned only on the authenticated host claim response and is never
 included in a native reservation, stored in the permit ledger, or sent to a guest.
 
+The Provider Library is scoped by `STUDIO_SANDBOX_ACCESS_TENANT`. Hosted permits
+and broker callbacks use `STUDIO_MODEL_TENANT_ID`, or the `tenant_id` in
+`STUDIO_VERTEX_BINDING_JSON` for native Vertex-backed admission. The trusted Studio
+configuration binds both scopes. Reservation and claim validation use the broker
+admission scope, and selection and credential lookup use the Provider Library scope.
+
 The `/api/v1/organizations/{org}/model-connections` endpoints remain the retained
 hosted admission interface for operator-managed model bindings. They are not a
 second Settings tab. An organization administrator can request a customer API
