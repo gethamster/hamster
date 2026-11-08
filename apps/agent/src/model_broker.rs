@@ -409,11 +409,11 @@ enum Attempt {
     Failed(ModelError),
 }
 
-/// Studio being down is worth waiting out. A denied reservation (an exhausted budget)
-/// keeps Studio's own reason; any other failure is not waited out and says so, apart from
-/// a wait that ran out. Each is a [`budgets::error`], which says how Adam treats it.
-/// Nothing was sent, so a retry never repeats a provider call. The cause is logged first:
-/// the returned messages do not carry it.
+/// Studio being down is worth waiting out. A reservation Studio refuses with a 4xx (an
+/// exhausted budget) is denied and keeps Studio's own reason; any other failure is not
+/// waited out and says so, apart from a wait that ran out. Each is a [`budgets::error`],
+/// which says how Adam treats it. Nothing was sent, so a retry never repeats a provider
+/// call. The cause is logged first: the returned messages do not carry it.
 fn reservation_error(error: anyhow::Error) -> Attempt {
     tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
     if studio_unavailable(&error) {
@@ -421,11 +421,11 @@ fn reservation_error(error: anyhow::Error) -> Attempt {
     }
     Attempt::Failed(
         match error.downcast_ref::<crate::client::CapabilityError>() {
-            Some(denied) => budgets::error(format!(
+            Some(denied) if denied.status.is_client_error() => budgets::error(format!(
                 "Hosted model reservation denied: {}",
                 denied.message
             )),
-            None => budgets::error("Hosted model reservation failed."),
+            _ => budgets::error("Hosted model reservation failed."),
         },
     )
 }
@@ -867,6 +867,17 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             "{unreachable:?}"
         );
         assert_eq!(unreachable.to_string(), "Hosted model reservation failed.");
+        let Attempt::Failed(internal) = reservation_error(
+            crate::client::CapabilityError {
+                capability: "budget.reserve".into(),
+                status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+                message: "Capability failed".into(),
+            }
+            .into(),
+        ) else {
+            panic!("a failed reservation was waited out");
+        };
+        assert_eq!(internal.to_string(), "Hosted model reservation failed.");
     }
     #[tokio::test]
     async fn broker_deployment_faults_never_read_as_a_missing_key() {
