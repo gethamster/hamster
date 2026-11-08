@@ -213,7 +213,7 @@ pub fn bash() -> adam::Export {
                 Begin::Replayed(value) | Begin::Interrupted(value) => return Ok(value), Begin::Execute(attempt) => attempt,
             };
             let result = async {
-                let process = sandbox.spawn(adam::SandboxSpawnOptions { abort:Some(ctx.abort().clone()), ..shell(parsed.command, crate::minion::thread_minion()) }).await.map_err(anyhow::Error::from_boxed)?;
+                let process = sandbox.spawn(adam::SandboxSpawnOptions { abort:Some(ctx.abort().clone()), ..shell(parsed.command, crate::minion::thread_minion(), std::env::vars()) }).await.map_err(anyhow::Error::from_boxed)?;
                 process.close_stdin().await.map_err(anyhow::Error::from_boxed)?;
                 let (stdout, stderr, exit) = tokio::try_join!(capture(process.stdout(), attempt.stream("stdout")?), capture(process.stderr(), attempt.stream("stderr")?), async { process.wait().await.map_err(anyhow::Error::from_boxed) })?;
                 let truncated = stdout.len() > MODEL_OUTPUT_LIMIT || stderr.len() > MODEL_OUTPUT_LIMIT;
@@ -235,13 +235,26 @@ pub fn bash() -> adam::Export {
     adam::Export::Tool(Arc::new(crate::redaction::model_output(definition)))
 }
 
-/// A thread minion's shell carries the same defaults as the thread's coding sessions,
-/// since the sandbox backend does not pass on the agent's own environment. The team
-/// workspace image has none of the toolchains those defaults name.
-fn shell(command: String, thread: bool) -> adam::SandboxSpawnOptions {
+/// A thread minion's shell gets the environment of the thread's validation commands
+/// and coding sessions: the sandbox defaults, the coding `HOME`, and the egress proxy
+/// and CA from `agent` (normally `std::env::vars()`). The sandbox backend keeps only
+/// PATH, LANG, LC_ALL, TERM and TMPDIR, and uid 10001 has no passwd entry, so without
+/// these pnpm aborts with no home directory and no download gets past the proxy. The
+/// team workspace image has none of the toolchains the defaults name.
+fn shell(
+    command: String,
+    thread: bool,
+    agent: impl IntoIterator<Item = (String, String)>,
+) -> adam::SandboxSpawnOptions {
     let mut options = adam::SandboxRunOptions::shell(command);
     if thread {
-        options.env = crate::sandbox_env::environment().iter().cloned().collect();
+        let (root, _) = crate::coding::sandbox_dirs();
+        options.env = crate::sandbox_env::environment()
+            .iter()
+            .cloned()
+            .chain([("HOME".into(), root.join("home").display().to_string())])
+            .chain(crate::sandbox_env::egress_trust(agent))
+            .collect();
     }
     options
 }
@@ -250,20 +263,33 @@ fn shell(command: String, thread: bool) -> adam::SandboxSpawnOptions {
 mod tests {
     use super::*;
     #[test]
-    fn thread_shell_carries_the_sandbox_defaults() {
-        let options = shell("agent-browser open about:blank".into(), true);
+    fn thread_shell_carries_home_egress_trust_and_the_sandbox_defaults() {
+        let agent = || {
+            [
+                ("HOME", "/agent"),
+                ("HTTPS_PROXY", "http://egress:3128"),
+                ("SSL_CERT_FILE", "/etc/egress/ca.pem"),
+                ("NODE_EXTRA_CA_CERTS", "/etc/egress/ca.pem"),
+                ("GITHUB_INSTALLATION_TOKEN", "secret"),
+            ]
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+        };
+        let options = shell("agent-browser open about:blank".into(), true, agent());
         assert_eq!(
             options.shell_command(),
             Some("agent-browser open about:blank")
         );
+        let get = |key: &str| options.env.get(key).map(String::as_str);
         for (key, value) in crate::sandbox_env::DEFAULTS {
-            assert_eq!(
-                options.env.get(*key).map(String::as_str),
-                Some(*value),
-                "{key}"
-            );
+            assert_eq!(get(key), Some(*value), "{key}");
         }
-        assert!(shell("true".into(), false).env.is_empty());
+        assert_eq!(get("HOME"), Some("/sandbox/.coding/home"));
+        assert_eq!(get("HTTPS_PROXY"), Some("http://egress:3128"));
+        assert_eq!(get("YARN_HTTPS_PROXY"), Some("http://egress:3128"));
+        assert_eq!(get("SSL_CERT_FILE"), Some("/etc/egress/ca.pem"));
+        assert_eq!(get("NODE_EXTRA_CA_CERTS"), Some("/etc/egress/ca.pem"));
+        assert_eq!(get("GITHUB_INSTALLATION_TOKEN"), None);
+        assert!(shell("true".into(), false, agent()).env.is_empty());
     }
     #[test]
     fn replay_returns_receipt_but_a_new_call_can_repeat_the_same_command() {
