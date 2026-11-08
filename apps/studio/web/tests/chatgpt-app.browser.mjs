@@ -59,6 +59,12 @@ const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 /** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
 const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
+/** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
+ * the tool itself as an action instead. */
+const CARD_TITLES = {
+  open_decisions: 'Decisions', find_decisions: 'Find decisions', show_decision: 'Decision',
+  capture: 'Capture', show_thread: 'Delivery thread', get_guidance: 'Guidance',
+};
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
 const APP_ONLY_TOOLS = [DECIDE_TOOL, 'submit_change', 'approve_change', 'ask_for_changes'];
@@ -372,7 +378,7 @@ async function startHost(tokens, project) {
 
 // ---------- Surface checks ----------
 
-/** Checks the ChatGPT surface and returns each card tool's title, by name. */
+/** Checks the ChatGPT surface and returns the card tools' names. */
 async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
@@ -403,7 +409,7 @@ async function checkSurface(token) {
     assert.equal(response.headers.get('access-control-allow-origin'), '*', `${asset} CORS`);
     assert.equal(response.headers.get('cache-control'), 'no-cache', `${asset} cache`);
   }
-  return Object.fromEntries(cards.map(tool => [tool.name, tool.title ?? tool.annotations?.title]));
+  return cards.map(tool => tool.name);
 }
 
 /**
@@ -750,7 +756,7 @@ async function runCell(browser, cell) {
       check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
     }
-    // A live successful result names its card kind and its tool's title for the view.
+    // A live successful result names its card kind and the card's own title for the view.
     if (!cell.result && cell.state !== 'error') {
       const card = JSON.parse(await page.locator('#tool-meta').textContent() || 'null');
       check(card?.kind === cell.kind && card?.title === cell.title,
@@ -1465,8 +1471,8 @@ try {
     const emptyToken = await connectAs(context, emptyProject);
     const claudeToken = await connectAs(context, project, { name: 'Claude', callback: CLAUDE_CALLBACK });
     console.log(JSON.stringify({ step: 'claude surface', ...await checkClaudeSurface(claudeToken) }));
-    const titles = await checkSurface(token);
-    console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
+    const cardTools = await checkSurface(token);
+    console.log(JSON.stringify({ step: 'surface', cards: cardTools }));
     const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
     console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
     // Flows that create or decide documents run in their own project, seeded the same way.
@@ -1485,7 +1491,7 @@ try {
     } else {
       const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
         .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
-        .map(cell => ({ ...cell, title: titles[cell.tool] }))
+        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }))
         .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
       const results = [];
       for (const cell of grid) {
