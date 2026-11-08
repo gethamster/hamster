@@ -18,3 +18,17 @@ spec:
       ports:
         - protocol: TCP
           port: 8123
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signals
+      ports:
+        - protocol: TCP
+          port: 8123
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: signals-collector
+      ports:
+        - protocol: TCP
+          port: 9000

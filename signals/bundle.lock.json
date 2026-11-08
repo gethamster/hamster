@@ -2,9 +2,9 @@
   "schema_version": 1,
   "files": {
     "charts/clickhouse/Chart.yaml": "e5ba32fc072e78be377d59392fb0664f685740ed7a4bbb69ba7759c44f1f2274",
-    "charts/clickhouse/templates/networkpolicy.yaml": "fd6bc2e6c9eebfb79a937fa7c8ebb2c1c091ff14a2437a110480aaf650d821f5",
-    "charts/clickhouse/templates/service.yaml": "e18b34d4d0d62f77328d1d3e8cc17301a9d0cc48ae4fbbd04da7d54f9df5f7d7",
-    "charts/clickhouse/templates/statefulset.yaml": "40702e48042cf74296d35f8f4a38080aa1756ae5a916caa1bdbb2d7113a42a12",
+    "charts/clickhouse/templates/networkpolicy.yaml": "e2236f699e09efaf6c4a9e827320fbf81e3135e4e5a4582f852becaf8c6d43f8",
+    "charts/clickhouse/templates/service.yaml": "6b8b222802a3d0c570013407e75b42ff33ed0774ab4444df3d066e34e9efac2c",
+    "charts/clickhouse/templates/statefulset.yaml": "3327eb1fb5533906404c629560d5f26b20fcff0e27da6c74f2d69bb290774420",
     "charts/clickhouse/values.yaml": "ba06ad6275db4f2454bf5fa1d3a86c9b8353e65a7fe173a325b8a42025839702",
     "charts/clickstack/Chart.yaml": "b951f947f2704bcf37d02bc3a9f6db5602eb39df018a63fd2ec4caaeac8f2f90",
     "charts/clickstack/README.md": "d607b0dac47054a8fa68f4b8ad3c62b4b2fdb5f694ef79c24e6d4a18541e8df1",
@@ -24,11 +24,11 @@
     "containers/host-docker/entrypoint.sh": "29569ab559eb4f8a85c3a9c66f8eaad25b5192a6d052ebda263ac52d3de70594",
     "native/hyperdx-loopback.cjs": "3b2017d16fbbade99a439ffaaaff17f53b2615539cd67cda8e8933a4e3152652",
     "runtime/bootstrap-clickstack.py": "1c7be67043ac66d119a06d76bd694de4800c23eddc089f56913edc9e67473b4c",
-    "runtime/configure-telemetry.py": "4bc79a48794037322775ca825c6e898b76b6f756d24b181bb0fac0b1c4e80733",
+    "runtime/configure-telemetry.py": "05ff6c997711e179635647ea8912cfb5f415749bf846698d8c601618223ee547",
     "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:6e32066271aaec44b0dcf7c3ed5694981d6d477a074a583021cc3827950d2cf4",
-  "revision": "69c0d58b7ab6cde4fa16538ba25d9c7787ffdc96",
-  "version": "0.3.0"
+  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:3c7739f27d6af6c3ac001e38928252d998d6a5396306484305940dba1293b042",
+  "revision": "3e7e3bfeb01c0bdfe0617e18f448c12eb940f51a",
+  "version": "0.4.0"
 }

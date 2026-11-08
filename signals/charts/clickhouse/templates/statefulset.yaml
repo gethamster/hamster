@@ -14,8 +14,10 @@ spec:
         app.kubernetes.io/name: clickhouse
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.nodePool }}
       nodeSelector:
-        cloud.google.com/gke-nodepool: {{ .Values.nodePool | quote }}
+        cloud.google.com/gke-nodepool: {{ . | quote }}
+      {{- end }}
       containers:
         - name: clickhouse
           image: {{ .Values.image | quote }}
@@ -33,6 +35,8 @@ spec:
           ports:
             - name: http
               containerPort: 8123
+            - name: native
+              containerPort: 9000
           readinessProbe:
             exec:
               command:

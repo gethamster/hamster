@@ -18,8 +18,8 @@
       "source_revision": "4377ce8eb3a881f2fbb4767668952c2279daf961"
     },
     "signals": {
-      "image": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:6e32066271aaec44b0dcf7c3ed5694981d6d477a074a583021cc3827950d2cf4",
-      "source_revision": "69c0d58b7ab6cde4fa16538ba25d9c7787ffdc96"
+      "image": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:3c7739f27d6af6c3ac001e38928252d998d6a5396306484305940dba1293b042",
+      "source_revision": "3e7e3bfeb01c0bdfe0617e18f448c12eb940f51a"
     }
   },
   "ax": {

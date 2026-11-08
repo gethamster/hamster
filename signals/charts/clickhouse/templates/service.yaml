@@ -13,3 +13,7 @@ spec:
       protocol: TCP
       port: 8123
       targetPort: http
+    - name: native
+      protocol: TCP
+      port: 9000
+      targetPort: native
