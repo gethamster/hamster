@@ -25,8 +25,8 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 // authorization decisions are always read again. Each edge has at most 64 parents.
 const CACHED_REPOSITORIES: usize = 4;
 const CACHED_COMMITS: usize = 4096;
-static GRAPHS: LazyLock<Mutex<VecDeque<((String, String), Graph)>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::new()));
+type CachedGraphs = VecDeque<((String, String), Graph)>;
+static GRAPHS: LazyLock<Mutex<CachedGraphs>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 fn cached_graph(key: &(String, String)) -> Graph {
     let Ok(mut graphs) = GRAPHS.lock() else {
