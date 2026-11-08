@@ -61,7 +61,7 @@ async fn selected(
         .fetch_all(&mut *tx)
         .await?;
         if let [id] = linked.as_slice() {
-            super::require_our_git_access_in(
+            bindings::require_our_git_access_in(
                 state,
                 &mut tx,
                 user.user_id,
