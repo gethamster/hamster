@@ -115,11 +115,7 @@ pub(crate) async fn complete(
     usage: Option<(u64, u64)>,
 ) {
     if let Some(usage) = usage
-        && tenant.connections.iter().any(|c| {
-            c.id == lease.connection_id
-                && c.revision == lease.connection_revision
-                && c.platform_funded
-        })
+        && platform_funded(tenant, lease)
         && let Some(billing) = &tenant.billing
         && billing.receipt(lease, usage).await.is_err()
     {
@@ -141,6 +137,15 @@ pub(crate) async fn complete(
         // Studio retains the conservative reservation. Never fabricate success or refund.
         tracing::warn!(call_id=%lease.call_id,"Model accounting needs reconciliation");
     }
+}
+
+pub(crate) fn platform_funded(tenant: &Tenant, lease: &Lease) -> bool {
+    !lease.selected_provider
+        && tenant.connections.iter().any(|c| {
+            c.id == lease.connection_id
+                && c.revision == lease.connection_revision
+                && c.platform_funded
+        })
 }
 
 #[derive(Default)]
@@ -172,10 +177,30 @@ impl Usage {
                     .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
                     .collect::<Vec<_>>()
                     .join("\n");
+                if data == "[DONE]" && matches!(provider, "openrouter.chat" | "tuara.chat") {
+                    anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
+                    self.terminal = true;
+                    continue;
+                }
                 if data.is_empty() || data == "[DONE]" {
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data)?;
+                if matches!(provider, "openrouter.chat" | "tuara.chat") {
+                    self.failed |= value.get("error").is_some_and(|error| !error.is_null());
+                    self.first_content |= value["choices"].as_array().is_some_and(|items| {
+                        items.iter().any(|item| {
+                            item["delta"]["content"]
+                                .as_str()
+                                .is_some_and(|s| !s.is_empty())
+                                || item["delta"]["tool_calls"].is_array()
+                        })
+                    });
+                    if let Some(usage) = value.get("usage") {
+                        self.input = usage["prompt_tokens"].as_u64();
+                        self.output = usage["completion_tokens"].as_u64();
+                    }
+                }
                 self.first_content |= match value["type"].as_str() {
                     Some(
                         "response.output_text.delta" | "response.function_call_arguments.delta",

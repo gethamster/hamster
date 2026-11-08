@@ -43,6 +43,8 @@ impl Broker {
             .route("/healthz", get(|| async { StatusCode::OK }))
             .route("/readyz", get(ready))
             .route("/openai/v1/responses", post(openai))
+            .route("/openrouter/v1/chat/completions", post(openrouter))
+            .route("/tuara/v1/chat/completions", post(tuara))
             .route("/anthropic/v1/messages", post(anthropic))
             .route("/google/v1/models/{operation}", post(google))
             .layer(DefaultBodyLimit::max(policy::MAX_INPUT_BYTES))
@@ -58,6 +60,12 @@ async fn ready(State(broker): State<Broker>) -> StatusCode {
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
+}
+async fn openrouter(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "openrouter.chat", headers, bytes, None).await
+}
+async fn tuara(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
+    execute(broker, "tuara.chat", headers, bytes, None).await
 }
 async fn anthropic(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "anthropic.messages", headers, bytes, None).await
@@ -183,7 +191,7 @@ async fn admit(
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
     // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
     // reply: Studio may have committed the lease, and a retry would strand its reservation.
-    let lease: Lease = tenant
+    let mut lease: Lease = tenant
         .authority
         .post("/internal/models/claim", &claim)
         .await
@@ -194,21 +202,27 @@ async fn admit(
                 StatusCode::FORBIDDEN
             }
         })?;
+    lease.selected_provider = lease.provider_credential.is_some();
     timing.bind(&lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
-        let connection = tenant
-            .connections
-            .iter()
-            .find(|c| {
-                c.id == lease.connection_id
-                    && c.revision == lease.connection_revision
-                    && c.route == route
-                    && c.models.contains(&lease.model_id)
-            })
-            .ok_or(StatusCode::FORBIDDEN)?;
+        let connection = if let Some(credential) = &lease.provider_credential {
+            selected_connection(&lease, route, credential)?
+        } else {
+            tenant
+                .connections
+                .iter()
+                .find(|c| {
+                    c.id == lease.connection_id
+                        && c.revision == lease.connection_revision
+                        && c.route == route
+                        && c.models.contains(&lease.model_id)
+                })
+                .ok_or(StatusCode::FORBIDDEN)?
+                .clone()
+        };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
         // late reply denies payment.
@@ -234,6 +248,7 @@ async fn admit(
             return Err(status.into());
         }
     };
+    lease.provider_credential = None;
     let cancel = CancellationToken::new();
     let cancel_guard = cancel.clone().drop_guard();
     let watchdog = stream::watch(tenant.clone(), lease.clone(), cancel.clone());
@@ -260,10 +275,15 @@ async fn admit(
             timing.stage("model.credentials", credential_started);
             let upstream_started = std::time::Instant::now();
             in_flight.store(true, std::sync::atomic::Ordering::SeqCst);
-            let response = broker
-                .client
-                .post(&endpoint)
-                .bearer_auth(credential.as_str())
+            let request = broker.client.post(&endpoint);
+            let request = if route == "anthropic.messages"
+                && matches!(&*source, config::CredentialSource::Selected(_))
+            {
+                request.header("x-api-key", credential.as_str())
+            } else {
+                request.bearer_auth(credential.as_str())
+            };
+            let response = request
                 .header("content-type", "application/json")
                 .header("accept", "text/event-stream")
                 .header("traceparent", &traceparent)
@@ -388,4 +408,30 @@ pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
         .post::<_, Value>("/internal/models/authorize", &lease.binding())
         .await
         .is_ok_and(|v| v == serde_json::json!({"authorized":true}))
+}
+
+pub(crate) fn selected_connection(
+    lease: &Lease,
+    route: &'static str,
+    credential: &crate::contract::ProviderCredential,
+) -> Result<config::Connection, StatusCode> {
+    let endpoint = match route {
+        "openrouter.chat" => "https://openrouter.ai/api/v1/chat/completions",
+        "tuara.chat" => "https://tuara.com/router/v1/chat/completions",
+        "openai.responses" => "https://api.openai.com/v1/responses",
+        "anthropic.messages" => "https://api.anthropic.com/v1/messages",
+        _ => return Err(StatusCode::FORBIDDEN),
+    };
+    if credential.0.is_empty() || credential.0.len() > 8192 {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(config::Connection {
+        platform_funded: false,
+        id: lease.connection_id,
+        revision: lease.connection_revision,
+        route,
+        models: vec![lease.model_id.clone()],
+        source: Arc::new(config::CredentialSource::Selected(credential.clone())),
+        endpoint: endpoint.into(),
+    })
 }

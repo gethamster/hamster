@@ -1954,7 +1954,7 @@ CREATE TABLE public.model_call_permits (
     session_id text NOT NULL,
     scope jsonb NOT NULL,
     interactive_budget_id uuid,
-    connection_id uuid NOT NULL,
+    connection_id uuid,
     connection_revision bigint NOT NULL,
     provider text NOT NULL,
     model_id text NOT NULL,
@@ -1972,6 +1972,7 @@ CREATE TABLE public.model_call_permits (
     completion jsonb,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     native_call boolean DEFAULT false NOT NULL,
+    provider_connection_id uuid,
     CONSTRAINT model_call_permits_check1 CHECK ((((lease_id IS NULL) AND (wire_sha256 IS NULL) AND (claimed_at IS NULL) AND (wire_input_bytes IS NULL)) OR ((lease_id IS NOT NULL) AND (wire_sha256 IS NOT NULL) AND (claimed_at IS NOT NULL) AND (wire_input_bytes IS NOT NULL)))),
     CONSTRAINT model_call_permits_connection_revision_check CHECK ((connection_revision > 0)),
     CONSTRAINT model_call_permits_input_reserved_check CHECK ((input_reserved > 0)),
@@ -1979,7 +1980,6 @@ CREATE TABLE public.model_call_permits (
     CONSTRAINT model_call_permits_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
     CONSTRAINT model_call_permits_output_reserved_check CHECK ((output_reserved > 0)),
     CONSTRAINT model_call_permits_permit_hash_check CHECK ((length(permit_hash) = 64)),
-    CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text]))),
     CONSTRAINT model_call_permits_request_hash_check CHECK ((length(request_hash) = 64)),
     CONSTRAINT model_call_permits_session_id_check CHECK (((length(session_id) >= 1) AND (length(session_id) <= 256))),
     CONSTRAINT model_call_permits_wire_input_bytes_check CHECK ((wire_input_bytes >= 0)),
@@ -4073,6 +4073,13 @@ ALTER TABLE ONLY public.model_aggregate_budgets
     ADD CONSTRAINT model_aggregate_budgets_tenant_id_window_start_key UNIQUE (tenant_id, window_start);
 
 --
+-- Name: model_call_permits model_call_permits_connection_owner; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_call_permits
+    ADD CONSTRAINT model_call_permits_connection_owner CHECK (((connection_id IS NOT NULL) <> (provider_connection_id IS NOT NULL))) NOT VALID;
+
+--
 -- Name: model_call_permits model_call_permits_interactive_budget; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4099,6 +4106,13 @@ ALTER TABLE ONLY public.model_call_permits
 
 ALTER TABLE ONLY public.model_call_permits
     ADD CONSTRAINT model_call_permits_pkey PRIMARY KEY (call_id);
+
+--
+-- Name: model_call_permits model_call_permits_provider_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_call_permits
+    ADD CONSTRAINT model_call_permits_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
 
 --
 -- Name: model_connections model_connection_active_state; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -6570,6 +6584,13 @@ ALTER TABLE ONLY public.model_call_permits
 
 ALTER TABLE ONLY public.model_call_permits
     ADD CONSTRAINT model_call_permits_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: model_call_permits model_call_permits_provider_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.model_call_permits
+    ADD CONSTRAINT model_call_permits_provider_connection_id_fkey FOREIGN KEY (provider_connection_id) REFERENCES public.provider_connections(id) NOT VALID;
 
 --
 -- Name: model_connections model_connections_authorized_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

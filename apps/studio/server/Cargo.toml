@@ -52,6 +52,7 @@ publish = false
 [dependencies]
 tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
+system-sandbox-credential-relay = { path = "../../../packages/sandbox-credential-relay" }
 system-product-inventory = { path = "../../../packages/product-inventory" }
 flate2 = "1"
 tar = "0.4"
@@ -97,6 +98,7 @@ uuid.workspace = true
 studio-core.workspace = true
 studio-db.workspace = true
 studio-identity.workspace = true
+zeroize = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]

@@ -37,6 +37,20 @@ pub(crate) fn inspect(route: &str, bytes: &[u8]) -> anyhow::Result<Request> {
             "safety_identifier",
             "truncation",
         ],
+        "openrouter.chat" | "tuara.chat" => &[
+            "model",
+            "messages",
+            "tools",
+            "tool_choice",
+            "parallel_tool_calls",
+            "max_completion_tokens",
+            "temperature",
+            "top_p",
+            "reasoning_effort",
+            "response_format",
+            "stream",
+            "stream_options",
+        ],
         "anthropic.messages" => &[
             "model",
             "messages",
@@ -63,13 +77,14 @@ pub(crate) fn inspect(route: &str, bytes: &[u8]) -> anyhow::Result<Request> {
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or_else(|| anyhow::anyhow!("missing model"))?;
-    ensure!(
-        model
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-._/".contains(&c))
-    );
+    ensure!(model.bytes().all(|c| c.is_ascii_alphanumeric()
+        || b"-._/".contains(&c)
+        || (c == b':' && matches!(route, "openrouter.chat" | "tuara.chat"))));
     let output = if route == "openai.responses" {
         "max_output_tokens"
+    } else if matches!(route, "openrouter.chat" | "tuara.chat") {
+        ensure!(input["stream_options"] == serde_json::json!({"include_usage":true}));
+        "max_completion_tokens"
     } else {
         "max_tokens"
     };
@@ -83,7 +98,7 @@ pub(crate) fn inspect(route: &str, bytes: &[u8]) -> anyhow::Result<Request> {
             .ok_or_else(|| anyhow::anyhow!("invalid tools"))?;
         ensure!(tools.len() <= 128);
         for tool in tools {
-            if route == "openai.responses" {
+            if matches!(route, "openai.responses" | "openrouter.chat" | "tuara.chat") {
                 ensure!(tool["type"] == "function");
             } else {
                 ensure!(tool.get("type").is_none_or(|t| t == "custom"));

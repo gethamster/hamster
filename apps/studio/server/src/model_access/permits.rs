@@ -11,7 +11,7 @@ pub(super) async fn reserve(
     if args["hostedBroker"] != true {
         return Err(AppError::Forbidden);
     }
-    reserve_owned(state, cfg, args, None).await
+    reserve_owned(state, cfg, args, None, None).await
 }
 
 pub(super) async fn reserve_native(
@@ -20,7 +20,26 @@ pub(super) async fn reserve_native(
     args: &Value,
     deadline: DateTime<Utc>,
 ) -> AppResult<Value> {
-    reserve_owned(state, cfg, args, Some(deadline)).await
+    reserve_owned(state, cfg, args, Some(deadline), None).await
+}
+
+pub(crate) async fn reserve_selected(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    selection: &crate::provider_models::Selection,
+) -> AppResult<Value> {
+    if args["hostedBroker"] != true
+        || studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
+            .ok()
+            .as_deref()
+            != Some(cfg.tenant.as_str())
+        || args["provider"] != selection.wire_provider()
+        || args["modelId"] != selection.model_id
+    {
+        return Err(AppError::Forbidden);
+    }
+    reserve_owned(state, cfg, args, None, Some(selection)).await
 }
 
 async fn reserve_owned(
@@ -28,13 +47,16 @@ async fn reserve_owned(
     cfg: &config::Config,
     args: &Value,
     native_deadline: Option<DateTime<Utc>>,
+    selection: Option<&crate::provider_models::Selection>,
 ) -> AppResult<Value> {
     let request_hash = text(args, "requestHash", 64)?;
     if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AppError::Forbidden);
     }
     let provider = text(args, "provider", 128)?;
-    route(provider)?;
+    if selection.is_none() {
+        route(provider)?;
+    }
     let model = text(args, "modelId", 256)?;
     let call = id(args, "callId")?;
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
@@ -49,12 +71,32 @@ async fn reserve_owned(
             "comment",
         )
         .await?;
-    let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
-    if let Some(actor) = connection.get::<Option<Uuid>, _>("authorized_by") {
-        connections::authorizer(&scoped, &mut tx, actor, context.organization_id).await?;
+    let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
+        crate::provider_models::authorize_selected(
+            &scoped,
+            &context,
+            &mut tx,
+            selection,
+            args["scope"]["specialist"].as_str(),
+        )
+        .await?;
+        (
+            None,
+            Some(selection.connection_id),
+            selection.connection_revision,
+        )
     } else {
-        return Err(AppError::Forbidden);
-    }
+        let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        let actor = connection
+            .get::<Option<Uuid>, _>("authorized_by")
+            .ok_or(AppError::Forbidden)?;
+        connections::authorizer(&scoped, &mut tx, actor, context.organization_id).await?;
+        (
+            Some(connection.get::<Uuid, _>("id")),
+            None,
+            connection.get::<i64, _>("revision"),
+        )
+    };
     let (budget, input, output, max_tokens) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = interactive_window(
@@ -135,11 +177,11 @@ async fn reserve_owned(
     let output = reserve_output(output, max_tokens);
     let permit = random()?;
     let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
-    sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)")
- .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(text(&args["scope"],"sessionId",256)?).bind(&args["scope"]).bind(budget).bind(connection.get::<Uuid,_>("id")).bind(connection.get::<i64,_>("revision")).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
+ .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(text(&args["scope"],"sessionId",256)?).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(
-        json!({"callId":call,"callPermit":permit,"connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
+        json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
 /// Output bytes reserved for one call: what its token limit can produce, within what the
@@ -293,22 +335,34 @@ async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    connections::valid(state, conn, row).await?;
+    if row
+        .get::<Option<Uuid>, _>("provider_connection_id")
+        .is_some()
+    {
+        crate::provider_models::authorize_call(state, context, conn, row).await?;
+    } else {
+        connections::valid(state, conn, row).await?;
+    }
     Ok(())
 }
 fn binding(cfg: &config::Config, row: &PgRow, args: &Value) -> AppResult<()> {
     if text(args, "tenant_id", 128)? != cfg.tenant
         || row.get::<String, _>("tenant_id") != cfg.tenant
         || row.get::<Option<Uuid>, _>("lease_id") != Some(id(args, "lease_id")?)
-        || row.get::<Uuid, _>("connection_id") != id(args, "connection_id")?
+        || connection_id(row)? != id(args, "connection_id")?
         || row.get::<i64, _>("connection_revision") != number(args, "connection_revision")?
     {
         return Err(AppError::Forbidden);
     }
     Ok(())
 }
+fn connection_id(row: &PgRow) -> AppResult<Uuid> {
+    row.get::<Option<Uuid>, _>("connection_id")
+        .or(row.get::<Option<Uuid>, _>("provider_connection_id"))
+        .ok_or(AppError::Forbidden)
+}
 fn projection(row: &PgRow, lease: Uuid) -> Value {
-    json!({"tenant_id":row.get::<String,_>("tenant_id"),"call_id":row.get::<Uuid,_>("call_id"),"lease_id":lease,"organization_id":row.get::<Uuid,_>("org_id"),"actor_id":row.get::<Uuid,_>("actor_id"),"conversation_id":row.get::<Uuid,_>("conversation_id"),"session_id":row.get::<String,_>("session_id"),"invocation_id":null,"provider":row.get::<String,_>("provider"),"model_id":row.get::<String,_>("model_id"),"connection_id":row.get::<Uuid,_>("connection_id"),"connection_revision":row.get::<i64,_>("connection_revision"),"budget_kind":"bounded_calls","deadline_unix_ms":row.get::<DateTime<Utc>,_>("deadline").timestamp_millis(),"max_input_bytes":row.get::<i64,_>("input_reserved"),"max_output_bytes":row.get::<i64,_>("output_reserved"),"max_output_tokens":row.get::<i64,_>("max_output_tokens")})
+    json!({"tenant_id":row.get::<String,_>("tenant_id"),"call_id":row.get::<Uuid,_>("call_id"),"lease_id":lease,"organization_id":row.get::<Uuid,_>("org_id"),"actor_id":row.get::<Uuid,_>("actor_id"),"conversation_id":row.get::<Uuid,_>("conversation_id"),"session_id":row.get::<String,_>("session_id"),"invocation_id":null,"provider":row.get::<String,_>("provider"),"model_id":row.get::<String,_>("model_id"),"connection_id":connection_id(row).ok(),"connection_revision":row.get::<i64,_>("connection_revision"),"budget_kind":"bounded_calls","deadline_unix_ms":row.get::<DateTime<Utc>,_>("deadline").timestamp_millis(),"max_input_bytes":row.get::<i64,_>("input_reserved"),"max_output_bytes":row.get::<i64,_>("output_reserved"),"max_output_tokens":row.get::<i64,_>("max_output_tokens")})
 }
 
 pub(super) async fn claim(
@@ -329,6 +383,17 @@ pub(super) async fn claim(
         .fetch_optional(&state.pool)
         .await?
         .ok_or(AppError::Forbidden)?;
+    validate_claim(&row, args)?;
+    // Resolve before claiming and outside database locks. A failed or slow export
+    // leaves the permit unconsumed; concurrent claimants still race on one lease.
+    let credential = if row
+        .get::<Option<Uuid>, _>("provider_connection_id")
+        .is_some()
+    {
+        Some(crate::provider_models::credentials::for_call(state, &row).await?)
+    } else {
+        None
+    };
     let (scoped, context) = context(state, &row).await?;
     let mut tx = state.pool.begin().await?;
     authorized(&scoped, &context, &mut tx, &row).await?;
@@ -343,24 +408,17 @@ pub(super) async fn claim(
         .bind(row.get::<Uuid, _>("call_id"))
         .fetch_one(&mut *tx)
         .await?;
+    validate_claim(&row, args)?;
     let wire = text(args, "wire_sha256", 64)?;
     let bytes = number(args, "input_bytes")?;
-    if wire.len() != 64
-        || !wire.bytes().all(|b| b.is_ascii_hexdigit())
-        || row.get::<Option<Uuid>, _>("lease_id").is_some()
-        || row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now()
-        || text(args, "route", 128)? != row.get::<String, _>("provider")
-        || text(args, "model_id", 256)? != row.get::<String, _>("model_id")
-        || bytes > row.get::<i64, _>("input_reserved")
-        || number(args, "max_output_tokens")? <= 0
-        || number(args, "max_output_tokens")? > row.get::<i64, _>("max_output_tokens")
-    {
-        return Err(AppError::Forbidden);
-    }
     let lease = Uuid::new_v4();
     sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,claimed_at=now() WHERE call_id=$1").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(projection(&row, lease))
+    let mut projection = projection(&row, lease);
+    if let Some(credential) = credential {
+        projection["provider_credential"] = json!(credential.as_str());
+    }
+    Ok(projection)
 }
 pub(super) async fn authorize(
     state: &AppState,
@@ -451,6 +509,24 @@ pub(super) async fn complete(
     tx.commit().await?;
     crate::telemetry_http::model_call(&row, outcome);
     Ok(json!({"settled":true}))
+}
+
+fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
+    let wire = text(args, "wire_sha256", 64)?;
+    let bytes = number(args, "input_bytes")?;
+    if wire.len() != 64
+        || !wire.bytes().all(|b| b.is_ascii_hexdigit())
+        || row.get::<Option<Uuid>, _>("lease_id").is_some()
+        || row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now()
+        || text(args, "route", 128)? != row.get::<String, _>("provider")
+        || text(args, "model_id", 256)? != row.get::<String, _>("model_id")
+        || bytes > row.get::<i64, _>("input_reserved")
+        || number(args, "max_output_tokens")? <= 0
+        || number(args, "max_output_tokens")? > row.get::<i64, _>("max_output_tokens")
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
