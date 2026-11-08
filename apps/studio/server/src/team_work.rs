@@ -622,30 +622,57 @@ async fn member_name(
         .await?)
 }
 
-/// A member's message from Studio's thread composer, queued for the thread's
-/// delivery agent as `team.message` queues a connected client's. The member's own
-/// `execute` authority stands in for a client grant and is checked again at delivery.
-pub(crate) async fn browser_message(
+/// Queues a member's message from Studio's thread composer for the thread's delivery
+/// agent, as `team.message` queues a connected client's, when that agent takes one.
+/// `Ok(false)` leaves the message with Chief: the thread has no work, or its work is
+/// blocked or ended, or its question is open, or Chief took this operation's first send.
+/// The decision and the queueing share one transaction, so work that ends meanwhile
+/// leaves the message with Chief instead of refusing it. The member's own `execute`
+/// authority stands in for a client grant and is checked again at delivery.
+pub(crate) async fn takes_composer_message(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
     message: &str,
+    files: bool,
     op: &str,
-) -> AppResult<()> {
-    let args = json!({ "message": message });
-    let message = text(&args, "message", 16000)?;
-    crate::integrations::operations::validate_operation(op)?;
+) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     // The organization's authorization lock comes before the thread's, as for a client.
-    state
+    // A member who may not execute still reaches Chief when the agent takes nothing.
+    let may_execute = match state
         .authz
         .check_in_tx(&mut tx, actor, org, thread, "execute")
-        .await?;
+        .await
+    {
+        Ok(()) => true,
+        Err(AppError::Forbidden) => false,
+        Err(error) => return Err(error),
+    };
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
+    // A replay stays where its first send went.
+    let (replay, to_chief): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3),EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$4 AND actor_id=$2 AND operation_id=$3 AND action='agent_message')")
+        .bind(thread).bind(actor).bind(op).bind(org).fetch_one(&mut *tx).await?;
+    if !replay && (to_chief || wake_for_follow_up(&mut tx, thread).await?.is_some()) {
+        // Undo the wake now: Chief's path takes the organization's lock next.
+        tx.rollback().await?;
+        return Ok(false);
+    }
+    if files {
+        return Err(AppError::Invalid(
+            "The delivery agent takes text only. Remove the files and describe them in the message.".into(),
+        ));
+    }
+    let args = json!({ "message": message });
+    let message = text(&args, "message", 16000)?;
+    crate::integrations::operations::validate_operation(op)?;
+    if !may_execute {
+        return Err(AppError::Forbidden);
+    }
     // The owner's lapsed client grant is the thread's state, not this member's sign-in.
     queue_follow_up(state, &mut tx, actor, org, None, thread, op, message)
         .await
@@ -656,7 +683,34 @@ pub(crate) async fn browser_message(
             error => error,
         })?;
     tx.commit().await?;
-    Ok(())
+    Ok(true)
+}
+
+/// Wakes thread work for a follow-up message, or returns why it takes none: it is
+/// missing, blocked or ended, or its question is open. The wake holds only when the
+/// caller's transaction commits.
+async fn wake_for_follow_up(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<Option<AppError>> {
+    // Lifecycle guard rides on the write: completion can commit after this
+    // transaction's earlier reads because it locks team_work, not the resource.
+    let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
+        .bind(thread).execute(&mut **tx).await?;
+    if queued.rows_affected() != 1 {
+        return Ok(Some(AppError::Conflict(
+            "Reconcile the existing session before sending follow-up work.".into(),
+        )));
+    }
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
+    )
+    .bind(thread)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(pending.then(|| {
+        AppError::Conflict("Answer the recorded question before steering this work.".into())
+    }))
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
@@ -687,25 +741,8 @@ async fn queue_follow_up(
         if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("Follow-up identity changed.".into())); }
         return Ok(());
     }
-    // Lifecycle guard rides on the write: completion can commit after this
-    // transaction's earlier reads because it locks team_work, not the resource.
-    let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
-        .bind(thread).execute(&mut **tx).await?;
-    if queued.rows_affected() != 1 {
-        return Err(AppError::Conflict(
-            "Reconcile the existing session before sending follow-up work.".into(),
-        ));
-    }
-    let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND answer IS NULL)",
-    )
-    .bind(thread)
-    .fetch_one(&mut **tx)
-    .await?;
-    if pending {
-        return Err(AppError::Conflict(
-            "Answer the recorded question before steering this work.".into(),
-        ));
+    if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
+        return Err(untaken);
     }
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(Uuid::new_v4()).bind(thread).bind(message).bind(actor).bind(origin_grant).bind(op).execute(&mut **tx).await?;

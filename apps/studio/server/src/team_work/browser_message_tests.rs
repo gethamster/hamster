@@ -197,6 +197,37 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "reconciliation reads where the thread stands"
     );
 
+    // Work that ends while a composer message is on its way leaves that message with
+    // Chief, not with a Conflict: the decision is taken under the thread's lock, so it
+    // reads the state the message is queued against. Completion holds the work's row
+    // until it commits.
+    let mut completion = pool.begin().await?;
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *completion)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&mut *completion)
+        .await?;
+    let raced = tokio::spawn(send(owner, json!({"text":"One more tweak."}), "steer-race"));
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+    )
+    .bind(holder)
+    .fetch_one(pool)
+    .await?
+    {
+        assert!(!raced.is_finished(), "the send must wait for completion");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    completion.commit().await?;
+    let raced = raced.await?;
+    assert!(
+        matches!(&raced, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+        "{raced:?}"
+    );
+    assert_eq!(deliveries(pool, thread).await?.len(), 1);
+
     // The owner's lapsed client grant is reported as the thread's state, never as the
     // member's own sign-in.
     sqlx::query("UPDATE team_work SET state='ready' WHERE thread_id=$1")
