@@ -6,7 +6,6 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { ListToolbar } from './components/ListToolbar';
-import { useProjectSelection } from './components/useProjectSelection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -17,12 +16,9 @@ import { Choice, Field, formClass } from './admin/AdminControls';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
-export function TelemetrySettings({ orgId }: { orgId: string }) {
+export function TelemetrySettings({ orgId, projectId }: { orgId: string; projectId: string }) {
   const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId);
-  const [project, setProject] = useProjectSelection(orgId, projects);
-  const selectedProject = projects.find(item => item.id === project);
-  const configured = !!selectedProject?.backendProjectId;
+  const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.backendProjectId;
   const [loaded, setData] = useState<(Data & { selection: string }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -36,13 +32,13 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
   const [revoking, setRevoking] = useState<string | null>(null);
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
-  const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
+  const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/telemetry`;
   const selection = `${base}?view=credentials`;
   const data = loaded?.selection === selection ? loaded : null;
   useEffect(() => {
     const abort = new AbortController();
     ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
-    if (project && configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
+    if (configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
     return () => { ++generation.current; abort.abort(); };
   }, [base, configured]);
   async function refresh(signal?: AbortSignal) {
@@ -59,12 +55,10 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
   const visible = data?.items.filter(item => (!filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''))) ?? [];
   const environments = [...new Set([...filterEnvironment, ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
-  const noProjects = projects.length === 0;
   const noMatches = !!data?.items.length && visible.length === 0;
-  const loading = !!project && configured && !data && !error;
+  const loading = configured && !data && !error;
   return <section className="telemetry-view" aria-label="Telemetry" aria-busy={busy || loading}>
     <PanelContentHeader title="Telemetry" />
-    {projects.length > 0 && <div className={formClass}><Choice label="Project" items={projects} value={project} onValueChange={setProject} /></div>}
     {configured && <ListToolbar filters={[
       { ariaLabel: 'Environment', singularLabel: 'Environment', pluralLabel: 'Environments', values: filterEnvironment, onChange: setFilterEnvironment,
         options: environments.map(value => ({ value, label: value })) },
@@ -87,7 +81,7 @@ export function TelemetrySettings({ orgId }: { orgId: string }) {
       </form>}
       {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void act(async () => { await navigator.clipboard.writeText(snippet); setCopied(true); })}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
-    {noProjects ? <SettingsStatus label="No projects available" /> : !configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}

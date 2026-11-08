@@ -30,9 +30,10 @@ operator listeners to loopback and does not configure production ingress.
 ## Studio setup
 
 Connect the project to its existing backend tenant/project and Signals operator
-grant. In Settings → Telemetry, select the project and environment, add an
-application, and save the configuration immediately. Tokens are shown once. Both
-HTTP and gRPC configurations use standard `OTEL_EXPORTER_OTLP_*` variables.
+grant. In Settings, pick the project in the **Project** section's switcher, open
+Telemetry, add an application with its environment, and save the configuration
+immediately. Tokens are shown once. Both HTTP and gRPC configurations use
+standard `OTEL_EXPORTER_OTLP_*` variables.
 A received batch updates the credential's last-received time. Revocation rejects
 subsequent exports; it does not delete historical telemetry.
 

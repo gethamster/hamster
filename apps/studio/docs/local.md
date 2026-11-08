@@ -62,7 +62,7 @@ Optional managed Releases uses `STUDIO_MANAGED_RELEASES_URL` for the private
 `releasesToken` must match that managed service and its explicit tenant/project
 allowlist. Keep both endpoints and tokens in private installation configuration.
 
-**Settings → your project → Releases** reads the existing project source configuration and can
+The workspace **Releases → Builds** view reads the existing project source configuration and can
 enable or disable build-only execution, update the source-controlled recipe,
 platform, and required checks, inspect execution and publication results, and
 download retained artifacts. Source identity and credential references stay with

@@ -49,12 +49,12 @@ const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
   { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
+  { id: "telemetry", label: "Telemetry", icon: Radio },
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "providers", label: "Providers", icon: Cpu },
   { id: "models", label: "Models", icon: SlidersHorizontal },
   { id: "integrations", label: "Integrations", icon: Plug },
-  { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "updates", label: "Updates", icon: CloudDownload },
 ];
 
@@ -67,13 +67,13 @@ export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables)$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables)$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
@@ -137,9 +137,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const projects = session.projects.filter(p => p.orgId === orgId);
   const hasProject = projects.length > 0;
   const orgPages = orgId && managesOrg ? organizationPages : [];
-  // Every project member reads the sandbox snapshot; its actions check project approve.
-  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies");
-  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : p.id === "telemetry" ? !!orgId && (managesOrg || hasProject) : true);
+  // Every project member reads Dependencies and Telemetry; their actions check project permissions.
+  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry");
+  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   // A link can name a project this session cannot see: it opens Appearance, and the next project page opens the first project.
   const unknownProject = !!settingsProjectId && !projects.some(project => project.id === settingsProjectId);
@@ -201,7 +201,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         <div className="settings-content" key={`${orgId}:${page}`}>
           <PageContent spacing="responsive" align="start">
             {isOrganizationPage(page) && orgId && <OrganizationAdmin orgId={orgId} projectId={projectId} page={page} />}
-            {open && page === "telemetry" && orgId && <TelemetrySettings orgId={orgId} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
@@ -213,6 +212,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {page === "appearance" && <>
               <PanelContentHeader title="Appearance" />
               <SettingsSection>
