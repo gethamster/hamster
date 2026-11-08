@@ -225,7 +225,7 @@ fn invalid_metadata_is_rejected_and_instance_identity_is_read() {
         200,
         r#"{"access_token":"invalid token","expires_in":3600}"#.into(),
     )]);
-    assert!(source.token().is_err());
+    assert!(source.token(REQUEST_TIMEOUT).is_err());
     handle.join().expect("join");
     let (source, handle) = server(vec![
         (200, "12345".into()),
@@ -332,4 +332,30 @@ fn public_tracks_assembles_the_detached_signature_into_a_verified_envelope() {
     let mut unsigned = Origin(HashMap::new());
     unsigned.0.insert(uri.to_owned(), payload);
     assert!(public_tracks(&unsigned, uri, 1 << 20, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn platform_key_reads_only_its_tenant_prefix_with_vm_identity() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    let key = URL_SAFE_NO_PAD.encode([3; 32]);
+    let (source, handle) = server(vec![token(), (200, key.clone()), (404, String::new())]);
+    let timeout = Duration::from_secs(3);
+    let object = "runtime-status/tenant/platform-telemetry-write-key";
+    let bucket = "system-test-tenant-state";
+    let fetched = source.fetch_small(bucket, object, 43, timeout)?;
+    assert_eq!(fetched.as_deref(), Some(key.as_bytes()));
+    assert!(source.fetch_small(bucket, object, 43, timeout)?.is_none());
+    let requests = handle.join().expect("requests");
+    assert!(requests[0].contains("/computeMetadata/v1/instance/service-accounts/default/token"));
+    for request in &requests[1..] {
+        assert!(request.contains(
+            "/storage/v1/b/system-test-tenant-state/o/runtime-status%2Ftenant%2Fplatform-telemetry-write-key?alt=media"
+        ));
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-token")
+        );
+    }
+    Ok(())
 }

@@ -187,6 +187,7 @@ async fn serve() -> anyhow::Result<()> {
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(studio::source::converge_policies(state.clone()));
     let update_poller = studio::system_updates::start_poller();
+    let platform_telemetry = studio::platform_telemetry::start(pool);
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -196,6 +197,9 @@ async fn serve() -> anyhow::Result<()> {
     )
     .with_graceful_shutdown(shutdown)
     .await?;
+    if let Some(exporter) = platform_telemetry {
+        exporter.abort();
+    }
     team_dispatch.abort();
     chief_dispatch.abort();
     transcript_sync.abort();

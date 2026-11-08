@@ -373,7 +373,7 @@ async fn execute(
     operation: &str,
     origin: AnswerOrigin,
 ) -> AppResult<Value> {
-    let clients = Clients::configured(scope.org)?;
+    let clients = Clients::configured(scope.org)?.within_signals_project(scope.project);
     match action {
         "feedback" => feedback(state, actor, scope, &clients, payload, operation).await,
         "stop" => cancellation::stop(state, actor, scope, &clients, operation).await,

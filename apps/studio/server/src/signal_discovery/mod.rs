@@ -332,7 +332,11 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     } else {
         format!("Signals suggestion {}", job.id)
     };
-    let idea = format!("{}\n\n{}\n\n{}", job.title, job.summary, reference);
+    let mut idea = format!("{}\n\n{}\n\n{}", job.title, job.summary, reference);
+    if let Some(context) = worker::fleet_thread_context(&job.reference) {
+        idea.push_str("\n\n");
+        idea.push_str(&context);
+    }
     let thread = workspace::create_thread_in_context(
         state,
         actor,

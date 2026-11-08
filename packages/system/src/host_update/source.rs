@@ -9,6 +9,8 @@ use std::{
 };
 use url::Url;
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
 pub trait Storage {
     /// Signed private track selection; false means no bridge publication yet.
     fn fetch_tracks(&self, configured: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
@@ -49,7 +51,7 @@ impl MetadataStorage {
                 .redirect(Policy::none())
                 .no_proxy()
                 .connect_timeout(Duration::from_secs(5))
-                .timeout(Duration::from_secs(120))
+                .timeout(REQUEST_TIMEOUT)
                 .build()?,
             credential: Mutex::new(None),
             #[cfg(test)]
@@ -99,7 +101,7 @@ impl MetadataStorage {
         };
         Ok((id, image))
     }
-    fn token(&self) -> Result<String> {
+    fn token(&self, timeout: Duration) -> Result<String> {
         let mut cache = self
             .credential
             .lock()
@@ -114,7 +116,17 @@ impl MetadataStorage {
             access_token: String,
             expires_in: u64,
         }
-        let response=self.client.get(self.endpoint(Url::parse("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")?)?).header("Metadata-Flavor","Google").send().context("metadata credential unavailable")?;
+        let url = Url::parse(concat!(
+            "http://metadata.google.internal/computeMetadata/v1/instance/",
+            "service-accounts/default/token"
+        ))?;
+        let response = self
+            .client
+            .get(self.endpoint(url)?)
+            .header("Metadata-Flavor", "Google")
+            .timeout(timeout)
+            .send()
+            .context("metadata credential unavailable")?;
         ensure!(
             response.status().is_success(),
             "metadata credential unavailable"
@@ -137,6 +149,57 @@ impl MetadataStorage {
             Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(60).min(3600));
         *cache = Some((token.access_token.clone(), until));
         Ok(token.access_token)
+    }
+    fn download(
+        &self,
+        bucket: &str,
+        key: &str,
+        limit: u64,
+        timeout: Duration,
+    ) -> Result<Option<reqwest::blocking::Response>> {
+        let mut url = object_url(bucket, key, false)?;
+        url.query_pairs_mut().append_pair("alt", "media");
+        let response = self
+            .client
+            .get(self.endpoint(url)?)
+            .bearer_auth(self.token(timeout)?)
+            .timeout(timeout)
+            .send()
+            .context("storage download unavailable")?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        ensure!(
+            response.status().is_success(),
+            "storage download rejected ({})",
+            response.status().as_u16()
+        );
+        ensure!(
+            response.content_length().is_none_or(|n| n <= limit),
+            "storage object exceeds declared limit"
+        );
+        Ok(Some(response))
+    }
+
+    pub(super) fn fetch_small(
+        &self,
+        bucket: &str,
+        key: &str,
+        limit: u64,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(response) = self.download(bucket, key, limit, timeout)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        response
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= limit,
+            "storage object exceeds declared limit"
+        );
+        Ok(Some(bytes))
     }
 }
 fn valid_object(bucket: &str, key: &str) -> Result<()> {
@@ -197,26 +260,9 @@ impl Storage for MetadataStorage {
         self.fetch(bucket, key, limit, output)
     }
     fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
-        let mut url = object_url(bucket, key, false)?;
-        url.query_pairs_mut().append_pair("alt", "media");
-        let response = self
-            .client
-            .get(self.endpoint(url)?)
-            .bearer_auth(self.token()?)
-            .send()
-            .context("storage download unavailable")?;
-        if response.status() == StatusCode::NOT_FOUND {
+        let Some(response) = self.download(bucket, key, limit, REQUEST_TIMEOUT)? else {
             return Ok(false);
-        }
-        ensure!(
-            response.status().is_success(),
-            "storage download rejected ({})",
-            response.status().as_u16()
-        );
-        ensure!(
-            response.content_length().is_none_or(|n| n <= limit),
-            "storage object exceeds declared limit"
-        );
+        };
         let mut progress =
             crate::download_progress::DownloadProgress::new(output, key, response.content_length());
         let n = std::io::copy(&mut response.take(limit.saturating_add(1)), &mut progress)?;
@@ -236,7 +282,7 @@ impl Storage for MetadataStorage {
         let response = self
             .client
             .get(self.endpoint(metadata_url)?)
-            .bearer_auth(self.token()?)
+            .bearer_auth(self.token(REQUEST_TIMEOUT)?)
             .send()?;
         let generation = if response.status() == StatusCode::NOT_FOUND {
             0
@@ -262,7 +308,7 @@ impl Storage for MetadataStorage {
         let response = self
             .client
             .post(self.endpoint(url)?)
-            .bearer_auth(self.token()?)
+            .bearer_auth(self.token(REQUEST_TIMEOUT)?)
             .header("Content-Type", "application/json")
             .body(bytes.to_vec())
             .send()?;

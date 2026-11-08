@@ -1,0 +1,46 @@
+use super::*;
+use axum::{Json, Router, extract::State, routing::post};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+#[tokio::test]
+#[ignore = "requires scratch PostgreSQL in TEST_DATABASE_URL"]
+async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -> Result<()> {
+    studio_db::test_util::isolated("platform_telemetry", |pool| async move {
+        let state = tempfile::tempdir()?;
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/v1/telemetry/enroll", post(|| async { StatusCode::NO_CONTENT }))
+            .route("/v1/metrics", post(|State(writes): State<Arc<Mutex<Vec<Value>>>>, Json(summary): Json<Value>| async move {
+                let mut writes = writes.lock().unwrap();
+                writes.push(summary);
+                if writes.len() == 1 { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::NO_CONTENT }
+            }))
+            .with_state(writes.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let settings = Settings { state: Some(state.path().into()), managed_key: None, origin, operator_enabled: true };
+        let mut connection = pool.acquire().await?;
+        let now = minute();
+        let start = now - chrono::Duration::minutes(1);
+        let summary = json!({"schema_version":1,"window_start":start.to_rfc3339_opts(SecondsFormat::Secs,true),"release":"unknown","track":"unknown","rows":[]});
+        sqlx::query("INSERT INTO platform_telemetry_windows (window_start, summary) VALUES ($1, $2)")
+            .bind(start).bind(&summary).execute(&mut *connection).await?;
+        let client = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build()?;
+        let preference = settings.preference()?;
+        let mut enrolled = false;
+        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        std::fs::write(state.path().join("reporting"), "no\n")?;
+        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert_eq!(writes.lock().unwrap().as_slice(), std::slice::from_ref(&summary));
+        std::fs::remove_file(state.path().join("reporting"))?;
+        assert!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert_eq!(writes.lock().unwrap().as_slice(), &[summary.clone(), summary]);
+        let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_telemetry_windows")
+            .fetch_one(&mut *connection).await?;
+        assert_eq!(pending, 0);
+        server.abort();
+        Ok(())
+    }).await
+}

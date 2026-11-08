@@ -24,10 +24,13 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
                         && url.fragment().is_none(),
                     "invalid telemetry origin"
                 );
+                let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")
+                    .or_else(|| std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE"))
+                    .ok_or_else(|| anyhow::anyhow!("inference telemetry credential is missing"))?;
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW)
-                    .open(std::env::var("SYSTEM_TELEMETRY_TOKEN_FILE")?)?;
+                    .open(path)?;
                 anyhow::ensure!(
                     file.metadata()?.is_file()
                         && file.metadata()?.permissions().mode() & 0o777 == 0o600,

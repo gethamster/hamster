@@ -85,6 +85,78 @@ async fn an_unpublished_environment_route_is_a_definite_non_delivery() {
 }
 
 #[test]
+fn private_signals_credentials_are_confined_to_one_studio_project() {
+    use super::*;
+
+    let organization = Uuid::new_v4();
+    let project = Uuid::new_v4();
+    let local = url::Url::parse("http://127.0.0.1:17315/").unwrap();
+    let platform = url::Url::parse("https://signals.example.test/").unwrap();
+    let grant = serde_json::from_value(json!({
+        "organizationId":organization,
+        "tenantId":"tenant",
+        "signalsToken":"local-operator",
+        "signalsDiagnosisToken":"local-diagnosis",
+        "signalsConnection":{
+            "studioProjectId":project,
+            "url":platform.as_str(),
+            "token":"platform-operator"
+        }
+    }))
+    .unwrap();
+    let clients = Clients {
+        http: reqwest::Client::new(),
+        harness: local.clone(),
+        horde: None,
+        releases: None,
+        signals: Some(local.clone()),
+        signals_project: None,
+        secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
+        principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
+        audience: "adam-studio".into(),
+        credentials: HashMap::from([("repository".to_owned(), grant)]),
+        retained_transport: HashMap::new(),
+        owner_aliases: Default::default(),
+    };
+    let clients = clients.within_signals_project(Uuid::new_v4());
+    assert_eq!(
+        clients
+            .signals_connection("repository", "tenant", SignalsAccess::Operator)
+            .unwrap(),
+        (local, "local-operator")
+    );
+    let mut clients = clients.within_signals_project(project);
+    assert_eq!(
+        clients
+            .signals_connection("repository", "tenant", SignalsAccess::Operator)
+            .unwrap(),
+        (platform, "platform-operator")
+    );
+    for (repository, tenant, access) in [
+        ("other-repository", "tenant", SignalsAccess::Operator),
+        ("repository", "other-tenant", SignalsAccess::Operator),
+        ("repository", "tenant", SignalsAccess::Diagnosis),
+    ] {
+        assert!(matches!(
+            clients.signals_connection(repository, tenant, access),
+            Err(AppError::Forbidden)
+        ));
+    }
+    clients
+        .credentials
+        .get_mut("repository")
+        .unwrap()
+        .signals_connection
+        .as_mut()
+        .unwrap()
+        .url = "http://untrusted.example.test".into();
+    assert!(matches!(
+        clients.signals_connection("repository", "tenant", SignalsAccess::Operator),
+        Err(AppError::Unavailable(_))
+    ));
+}
+
+#[test]
 fn legacy_dns_transport_retains_original_signed_conversation_identity() {
     use super::*;
     use uuid::Uuid;
@@ -112,6 +184,7 @@ fn legacy_dns_transport_retains_original_signed_conversation_identity() {
         horde: None,
         releases: None,
         signals: None,
+        signals_project: None,
         secret: "synthetic-owner-secret-with-at-least-32-bytes".into(),
         principal: system_identity::Principal::new("https://identity.example", "studio").unwrap(),
         harness: url::Url::parse("http://127.0.0.1:17000/").unwrap(),

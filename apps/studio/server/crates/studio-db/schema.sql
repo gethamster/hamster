@@ -2068,6 +2068,15 @@ CREATE TABLE public.our_git_repositories (
 );
 
 --
+-- Name: platform_telemetry_windows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.platform_telemetry_windows (
+    window_start timestamp with time zone NOT NULL,
+    summary jsonb NOT NULL
+);
+
+--
 -- Name: project_dependency_preparations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4180,6 +4189,13 @@ ALTER TABLE ONLY public.our_git_repositories
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_identity UNIQUE (org_id, id);
+
+--
+-- Name: platform_telemetry_windows platform_telemetry_windows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.platform_telemetry_windows
+    ADD CONSTRAINT platform_telemetry_windows_pkey PRIMARY KEY (window_start);
 
 --
 -- Name: project_dependency_preparations project_dependency_preparations_pkey; Type: CONSTRAINT; Schema: public; Owner: -

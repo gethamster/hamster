@@ -280,6 +280,32 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
                 .context("native identity bootstrap value missing")? = value;
         }
     }
+    if catalog.complete_system
+        && let Some(studio) = catalog.profile.services.get_mut("studio")
+    {
+        if let Some(version) = catalog
+            .applications
+            .as_ref()
+            .and_then(|apps| apps.manifest["version"].as_str())
+        {
+            studio.environment.insert(
+                "SYSTEM_PLATFORM_TELEMETRY_RELEASE".into(),
+                version.to_owned(),
+            );
+        }
+        let directory = paths::under(state, crate::install::platform_telemetry::STATE)?;
+        studio.environment.insert(
+            "SYSTEM_PLATFORM_TELEMETRY_STATE_DIR".into(),
+            directory.to_string_lossy().into_owned(),
+        );
+        if deferred {
+            let key = paths::under(state, "config/platform-telemetry-write-key")?;
+            studio.environment.insert(
+                "SYSTEM_PLATFORM_TELEMETRY_KEY_FILE".into(),
+                key.to_string_lossy().into_owned(),
+            );
+        }
+    }
     let mut value = serde_json::to_value(&catalog)?;
     let generated_path = paths::under(state, "native-generated.json")?;
     let mut generated: Value = if generated_path.exists() {

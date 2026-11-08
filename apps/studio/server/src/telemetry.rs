@@ -88,7 +88,7 @@ async fn list(
     Query(selection): Query<Selection>,
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
-    let client = Clients::configured(org)?;
+    let client = Clients::configured(org)?.within_signals_project(project);
     let name = match selection.view.as_deref() {
         None | Some("credentials") => "telemetry/credentials",
         Some("issues") => "issues",
@@ -96,15 +96,20 @@ async fn list(
         Some("inference") => "inference",
         _ => return Err(AppError::Invalid("Choose a supported Signals view.".into())),
     };
-    let data = client
-        .signals_read(
-            &backend,
-            &tenant,
-            &std::iter::once("v1")
-                .chain(name.split('/'))
-                .collect::<Vec<_>>(),
-        )
-        .await?;
+    let data =
+        if name == "telemetry/credentials" && client.uses_private_signals(&backend, &tenant)? {
+            json!({"items":[]})
+        } else {
+            client
+                .signals_read(
+                    &backend,
+                    &tenant,
+                    &std::iter::once("v1")
+                        .chain(name.split('/'))
+                        .collect::<Vec<_>>(),
+                )
+                .await?
+        };
     let items = data["items"]
         .as_array()
         .ok_or_else(|| AppError::Unavailable("Signals returned invalid records.".into()))?
@@ -174,7 +179,8 @@ async fn create(
     Json(input): Json<Create>,
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
-    let client = Clients::configured(org)?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    require_local_producer(&client, &backend, &tenant)?;
     let thread = crate::workspace::create_thread_as(
         &state,
         user.user_id,
@@ -208,7 +214,8 @@ async fn revoke(
     Json(input): Json<Revoke>,
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
-    let client = Clients::configured(org)?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    require_local_producer(&client, &backend, &tenant)?;
     let id = credential.to_string();
     let record = client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
@@ -231,6 +238,16 @@ async fn revoke(
             .await?,
     ))
 }
+
+fn require_local_producer(client: &Clients, backend: &str, tenant: &str) -> AppResult<()> {
+    if client.uses_private_signals(backend, tenant)? {
+        return Err(AppError::Conflict(
+            "This project receives telemetry from a platform source. Choose a local project to add an application.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn ingest(
     State(_state): State<AppState>,
     Path(signal): Path<String>,
@@ -310,6 +327,7 @@ async fn issue_detail(
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
     let data = Clients::configured(org)?
+        .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "issues", &issue.to_string()])
         .await?;
     if data["issue"]["tenant_id"] != tenant || data["issue"]["project_id"] != backend {
@@ -331,7 +349,7 @@ async fn close_incident(
     Json(input): Json<CloseIncident>,
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, true).await?;
-    let client = Clients::configured(org)?;
+    let client = Clients::configured(org)?.within_signals_project(project);
     let id = incident.to_string();
     let record = client
         .signals_read(&backend, &tenant, &["v1", "incidents", &id])

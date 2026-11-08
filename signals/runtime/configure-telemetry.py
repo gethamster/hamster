@@ -37,7 +37,7 @@ def write_private(path,text):
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     with os.fdopen(fd,'w') as out:out.write(text)
 records=[]
-for name,scope in [('system','system'),('studio','system'),('system-agent','system'),('model-broker','system'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
+for name,scope in [('system','system'),('studio','system'),('studio-inference','inference'),('system-agent','system'),('system-agent-inference','inference'),('model-broker','system'),('model-broker-inference','inference'),('openshell','system'),('delivery','delivery'),('releases','delivery'),('signals','system')]:
     if c.get('thread_id'):
         source_identity='/'.join([c['tenant_id'],c['project_id'],scope,c['environment']])
         call('/v1/telemetry/sources',{'project_id':c['project_id'],'scope':scope,'environment':c['environment'],'thread_id':c['thread_id']},'source-'+hashlib.sha256(source_identity.encode()).hexdigest())

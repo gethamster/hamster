@@ -10,7 +10,7 @@ pub async fn inspect_signals(
     if scope.org != context.organization_id {
         return Err(AppError::Forbidden);
     }
-    let clients = Clients::configured(scope.org)?;
+    let clients = Clients::configured(scope.org)?.within_signals_project(scope.project);
     let mut audience = context.audience.clone();
     audience.push(context.actor_id);
     audience.sort_unstable();

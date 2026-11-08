@@ -6,6 +6,7 @@ mod engine;
 mod initial;
 pub(crate) mod model;
 mod plan;
+mod platform_telemetry;
 mod portable;
 mod portable_install;
 mod portable_launcher;

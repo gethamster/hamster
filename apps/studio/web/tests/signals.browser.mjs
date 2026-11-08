@@ -123,6 +123,18 @@ try {
   const first = traceRequests.at(-1);
   assert.equal(Date.parse(first.end) - Date.parse(first.start), 3600000);
 
+  const sourcePicker = page.getByRole("combobox", { name: "Telemetry source" });
+  await sourcePicker.click();
+  const inferenceTraces = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === `${base}/traces` && url.searchParams.get("scope") === "inference";
+  });
+  await page.getByRole("option", { name: "Inference", exact: true }).click();
+  await inferenceTraces;
+  await sourcePicker.click();
+  await page.getByRole("option", { name: "All sources", exact: true }).click();
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+
   await page.evaluate(() => { window.retainedTrace = document.querySelector('[aria-label="Open POST /jobs"]'); });
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   await page.getByRole("button", { name: "Latency guidance", exact: true }).click();

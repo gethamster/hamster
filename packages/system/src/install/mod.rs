@@ -13,6 +13,7 @@ mod container;
 mod container_tests;
 mod core;
 mod docker_target;
+pub mod platform_telemetry;
 pub mod provision;
 mod release;
 #[cfg(test)]

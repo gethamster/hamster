@@ -21,7 +21,7 @@ fn require_admission(report: &serde_json::Value) -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
     if args == ["--version"] {
         println!("system {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -51,6 +51,18 @@ fn run() -> Result<()> {
     }
     if args.is_empty() || args.iter().any(|s| s == "--help" || s == "-h") {
         print!("{}", include_str!("help.txt"));
+        return Ok(());
+    }
+    if args.first().map(String::as_str) == Some("install") {
+        system_setup::install::platform_telemetry::install_choice(&mut args)?;
+    }
+    if args.first().map(String::as_str) == Some("telemetry") {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&system_setup::install::platform_telemetry::command(
+                &args[1..]
+            )?)?
+        );
         return Ok(());
     }
     system_setup::host_update::dispatch_native(&args)?;
