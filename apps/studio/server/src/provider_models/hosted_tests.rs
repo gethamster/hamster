@@ -53,7 +53,10 @@ async fn postgres_personal_chief_uses_hosted_selected_provider_without_sharing_c
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
-    let cfg = crate::model_access::smoke::config();
+    let mut cfg = crate::model_access::smoke::config();
+    // Hold selected, direct and installation-fallback reservations concurrently.
+    cfg.policy.max_output_bytes = 65_536;
+    cfg.policy.aggregate.max_output_bytes = 131_072;
     let registry_tenant = "provider-registry-fixture";
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
@@ -89,6 +92,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             serde_json::to_string(&cfg.policy)?,
         );
     }
+    let identity = crate::identity_fixture::Fixture::start().await?;
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let app = app.merge(router().with_state(state.clone()));
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
@@ -174,9 +178,23 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .is_err(),
         "the registry namespace must not replace the configured admission namespace"
     );
-    let receipt = budgets::try_execute(&state, "budget.reserve", &request)
-        .await?
-        .unwrap();
+    let native_binding = native_workspace(&state, &identity, &scope).await?;
+    let mut native_request = request.clone();
+    native_request["scope"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rootSessionId");
+    let mut forged = native_request.clone();
+    forged["scope"]["actorId"] = json!(Uuid::new_v4());
+    assert_eq!(
+        native_reserve(&state, &identity, native_binding, &scope, forged)
+            .await
+            .status(),
+        axum::http::StatusCode::FORBIDDEN
+    );
+    let response = native_reserve(&state, &identity, native_binding, &scope, native_request).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let receipt = body(response).await;
     assert!(receipt["callPermit"].is_string());
     assert_eq!(receipt["connectionId"], json!(provider));
     assert!(
@@ -193,6 +211,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(row.get::<Option<Uuid>, _>("connection_id"), None);
     assert_eq!(row.get::<String, _>("tenant_id"), cfg.tenant);
+    assert_eq!(
+        row.get::<Value, _>("scope")["sandboxBindingId"],
+        json!(native_binding)
+    );
     let direct_request = json!({"scope":shared_scope,"hostedBroker":false,"callId":Uuid::new_v4(),
         "requestHash":"c".repeat(64),"provider":"openai.responses","modelId":"gpt-shared",
         "inputBytes":500,"requestedOutputTokens":100});
@@ -413,5 +435,101 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    // Removing settings restores the installation model through the same signed route.
+    sqlx::query("DELETE FROM provider_model_defaults")
+        .execute(&pool)
+        .await?;
+    let vertex = Uuid::new_v4();
+    let installed = crate::model_access::vertex::from_env()?.unwrap();
+    sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,'google.vertex.chat','platform','Installed model','active',$4,$5,true)")
+        .bind(vertex).bind(org).bind(&cfg.tenant)
+        .bind(serde_json::to_value(&installed.binding)?).bind(actor).execute(&pool).await?;
+    let mut fallback = request;
+    fallback["callId"] = json!(Uuid::new_v4());
+    fallback["provider"] = json!("google.vertex.chat");
+    fallback["modelId"] = json!("gemini-4-argon");
+    fallback["scope"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rootSessionId");
+    let response = native_reserve(&state, &identity, native_binding, &scope, fallback).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(body(response).await["connectionId"], json!(vertex));
     Ok(())
+}
+
+// A real workspace principal, issued token and generation key exercise native_operation.
+async fn native_workspace(
+    state: &AppState,
+    identity: &crate::identity_fixture::Fixture,
+    scope: &Value,
+) -> anyhow::Result<Uuid> {
+    let org: Uuid = serde_json::from_value(scope["organizationId"].clone())?;
+    let actor: Uuid = serde_json::from_value(scope["actorId"].clone())?;
+    let conversation: Uuid = serde_json::from_value(scope["conversationId"].clone())?;
+    let project = Uuid::new_v4();
+    let principal = Uuid::new_v4();
+    let binding = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Chief native model','chief-native-model')")
+        .bind(project).bind(org).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&state.pool).await?;
+    sqlx::query("UPDATE agent_conversations SET project_id=$2 WHERE id=$1")
+        .bind(conversation)
+        .bind(project)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("INSERT INTO agent_principals(id,org_id,project_id,resource_id,kind,issuer,subject,state) VALUES($1,$2,$3,$3,'discovery',$4,'chief-native-model','active')")
+        .bind(principal).bind(org).bind(project).bind(identity.issuer()).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,agent_principal_id) VALUES($1,$2,'active',1,$3)")
+        .bind(project).bind(org).bind(principal).execute(&state.pool).await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'fixture','fixture','http://127.0.0.1:1/')")
+        .bind(binding).bind(project).execute(&state.pool).await?;
+    Ok(binding)
+}
+
+async fn native_reserve(
+    state: &AppState,
+    identity: &crate::identity_fixture::Fixture,
+    binding: Uuid,
+    scope: &Value,
+    arguments: Value,
+) -> axum::response::Response {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let token = identity.token("chief-native-model");
+    crate::identity_fixture::bind_token(&state.pool, &token, binding)
+        .await
+        .unwrap();
+    let key = crate::team_work::workspace::binding_key(
+        &studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET").unwrap(),
+        binding,
+    )
+    .unwrap();
+    let claims = json!({"iss":"adam","aud":"studio-tools","iat":chrono::Utc::now().timestamp(),
+        "organization_id":scope["organizationId"],"actor_id":scope["actorId"],
+        "conversation_id":scope["conversationId"],"session_id":scope["sessionId"]});
+    let proof =
+        crate::identity_fixture::proof_as(&claims, key.as_bytes(), "chief-native-model").unwrap();
+    crate::intelligence::router()
+        .with_state(state.clone())
+        .oneshot(
+            Request::post(format!(
+                "/internal/agent/conversations/{}/operations",
+                scope["conversationId"].as_str().unwrap()
+            ))
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-adam-tool-assertion", proof)
+            .header(
+                crate::team_work::minion::BINDING_HEADER,
+                binding.to_string(),
+            )
+            .body(Body::from(
+                json!({"capability":"budget.reserve","arguments":arguments}).to_string(),
+            ))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
 }
