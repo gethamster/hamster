@@ -549,25 +549,45 @@ mod tests {
 
     /// The owner's own refusal of a callback it will not forward is final, so the caller
     /// fails at once instead of waiting it out as an outage (`model_broker` waits out
-    /// 502-504). A reply it cannot carry keeps Studio's status, apart from a success,
-    /// which becomes a final 500. A Studio that gives no answer to a forwarded callback
-    /// is still a 503.
+    /// 502-504). A reply it cannot carry (not UTF-8, over the limit) keeps Studio's
+    /// status, apart from a success, which becomes a final 500. A Studio that gives no
+    /// answer to a forwarded callback, or breaks off its reply, is still a 503.
     #[tokio::test]
     async fn a_callback_the_owner_refuses_is_a_4xx_and_an_unanswered_one_is_503() {
-        async fn not_utf8(status: u16) -> MockServer {
+        async fn studio(status: u16, body: Vec<u8>) -> MockServer {
             let studio = MockServer::start().await;
             Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(status).set_body_bytes(vec![b'"', 0xff, b'"']))
+                .respond_with(ResponseTemplate::new(status).set_body_bytes(body))
                 .mount(&studio)
                 .await;
             studio
         }
-        let (succeeded, failing) = (not_utf8(200).await, not_utf8(503).await);
+        let not_utf8 = || vec![b'"', 0xff, b'"'];
+        let too_large = || vec![b' '; 2 * 1024 * 1024 + 1];
+        let succeeded = studio(200, not_utf8()).await;
+        let failing = studio(503, not_utf8()).await;
+        let conflict = studio(409, not_utf8()).await;
+        let large = studio(200, too_large()).await;
+        let large_conflict = studio(409, too_large()).await;
+        // Promises more body than it sends, then hangs up.
+        let truncating = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let truncated = format!("http://{}", truncating.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            loop {
+                let (mut socket, _) = truncating.accept().await.unwrap();
+                let _ = socket.read(&mut [0; 65536]).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{}")
+                    .await;
+            }
+        });
         let down = format!("http://{}", crate::model_broker::stream_fixture::REFUSED);
         let identity = system_identity::test_util::IdentityFixture::start().await;
         let vaults = tempfile::tempdir().unwrap();
         let callback = r#"{"capability":"budget.reserve","arguments":{}}"#.to_owned();
         let oversized = format!(r#"{{"padding":"{}"}}"#, "x".repeat(2 * 1024 * 1024));
+        let mut wrong = Vec::new();
         for (system_url, body, assertion, expected, case) in [
             (
                 succeeded.uri(),
@@ -591,11 +611,39 @@ mod tests {
                 "Studio's success is not UTF-8",
             ),
             (
+                conflict.uri(),
+                callback.clone(),
+                None,
+                409,
+                "Studio's 409 is not UTF-8",
+            ),
+            (
                 failing.uri(),
                 callback.clone(),
                 None,
                 503,
                 "Studio's 503 is not UTF-8",
+            ),
+            (
+                large.uri(),
+                callback.clone(),
+                None,
+                500,
+                "Studio's success is too large",
+            ),
+            (
+                large_conflict.uri(),
+                callback.clone(),
+                None,
+                409,
+                "Studio's 409 is too large",
+            ),
+            (
+                truncated,
+                callback.clone(),
+                None,
+                503,
+                "Studio breaks off its reply",
             ),
             (down, callback, None, 503, "Studio refuses the connection"),
         ] {
@@ -626,7 +674,10 @@ mod tests {
                     body,
                 })
                 .await;
-            assert_eq!(reply.status, expected, "{case}");
+            if reply.status != expected {
+                wrong.push(format!("{case}: {} (expected {expected})", reply.status));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }
