@@ -168,7 +168,7 @@ pub(crate) fn configure() -> Result<(), String> {
             .map_err(|_| "Invalid sandbox binding.")?
             .ok_or("Sandbox model relay requires a binding.")?;
         Some(Config {
-            url: format!("http://127.0.0.1:{}", crate::system_relay::PORT),
+            url: format!("http://127.0.0.1:{}", system_identity::SYSTEM_RELAY_PORT),
             service: String::new(),
             client: transport(&[])
                 .build()

@@ -2,6 +2,8 @@
 //!
 //! Token verification establishes identity, audience and lifetime. The resource
 //! owner must additionally enforce the current grant and execution binding.
+//! It also holds the out-of-turn capability list that binding verification enforces,
+//! and the thread agent's own ports, which are reserved from previews.
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,6 +26,16 @@ pub mod proof;
 /// without a harness session; the agent limits its out-of-turn clients to them. Adding
 /// one widens what a binding key can call without a session.
 pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
+
+/// Port the thread agent serves on inside its sandbox.
+pub const AGENT_PORT: u16 = 18785;
+/// The agent's System relay: a reserved guest-loopback endpoint inside the sandbox, never
+/// exposed directly by the guest network.
+pub const SYSTEM_RELAY_PORT: u16 = 18786;
+/// Ports the thread agent itself serves inside its sandbox, which no preview may name.
+/// The agent refuses to declare them; Studio refuses them on `team.preview`, which is the
+/// boundary, since anything holding the binding key can call it.
+pub const RESERVED_PREVIEW_PORTS: [u16; 2] = [AGENT_PORT, SYSTEM_RELAY_PORT];
 
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

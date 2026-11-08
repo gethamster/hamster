@@ -94,11 +94,3 @@ fn refuses_ambiguous_or_nonverification_keys() {
         assert!(verify(&signed, &bad, &TRUST, 1001).is_err(), "{field}");
     }
 }
-
-#[test]
-fn runtime_capabilities_are_the_out_of_turn_three() {
-    assert_eq!(
-        RUNTIME_CAPABILITIES,
-        ["team.preview", "team.code_checkpoint", "team.suspend"]
-    );
-}

@@ -45,8 +45,6 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
-/// Port the in-sandbox agent serves on.
-pub(crate) const AGENT_PORT: u16 = 18785;
 const ENTRY: &str = "/usr/local/bin/system-minion-entry";
 
 pub fn main(arguments: &[String]) -> i32 {
@@ -2114,7 +2112,7 @@ impl Owner {
             authority.clone(),
             record.name.clone(),
             id.clone(),
-            AGENT_PORT,
+            system_identity::AGENT_PORT,
             record.port,
             refused.clone(),
         )
@@ -2124,7 +2122,7 @@ impl Owner {
             authority,
             record.name.clone(),
             id,
-            crate::system_relay::PORT,
+            system_identity::SYSTEM_RELAY_PORT,
             relay_port,
             tunnel::Refused::default(),
         )

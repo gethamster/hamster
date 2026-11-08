@@ -38,16 +38,14 @@ class CheckScopeTest(unittest.TestCase):
 
     def test_agent_change_is_agent_only(self):
         selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/src/client.rs',
-                            'apps/agent/README.md'])
+                            'apps/agent/src/preview.rs', 'apps/agent/src/minion_owner/mod.rs',
+                            'apps/agent/src/system_relay.rs', 'apps/agent/README.md'])
         self.assertEqual(selected, {'agent_runtime'})
 
     def test_agent_files_studio_pins_read_also_run_studio(self):
-        # Studio's tests read these agent files to pin its copies (reserved preview
-        # ports, the delivery branch name).
-        for path in ('apps/agent/src/preview.rs', 'apps/agent/src/minion_owner/mod.rs',
-                     'apps/agent/src/system_relay.rs', 'apps/agent/delivery/instructions.md'):
-            selected, _ = jobs([path])
-            self.assertEqual(selected, {'agent_runtime', 'studio_runtime'}, path)
+        # Studio's tests read the delivery instructions to pin the delivery branch name.
+        selected, _ = jobs(['apps/agent/delivery/instructions.md'])
+        self.assertEqual(selected, {'agent_runtime', 'studio_runtime'})
 
     def test_markdown_the_agent_embeds_or_tests_read_runs_the_agent(self):
         # adam_build::agent() compiles these into the binary; guidance_tests.rs and

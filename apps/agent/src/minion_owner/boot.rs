@@ -474,7 +474,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         ("ADAM_STUDIO_TOOLS_URL", RELAY_URL.to_owned()),
         (
             "ADAM_PUBLIC_URL",
-            format!("http://127.0.0.1:{}", super::AGENT_PORT),
+            format!("http://127.0.0.1:{}", system_identity::AGENT_PORT),
         ),
         (
             "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",

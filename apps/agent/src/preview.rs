@@ -16,10 +16,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
+use system_identity::RESERVED_PREVIEW_PORTS;
 
 pub const CAPABILITY: &str = "team.preview";
-/// Ports this agent itself serves inside the sandbox (agent and System relay).
-const RESERVED: [u16; 2] = [crate::minion_owner::AGENT_PORT, crate::system_relay::PORT];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Show the app this thread runs as a Preview link in the thread.
@@ -72,8 +71,8 @@ impl Restorable {
 
 fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
     ensure!(
-        port >= 1024 && !RESERVED.contains(&port),
-        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED:?}"
+        port >= 1024 && !RESERVED_PREVIEW_PORTS.contains(&port),
+        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED_PREVIEW_PORTS:?}"
     );
     ensure!(
         !name.is_empty()

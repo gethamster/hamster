@@ -15,8 +15,6 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-/// Reserved guest-loopback endpoint; it is never exposed directly by the guest network.
-pub const PORT: u16 = 18786;
 const LIMIT: usize = 2 * 1024 * 1024;
 
 /// Bound a peer's response while reading, including chunked bodies.
@@ -189,8 +187,11 @@ async fn reply(
 pub fn main() -> i32 {
     let result = tokio::runtime::Runtime::new().and_then(|runtime| {
         runtime.block_on(async {
-            let listener =
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, PORT)).await?;
+            let listener = tokio::net::TcpListener::bind((
+                std::net::Ipv4Addr::LOCALHOST,
+                system_identity::SYSTEM_RELAY_PORT,
+            ))
+            .await?;
             axum::serve(listener, router()).await
         })
     });
