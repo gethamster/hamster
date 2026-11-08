@@ -307,12 +307,13 @@ pub(super) async fn reserve(
         .authz
         .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
         .await?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
-            .bind(project)
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await?;
     if !exists {
         return Err(AppError::NotFound);
     }

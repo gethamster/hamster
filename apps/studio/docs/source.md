@@ -186,9 +186,15 @@ thread environment. Existing repositories and their stricter policies are retain
 Repository creation is available in Source settings when the installation also
 configures `STUDIO_OUR_GIT_DELIVERY_TOKEN`.
 
-Delivery starts on `threads/<thread UUID>` in its bound repository. Push that
-branch, then submit its full commit SHA in Source settings. The API is
-`POST .../source/our-git/submissions` with `operationId`, `threadId`, and `headSha`.
+A Thread lists current project repositories and checks out only the ones it
+needs under `/sandbox/repos`. Each checkout uses its repository’s base branch
+and has a local `threads/<thread UUID>` branch. Chief can inspect connected
+repositories through its read-only research tools.
+
+Push the Thread branch in each changed repository, then submit the exact commit
+in Releases. The API is `POST .../source/our-git/submissions` with
+`operationId`, `threadId`, `repositoryId`, and `headSha`. A single-repository
+Thread can omit `repositoryId`.
 Source verifies the advertised head and that it includes the current base, and
 freezes the base, head, and tree. `GET` on the same collection lists submissions;
 `GET .../submissions/{id}` shows the frozen diff. Approve with

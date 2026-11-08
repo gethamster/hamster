@@ -355,9 +355,11 @@ pub(super) async fn allowed_to_attach(
         "SELECT authz_permission_valid($1,$2,$3,'git_read',false,ARRAY[]::uuid[])
           AND authz_permission_valid($1,$2,$4,'git_read',false,ARRAY[]::uuid[])
           AND NOT EXISTS (
-              SELECT 1 FROM workspace_thread_members m WHERE m.thread_id=$5
-              AND NOT (authz_permission_valid($1,m.user_id,$3,'git_read',false,ARRAY[]::uuid[])
-                 AND authz_permission_valid($1,m.user_id,$4,'git_read',false,ARRAY[]::uuid[]))
+              SELECT 1 FROM memberships m
+              WHERE m.org_id=$1 AND m.active
+                AND authz_permission_valid($1,m.user_id,$5,'read',false,ARRAY[]::uuid[])
+                AND NOT (authz_permission_valid($1,m.user_id,$3,'git_read',false,ARRAY[]::uuid[])
+                   AND authz_permission_valid($1,m.user_id,$4,'git_read',false,ARRAY[]::uuid[]))
           )",
     )
     .bind(org)
