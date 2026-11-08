@@ -5,8 +5,8 @@
 # restarts, so a whole boot already here at start is an earlier generation's upload
 # that no entry consumed: it is discarded, and this start waits for the binding
 # uploaded for it. (Files an aborted upload left are overwritten, not removed.) The
-# agent reports the binding it loaded on its minion health route, and the owner
-# reports a generation ready only on its own.
+# agent reports the binding it loaded on its minion health route; the owner reports
+# a generation ready only when the binding moved into current/binding.json is its own.
 set -eu
 umask 077
 agent=${1:-/usr/local/bin/system-agent}

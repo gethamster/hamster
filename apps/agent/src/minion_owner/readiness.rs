@@ -1,16 +1,13 @@
 //! A boot's readiness publication runs independently of lifecycle reconciliation.
-use super::{Ready, Record, placement::Placement, route};
+use super::{Ready, Record, SERVED_BINDING, placement::Placement, route};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
 pub(super) enum Outcome {
     Published(Duration),
-    /// The agent serves another generation's binding.
-    StaleBinding(crate::minion::Health),
-    /// The agent answers but reports no binding: its thread image predates the
-    /// minion health route, so it can never be ready.
-    Unreported,
+    CommandFailed(anyhow::Error),
+    StaleBinding(crate::minion::Binding),
     Rejected(anyhow::Error),
     PublishFailed(anyhow::Error),
 }
@@ -26,16 +23,14 @@ pub(super) struct Publication {
 }
 
 impl Publication {
-    /// Publishes the generation once the agent's health reported `served`, the
-    /// binding it loaded (`None` when it reports none).
-    pub async fn run(self, served: Option<crate::minion::Health>) -> Outcome {
-        match self.publish(served).await {
+    pub async fn run(self) -> Outcome {
+        match self.publish().await {
             Ok(outcome) => outcome,
             Err(error) => Outcome::Rejected(error),
         }
     }
 
-    async fn publish(&self, served: Option<crate::minion::Health>) -> Result<Outcome> {
+    async fn publish(&self) -> Result<Outcome> {
         let record = self
             .record
             .as_ref()
@@ -51,10 +46,27 @@ impl Publication {
             .authority
             .as_ref()
             .context("placement authority missing")?;
-        let Some(served) = served else {
-            return Ok(Outcome::Unreported);
+        let served = self
+            .placement
+            .capture(
+                authority,
+                &record.name,
+                sandbox,
+                vec!["/bin/cat".into(), SERVED_BINDING.into()],
+            )
+            .await
+            .and_then(|bytes| {
+                serde_json::from_slice::<crate::minion::Binding>(&bytes).context("served binding")
+            });
+        let served = match served {
+            Ok(served) => served,
+            Err(error) => return Ok(Outcome::CommandFailed(error)),
         };
-        if uuid::Uuid::parse_str(binding).ok() != Some(served.binding_id) {
+        if !uuid::Uuid::parse_str(binding).is_ok_and(|binding| binding == served.binding_id)
+            || u64::try_from(self.ready.generation()).ok() != Some(served.generation)
+            || served.sandbox_id != sandbox
+            || served.sandbox_name != record.name
+        {
             return Ok(Outcome::StaleBinding(served));
         }
         let reservation = self

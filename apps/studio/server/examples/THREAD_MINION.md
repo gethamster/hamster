@@ -43,10 +43,10 @@ first, the ready marker (the generation) last. The sandbox entry
 (`thread-minion/entry.sh`) consumes a boot once the two agree. A boot that already
 agrees when the entry starts is an earlier generation's upload that no entry
 consumed, so the entry discards it; an upload still in progress is kept. The
-agent's `/internal/minion/health` route reports the binding it loaded; the owner
-reports a generation ready only when that binding is the generation's own. An agent
-without the route, from an older thread image, is refused and its generation
-reported lost.
+agent's `/internal/minion/health` route reports the binding it loaded. The owner
+reports a generation ready only when the binding the entry moved into
+`current/binding.json` is the generation's own; otherwise it clears the unconsumed
+`boot/` and reports the generation lost.
 
 ## Run it
 

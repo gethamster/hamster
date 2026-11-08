@@ -1,5 +1,5 @@
 //! The bound minion's health route (`crate::minion::HEALTH_PATH`): the binding this
-//! agent loaded, which its lifecycle owner requires before reporting it ready.
+//! agent loaded.
 use adam::channel::{
     compiled_channel::Channel,
     define_channel::{ChannelDefinition, define_channel},

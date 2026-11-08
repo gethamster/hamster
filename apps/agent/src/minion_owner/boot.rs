@@ -567,10 +567,10 @@ fn jittered(pause: Duration, unit: f64) -> Duration {
     pause.mul_f64(0.75 + 0.5 * unit.clamp(0.0, 1.0))
 }
 
-/// A ready agent still serves while its Eve health route answers successfully
-/// through the forwarded port. Any other answer (including the 404 of a route the
-/// agent does not serve, or a tunnel error status) is not serving. Readiness also
-/// needs the agent's binding: see [`served`]. `Duration::ZERO` probes once.
+/// The agent serves once its Eve health route answers successfully through the
+/// forwarded port. Any other answer (including the 404 of a route the agent does not
+/// serve, or a tunnel error status) is not readiness: Studio starts delivering as soon
+/// as the owner reports a generation ready. `Duration::ZERO` probes once.
 pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Result<()> {
     let mut pauses = probe_pauses(within);
     loop {
@@ -581,42 +581,6 @@ pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Res
             .await;
         if probe.is_ok_and(|response| response.status().is_success()) {
             return Ok(());
-        }
-        let Some(pause) = pauses.next() else { break };
-        tokio::time::sleep(jittered(pause, super::backoff::jitter())).await;
-    }
-    bail!("agent on port {port} did not become ready")
-}
-
-/// The binding a booted generation's agent loaded, from its minion health route
-/// (`crate::minion::HEALTH_PATH`) through the forwarded port, probed like
-/// [`healthy`] until the agent answers. `None`: the agent answers, but without that
-/// route (404), as an agent from a thread image older than it does. Such a
-/// generation is refused, never published without its binding: Studio starts
-/// delivering as soon as the owner reports a generation ready.
-pub async fn served(
-    http: &reqwest::Client,
-    port: u16,
-    within: Duration,
-) -> Result<Option<crate::minion::Health>> {
-    let mut pauses = probe_pauses(within);
-    loop {
-        let probe = http
-            .get(format!(
-                "http://127.0.0.1:{port}{}",
-                crate::minion::HEALTH_PATH
-            ))
-            .timeout(Duration::from_secs(2))
-            .send()
-            .await;
-        match probe {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-                return Ok(None);
-            }
-            Ok(response) if response.status().is_success() => {
-                return response.json().await.map(Some).context("minion health");
-            }
-            _ => {}
         }
         let Some(pause) = pauses.next() else { break };
         tokio::time::sleep(jittered(pause, super::backoff::jitter())).await;
@@ -710,7 +674,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_serving_agent_answers_its_eve_health_route() {
+    async fn readiness_requires_a_successful_eve_health_answer() {
         use axum::{Router, http::StatusCode, routing::get};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -764,76 +728,6 @@ mod tests {
                 .await
                 .is_err(),
             "a 404 health route is not ready"
-        );
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn readiness_reads_the_binding_the_agent_reports() {
-        use axum::{Json, Router, http::StatusCode, routing::get};
-        let health = crate::minion::Health {
-            binding_id: uuid::Uuid::from_u128(4),
-            generation: 4,
-        };
-        let reported = health.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    crate::minion::HEALTH_PATH,
-                    get(move || async move { Json(reported) }),
-                ),
-            )
-            .await
-            .unwrap()
-        });
-        let http = reqwest::Client::new();
-        assert_eq!(
-            super::served(&http, port, Duration::from_secs(1))
-                .await
-                .unwrap(),
-            Some(health)
-        );
-        server.abort();
-        // An older agent answers Eve health but not the minion health route.
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route("/eve/v1/health", get(|| async { "ok" })),
-            )
-            .await
-            .unwrap()
-        });
-        assert_eq!(
-            super::served(&http, port, Duration::from_secs(1))
-                .await
-                .unwrap(),
-            None,
-            "an agent without the route reports no binding"
-        );
-        server.abort();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    crate::minion::HEALTH_PATH,
-                    get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-                ),
-            )
-            .await
-            .unwrap()
-        });
-        assert!(
-            super::served(&http, port, Duration::from_secs(1))
-                .await
-                .is_err(),
-            "an error status is not ready"
         );
         server.abort();
     }

@@ -251,8 +251,8 @@ mod delivery_tests {
     }
 }
 
-/// Whether a manifest's exports serve `GET` on the minion health route, which the
-/// lifecycle owner requires before it reports a generation ready.
+/// Whether a manifest's exports serve `GET` on the minion health route
+/// (`system_agent::minion::HEALTH_PATH`).
 #[cfg(test)]
 fn serves_minion_health(mut exports: impl Iterator<Item = adam::Export>) -> bool {
     exports.any(|export| {

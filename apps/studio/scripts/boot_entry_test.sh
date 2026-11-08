@@ -61,4 +61,18 @@ binding 6 > "$state/boot/binding.json"
 start "the entry consumed a boot without its ready marker"
 printf 6 > "$state/boot/ready"
 finish 6
+
+# 4. The owner before binding health: it reads current/binding.json where the entry
+# moved it, and on another generation's binding clears boot/ (the unconsumed upload,
+# generation 7 here) before rebooting. The next start then consumes generation 8.
+test "$(cat "$state/current/binding.json")" = "$(binding 6)" || fail "current/binding.json unreadable"
+mkdir -p "$state/boot"
+binding 7 > "$state/boot/binding.json"
+printf 7 > "$state/boot/ready"
+rm -rf "$state/boot"
+start "the entry consumed a boot after the owner cleared boot/"
+mkdir -p "$state/boot"
+binding 8 > "$state/boot/binding.json"
+printf 8 > "$state/boot/ready"
+finish 8
 echo "ok: the entry consumes only the boot uploaded after its start"

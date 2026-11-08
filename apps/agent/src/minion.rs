@@ -93,12 +93,12 @@ pub fn binding() -> anyhow::Result<Option<&'static Binding>> {
 }
 
 /// The bound agent's health route. It reports the [`Health`] of the binding this
-/// process loaded, so the lifecycle owner reports a generation ready only when the
-/// answering agent serves that generation's binding.
+/// process loaded, so the lifecycle owner can tell which generation's binding the
+/// answering agent serves without reading the sandbox's files.
 pub const HEALTH_PATH: &str = "/internal/minion/health";
 
 /// What [`HEALTH_PATH`] answers. The owner and the thread image deploy separately,
-/// so a field an image adds later never fails an older owner's read.
+/// so a field an image adds later never fails an owner that reads it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Health {
