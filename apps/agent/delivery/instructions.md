@@ -120,10 +120,8 @@ two sides back to back, the same way:
    until `curl -fsS http://127.0.0.1:<port><page>` answers and, when that HTML
    references one, a same-origin stylesheet or script the page references also
    answers 200 (at most 3 minutes).
-3. Open the page with the image's browser, named explicitly because this shell
-   does not carry the browser variables: `agent-browser --session shots
-   --executable-path /usr/local/toolchains/chrome-headless-shell/chrome-headless-shell
-   open http://127.0.0.1:<port><page>`. Run every later browser command as
+3. Open the page: `agent-browser --session shots open
+   http://127.0.0.1:<port><page>`. Run every later browser command as
    `agent-browser --session shots <command>`: `set viewport 1280 800` (or the
    view you chose), `set media light reduced-motion`, `wait --load load`, `wait
    --text "<text the change shows>"` (or `wait @ref`), `wait --fn

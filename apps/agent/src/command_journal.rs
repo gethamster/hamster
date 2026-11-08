@@ -213,7 +213,7 @@ pub fn bash() -> adam::Export {
                 Begin::Replayed(value) | Begin::Interrupted(value) => return Ok(value), Begin::Execute(attempt) => attempt,
             };
             let result = async {
-                let process = sandbox.spawn(adam::SandboxSpawnOptions { abort:Some(ctx.abort().clone()), ..adam::SandboxRunOptions::shell(parsed.command) }).await.map_err(anyhow::Error::from_boxed)?;
+                let process = sandbox.spawn(adam::SandboxSpawnOptions { abort:Some(ctx.abort().clone()), ..shell(parsed.command, crate::minion::thread_minion()) }).await.map_err(anyhow::Error::from_boxed)?;
                 process.close_stdin().await.map_err(anyhow::Error::from_boxed)?;
                 let (stdout, stderr, exit) = tokio::try_join!(capture(process.stdout(), attempt.stream("stdout")?), capture(process.stderr(), attempt.stream("stderr")?), async { process.wait().await.map_err(anyhow::Error::from_boxed) })?;
                 let truncated = stdout.len() > MODEL_OUTPUT_LIMIT || stderr.len() > MODEL_OUTPUT_LIMIT;
@@ -235,9 +235,36 @@ pub fn bash() -> adam::Export {
     adam::Export::Tool(Arc::new(crate::redaction::model_output(definition)))
 }
 
+/// A thread minion's shell carries the same defaults as the thread's coding sessions,
+/// since the sandbox backend does not pass on the agent's own environment. The team
+/// workspace image has none of the toolchains those defaults name.
+fn shell(command: String, thread: bool) -> adam::SandboxSpawnOptions {
+    let mut options = adam::SandboxRunOptions::shell(command);
+    if thread {
+        options.env = crate::sandbox_env::environment().iter().cloned().collect();
+    }
+    options
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thread_shell_carries_the_sandbox_defaults() {
+        let options = shell("agent-browser open about:blank".into(), true);
+        assert_eq!(
+            options.shell_command(),
+            Some("agent-browser open about:blank")
+        );
+        for (key, value) in crate::sandbox_env::DEFAULTS {
+            assert_eq!(
+                options.env.get(*key).map(String::as_str),
+                Some(*value),
+                "{key}"
+            );
+        }
+        assert!(shell("true".into(), false).env.is_empty());
+    }
     #[test]
     fn replay_returns_receipt_but_a_new_call_can_repeat_the_same_command() {
         let root = tempfile::tempdir().unwrap();
