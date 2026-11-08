@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Circle, GitMerge, X } from 'lucide-react';
-import { request } from './api';
+import { ApiError, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
 import { Button } from './components/ui/button';
@@ -16,7 +16,7 @@ import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { changeLabels } from './change-labels.mjs';
-import { changeAction, loadChange, loadChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import './releases.css';
 
 export function ManagedReleases(props: ProjectSettingsProps) {
@@ -52,6 +52,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const generation = useRef(0);
   const frozen = useRef<ReleaseChange | null>(null);
   const alive = useRef(true);
+  const receivedChanges = useRef(false);
   const refreshedAt = useRef(0);
   const currentReview = useRef({ active, selected });
   currentReview.current = { active, selected };
@@ -62,6 +63,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     try {
       const value = await loadChanges(orgId, projectId, signal);
       if (!alive.current || signal?.aborted || current !== generation.current) return;
+      receivedChanges.current = true;
       refreshedAt.current = Date.now();
       setChanges(value.changes); setWarnings(value.errors ?? []); setError('');
       // Keep an open review pinned to its exact revision even when the queue changes.
@@ -70,7 +72,16 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         const updated = value.changes.find(item => item.id === saved.id);
         if (updated?.headSha === saved.headSha) { frozen.current = { ...saved, ...updated }; setDetail(frozen.current); }
       }
-    } catch (failure) { if (!signal?.aborted && alive.current && current === generation.current) setError((failure as Error).message); }
+    } catch (failure) {
+      if (!signal?.aborted && alive.current && current === generation.current) {
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) {
+          receivedChanges.current = true;
+          setChanges([]);
+          setWarnings([]);
+        }
+        setError((failure as Error).message);
+      }
+    }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
   }
   useEffect(() => {
@@ -87,11 +98,24 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    if (!document.hidden && Date.now() - refreshedAt.current >= 5000) void refresh(controller.signal);
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(controller.signal); }, 5000);
-    const visible = () => { if (!document.hidden) void refresh(controller.signal); };
-    document.addEventListener('visibilitychange', visible);
-    return () => { generation.current++; pending.current = false; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', visible); };
+    let requestedRecorded = false;
+    const load = () => {
+      if (document.hidden) return;
+      if (!receivedChanges.current && !requestedRecorded) {
+        requestedRecorded = true;
+        void loadRecordedChanges(orgId, projectId, controller.signal).then(value => {
+          if (controller.signal.aborted || receivedChanges.current || !value.changes.length) return;
+          receivedChanges.current = true;
+          setChanges(value.changes);
+          setLoading(false);
+        }).catch(() => { /* The full list reports its own failure. */ });
+      }
+      void refresh(controller.signal);
+    };
+    if (Date.now() - refreshedAt.current >= 5000) load();
+    const timer = window.setInterval(load, 5000);
+    document.addEventListener('visibilitychange', load);
+    return () => { generation.current++; pending.current = false; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', load); };
   }, [orgId, projectId, active]);
   useEffect(() => {
     const controller = new AbortController();

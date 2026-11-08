@@ -35,6 +35,7 @@ async fn postgres_git_source_roles_enforce_read_write_merge_and_denials() -> any
 }
 
 async fn exercise(pool: PgPool) -> anyhow::Result<()> {
+    let recorded = || Query(ChangeListQuery { recorded: true });
     let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
     let owner: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
@@ -55,9 +56,14 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .bind(id).bind(project).bind(provider).bind("a".repeat(40))
             .bind("b".repeat(40)).bind(format!("fixture:{provider}")).execute(&pool).await?;
     }
-    let changes = list(State(state.clone()), reader, Path((org, project)))
-        .await?
-        .0;
+    let changes = list(
+        State(state.clone()),
+        reader,
+        Path((org, project)),
+        recorded(),
+    )
+    .await?
+    .0;
     assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
     assert_eq!(changes["changes"][0]["provider"], "our_git");
     assert!(matches!(
@@ -69,9 +75,14 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .await,
         Err(AppError::Forbidden)
     ));
-    let changes = list(State(state.clone()), administrator, Path((org, project)))
-        .await?
-        .0;
+    let changes = list(
+        State(state.clone()),
+        administrator,
+        Path((org, project)),
+        recorded(),
+    )
+    .await?
+    .0;
     assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
     assert_eq!(changes["changes"][0]["provider"], "github");
     assert!(matches!(
@@ -138,7 +149,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         (writer, true, false),
         (merger, true, true),
     ] {
-        let rows = list(State(state.clone()), user, Path((org, project)))
+        let rows = list(State(state.clone()), user, Path((org, project)), recorded())
             .await?
             .0;
         let pending = rows["changes"]
@@ -203,7 +214,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert!(matches!(
-        list(State(state), reader, Path((org, project))).await,
+        list(State(state), reader, Path((org, project)), recorded()).await,
         Err(AppError::Forbidden)
     ));
     Ok(())

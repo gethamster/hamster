@@ -2,7 +2,7 @@ use super::*;
 use crate::{auth::CurrentUser, source::changes};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use std::{
     path::Path as FsPath,
@@ -123,9 +123,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         session_id: Uuid::new_v4(),
     };
     let started = std::time::Instant::now();
-    let discovered = changes::list(State(state.clone()), user, Path((org, project)))
-        .await?
-        .0;
+    let discovered = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
     use std::io::{Read, Seek};
     let mut log = network_log.try_clone()?;
     log.rewind()?;
@@ -157,9 +162,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for other_branch in other_branches {
         git(&repo, &["branch", "-D", &other_branch])?;
     }
-    let missing = changes::list(State(state.clone()), user, Path((org, project)))
-        .await?
-        .0;
+    let missing = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
     assert_eq!(missing["changes"].as_array().unwrap().len(), 1);
     assert!(missing["errors"].as_array().unwrap().is_empty());
     let operation = Uuid::new_v4();
@@ -232,9 +242,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let tree = git(&repo, &["rev-parse", &format!("{base}^{{tree}}")])?;
     sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'our_git:import:fixture',now())")
         .bind(accepted).bind(project).bind(repository.to_string()).bind(&base).bind(tree).execute(&pool).await?;
-    let history = changes::list(State(state.clone()), user, Path((org, project)))
-        .await?
-        .0;
+    let count_requests = || -> anyhow::Result<usize> {
+        let mut log = network_log.try_clone()?;
+        log.rewind()?;
+        let mut requests = String::new();
+        log.read_to_string(&mut requests)?;
+        Ok(requests.matches("Request upload-pack").count())
+    };
+    let requests_before = count_requests()?;
+    let started = std::time::Instant::now();
+    let history = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(changes::ChangeListQuery { recorded: true }),
+    )
+    .await?
+    .0;
+    assert_eq!(count_requests()?, requests_before);
+    eprintln!(
+        "Recorded changes: {:?}, 0 Git connections",
+        started.elapsed()
+    );
     assert!(
         history["changes"]
             .as_array()

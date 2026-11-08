@@ -16,6 +16,9 @@ const ready={id:'github:42:8',provider:'github',title:'Bring release review into
 const blocked={...ready,id:'github:42:9',title:'Publish signed release artifacts',branch:'signed-artifacts',canApprove:false,state:'held',blockers:['The required signing check failed.'],checks:[{name:'Sign artifacts',state:'failed'}]};
 const ongoing={...ready,id:'github:42:10',title:'Add deployment observations',branch:'deployment-observations',state:'draft',canApprove:false,blockers:['This pull request is a draft.'],checks:[{name:'Browser checks',state:'pending'}]};
 let changes=[ready,blocked,ongoing];
+const recorded={...ready,id:'submission:recorded',provider:'our_git',title:'Saved source review'};
+const initialDiscovery=Promise.withResolvers();
+let holdDiscovery=true;
 let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github';
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
@@ -39,10 +42,15 @@ await page.route('**/source/our-git/imports**',route=>{
  if(route.request().method()==='POST'){importedApprovals.push(route.request().postDataJSON());return reply(route,{})}
  return reply(route,{repositoryId:'42',baseSha:'d'.repeat(40),commitSha:initial,treeSha:'e'.repeat(40),diff:patch});
 });
-await page.route('**/projects/*/releases**',route=>{
- const path=decodeURIComponent(new URL(route.request().url()).pathname);
+await page.route('**/projects/*/releases**',async route=>{
+ const url=new URL(route.request().url());
+ const path=decodeURIComponent(url.pathname);
  if(path.includes('/project-2/'))return reply(route,path.endsWith('/changes')?{changes:[]}:{available:false,configuration:null,builds:[]});
- if(path.endsWith('/changes'))return changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
+ if(path.endsWith('/changes')) {
+  if(url.searchParams.get('recorded')==='true')return reply(route,{changes:holdDiscovery?[recorded]:[]});
+  if(holdDiscovery)await initialDiscovery.promise;
+  return changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
+ }
  if(path.includes('/changes/')) {
   const id=path.split('/changes/')[1].replace(/\/(approve|review)$/,'');
   const change=changes.find(item=>item.id===id);
@@ -65,7 +73,12 @@ await page.route('**/api/v1/system/releases',route=>tracksMode==='denied'?reply(
 try {
  const base=server.resolvedUrls.local[0];
  await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
+ await page.getByRole('button',{name:/Saved source review/}).waitFor();
+ assert.equal(await page.getByRole('button',{name:/Bring release review/}).count(),0,'saved reviews render before live discovery completes');
+ holdDiscovery=false;
+ initialDiscovery.resolve();
  await page.getByRole('button',{name:/Bring release review/}).waitFor();
+ assert.equal(await page.getByRole('button',{name:/Saved source review/}).count(),0,'the current queue replaces the recorded snapshot');
  assert.equal(await page.getByRole('tab',{name:'Changes',exact:true}).getAttribute('aria-selected'),'true');
  assert.equal(await page.getByRole('button',{name:'Refresh',exact:true}).count(),0);
  assert.equal(await page.getByRole('region',{name:'Builds',exact:true}).count(),0);

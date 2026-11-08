@@ -15,6 +15,7 @@ export type ReleaseChange = {
 export type ChangeOverview = { changes: ReleaseChange[]; errors?: string[] };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/releases/changes`;
 export const loadChanges = (org: string, project: string, signal?: AbortSignal) => request<ChangeOverview>(path(org, project), { signal });
+export const loadRecordedChanges = (org: string, project: string, signal: AbortSignal) => request<ChangeOverview>(`${path(org, project)}?recorded=true`, { signal });
 export const loadChange = (org: string, project: string, id: string, signal?: AbortSignal) => request<ReleaseChange>(`${path(org, project)}/${encodeURIComponent(id)}`, { signal });
 
 const pendingOperations = new Map<string, string>();
