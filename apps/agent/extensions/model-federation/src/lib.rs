@@ -14,6 +14,12 @@ use tokio::{sync::Mutex, time::Instant};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+/// The error type of a 502 whose model request may have reached the provider without a
+/// response. The model broker and the sandbox owner's relay mark their unknown outcomes
+/// with it, and the native client never sends such a call again (see
+/// `docs/model-broker-contract.md`). Both sides import this one value, so they cannot drift.
+pub const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
+
 pub type Result<T> = std::result::Result<T, Error>;
 /// Deliberately contains no remote diagnostics or credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

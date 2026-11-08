@@ -452,11 +452,9 @@ fn studio_unavailable(error: &anyhow::Error) -> bool {
     }
 }
 
-/// The error type of a 502 whose request may have reached the provider without a
-/// response: the broker's own unknown upstream outcome, or the sandbox owner's relay
-/// failing after the broker may have received the request. Such a call is never sent
-/// again (`packages/model-broker` `contract::OUTCOME_UNKNOWN` emits the same value).
-pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
+/// The broker's own unknown upstream outcome, or the sandbox owner's relay failing after
+/// the broker may have received the request. Such a call is never sent again.
+pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
 
 /// A 503 means nothing reached the provider: the broker answers it only when Studio could
 /// not admit the call, and the owner's relay only when it could not reach Studio or the

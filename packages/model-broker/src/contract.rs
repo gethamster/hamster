@@ -1,10 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The error type of a 502 whose request may have reached the provider without a
-/// response. The sandbox owner's relay marks its own unknown outcome with the same type,
-/// and the native client never sends such a call again (see the model broker contract).
-pub(crate) const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
+pub(crate) use system_model_federation::OUTCOME_UNKNOWN;
 
 #[derive(Serialize)]
 pub(crate) struct ClaimRequest<'a> {
