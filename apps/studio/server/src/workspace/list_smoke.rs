@@ -352,5 +352,160 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     for field in ["id", "threadId", "revision", "versionId", "brief"] {
         assert_eq!(prototypes[0][field], shown[0][field], "prototype {field}");
     }
+    // Request scopes apply before pagination, including when no organization filter is given.
+    let subtree = AppState {
+        authz: Arc::new(state.authz.within_resource(org, work)),
+        ..state.clone()
+    };
+    let (page, next) = super::list::list_thread_page(&subtree, actor, None, None, None, 1).await?;
+    assert_eq!(
+        page.iter().map(|row| row["id"].clone()).collect::<Vec<_>>(),
+        vec![json!(work)]
+    );
+    assert!(next.is_none(), "out-of-scope rows cannot create a cursor");
+    assert_eq!(
+        page[0]["parentThreadIds"],
+        json!([]),
+        "related resources keep their own scope check"
+    );
+    let approved = AppState {
+        authz: Arc::new(
+            subtree
+                .authz
+                .within_approved_read_sources(org, vec![(previewed, 1)])?,
+        ),
+        ..state.clone()
+    };
+    let approved_rows = super::list_threads(&approved, actor, None, None).await?;
+    assert_eq!(approved_rows.as_array().unwrap().len(), 2);
+    assert!(
+        approved_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(previewed))
+    );
+    sqlx::query("UPDATE resources SET version=2 WHERE id=$1")
+        .bind(previewed)
+        .execute(&pool)
+        .await?;
+    let expired_version = super::list_threads(&approved, actor, None, None).await?;
+    assert_eq!(
+        expired_version.as_array().unwrap().len(),
+        1,
+        "approved reads require the current version"
+    );
+
+    let mut tx = pool.begin().await?;
+    let other_org = state.authz.personal_org_in_tx(&mut tx, actor).await?;
+    let other_thread = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'thread',true,$3)")
+        .bind(other_thread).bind(other_org).bind(actor).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, other_org, other_thread, actor)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Other organization','A brief')")
+        .bind(other_thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let all_orgs = super::list_threads(&state, actor, None, None).await?;
+    assert!(
+        all_orgs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(other_thread))
+    );
+    let project_scope = AppState {
+        authz: Arc::new(state.authz.within_project(org, project, Uuid::new_v4())),
+        ..state.clone()
+    };
+    let project_rows = super::list_threads(&project_scope, actor, None, None).await?;
+    assert_eq!(project_rows.as_array().unwrap().len(), listed.len());
+    assert!(
+        !project_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(other_thread))
+    );
+    assert_eq!(
+        super::list_threads(&project_scope, actor, Some(other_org), None).await?,
+        json!([])
+    );
+
+    // A list reads permissions and content from one snapshot. A concurrent revocation and
+    // message cannot combine old authorization with content written after that revocation.
+    let mut snapshot = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *snapshot)
+        .await?;
+    let (before, _) = super::list::list_thread_page_in_tx(
+        &state,
+        &mut snapshot,
+        actor,
+        Some(org),
+        None,
+        None,
+        500,
+    )
+    .await?;
+    let original_message =
+        before.iter().find(|row| row["id"] == json!(work)).unwrap()["lastMessage"].clone();
+    let denied = Uuid::new_v4();
+    let after_message = Uuid::new_v4();
+    let mut writer = pool.begin().await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        .bind(denied).bind(org).bind(work).bind(actor).execute(&mut *writer).await?;
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'After revocation','after-revocation')")
+        .bind(after_message).bind(work).bind(actor).execute(&mut *writer).await?;
+    writer.commit().await?;
+    let (during, _) = super::list::list_thread_page_in_tx(
+        &state,
+        &mut snapshot,
+        actor,
+        Some(org),
+        None,
+        None,
+        500,
+    )
+    .await?;
+    assert_eq!(
+        during.iter().find(|row| row["id"] == json!(work)).unwrap()["lastMessage"],
+        original_message
+    );
+    snapshot.commit().await?;
+    let denied_rows = super::list_threads(&state, actor, Some(org), None).await?;
+    assert!(
+        !denied_rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == json!(work)),
+        "the next request sees the deny, including for a pinned thread"
+    );
+    sqlx::query("DELETE FROM workspace_messages WHERE id=$1")
+        .bind(after_message)
+        .execute(&pool)
+        .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(denied)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        super::list_threads(&state, actor, Some(org), None).await?,
+        json!([])
+    );
+    sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(actor)
+        .execute(&pool)
+        .await?;
+
     Ok(())
 }
