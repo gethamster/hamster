@@ -48,6 +48,7 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
     if grants.is_empty() {
         return Ok(None);
     }
+    let worker_started_at = Utc::now();
     Ok(Some(tokio::spawn(async move {
         use futures::StreamExt;
         let mut interval = tokio::time::interval(TICK);
@@ -58,7 +59,7 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
                 .for_each_concurrent(4, |(&project, &grant)| {
                     let state = &state;
                     async move {
-                        if let Err(error) = tick(state, project, grant).await {
+                        if let Err(error) = tick(state, project, grant, worker_started_at).await {
                             tracing::warn!(%project, error_type = error_type(&error),
                                 "Signals Discovery awaits reconciliation");
                         }
@@ -79,7 +80,12 @@ fn error_type(error: &AppError) -> &'static str {
     }
 }
 
-async fn tick(state: &AppState, project: Uuid, grant_id: Uuid) -> AppResult<()> {
+async fn tick(
+    state: &AppState,
+    project: Uuid,
+    grant_id: Uuid,
+    worker_started_at: DateTime<Utc>,
+) -> AppResult<()> {
     let grant = agent_access::active_grant(state, grant_id).await?;
     if grant.project_id != project {
         return Err(AppError::Forbidden);
@@ -87,7 +93,7 @@ async fn tick(state: &AppState, project: Uuid, grant_id: Uuid) -> AppResult<()> 
     let org = grant.org_id;
     // A disconnected telemetry source must not delay the project's durable feedback queue.
     let (signals, feedback, job) = tokio::join!(
-        ingest_signals(state, org, project, grant_id),
+        ingest_signals(state, org, project, grant_id, worker_started_at),
         ingest_feedback(state, org, project),
         run_one(state, &grant)
     );
@@ -117,22 +123,22 @@ async fn ingest_signals(
     org: Uuid,
     project: Uuid,
     grant_id: Uuid,
+    worker_started_at: DateTime<Utc>,
 ) -> AppResult<()> {
     let (tenant, backend) = project_binding(state, org, project).await?;
-    let row = sqlx::query(
-        "INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)
-         ON CONFLICT (project_id) DO UPDATE SET grant_id=EXCLUDED.grant_id,
-         enabled_at=CASE WHEN signals_discovery_cursors.grant_id=EXCLUDED.grant_id
-             THEN signals_discovery_cursors.enabled_at ELSE now() END
-         RETURNING cursor,enabled_at",
-    )
-    .bind(project)
-    .bind(grant_id)
-    .fetch_one(&state.pool)
-    .await?;
-    let cursor: String = row.get("cursor");
-    let enabled_at: DateTime<Utc> = row.get("enabled_at");
     let client = Clients::configured(org)?;
+    let Some(cursor) = enrolled_cursor(
+        state,
+        &client,
+        (&tenant, &backend),
+        project,
+        grant_id,
+        worker_started_at,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
     let value = client
         .signals_read_query(
             &backend,
@@ -176,11 +182,7 @@ async fn ingest_signals(
     .execute(&mut *tx)
     .await?;
     if changed.rows_affected() == 1 {
-        for event in page
-            .items
-            .into_iter()
-            .filter(|event| event.occurred_at >= enabled_at)
-        {
+        for event in page.items {
             if let Some(job) = event_job(org, project, event) {
                 insert_job(&mut tx, &job).await?;
             }
@@ -188,6 +190,77 @@ async fn ingest_signals(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Initialize from the current scoped head, then consume committed event order.
+async fn enrolled_cursor(
+    state: &AppState,
+    client: &Clients,
+    (tenant, backend): (&str, &str),
+    project: Uuid,
+    grant_id: Uuid,
+    worker_started_at: DateTime<Utc>,
+) -> AppResult<Option<String>> {
+    if let Some(cursor) = sqlx::query_scalar(
+        "SELECT cursor FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        return Ok(Some(cursor));
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("signals-discovery-enrollment:{project}"))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Ok(None);
+    }
+    let current: Option<(Uuid, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT grant_id,enabled_at,cursor FROM signals_discovery_cursors WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((current_grant, enabled_at, cursor)) = current {
+        if current_grant == grant_id {
+            return Ok(Some(cursor));
+        }
+        // A replica draining after a configuration change cannot restore its previous grant.
+        if enabled_at >= worker_started_at {
+            return Ok(None);
+        }
+    }
+    let head: Page = serde_json::from_value(
+        client
+            .signals_read_query(backend, tenant, &["v1", "events"], &[("head", "true")])
+            .await?,
+    )
+    .map_err(|_| AppError::Unavailable("Signals returned an invalid project event head.".into()))?;
+    if !head.items.is_empty()
+        || (!head.next_cursor.is_empty() && Uuid::parse_str(&head.next_cursor).is_err())
+    {
+        return Err(AppError::Unavailable(
+            "Signals returned an invalid project event head.".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)
+         ON CONFLICT (project_id) DO UPDATE
+         SET grant_id=EXCLUDED.grant_id,cursor=EXCLUDED.cursor,enabled_at=now()",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .bind(&head.next_cursor)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(head.next_cursor))
 }
 
 fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'static>> {
@@ -208,6 +281,7 @@ fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'sta
                 title,
                 json!({"incidentId":incident,"findingId":event.payload["finding_id"],
                     "sourceRef":event.payload["source_ref"].as_str().map(|value| clipped(value, 200)),
+                    "observedAt":event.occurred_at,
                     "metric":metric_reference(evidence)}),
             )
         }
