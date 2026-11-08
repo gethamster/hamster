@@ -40,7 +40,7 @@ const DEFAULT_TTL_MS: i64 = 24 * 3600 * 1000;
 const MIN_TTL_MS: i64 = 60 * 1000;
 /// How long a callback's answered challenge stands for its grant and URL: a subscription's
 /// default lifetime, so its refresh or another event to the same URL is not challenged again,
-/// while a callback still proves control at least daily.
+/// while a callback still proves control at least once per default lifetime.
 pub(super) const VERIFIED_FOR: chrono::Duration = chrono::Duration::milliseconds(DEFAULT_TTL_MS);
 /// How long a refreshed subscription's previous secret still signs beside the new one. A
 /// delivery's retries end within about 80 s; an hour also covers a receiver still switching
@@ -312,7 +312,7 @@ fn arguments(offer: &Offer, params: &Value) -> Result<(Value, Option<Uuid>), Err
     }
 }
 
-/// The time until a subscription expires: 24 hours by default, `null` for none.
+/// The time until a subscription expires: the default lifetime by default, `null` for none.
 fn expiry(params: &Value) -> Result<Option<i64>, ErrorData> {
     match params.get("ttlMs") {
         None => Ok(Some(DEFAULT_TTL_MS)),

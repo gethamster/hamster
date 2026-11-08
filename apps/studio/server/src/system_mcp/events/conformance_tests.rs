@@ -100,7 +100,14 @@ async fn callback_failures_report_only_documented_reasons() -> anyhow::Result<()
         assert_eq!(error.code, ErrorCode(CALLBACK_ENDPOINT_ERROR), "{url}");
         assert_eq!(error.data, Some(json!({"reason": reason})), "{url}");
         // A fixed message: no status, address or transport text from the attempt.
-        assert_eq!(error.message, CallbackReason::of_name(reason).describe().1);
+        let message = match reason {
+            "connection_refused" => "Studio could not connect to the callback.",
+            "http_4xx" => "The callback answered the challenge with a client error status.",
+            "http_5xx" => "The callback answered the challenge with a server error status.",
+            "challenge_failed" => "The callback did not echo the challenge.",
+            _ => unreachable!("{reason}"),
+        };
+        assert_eq!(error.message, message, "{url}");
         for leaked in [
             "404",
             "410",
@@ -116,22 +123,6 @@ async fn callback_failures_report_only_documented_reasons() -> anyhow::Result<()
     assert_eq!(CallbackReason::of(Failure::Timeout).describe().0, "timeout");
     assert_eq!(CallbackReason::of(Failure::Tls).describe().0, "tls_error");
     Ok(())
-}
-
-impl CallbackReason {
-    fn of_name(name: &str) -> Self {
-        [
-            Self::Timeout,
-            Self::ConnectionRefused,
-            Self::TlsError,
-            Self::Http4xx,
-            Self::Http5xx,
-            Self::ChallengeFailed,
-        ]
-        .into_iter()
-        .find(|reason| reason.describe().0 == name)
-        .unwrap()
-    }
 }
 
 #[tokio::test]
