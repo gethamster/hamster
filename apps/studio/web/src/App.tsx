@@ -9,7 +9,7 @@ import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
-import type { ConversationNode, ThreadDetail, ThreadKind, ThreadSummary } from "./thread-shapes";
+import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -163,15 +163,14 @@ function WorkspaceApp() {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
-  const [newParent,setNewParent] = useState<string|null>(null);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
-  const hierarchyFeedback = useActionFeedback();
+  const listPreferenceFeedback = useActionFeedback();
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
   function changeListPreference(patch:{type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
-    if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
+    if(!saveThreadListPreference(()=>userStorage,next)) listPreferenceFeedback("Display preferences could not be saved.");
   }
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
@@ -347,7 +346,7 @@ function WorkspaceApp() {
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
-  function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  function startThread(){setNativeRecordId(null);setIdea("");setCreateError("");history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(attachmentIds:string[]=[]){
     if(pending)return;
     const generation = organizationGeneration.current;
@@ -355,7 +354,7 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
@@ -379,7 +378,6 @@ function WorkspaceApp() {
           setNativeRecordId(null);
           setCreating(false);
           setRecordTarget(null);
-          setNewParent(null);
           setIdea("");
           setNotice("");
           setQuery("");

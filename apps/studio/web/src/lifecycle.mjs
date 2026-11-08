@@ -5,16 +5,14 @@ const stamp = '2026-10-01T16:00:00.000Z';
 const text = (value, fallback = '') => typeof value === 'string' ? value.trim().slice(0, 4000) : fallback;
 const ownerFor = thread => thread.members?.find(member => member.role === 'owner')?.id || 'owner';
 const personFor = (thread, id) => thread.members?.some(member => member.id === id) ? id : ownerFor(thread);
-const version = (number, description, status = 'ready') => ({
+const version = (number, description) => ({
   id: `v${number}`, number, description, at: stamp, commit: '',
-  preview: {status, checks: [{id: 'acceptance', label: 'Acceptance checks', status: status === 'ready' ? 'passed' : status === 'failed' ? 'failed' : 'pending', evidence: status === 'ready' ? 'Calculator acceptance scenarios passed.' : status === 'failed' ? 'Decimal arithmetic returned an unexpected result.' : ''}]},
+  preview: {status: 'preparing', checks: [{id: 'acceptance', label: 'Acceptance checks', status: 'pending', evidence: ''}]},
 });
 export function lifecycleFor(thread) {
   if (thread.lifecycle) return thread.lifecycle;
-  const calculator = thread.id === 'DEMO-CALCULATOR';
-  const current = Math.max(calculator ? 2 : 1, thread.revision || 1);
-  const versions = calculator ? [version(1, 'Initial calculator', 'failed'), version(current, 'Corrected decimal arithmetic and keyboard input')] : [version(current, text(thread.brief, 'Initial version'), 'preparing')];
-  if (!calculator && (thread.records?.prototypes?.some(item => item.revision === thread.revision) || ['prototype','review','released'].includes(thread.phase))) versions[0] = {...versions[0],preview:{status:'ready',checks:[{id:'preview-available',label:'Local preview available',status:'passed',evidence:'Existing local prototype snapshot.'}]}};
+  const versions = [version(Math.max(1, thread.revision || 1), text(thread.brief, 'Initial version'))];
+  if (thread.records?.prototypes?.some(item => item.revision === thread.revision) || ['prototype','review','released'].includes(thread.phase)) versions[0] = {...versions[0],preview:{status:'ready',checks:[{id:'preview-available',label:'Local preview available',status:'passed',evidence:'Existing local prototype snapshot.'}]}};
   const currentVersionId = versions.at(-1).id;
   const approval = thread.records?.approvals?.find(item => item.revision === thread.revision && item.status === 'approved');
   const signoffs = [...(approval?.signoffs || []), ...(thread.jobs?.signoffs || [])].filter(item => item.revision === thread.revision);
@@ -23,11 +21,11 @@ export function lifecycleFor(thread) {
   const released = thread.records?.releases?.some(item => item.revision === thread.revision);
   return {
     currentVersionId, versions,
-    questions: calculator ? [{id:'calculator-decimals',versionId:'v1',text:'Should decimal results be rounded for display?',assigneeId:personFor(thread,thread.members?.find(member => member.name === 'Sam')?.id),status:'answered',answer:'Show up to ten decimal places without trailing zeros.',evidence:'0.1 + 0.2 showed a floating-point remainder.',at:stamp}] : [],
+    questions: [],
     reviews,
-    findings: calculator ? [{id:'calculator-decimal-failure',versionId:'v1',stage:'preview',title:'Decimal results exposed floating-point precision',evidence:'0.1 + 0.2 displayed 0.30000000000000004.',status:'resolved',scope:'agreed',resolution:`Display rounding corrected in ${currentVersionId}; acceptance checks passed.`,at:stamp}] : [],
+    findings: [],
     release: {versionId:currentVersionId,policy:'auto',status:released ? 'verifying' : 'awaiting-approval',requiredReviewerIds:[...new Set([ownerFor(thread), ...(thread.members || []).filter(member => member.role === 'reviewer').map(member => member.id)])]},
-    events: calculator ? [{id:'calculator-preview-failure',type:'preview/update',versionId:'v1',text:'Preview checks failed: decimal precision',at:stamp},{id:'calculator-preview-fixed',type:'finding/resolve',versionId:currentVersionId,text:'Decimal precision fixed and preview checks passed',at:'2026-10-01T16:05:00.000Z'}] : [],
+    events: [],
   };
 }
 function inheritedDependencies(lifecycle) {
@@ -87,7 +85,7 @@ export function updateLifecycle(thread, action) {
       summary = 'Question reassigned'; break;
     case 'version/create': {
       const number = Math.max(...lifecycle.versions.map(item => item.number)) + 1;
-      const next = {...version(number,text(action.description,'Revised version'),'preparing'),at,dependencies:inheritedDependencies(lifecycle)};
+      const next = {...version(number,text(action.description,'Revised version')),at,dependencies:inheritedDependencies(lifecycle)};
       lifecycle = {...lifecycle,currentVersionId:next.id,versions:[...lifecycle.versions,next],release:{...lifecycle.release,versionId:next.id,status:'awaiting-approval'}};
       summary = `${next.id} created`; break;
     }
@@ -120,7 +118,7 @@ export function updateLifecycle(thread, action) {
       const finding = requireItem(lifecycle.findings, action.id);
       if (finding.scope !== 'agreed' || finding.status === 'resolved') throw new Error('This finding requires a scope decision before automatic remediation.');
       const number = Math.max(...lifecycle.versions.map(item => item.number)) + 1;
-      const next = {...version(number, `Fix: ${finding.title}`, 'preparing'), at, findingId: finding.id, dependencies:inheritedDependencies(lifecycle), ...(finding.fixtureCase === 'calculator-decimal-fix' ? {fixtureCase:finding.fixtureCase} : {})};
+      const next = {...version(number, `Fix: ${finding.title}`), at, findingId: finding.id, dependencies:inheritedDependencies(lifecycle)};
       lifecycle = {...lifecycle,currentVersionId:next.id,versions:[...lifecycle.versions,next],findings:lifecycle.findings.map(item=>item.id === finding.id ? {...item,status:'fixing',remediationVersionId:next.id} : item),release:{...lifecycle.release,versionId:next.id,status:'awaiting-approval'}};
       summary = `${next.id} started to address ${finding.title}`; break;
     }
