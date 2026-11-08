@@ -228,8 +228,8 @@ pub(super) const RETAINED: &str = concat!(
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
 /// generation declares. A completed thread's open while it is retained, or while its
-/// sandbox still runs the generation that declared them; a retired or stopped one
-/// opens none.
+/// sandbox still runs the generation that declared them; a retired or stopped one, or
+/// one Studio asked to retire (`retire_reason`), opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,
@@ -239,7 +239,7 @@ impl Openable {
     /// `starter` is whether the thread's starter can still run it (`starter_can_run`).
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid, starter: bool) -> AppResult<Self> {
         let latest: Option<Option<i64>> = sqlx::query_scalar(&format!(
-            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.sandbox_name IS NOT NULL AND w.state<>'stopped' AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
+            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.retire_reason IS NULL AND e.sandbox_name IS NOT NULL AND w.state<>'stopped' AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
         ))
         .bind(thread)
         .fetch_optional(db)

@@ -145,7 +145,9 @@ Studio also suspends a completed thread its runtime left running (`idle_one`): o
 70 minutes have passed since both its completion and its last preview use, or once a hold reaches 60 minutes, which Studio
 starts itself for a completed thread in use without one. It names the draft
 checkpoint the thread holds and never invents one: a thread with none is skipped
-once, and if it is still running a period later it is recorded lost and retired.
+once, and if it is still running a period later Studio asks the lifecycle owner to
+retire it (`retire_reason` `no_checkpoint`), revokes its binding and stops its
+previews; its phase stays the owner's.
 Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
 generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line

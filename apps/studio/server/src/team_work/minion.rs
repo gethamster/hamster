@@ -398,12 +398,13 @@ fn past_hold() -> String {
 /// suspension request would. The suspension names the draft checkpoint the thread
 /// holds (`RECORDED_CHECKPOINT`). With none, Studio invents none: it records the
 /// skip and looks again after another hold period, in case the runtime reports one.
-/// A thread still running then is recorded lost, so its desired state retires it as
-/// any lost completed thread: its code is on its pull request branch, and leaving it
-/// up would keep a sandbox running with no bound. Quiescence still waits for any turn
-/// to end before the owner stops a suspended one.
+/// A thread still running then gets a `retire_reason`, so its desired state retires
+/// it: its code is on its pull request branch, and leaving it up would keep a sandbox
+/// running with no bound. Its phase stays the owner's observation; the sandbox is not
+/// lost. Quiescence still waits for any turn to end before the owner stops a
+/// suspended one.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
+    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.retire_reason IS NULL AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
         .execute(&state.pool)
         .await?;
     let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-{}) ORDER BY e.updated_at LIMIT 1", past_hold(), backstop_period()))
@@ -440,9 +441,9 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
             .bind(thread)
             .execute(&mut *tx)
             .await?;
-        let lost = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='lost',lost_reason='no draft checkpoint to suspend with',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {} AND {RECORDED_CHECKPOINT} IS NULL", past_hold()))
+        let retiring = sqlx::query(&format!("UPDATE team_delivery_environments e SET retire_reason='no_checkpoint',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {} AND {RECORDED_CHECKPOINT} IS NULL", past_hold()))
             .bind(thread).bind(generation).execute(&mut *tx).await?;
-        if lost.rows_affected() == 1 {
+        if retiring.rows_affected() == 1 {
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='no_checkpoint' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;
         }
@@ -1001,11 +1002,12 @@ async fn replacement_continuation(
 /// The desired state of every live thread environment (ADR 0010). The owner
 /// converges each one: `run` serves the current or next generation, `stop`
 /// keeps it stopped (a planned suspension), `retire` deletes a finished one. A
-/// stopped thread's environment is retired in any phase: nothing will run there.
+/// stopped thread's environment is retired in any phase: nothing will run there; so is
+/// one Studio asked to retire (`retire_reason`, set by `idle_one`).
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
