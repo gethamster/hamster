@@ -143,14 +143,18 @@ unrevoked and unexpired, with a token, on an active account. Its link in Studio 
 in an assistant's `read threads/<id>` then wakes it like any sleeping thread's, with
 no model turn, but only while the starter can still execute the thread; a completed
 thread never restarts in another sandbox. When any condition fails, the lifecycle
-owner retires it and deletes its sandbox; its previews are then not found.
-Studio also suspends a completed thread its runtime left running (`idle_one`): once
-70 minutes have passed since both its completion and its last preview use, or once a hold reaches 60 minutes, which Studio
-starts itself for a completed thread in use without one. It names the draft
-checkpoint the thread holds and never invents one: a thread with none is skipped
-once, and if it is still running a period later Studio asks the lifecycle owner to
-retire it (`retire_reason` `no_checkpoint`), revokes its binding and stops its
-previews; its phase stays the owner's.
+owner retires it and deletes its sandbox; its previews are then not found. A failed
+thread's previews open under the same conditions, but its sandbox is not retired
+when they lapse, so `team.retry` can run it again.
+Studio also suspends a completed or failed thread its runtime left running
+(`idle_one`): once 70 minutes have passed since both its completion and its last
+preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
+a thread in use without one. It names the draft checkpoint the thread holds and
+never invents one: a completed thread with none is skipped once, and if it is still
+running a period later Studio asks the lifecycle owner to retire it (`retire_reason`
+`no_checkpoint`), revokes its binding and stops its previews; its phase stays the
+owner's. A failed thread with none is left running for `team.retry`, with no skip,
+retire or hold.
 Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
 generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line

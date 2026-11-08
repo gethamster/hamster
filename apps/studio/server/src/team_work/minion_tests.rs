@@ -2144,10 +2144,10 @@ async fn stopped_thread(
     Ok(())
 }
 
-/// Studio suspends a completed thread its runtime left running past the preview
-/// hold, with the draft checkpoint the thread last observed; a thread with none is
-/// skipped and recorded, a held one is left alone, and the runtime's own later
-/// suspension is the same one.
+/// Studio suspends a completed or failed thread its runtime left running past the
+/// preview hold, with the draft checkpoint the thread last observed; a completed thread
+/// with none is skipped and recorded, a held one is left alone, and the runtime's own
+/// later suspension is the same one.
 async fn backstopped(
     state: &AppState,
     pool: &PgPool,
@@ -2440,6 +2440,81 @@ async fn backstopped(
     .fetch_one(pool)
     .await?;
     assert_eq!(hold, None, "a retiring thread holds no suspension");
+    // A failed thread its runtime left running is suspended the same way, and stays
+    // suspended for `team.retry`. With no checkpoint Studio leaves it up: retiring it
+    // would end the retry. Each tuple is (minutes since use, observed).
+    let mut failed = Vec::new();
+    for (used, observed) in [(120, true), (120, false), (5, true), (5, false)] {
+        let thread = bare_thread(pool, (org, project, actor, grant), "failed").await?;
+        let sandbox = thread.to_string();
+        if observed {
+            sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+                .bind(thread)
+                .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":sandbox,"sandboxName":"tm-idle","generation":1,"phase":"active","draftCheckpoint":checkpoint}))
+                .execute(pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-idle',now()-make_interval(mins=>$3),now()-interval '3 days')")
+            .bind(thread).bind(&sandbox).bind(used).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-idle','http://127.0.0.1:1/','{3000}')")
+            .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
+        failed.push(thread);
+    }
+    let [idle, unobserved, used, in_use] = failed[..] else {
+        unreachable!()
+    };
+    assert!(idle_one(state).await?);
+    assert!(
+        !idle_one(state).await?,
+        "a failed thread with no checkpoint is neither suspended, skipped nor retired"
+    );
+    assert_eq!(phase(idle).await?, "suspend_requested");
+    let retiring: (String, Option<String>) = sqlx::query_as(
+        "SELECT phase,retire_reason FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(unobserved)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        (retiring, skipped(unobserved).await?),
+        (("active".into(), None), 0)
+    );
+    let hold = |thread: Uuid| {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(pool)
+    };
+    assert_eq!(
+        (phase(used).await?, hold(used).await?.is_some()),
+        ("active".into(), true),
+        "a failed thread's preview use holds its suspension"
+    );
+    assert_eq!(
+        hold(in_use).await?,
+        None,
+        "but not with no checkpoint, since nothing would suspend it or end the hold"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(idle)
+        .execute(pool)
+        .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"acknowledge","threadId":idle,"generation":1}),
+    )
+    .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"stopped","threadId":idle,"generation":1,"sandboxId":idle.to_string()}),
+    )
+    .await?;
+    assert_eq!(
+        desired_of(state, idle).await?,
+        wants("stop", "suspended"),
+        "a backstopped failed thread stays suspended for a retry, not retired"
+    );
     Ok(())
 }
 
