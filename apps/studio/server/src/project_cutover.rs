@@ -66,7 +66,7 @@ struct Plan {
     actor_id: Uuid,
     revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    extra_project: Option<Uuid>,
+    retained_project: Option<Uuid>,
     archived_projects: Vec<Project>,
     repositories: Vec<Repository>,
 }
@@ -77,7 +77,7 @@ pub async fn run(
     pool: &PgPool,
     org: Uuid,
     actor: Uuid,
-    extra_project: Option<Uuid>,
+    retained_project: Option<Uuid>,
     confirmation: Option<&str>,
 ) -> Result<Value> {
     let authz = Authorization::new(pool.clone()).await?;
@@ -90,8 +90,9 @@ pub async fn run(
     ).bind(org).bind(ACTION).fetch_optional(&mut *tx).await?;
     if let Some(applied) = applied {
         ensure!(
-            extra_project.is_none_or(|project| applied["plan"]["extraProject"] == json!(project)),
-            "The extra project does not match the applied Foundry cutover"
+            retained_project
+                .is_none_or(|project| applied["plan"]["retainedProject"] == json!(project)),
+            "The retained project does not match the applied Foundry cutover"
         );
         ensure!(
             confirmation.is_none_or(|token| applied["confirmation"].as_str() == Some(token)),
@@ -101,7 +102,7 @@ pub async fn run(
         return Ok(applied);
     }
 
-    let plan = inspect(&mut tx, org, actor, extra_project).await?;
+    let plan = inspect(&mut tx, org, actor, retained_project).await?;
     let digest = hex::encode(Sha256::digest(serde_json::to_vec(&plan)?));
     let mut blockers = studio_blockers(&mut tx, &plan).await?;
     blockers.extend(release_blockers(&plan).await?);
@@ -128,18 +129,18 @@ async fn inspect(
     tx: &mut PgConnection,
     org: Uuid,
     actor: Uuid,
-    extra_project: Option<Uuid>,
+    retained_project: Option<Uuid>,
 ) -> Result<Plan> {
     let revision = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
         .bind(org)
         .fetch_one(&mut *tx)
         .await?;
-    let archived_projects: Vec<Project> = sqlx::query_as(
+    let mut archived_projects: Vec<Project> = sqlx::query_as(
         "SELECT id,name FROM projects WHERE org_id=$1 AND archived_at IS NULL ORDER BY id FOR UPDATE",
     ).bind(org).fetch_all(&mut *tx).await?;
     ensure!(
         archived_projects.len()
-            == SYSTEM.len() + PLATFORM.len() + 1 + extra_project.as_slice().len(),
+            == SYSTEM.len() + PLATFORM.len() + 1 + retained_project.as_slice().len(),
         "The active project count differs from the Foundry cutover plan"
     );
 
@@ -150,10 +151,12 @@ async fn inspect(
            FROM our_git_repositories r JOIN projects p ON p.id=r.project_id
            JOIN provider_connections c ON c.id=r.id
           WHERE p.org_id=$1 AND p.archived_at IS NULL AND r.selected
+            AND p.id IS DISTINCT FROM $2
             AND r.access_project_id IS NULL AND c.org_id=$1 AND c.state='active'
             AND c.library_id='our-git' ORDER BY r.full_name FOR UPDATE OF r,c",
     )
     .bind(org)
+    .bind(retained_project)
     .fetch_all(&mut *tx)
     .await?;
     let names: BTreeSet<_> = repositories.iter().map(|row| row.name.as_str()).collect();
@@ -178,16 +181,18 @@ async fn inspect(
         .partition(|project| project.name == "Foundry");
     ensure!(foundry.len() == 1, "Expected one Foundry bootstrap project");
     ensure!(
-        extra.iter().map(|project| project.id).eq(extra_project),
-        "The extra active project must match --archive-extra"
+        extra.iter().map(|project| project.id).eq(retained_project),
+        "The extra active project must match --keep-extra"
     );
+    archived_projects.retain(|project| Some(project.id) != retained_project);
     let mixed: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE org_id=$1 AND project_id=ANY($2))
              OR EXISTS(SELECT 1 FROM source_release_scopes s JOIN projects p ON p.id=s.project_id
-                        WHERE p.org_id=$1 AND p.archived_at IS NULL)",
+                        WHERE p.org_id=$1 AND p.archived_at IS NULL AND p.id IS DISTINCT FROM $3)",
     )
     .bind(org)
     .bind(source_projects.into_iter().collect::<Vec<_>>())
+    .bind(retained_project)
     .fetch_one(&mut *tx)
     .await?;
     ensure!(
@@ -198,7 +203,7 @@ async fn inspect(
         organization_id: org,
         actor_id: actor,
         revision,
-        extra_project,
+        retained_project,
         archived_projects,
         repositories,
     })
@@ -381,6 +386,16 @@ async fn verify_applied(tx: &mut PgConnection, org: Uuid, receipt: &Value) -> Re
         archived_count == archived.len() as i64,
         "Archived Foundry projects changed"
     );
+    if let Some(project) = plan.retained_project {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+        )
+        .bind(project)
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await?;
+        ensure!(active, "The retained Foundry project is unavailable");
+    }
     for (name, id) in &projects {
         let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND name=$3 AND archived_at IS NULL)")
             .bind(id).bind(org).bind(name).fetch_one(&mut *tx).await?;
@@ -460,14 +475,20 @@ mod tests {
             let original_plan = run(&pool, org, actor, None, None).await?;
             assert_eq!(original_plan["plan"]["archivedProjects"].as_array().unwrap().len(), 14);
             let extra = Uuid::new_v4();
-            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Operations','operations')")
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Platform Operations','platform-operations')")
                 .bind(extra).bind(org).execute(&pool).await?;
+            let fleet_repo = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','fleet','organization',$2,'fleet','fleet','fleet','active')")
+                .bind(fleet_repo).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'gethamster/fleet','main',true)")
+                .bind(fleet_repo).bind(extra).execute(&pool).await?;
             assert!(run(&pool, org, actor, None, None).await.is_err());
             assert!(run(&pool, org, actor, Some(old_system), None).await.is_err());
             let plan = run(&pool, org, actor, Some(extra), None).await?;
             assert_eq!(plan["applied"], false);
             assert_eq!(plan["blockers"], json!([]));
-            assert_eq!(plan["plan"]["extraProject"], json!(extra));
+            assert_eq!(plan["plan"]["retainedProject"], json!(extra));
+            assert_eq!(plan["plan"]["archivedProjects"].as_array().unwrap().len(), 14);
             assert!(run(&pool, org, actor, Some(extra), Some("not-the-receipt")).await.is_err());
             let active: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NULL")
                 .fetch_one(&pool).await?;
@@ -479,7 +500,10 @@ mod tests {
             assert_eq!(run(&pool, org, actor, Some(extra), Some(digest)).await?, applied);
             let active: Vec<String> = sqlx::query_scalar("SELECT name FROM projects WHERE archived_at IS NULL ORDER BY name")
                 .fetch_all(&pool).await?;
-            assert_eq!(active, ["Platform", "System"]);
+            assert_eq!(active, ["Platform", "Platform Operations", "System"]);
+            let retained: Uuid = sqlx::query_scalar("SELECT project_id FROM our_git_repositories WHERE id=$1 AND selected AND access_project_id IS NULL")
+                .bind(fleet_repo).fetch_one(&pool).await?;
+            assert_eq!(retained, extra);
             let system: Uuid = serde_json::from_value(applied["projects"]["System"].clone())?;
             assert!(authz.check(reader, org, old_system, "read").await.is_ok());
             assert!(authz.check(reader, org, old_system, "git_read").await.is_ok());
