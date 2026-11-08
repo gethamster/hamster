@@ -53,6 +53,7 @@ import {
 } from "./ThreadJobs";
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
+import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -390,6 +391,12 @@ export function Detail({
             }
             actions={
               <>
+                {thread.signalIncidentId && thread.projectId && (
+                  <Button variant="outline" size="sm" nativeButton={false}
+                    render={<a href={`#${signalsHash("incidents", thread.signalIncidentId, { project: thread.projectId })}`} />}>
+                    Open incident
+                  </Button>
+                )}
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button

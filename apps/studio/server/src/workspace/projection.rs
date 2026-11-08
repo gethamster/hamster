@@ -247,6 +247,11 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     {
         result["acceptedKnowledge"] =
             crate::knowledge_files::acceptance::current(state, actor, org, project, None).await?;
+        if let Some(incident) =
+            crate::signal_discovery::incident_for_thread(state, org, project, id).await?
+        {
+            result["signalIncidentId"] = json!(incident);
+        }
     }
     Ok(result)
 }

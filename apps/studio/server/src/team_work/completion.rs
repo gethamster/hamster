@@ -42,7 +42,7 @@ pub(super) async fn results(
 /// The pull request the Delivery agent's summary links last, when it is in one of the
 /// project's GitHub repositories (`full_name`s): the agent includes its URL, and only a
 /// linked repository's pull request becomes the thread's `pullRequest`.
-pub(super) fn pull_request(summary: &str, repositories: &[String]) -> Option<String> {
+pub(crate) fn pull_request(summary: &str, repositories: &[String]) -> Option<String> {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",

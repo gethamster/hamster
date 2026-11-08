@@ -196,6 +196,44 @@ async fn read_pr(
     Ok(row)
 }
 
+/// Read the final commit of a merged pull request from this thread's bound branch.
+pub(crate) async fn thread_merge(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    url: &str,
+) -> AppResult<Option<(String, String, String)>> {
+    let Some((id, number)) = pull_request(state, org, project, url).await? else {
+        return Ok(None);
+    };
+    let repository = selected(state, org, project, id).await?;
+    let app = GitHubApp::configured()?;
+    let token = app
+        .review_token(repository.installation_id as u64, id as u64, false)
+        .await?;
+    let pull = read_pr(app, &repository, number, &token).await?;
+    if pull["number"].as_u64() != Some(number)
+        || pull["merged_at"].as_str().is_none()
+        || pull["head"]["repo"]["id"].as_i64() != Some(id)
+        || !pull["head"]["ref"]
+            .as_str()
+            .is_some_and(|branch| crate::team_work::delivery_branch(branch, thread))
+    {
+        return Ok(None);
+    }
+    Ok(pull["merge_commit_sha"]
+        .as_str()
+        .filter(|commit| oid(commit))
+        .map(|commit| {
+            (
+                id.to_string(),
+                format!("github:{number}"),
+                commit.to_owned(),
+            )
+        }))
+}
+
 pub(super) async fn detail(
     state: &AppState,
     org: Uuid,

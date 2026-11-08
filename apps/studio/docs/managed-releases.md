@@ -26,6 +26,13 @@ The **Builds** view lists build results separately from source review. Open a
 build to inspect checks, artifacts, publication, and deployment results. Build
 settings have their own view; background updates preserve unsaved edits.
 
+In **Signals → Incidents**, members who can read the linked Thread can follow
+its release. Studio matches the Thread's approved repository, branch, commit,
+and tree to a Managed Releases build for the incident's environment. Publish
+mode needs a successful publication receipt, and deploy mode needs a successful
+deployment receipt. The incident shows the build ID, commit, and verified artifact
+digests. Recovery follows the incident's telemetry and closure rules.
+
 The **Tracks** view shows the installation-wide published Developer
 preview, Early release, and General release entries and automatic promotion
 progress. It is independent of the selected project. The installed release is
