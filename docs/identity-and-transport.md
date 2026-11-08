@@ -39,6 +39,17 @@ use the selected service's authenticated transport, bound request sizes and
 timeouts, and verify revocation at the owning operation. A healthy endpoint is
 not evidence of tenant isolation or successful user work.
 
+An operator-owned service identity file may set `issuer_transport_origin` to an
+HTTP origin on a literal loopback IP, such as `http://127.0.0.1:17314`, when the
+issuer runs on the same host. Discovery, JWKS, token grants, and introspection use
+that listener with the public issuer's `Host`, `X-Forwarded-Host`, and
+`X-Forwarded-Proto` headers. The listener must be the installation's trusted
+identity service. Paths, credentials, queries, fragments, and non-loopback
+destinations are rejected in this setting. The public `issuer`, discovered
+endpoint origins, token signatures, audiences, subjects, lifetimes, and live
+revocation checks retain their existing validation. Without this setting,
+requests use the public issuer's origin.
+
 ## Retained integrations
 
 The [project-scoped Run bridge](../delivery/README.md) and
