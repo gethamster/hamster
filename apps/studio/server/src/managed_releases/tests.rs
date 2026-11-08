@@ -367,6 +367,84 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         client::Client::configured(stranger, &org.to_string(), &initial_project.to_string()),
         Err(AppError::Forbidden)
     ));
+    moved_source_scopes(state, org, actor, project, initial_project).await?;
     server.abort();
+    Ok(())
+}
+
+/// The old component's approval remains valid after its repository is moved,
+/// and its backend scope cannot approve source from the other repository.
+async fn moved_source_scopes(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    old: Uuid,
+    other_old: Uuid,
+) -> anyhow::Result<()> {
+    let grouped = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Grouped sources','grouped-sources')")
+        .bind(grouped).bind(org).execute(&state.pool).await?;
+    let one = Uuid::new_v4();
+    let two = Uuid::new_v4();
+    let backend_one = Uuid::new_v4();
+    let backend_two = Uuid::new_v4();
+    let sha = "a".repeat(40);
+    let tree = "b".repeat(40);
+    for (repo, backend, original, evidence, name) in [
+        (one, backend_one, old, old, "one"),
+        (two, backend_two, other_old, grouped, "two"),
+    ] {
+        let remote = format!("https://forge.example/fixture/{name}.git");
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+            .bind(repo).bind(format!("source-{repo}")).bind(org).bind(actor)
+            .bind(json!({"remote":remote})).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected,access_project_id) VALUES($1,$2,$3,'main',true,$4)")
+            .bind(repo).bind(grouped).bind(format!("fixture/{name}")).bind(original).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO source_release_scopes(project_id,provider,repository_id,backend_tenant_id,backend_project_id,credentials_project_id) VALUES($1,'our_git',$2,$3,$4,$5)")
+            .bind(grouped).bind(repo.to_string()).bind(org.to_string()).bind(backend.to_string()).bind(original)
+            .execute(&state.pool).await?;
+        sqlx::query("INSERT INTO source_merged_revisions(project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,'our_git',$2,'refs/heads/main',$3,$4,$5,now())")
+            .bind(evidence).bind(repo.to_string()).bind(&sha).bind(&tree).bind(format!("our_git:{repo}"))
+            .execute(&state.pool).await?;
+    }
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id IN ($1,$2)")
+        .bind(old)
+        .bind(other_old)
+        .execute(&state.pool)
+        .await?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Bearer {}", "e".repeat(40)).parse()?,
+    );
+    let ask = |repository: Uuid,
+               name: &str|
+     -> anyhow::Result<source_credentials::ApprovalRequest> {
+        Ok(serde_json::from_value(json!({
+            "repository_id":repository,"remote":format!("https://forge.example/fixture/{name}.git"),
+            "branch":"main","commit_sha":sha,"tree_sha":tree
+        }))?)
+    };
+    for (repo, backend, name) in [(one, backend_one, "one"), (two, backend_two, "two")] {
+        let approved = source_credentials::approval(
+            State(state.clone()),
+            Path((org.to_string(), backend.to_string())),
+            headers.clone(),
+            Json(ask(repo, name)?),
+        )
+        .await?
+        .0;
+        assert_eq!(approved["approved"], true);
+    }
+    assert!(matches!(
+        source_credentials::approval(
+            State(state.clone()),
+            Path((org.to_string(), backend_one.to_string())),
+            headers,
+            Json(ask(two, "two")?),
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     Ok(())
 }

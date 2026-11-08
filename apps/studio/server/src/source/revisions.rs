@@ -112,8 +112,8 @@ pub(super) async fn recent(
     if !exists {
         return Err(AppError::NotFound);
     }
-    let revisions=sqlx::query_as::<_,Revision>("SELECT id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at,observed_at FROM source_merged_revisions WHERE project_id=$1 ORDER BY observed_at DESC,id DESC LIMIT 50")
-        .bind(project).fetch_all(&mut *tx).await?;
+    let revisions=sqlx::query_as::<_,Revision>("SELECT s.id,s.provider,s.repository_id,s.branch_ref,s.commit_sha,s.tree_sha,s.approval_reference,s.merged_at,s.observed_at FROM source_merged_revisions s JOIN projects p ON p.id=s.project_id LEFT JOIN our_git_repositories r ON s.provider='our_git' AND r.id::text=s.repository_id AND r.project_id=p.id WHERE s.project_id=$1 AND (p.archived_at IS NOT NULL OR r.access_project_id IS NULL OR authz_permission_valid(p.org_id,$2,r.access_project_id,'git_read',false,ARRAY[]::uuid[])) ORDER BY s.observed_at DESC,s.id DESC LIMIT 50")
+        .bind(project).bind(user.user_id).fetch_all(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"revisions":revisions})))
 }

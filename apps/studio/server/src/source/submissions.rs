@@ -56,9 +56,18 @@ pub(super) async fn recorded_repository(
             [binding] => Some(binding.clone()),
             [] => None,
             _ => {
-                return Err(AppError::Conflict(
-                    "Choose the repository to review.".into(),
-                ));
+                // A pre-upgrade thread's sole Our Git checkout has no recorded
+                // checkout path. Its old link still names that repository after
+                // the thread checks out additional repositories on demand.
+                let paths: Option<Value> = sqlx::query_scalar("SELECT checkout_paths FROM thread_source_bindings WHERE thread_id=$1 AND project_id=$2")
+                    .bind(thread).bind(project).fetch_optional(&state.pool).await?;
+                let mut historical = bindings.into_iter().filter(|binding| {
+                    paths.as_ref().and_then(|paths| paths.get(&binding.repository_id)).is_none()
+                });
+                match (historical.next(), historical.next()) {
+                    (Some(binding), None) => Some(binding),
+                    _ => return Err(AppError::Conflict("Choose the repository to review.".into())),
+                }
             }
         },
     }
@@ -106,10 +115,10 @@ pub(super) async fn list(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.created_at DESC LIMIT 50")
-        .bind(project).bind(org).fetch_all(&state.pool).await?;
-    let threads: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'title',COALESCE(w.title,r.data->>'title',r.id::text)) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id JOIN thread_source_bindings b ON b.thread_id=r.id JOIN projects p ON p.id=r.project_id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND b.repositories @> '[{\"provider\":\"our_git\"}]'::jsonb ORDER BY r.updated_at DESC LIMIT 50")
-        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT to_jsonb(s) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN our_git_repositories g ON g.id=s.repository_id WHERE s.project_id=$1 AND p.org_id=$2 AND (p.archived_at IS NOT NULL OR (g.project_id=p.id AND (g.access_project_id IS NULL OR authz_permission_valid($2,$3,g.access_project_id,'git_read',false,ARRAY[]::uuid[])))) ORDER BY s.created_at DESC LIMIT 50")
+        .bind(project).bind(org).bind(user.user_id).fetch_all(&state.pool).await?;
+    let threads: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',r.id,'title',COALESCE(w.title,r.data->>'title',r.id::text)) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id JOIN thread_source_bindings b ON b.thread_id=r.id JOIN projects p ON p.id=r.project_id WHERE r.project_id=$1 AND p.org_id=$2 AND r.kind='thread' AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.repositories) source JOIN our_git_repositories g ON g.id::text=source->>'repositoryId' WHERE source->>'provider'='our_git' AND (p.archived_at IS NOT NULL OR (g.project_id=p.id AND (g.access_project_id IS NULL OR authz_permission_valid($2,$3,g.access_project_id,'git_read',false,ARRAY[]::uuid[]))))) ORDER BY r.updated_at DESC LIMIT 50")
+        .bind(project).bind(org).bind(user.user_id).fetch_all(&state.pool).await?;
     Ok(Json(json!({"submissions":rows,"threads":threads})))
 }
 
