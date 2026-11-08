@@ -65,25 +65,27 @@ pub fn validate_profile_for_scope(
     Ok(())
 }
 
-/// Recognize only the previous exact Codex process recipe before a versioned upgrade.
-pub fn is_previous_codex_profile(
+/// Recognize only exact published recipes that can be upgraded in place.
+pub fn is_previous_profile(
     bytes: &[u8],
     execution_scope: crate::ExecutionScope,
 ) -> Result<bool, String> {
-    if execution_scope != crate::ExecutionScope::Process {
-        return Ok(false);
-    }
     let descriptor = descriptor("ProviderProfile")?;
     let message = DynamicMessage::decode(descriptor.clone(), bytes)
         .map_err(|_| "Invalid provider profile.")?;
     let value = serde_json::to_value(&message).map_err(|_| "Invalid provider profile.")?;
     let annotations = &value["annotations"];
-    if annotations["system.library"] != "codex"
-        || annotations["system.method"] != "subscription"
-        || !annotations["system.provider-execution-scope"].is_null()
-    {
-        return Ok(false);
-    }
+    let (library, method) = match (
+        annotations["system.library"].as_str(),
+        annotations["system.method"].as_str(),
+        execution_scope,
+    ) {
+        (Some("codex"), Some("subscription"), crate::ExecutionScope::Process) => {
+            ("codex", "subscription")
+        }
+        (Some("our-git"), Some("token"), _) => ("our-git", "token"),
+        _ => return Ok(false),
+    };
     let id = value["id"]
         .as_str()
         .and_then(crate::profile_id)
@@ -95,8 +97,12 @@ pub fn is_previous_codex_profile(
     )
     .map_err(|_| "Invalid provider configuration.")?;
     let mut expected =
-        crate::resolve_for_scope("codex", "subscription", id, &public, execution_scope)?.profile;
-    expected["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+        crate::resolve_for_scope(library, method, id, &public, execution_scope)?.profile;
+    if library == "our-git" {
+        expected["credentials"][0]["envVars"] = serde_json::json!([crate::OUR_GIT_TOKEN_KEY]);
+    } else {
+        expected["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
+    }
     let expected =
         DynamicMessage::decode(descriptor, encode("ProviderProfile", &expected)?.as_slice())
             .map_err(|_| "Invalid provider profile.")?;
@@ -124,7 +130,7 @@ mod tests {
             ])
         );
         let check = |value: &Value| {
-            is_previous_codex_profile(
+            is_previous_profile(
                 &encode("ProviderProfile", value).unwrap(),
                 crate::ExecutionScope::Process,
             )
@@ -140,5 +146,32 @@ mod tests {
         assert!(!check(&widened));
         previous["endpoints"][0]["host"] = serde_json::json!("attacker.example");
         assert!(!check(&previous));
+    }
+
+    #[test]
+    fn our_git_upgrade_changes_only_the_workload_alias() {
+        let connection = "0123456789abcdef0123456789abcdef";
+        let public = [(
+            "remote".into(),
+            "https://git.example.test/team/app.git".into(),
+        )]
+        .into();
+        for scope in [
+            crate::ExecutionScope::Process,
+            crate::ExecutionScope::Sandbox,
+        ] {
+            let current = crate::resolve_for_scope("our-git", "token", connection, &public, scope)
+                .unwrap()
+                .profile;
+            let check = |value: &Value| {
+                is_previous_profile(&encode("ProviderProfile", value).unwrap(), scope).unwrap()
+            };
+            assert!(!check(&current));
+            let mut previous = current;
+            previous["credentials"][0]["envVars"] = serde_json::json!([crate::OUR_GIT_TOKEN_KEY]);
+            assert!(check(&previous));
+            previous["endpoints"][0]["path"] = serde_json::json!("/**");
+            assert!(!check(&previous));
+        }
     }
 }

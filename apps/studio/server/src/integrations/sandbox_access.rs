@@ -37,6 +37,8 @@ struct AuthorizationRequest {
     /// refused.
     #[serde(default)]
     method: Option<String>,
+    /// A repository profile update must keep this exact enrolled public configuration.
+    our_git_profile_config: Option<Value>,
     /// The loopback port a `ForwardTcp` opens, from sandbox access. A member who did
     /// not start a thread forwards only to a port its current generation declared.
     #[serde(default)]
@@ -252,6 +254,40 @@ async fn authorize_credential(
             || !input.providers.is_empty()
         {
             return Err(AppError::Forbidden);
+        }
+        let system = input.actor_id == SYSTEM_PLACEMENT_ACTOR;
+        if system || input.our_git_profile_config.is_some() {
+            let config = input.our_git_profile_config.as_ref();
+            if !matches!(
+                (input.method.as_deref(), config),
+                (Some("GetProviderProfile"), None) | (Some("UpdateProviderProfiles"), Some(_))
+            ) {
+                return Err(AppError::Forbidden);
+            }
+            let repository = system_provider_library::connection_id(&input.sandbox_ref)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .ok_or(AppError::Forbidden)?;
+            let enrolled: Option<Value> = sqlx::query_scalar(
+                "SELECT c.public_config FROM provider_connections c
+                 JOIN our_git_repositories r ON r.id=c.id
+                 JOIN projects p ON p.id=r.project_id AND p.org_id=c.org_id
+                 WHERE c.id=$1 AND c.tenant_id=$2 AND c.org_id=$3
+                   AND c.library_id='our-git' AND c.method='token'
+                   AND c.state IN ('pending','active')
+                   AND (NOT $4 OR (r.selected AND c.state='active'))",
+            )
+            .bind(repository)
+            .bind(tenant)
+            .bind(input.organization_id)
+            .bind(system)
+            .fetch_optional(pool)
+            .await?;
+            if enrolled.is_none() || config.is_some_and(|value| Some(value) != enrolled.as_ref()) {
+                return Err(AppError::Forbidden);
+            }
+            if system {
+                return Ok(json!({"authorized":true}));
+            }
         }
         crate::providers::authorize_credential(pool, input.actor_id, &input.sandbox_ref).await?;
         return Ok(json!({"authorized":true}));

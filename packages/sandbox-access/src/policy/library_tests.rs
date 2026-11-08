@@ -255,6 +255,41 @@ fn codex_profile_upgrade_is_versioned_and_cannot_widen_permissions() {
 }
 
 #[test]
+fn our_git_profile_upgrade_retains_the_exact_repository_rules() {
+    use system_provider_library::ExecutionScope;
+    let public = [(
+        "remote".into(),
+        "https://git.example.test/team/app.git".into(),
+    )]
+    .into();
+    for scope in [ExecutionScope::Process, ExecutionScope::Sandbox] {
+        let profile =
+            system_provider_library::resolve_for_scope("our-git", "token", ID, &public, scope)
+                .unwrap()
+                .profile;
+        let update = |profile: Json| {
+            request_for_scope(
+                "UpdateProviderProfiles",
+                json!({"id":profile_name(ID),"expectedResourceVersion":1,
+                "profile":{"profile":profile},"requestId":REQUEST_ID}),
+                Caller::Studio,
+                scope,
+            )
+        };
+        assert_eq!(
+            update(profile.clone()).unwrap().our_git_profile_config,
+            Some(json!(public))
+        );
+        let mut widened = profile.clone();
+        widened["endpoints"][0]["rules"][0]["allow"]["path"] = json!("/**");
+        assert!(update(widened).is_err());
+        let mut wrong_alias = profile;
+        wrong_alias["credentials"][0]["envVars"] = json!(["OUR_GIT_TOKEN"]);
+        assert!(update(wrong_alias).is_err());
+    }
+}
+
+#[test]
 fn owner_reads_provider_installation_without_provider_secrets() {
     let body = json!({"sandbox":"tm-0123456789ab","provider":connection_name(ID)});
     let operation = request("GetSandboxProviderStatus", body.clone(), Caller::Owner)

@@ -15,6 +15,7 @@ mod changes;
 mod github;
 mod github_observer;
 mod our_git;
+pub(crate) use our_git::ensure_our_git_profile;
 mod project_source;
 mod providers;
 mod revisions;

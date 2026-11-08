@@ -3,11 +3,12 @@
 use super::RawCodec;
 use crate::sandbox_access::{CreateProvider, Error, SandboxAccess, UpdateProvider};
 use prost::Message;
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use system_provider_library::wire;
+use system_provider_library::{ExecutionScope, OUR_GIT_TOKEN_KEY, wire};
 use uuid::Uuid;
 
 const SHARED: &str = "openshell:shared-credential";
@@ -18,6 +19,8 @@ const FIXED_PROFILES: [&str; 3] = ["github-user", "github-installation", "claude
 struct Gateways {
     /// (runtime, provider) → (profile, credential value).
     providers: BTreeMap<(String, String), (String, String)>,
+    /// (runtime, profile) → stored profile and resource version.
+    profiles: BTreeMap<(String, String), Value>,
     /// (runtime, method, target) of every forwarded call.
     calls: Vec<(String, String, String)>,
 }
@@ -41,7 +44,7 @@ impl Call {
     fn answer(&self, body: &[u8]) -> Result<Vec<u8>, tonic::Status> {
         let mut gateways = self.gateways.lock().unwrap();
         let (provider, update) = match self.method.as_str() {
-            "GetProviderProfile" | "ImportProviderProfiles" => {
+            "GetProviderProfile" | "ImportProviderProfiles" | "UpdateProviderProfiles" => {
                 let request = wire::decode(&format!("{}Request", self.method), body)
                     .map_err(tonic::Status::invalid_argument)?;
                 let id = request["id"]
@@ -57,7 +60,28 @@ impl Call {
                         "only connection-owned profiles",
                     ));
                 }
-                return Err(tonic::Status::unimplemented("connection profiles"));
+                let key = (self.runtime.clone(), id);
+                let (response_name, response) = match self.method.as_str() {
+                    "GetProviderProfile" => (
+                        "ProviderProfileResponse",
+                        json!({"profile":gateways.profiles.get(&key).ok_or_else(|| tonic::Status::not_found("profile"))?}),
+                    ),
+                    "UpdateProviderProfiles" => {
+                        let current = gateways
+                            .profiles
+                            .get_mut(&key)
+                            .ok_or_else(|| tonic::Status::not_found("profile"))?;
+                        if current["resourceVersion"] != request["expectedResourceVersion"] {
+                            return Err(tonic::Status::aborted("profile version changed"));
+                        }
+                        *current = request["profile"]["profile"].clone();
+                        current["resourceVersion"] = json!("2");
+                        ("UpdateProviderProfilesResponse", json!({"updated":true}))
+                    }
+                    _ => return Err(tonic::Status::unimplemented("profile import")),
+                };
+                return wire::encode(response_name, &response)
+                    .map_err(tonic::Status::invalid_argument);
             }
             "CreateProvider" => (
                 CreateProvider::decode(body)
@@ -108,6 +132,84 @@ impl Call {
         gateways.providers.insert(key, (profile, value));
         Ok(Vec::new())
     }
+}
+
+#[tokio::test]
+async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let public = [(
+        "remote".into(),
+        "https://git.example.test/team/app.git".into(),
+    )]
+    .into();
+    let resolve = |scope| {
+        system_provider_library::resolve_for_scope("our-git", "token", id, &public, scope).unwrap()
+    };
+    let profile_id = system_provider_library::profile_name(id);
+    let mut fixtures = Gateways::default();
+    let runtimes = [
+        ("docker", ExecutionScope::Sandbox, "existing-token"),
+        ("standard", ExecutionScope::Process, SHARED),
+    ];
+    for (runtime, scope, value) in runtimes {
+        let mut previous = resolve(scope).profile;
+        previous["credentials"][0]["envVars"] = json!([OUR_GIT_TOKEN_KEY]);
+        previous["resourceVersion"] = json!("1");
+        fixtures
+            .profiles
+            .insert((runtime.into(), profile_id.clone()), previous);
+        fixtures.providers.insert(
+            (runtime.into(), system_provider_library::connection_name(id)),
+            (profile_id.clone(), value.into()),
+        );
+    }
+    let gateways = Arc::new(Mutex::new(fixtures));
+    let access = SandboxAccess {
+        endpoint: serve(gateways.clone()).await,
+        workspace: "tenant".into(),
+        ca_file: None,
+        identity_file: identity.path.clone(),
+        runtime: None,
+        dual: true,
+    };
+    let resolved = resolve(ExecutionScope::Sandbox);
+    let (actor, organization) = (Uuid::new_v4(), Uuid::new_v4());
+    for _ in 0..2 {
+        access
+            .ensure_our_git_profile(&resolved, actor, organization)
+            .await
+            .unwrap();
+    }
+    let gateways = gateways.lock().unwrap();
+    for (runtime, scope, value) in runtimes {
+        let mut expected = resolve(scope).profile;
+        expected["resourceVersion"] = json!("2");
+        let encoded = wire::encode("ProviderProfile", &expected).unwrap();
+        assert_eq!(
+            gateways.profiles[&(runtime.into(), profile_id.clone())],
+            wire::decode("ProviderProfile", &encoded).unwrap()
+        );
+        assert_eq!(
+            gateways.providers[&(runtime.into(), system_provider_library::connection_name(id))],
+            (profile_id.clone(), value.into())
+        );
+    }
+    assert_eq!(
+        gateways
+            .calls
+            .iter()
+            .map(|(_, method, _)| method.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "GetProviderProfile",
+            "UpdateProviderProfiles",
+            "GetProviderProfile",
+            "UpdateProviderProfiles",
+            "GetProviderProfile",
+            "GetProviderProfile",
+        ]
+    );
 }
 
 async fn serve(gateways: Arc<Mutex<Gateways>>) -> String {

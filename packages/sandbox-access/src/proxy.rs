@@ -575,6 +575,9 @@ fn authorize_body(
     if let Some(port) = operation.forward_port {
         object.insert("forward_port".into(), json!(port));
     }
+    if let Some(config) = &operation.our_git_profile_config {
+        object.insert("our_git_profile_config".into(), config.clone());
+    }
     object.insert("sandbox_ref".into(), json!(operation.sandbox_ref));
     if !operation.providers.is_empty() {
         object.insert("providers".into(), json!(operation.providers));
@@ -847,6 +850,7 @@ mod authorize_body_tests {
             method: "CreateSandbox".into(),
             request_id: None,
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: template.map(str::to_owned),
             forward_port: None,
@@ -908,6 +912,7 @@ mod runtime_tests {
             method: "CreateSandbox".into(),
             request_id: Some(id.to_string()),
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,
@@ -964,6 +969,7 @@ mod runtime_tests {
             method: "CreateSandbox".into(),
             request_id: Some(id.to_string()),
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,

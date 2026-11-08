@@ -40,6 +40,8 @@ pub struct Operation {
     pub request_id: Option<String>,
     /// Canonical policy requested by a scoped network mutation.
     pub update_profile: Option<Profile>,
+    /// Public configuration of an Our Git profile update, checked against Studio's enrollment.
+    pub our_git_profile_config: Option<serde_json::Value>,
     /// Member subscription providers an owner placement attaches; Studio authorizes them.
     pub providers: Vec<String>,
     /// Operator-pinned template an owner placement creates its sandbox from.
@@ -404,6 +406,7 @@ impl Policy {
                 None
             },
             update_profile,
+            our_git_profile_config: None,
             providers,
             workload_template: (self.method == "CreateSandbox" && self.caller == Caller::Owner)
                 .then(|| text(&target, "workload_template"))
@@ -561,6 +564,7 @@ impl Policy {
             method: self.method.clone(),
             request_id: None,
             update_profile: None,
+            our_git_profile_config: None,
             providers: Vec::new(),
             workload_template: None,
             forward_port: None,

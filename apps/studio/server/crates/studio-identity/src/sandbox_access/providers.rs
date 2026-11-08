@@ -155,22 +155,42 @@ impl SandboxAccess {
         .await
     }
 
-    async fn connect_provider_one(
+    /// Update the repository's environment alias while leaving its credential in place.
+    pub async fn ensure_our_git_profile(
         &self,
-        name: &str,
         resolved: &Resolved,
-        credentials: BTreeMap<String, String>,
-        material: BTreeMap<String, String>,
-        expires_at: Option<i64>,
-        revision: i64,
-        member: Uuid,
+        actor: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
-        let fingerprint = Sha256::digest(
-            serde_json::to_vec(&(&resolved.profile, &resolved.config, &credentials, &material))
-                .map_err(|_| Error::NotConfigured)?,
-        );
-        let nonce = format!("{name}:{revision}:{}", hex::encode(fingerprint));
+        if resolved.profile["annotations"]["system.library"] != "our-git" {
+            return Err(Error::NotConfigured);
+        }
+        let id = resolved.profile["id"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
+        let nonce = format!("{id}:our-git-environment-alias");
+        if self.dual && self.runtime.is_none() {
+            self.for_runtime("docker")
+                .ensure_library_profile(resolved, &nonce, actor, organization, false)
+                .await?;
+            let standard = standard_profile(resolved)?;
+            return self
+                .for_runtime("standard")
+                .ensure_library_profile(&standard, &nonce, actor, organization, false)
+                .await;
+        }
+        self.ensure_library_profile(resolved, &nonce, actor, organization, false)
+            .await
+    }
+
+    async fn ensure_library_profile(
+        &self,
+        resolved: &Resolved,
+        nonce: &str,
+        member: Uuid,
+        organization: Uuid,
+        allow_import: bool,
+    ) -> Result<(), Error> {
         let profile = resolved.profile["id"]
             .as_str()
             .ok_or(Error::NotConfigured)?;
@@ -180,7 +200,7 @@ impl SandboxAccess {
                 "GetProviderProfileRequest",
                 "ProviderProfileResponse",
                 json!({"id":profile}),
-                &nonce,
+                nonce,
                 member,
                 organization,
             )
@@ -207,10 +227,12 @@ impl SandboxAccess {
                 {
                     return Err(Error::ExecutionScopeMismatch);
                 }
-                if existing["profile"]["annotations"] != resolved.profile["annotations"] {
+                if existing["profile"]["id"] != profile
+                    || existing["profile"]["annotations"] != resolved.profile["annotations"]
+                {
                     return Err(Error::NotConfigured);
                 }
-                if wire::is_previous_codex_profile(&bytes, resolved.execution_scope)
+                if wire::is_previous_profile(&bytes, resolved.execution_scope)
                     .map_err(|_| Error::Unavailable)?
                 {
                     let version = version
@@ -220,7 +242,7 @@ impl SandboxAccess {
                         "UpdateProviderProfiles", "UpdateProviderProfilesRequest",
                         "UpdateProviderProfilesResponse",
                         json!({"id":profile,"expectedResourceVersion":version,"profile":{"profile":resolved.profile}}),
-                        &nonce, member, organization,
+                        &format!("{nonce}:{version}"), member, organization,
                     ).await?;
                     if result["updated"] != true {
                         return Err(Error::Unavailable);
@@ -230,14 +252,14 @@ impl SandboxAccess {
                         .map_err(|_| Error::Unavailable)?;
                 }
             }
-            Err(Error::Status(tonic::Code::NotFound)) => {
+            Err(Error::Status(tonic::Code::NotFound)) if allow_import => {
                 let result = self
                     .provider_rpc(
                         "ImportProviderProfiles",
                         "ImportProviderProfilesRequest",
                         "ImportProviderProfilesResponse",
                         json!({"profiles":[{"profile":resolved.profile}]}),
-                        &nonce,
+                        nonce,
                         member,
                         organization,
                     )
@@ -248,6 +270,30 @@ impl SandboxAccess {
             }
             Err(error) => return Err(error),
         }
+        Ok(())
+    }
+
+    async fn connect_provider_one(
+        &self,
+        name: &str,
+        resolved: &Resolved,
+        credentials: BTreeMap<String, String>,
+        material: BTreeMap<String, String>,
+        expires_at: Option<i64>,
+        revision: i64,
+        member: Uuid,
+        organization: Uuid,
+    ) -> Result<(), Error> {
+        let fingerprint = Sha256::digest(
+            serde_json::to_vec(&(&resolved.profile, &resolved.config, &credentials, &material))
+                .map_err(|_| Error::NotConfigured)?,
+        );
+        let nonce = format!("{name}:{revision}:{}", hex::encode(fingerprint));
+        self.ensure_library_profile(resolved, &nonce, member, organization, true)
+            .await?;
+        let profile = resolved.profile["id"]
+            .as_str()
+            .ok_or(Error::NotConfigured)?;
         let unmanaged_expiry = material.is_empty().then_some(expires_at).flatten();
         if unmanaged_expiry.is_some()
             && let Some(refresh) = &resolved.refresh
