@@ -184,3 +184,24 @@ fn delivery_checks_out_the_before_base_through_walkthrough_base() {
         assert!(!instructions.contains(gone), "{gone}");
     }
 }
+
+#[test]
+fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
+    // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
+    // default branch is a different branch when the project sets one, and `gh pr create`
+    // without --base targets that default.
+    let instructions = source("delivery/instructions.md");
+    assert!(instructions.contains("gh pr create --base"));
+    assert!(!instructions.contains("from the default branch"));
+    let walkthrough_base = source("src/capabilities.rs");
+    let walkthrough_base = walkthrough_base
+        .split_once("\"walkthrough_base\",")
+        .expect("the walkthrough_base tool description")
+        .1;
+    let walkthrough_base = walkthrough_base.split("tool!(").next().unwrap();
+    assert!(
+        !walkthrough_base.contains("default branch"),
+        "{walkthrough_base}"
+    );
+    assert!(walkthrough_base.contains("the branch the thread cloned"));
+}

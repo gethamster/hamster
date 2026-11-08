@@ -42,9 +42,12 @@ paste or paraphrase their content) and asks the session to run the
 repository's own tests (`node --test` for /sandbox/app), or, when it has none, its
 own build or check command, named in the task.
 For a repository, the task also asks the session to work on a new branch named
-`system/<first 8 characters of the thread id>-<short slug>` from the default branch, commit with a
-clear message, `git push -u origin` that branch and open a pull request with
-`gh pr create` whose body is for a human reviewer: what changed and why, in plain
+`system/<first 8 characters of the thread id>-<short slug>` from the project's base
+branch (origin/HEAD, the branch the thread cloned, which need not be GitHub's
+default), commit with a clear message, `git push -u origin` that branch and open a
+pull request into the base branch, in one command that reads it:
+`gh pr create --base "$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')"`,
+whose body is for a human reviewer: what changed and why, in plain
 words, and how it was validated. Name the accepted scope by its title; leave out
 internal identifiers (scope paths, file IDs, revision IDs, operation IDs).
 System adds the thread's walkthrough to the pull request after the work is

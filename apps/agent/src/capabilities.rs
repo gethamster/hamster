@@ -438,7 +438,7 @@ pub async fn native_tools(
             "walkthrough_base",
             "team.screenshot",
             Collaboration,
-            "Check out the commit this thread's work started from, for the Before image of a Before / After pair. repository is the absolute path of the repository at the final commit (/sandbox/app, or /sandbox/repos/<repository>). The base is the merge base of HEAD with the remote's default branch, or with main when the repository has no remote, as /sandbox/app has none. It is checked out, detached, at the returned path (/tmp/base); the tool refuses when that path already exists, and when HEAD has no commits beyond the base. Install its dependencies and build it there, capture it with thread_screenshot, then remove it with `git -C <repository> worktree remove /tmp/base`."
+            "Check out the commit this thread's work started from, for the Before image of a Before / After pair. repository is the absolute path of the repository at the final commit (/sandbox/app, or /sandbox/repos/<repository>). The base is the merge base of HEAD with the branch the thread cloned (origin/HEAD, the project's base branch), or with main when the repository has no remote, as /sandbox/app has none. It is checked out, detached, at the returned path (/tmp/base); the tool refuses when that path already exists, and when HEAD has no commits beyond the base. Install its dependencies and build it there, capture it with thread_screenshot, then remove it with `git -C <repository> worktree remove /tmp/base`."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

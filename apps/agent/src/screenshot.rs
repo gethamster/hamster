@@ -75,7 +75,7 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
-    /// The base commit (merge-base with the default branch).
+    /// The base commit (merge-base with the branch the thread cloned).
     Before,
     /// The final commit, after validation passes.
     After,
@@ -229,8 +229,8 @@ fn check_out_base(repository: &Path, path: &Path) -> anyhow::Result<Value> {
 }
 
 /// The commit the work branched from, and the branch it branched from: the merge base of
-/// HEAD with the remote's default branch, or with [`LOCAL_DEFAULT_BRANCH`] when the
-/// repository has no remote.
+/// HEAD with the branch the thread cloned (origin/HEAD, the project's base branch), or with
+/// [`LOCAL_DEFAULT_BRANCH`] when the repository has no remote.
 fn fork_point(repository: &Path) -> anyhow::Result<(String, String)> {
     use crate::code_checkpoint::{git, git_ok};
     let remote = git_ok(repository, &["remote"])
@@ -241,8 +241,10 @@ fn fork_point(repository: &Path) -> anyhow::Result<(String, String)> {
             &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
         )
         .context(
-            "origin names no default branch (refs/remotes/origin/HEAD); run `git remote \
-             set-head origin --auto` in the repository, then call walkthrough_base again",
+            "origin names no base branch (refs/remotes/origin/HEAD), which the thread entry \
+             sets to the branch it cloned. Do not set it yourself: `git remote set-head` can \
+             point it at another branch and move the Before. Send the image without a side, \
+             and report that walkthrough_base found no base branch in this repository.",
         )?
     } else {
         LOCAL_DEFAULT_BRANCH.to_owned()
@@ -728,6 +730,31 @@ mod tests {
             fork_point(&clone).unwrap(),
             ("origin/trunk".to_owned(), base)
         );
+    }
+
+    #[test]
+    fn a_clone_without_origin_head_is_reported_not_reset_to_the_remote_default() {
+        // `git remote set-head origin --auto` points origin/HEAD at the remote's default
+        // branch, undoing the base branch the thread entry set and moving the Before off it.
+        let dir = tempfile::tempdir().unwrap();
+        let (seed, clone) = (dir.path().join("seed"), dir.path().join("clone"));
+        std::fs::create_dir(&seed).unwrap();
+        run_git(&seed, &["init", "-q", "-b", "main"]);
+        commit(&seed, "a");
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                seed.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        run_git(&clone, &["remote", "set-head", "origin", "--delete"]);
+        commit(&clone, "b");
+        let error = format!("{:#}", fork_point(&clone).unwrap_err());
+        assert!(!error.contains("--auto"), "{error}");
+        assert!(error.contains("report"), "{error}");
     }
 
     #[test]
