@@ -722,12 +722,7 @@ async fn native_operation(
         arguments["scope"]["sandboxBindingId"] = serde_json::json!(
             crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
         );
-        let result = if input.capability == "budget.reserve" && arguments["hostedBroker"] == true {
-            crate::model_access::reserve(&state, &arguments).await?
-        } else {
-            // Direct development providers use the same signed scope and durable budgets.
-            budgets::execute(&state, &input.capability, arguments).await?
-        };
+        let result = budgets::execute(&state, &input.capability, arguments).await?;
         if let Some(guard) = guard {
             guard.commit().await?;
         }
