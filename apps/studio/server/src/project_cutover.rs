@@ -398,7 +398,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "isolated TEST_DATABASE_URL"]
     async fn dry_run_applies_once_and_keeps_archive_authority() -> Result<()> {
-        studio_db::test_util::isolated("foundry_cutover", |pool| async move {
+        let schema = studio_db::test_util::TestSchema::create("foundry_cutover", 4).await?;
+        let pool = schema.pool();
+        let result = async {
             let authz = Authorization::new(pool.clone()).await?;
             let actor = Uuid::new_v4();
             let reader = Uuid::new_v4();
@@ -465,6 +467,8 @@ mod tests {
             ).bind(system).fetch_one(&pool).await?;
             assert!(!new_work);
             Ok(())
-        }).await
+        }.await;
+        schema.drop().await?;
+        result
     }
 }
