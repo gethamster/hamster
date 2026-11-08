@@ -392,7 +392,7 @@ pub(super) async fn activate(
             &name,
             &resolved,
             BTreeMap::from([(
-                system_provider_library::OUR_GIT_TOKEN_KEY.into(),
+                system_provider_library::our_git_token_alias(&id.simple().to_string()),
                 input.token,
             )]),
             BTreeMap::new(),

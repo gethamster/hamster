@@ -247,6 +247,21 @@ impl SandboxAccess {
                     if result["updated"] != true {
                         return Err(Error::Unavailable);
                     }
+                    if !allow_import
+                        && resolved.profile["annotations"]["system.library"] == "our-git"
+                    {
+                        // The approved system lookup rekeys the retained token inside Access.
+                        self.provider_rpc(
+                            "GetProviderProfile",
+                            "GetProviderProfileRequest",
+                            "ProviderProfileResponse",
+                            json!({"id":profile}),
+                            nonce,
+                            member,
+                            organization,
+                        )
+                        .await?;
+                    }
                 } else {
                     wire::validate_profile_for_scope(&bytes, resolved.execution_scope)
                         .map_err(|_| Error::Unavailable)?;

@@ -217,6 +217,12 @@ pub async fn forward(
     if let Some(expected) = expected_id {
         verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await?;
     }
+    if provider_write
+        && method == "GetProviderProfile"
+        && context.actor_id == uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)
+    {
+        crate::source_credentials::rekey(&app, &binding, runtime, &operation.sandbox_ref).await?;
+    }
     // A restart with a new operator image converges the
     // template before its next placement. Existing sandboxes keep their image.
     let mut start_image = None;

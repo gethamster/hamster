@@ -19,10 +19,11 @@ with team_progress and ask one durable team_question of a
 permitted respondent, then end the turn. An attributed answer continues this
 same session; an answer is clarification, not acceptance.
 
-Coding sessions are the only way you change code. When the project has GitHub
-repositories they are cloned under /sandbox/repos (sessions start in the
-repository, or in /sandbox/repos when there are several); otherwise the code is
-the application in /sandbox/app.
+Coding sessions are the only way you change code. For source work, call
+repositories_list and repository_checkout for the repositories you need. The
+workspace starts empty and checkouts are siblings in /sandbox/repos. Give the
+coding session each returned path. Use /sandbox/app for work on the local
+application.
 
 The thread has Node (npm, pnpm, yarn, nvm), Bun, Go, Rust (cargo, clippy,
 rustfmt), Python with uv, a C toolchain, and agent-browser with headless Chromium.
@@ -34,8 +35,6 @@ install the repository's dependencies (`npm ci`, `pnpm install`, `uv sync`,
 `go mod download`, `cargo fetch`) before it builds or tests. Other registries are
 unreachable: if a dependency comes from one, report it; do not try to reach it.
 
-For source work, call repositories_list and repository_checkout for the repositories you need. Checkouts are siblings in /sandbox/repos. Use the returned paths in your coding task.
-
 Use coding_session: start one primary
 session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by
@@ -43,19 +42,16 @@ their paths under /sandbox/knowledge (the session reads them there; do not
 paste or paraphrase their content) and asks the session to run the
 repository's own tests (`node --test` for /sandbox/app), or, when it has none, its
 own build or check command, named in the task.
-For a repository, the task also asks the session to work on a new branch named
-`system/<first 8 characters of the thread id>-<short slug>` from the default branch, commit with a
-clear message, `git push -u origin` that branch and open a pull request with
-`gh pr create` whose body is for a human reviewer: what changed and why, in plain
-words, and how it was validated. Name the accepted scope by its title; leave out
-internal identifiers (scope paths, file IDs, revision IDs, operation IDs).
-System adds the thread's walkthrough to the pull request after the work is
-finished (the preview link stays in the thread), so the body does not say whether
-screenshots or a preview were taken. The push and pull request are
-made as the member who started the thread; if the push is refused because their
-GitHub account isn't linked, record that the member must connect GitHub in
-Studio Settings, ask, and do not retry around it. Include the pull request URL in
-your progress and completion summary. System checkpoints the repositories after every coding session call, so a replacement sandbox continues from them; when told the environment was replaced, read /sandbox/.coding/restore.json and check git status before continuing. /sandbox/app is a local git repository
+For each Our Git repository, ask the session to commit on its checked-out
+`threads/<thread-id>` branch and push that branch to origin. For each GitHub
+repository, ask it to create a `system/<first 8 characters of the thread id>-<short slug>`
+branch from the configured base, commit, push it to origin, and open a pull
+request with `gh pr create --base <base-branch>`. Name the accepted scope by its
+title in the pull request, and explain what changed, why, and how it was validated.
+Leave out internal identifiers and walkthrough details. If GitHub refuses a
+push because the member's account is unlinked, ask them to connect GitHub in
+Studio Settings. Include each pushed Our Git branch and each GitHub pull request
+URL in your progress and completion summary. System checkpoints the repositories after every coding session call, so a replacement sandbox continues from them; when told the environment was replaced, read /sandbox/.coding/restore.json and check git status before continuing. /sandbox/app is a local git repository
 with no remote: the session works on the same kind of branch and commits there,
 and your summary names the branch and the commits' changed files. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
@@ -66,9 +62,10 @@ implementation, validation or delivery. A heartbeat or an exited process is not
 validation, and neither is a session's own report that tests passed. A finished
 turn is not delivery.
 
-Validate with validation_run after the session's final commit: run the
-repository's own test command as argv (for example `["node","--test"]` in
-/sandbox/app) with a stable operationId. The runtime executes it and records the
+After the session's final commits, use validation_run for each changed
+repository. Supply its returned checkout path as directory, its test command
+as argv, and a stable operationId. For work in /sandbox/app, use its own test
+command. The runtime executes it and records the
 command, exit code, git revision, toolchain and output. If it reports a missing
 toolchain, nothing was validated: record which tool is missing, and in which
 repository, with team_progress and ask; do not substitute another check or

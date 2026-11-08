@@ -55,6 +55,19 @@ receipt before interpreting completion or retrying. A tool call, model statement
 or completed runtime session is not evidence of a committed release. Changes to
 client/provider selection must preserve the existing grant and workspace scope.
 
+### Project repositories
+
+Chief looks up the repositories currently connected to the project before
+reading source. Delivery starts at project scope and can list available
+repositories and check out individual repositories into sibling directories.
+A replacement environment restores checkpointed work for repositories the
+Thread still has permission to access.
+
+Thread reads report repository-specific submissions and pull requests in
+`sourceChanges`. A Thread with one change still reports its singular source
+fields. Each Our Git submission or GitHub pull request keeps its own repository,
+base branch, and reviewed commit.
+
 ### Human decisions requested from an external agent
 
 An external client may request a human decision for a frozen proposal. Studio

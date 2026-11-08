@@ -17,11 +17,10 @@ use std::path::{Path, PathBuf};
 
 const ROOT: &str = "/sandbox/.coding";
 const APP: &str = "/sandbox/app";
-/// The project's GitHub repositories, cloned by the entry before the agent starts.
+/// The repositories checked out on demand in this thread.
 const REPOSITORIES: &str = "/sandbox/repos";
 
-/// Where coding sessions work: the project's only repository, the directory of
-/// its repositories when there are several, or the prepared application.
+/// Use the current checkout, the parent of sibling checkouts, or the prepared application.
 fn workspace(repositories: &Path, app: &Path) -> PathBuf {
     let cloned: Vec<PathBuf> = std::fs::read_dir(repositories)
         .into_iter()
@@ -91,7 +90,7 @@ pub fn tool_schema() -> Value {
         "action":{"type":"string","enum":["start","steer","inspect","cancel"]},
         "operation_id":{"type":"string","description":"Stable ID for start/steer/cancel; retry an uncertain result with the same ID and arguments."},
         "harness":{"type":"string","enum":["claude","codex","cursor"],"description":"Required for start."},
-        "prompt":{"type":"string","description":"Required for start: the coding task against /sandbox/app."},
+        "prompt":{"type":"string","description":"Required for start: the coding task, including the paths of any repository checkouts."},
         "attempt_id":{"type":"string","description":"Required for steer/inspect/cancel; returned by start."},
         "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."},
         "message":{"type":"string","description":"Required for steer: the next instruction in the same native session."}

@@ -251,6 +251,7 @@ pub(crate) async fn thread_source(
             .map(|binding| {
                 json!({
                     "repositoryId":binding.repository_id,"fullName":binding.full_name,
+                    "provider":binding.provider,
                     "baseBranch":binding.base_branch
                 })
             })
