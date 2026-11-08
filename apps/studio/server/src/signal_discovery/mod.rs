@@ -238,7 +238,6 @@ struct Job {
     reference: Value,
     analysis_input: Option<Value>,
     state: String,
-    grant_id: Option<Uuid>,
     conversation_id: Option<Uuid>,
     dispatched_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,

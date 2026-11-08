@@ -508,10 +508,25 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
             _ => Ok(()),
         };
     }
-    let evidence = if let Some(evidence) = &job.analysis_input {
+    let metric = job.kind == "metric" || job.reference["metric"].is_object();
+    let evidence = if let Some(evidence) = job
+        .analysis_input
+        .as_ref()
+        .filter(|value| !metric || value.get("related_traces").is_some())
+    {
         evidence.clone()
     } else {
-        let evidence = upstream_evidence(state, job).await?;
+        let mut evidence = match &job.analysis_input {
+            Some(evidence) => evidence.clone(),
+            None => upstream_evidence(state, job).await?,
+        };
+        if metric {
+            let reference = job.reference.get("metric").unwrap_or(&job.reference);
+            let traces = metric_trace_context(state, job, reference).await;
+            evidence = json!({"measurement":evidence,"related_traces":traces});
+        }
+        // The original dispatch may have succeeded after a lost response. Freeze
+        // its full evidence before reserving the stable native operation.
         sqlx::query("UPDATE signals_discovery_jobs SET analysis_input=$2 WHERE id=$1")
             .bind(job.id)
             .bind(&evidence)
@@ -548,6 +563,45 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+async fn metric_trace_context(state: &AppState, job: &Job, reference: &Value) -> Value {
+    if !reference["service"]
+        .as_str()
+        .is_some_and(|service| !service.is_empty())
+    {
+        return json!({"coverage":"Select a service to correlate metric and trace evidence."});
+    }
+    let result = tokio::time::timeout(Duration::from_secs(3), async {
+        let (tenant, backend) = project_binding(state, job.org_id, job.project_id).await?;
+        let mut query: Vec<_> = ["start", "end", "scope", "environment", "service"]
+            .into_iter()
+            .filter_map(|key| Some((key, reference[key].as_str()?)))
+            .collect();
+        query.push(("status", "error"));
+        Clients::configured(job.org_id)?
+            .signals_read_query(&backend, &tenant, &["v1", "telemetry", "traces"], &query)
+            .await
+    })
+    .await;
+    let Ok(Ok(result)) = result else {
+        return json!({"coverage":"Trace evidence was unavailable for the metric window."});
+    };
+    let items = result["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let traces: Vec<_> = items
+        .iter()
+        .take(8)
+        .map(|trace| {
+            json!({
+                "trace_id": trace["trace_id"],
+                "timestamp": trace["timestamp"],
+                "operation": clipped(trace["operation"].as_str().unwrap_or(""), 120),
+                "status": trace["status"],
+                "duration_ms": trace["duration_ms"],
+            })
+        })
+        .collect();
+    json!({"error_traces":traces,"partial":items.len()>8})
 }
 
 async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
