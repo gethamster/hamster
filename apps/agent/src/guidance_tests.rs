@@ -144,18 +144,28 @@ fn delivery_frames_each_image_on_what_changed() {
 }
 
 #[test]
-fn delivery_captures_before_and_after_from_separate_servers_with_their_assets_loaded() {
-    // A live After shot captured the orphaned Before server: its `kill` hit the
-    // npm wrapper, the After server lost the port, and the page had no styles.
+fn delivery_leaves_each_captures_server_and_load_check_to_thread_screenshot() {
+    // A live After shot captured the orphaned Before server: its `kill` hit the npm
+    // wrapper, the After server lost the port, and the page had no styles. The tool now
+    // starts and stops each server and refuses a page whose assets failed, so the
+    // instructions carry no process or browser steps of their own for that.
     let instructions = source("delivery/instructions.md");
     for needle in [
-        "a different free loopback port",
-        "setsid",
-        "kill -- -<pid>",
-        "until `curl` on its port fails",
-        "a same-origin stylesheet or script the page references",
-        "naturalWidth",
+        "a different port for each side",
+        "serves the built app in the foreground",
+        "stops the app afterwards",
+        "images did not load",
     ] {
         assert!(instructions.contains(needle), "{needle}");
+    }
+    for gone in [
+        "setsid",
+        "kill --",
+        "naturalWidth",
+        "agent-browser --session",
+        "/sandbox/.shots",
+        "absolute path of its PNG",
+    ] {
+        assert!(!instructions.contains(gone), "{gone}");
     }
 }

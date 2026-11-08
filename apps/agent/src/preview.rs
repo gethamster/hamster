@@ -70,10 +70,7 @@ impl Restorable {
 }
 
 fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
-    ensure!(
-        port >= 1024 && !RESERVED_PREVIEW_PORTS.contains(&port),
-        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED_PREVIEW_PORTS:?}"
-    );
+    validate_port(port)?;
     ensure!(
         !name.is_empty()
             && name.len() <= 32
@@ -82,6 +79,20 @@ fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
         "name must be 1-32 lowercase letters, digits or hyphens"
     );
+    validate_start(start)
+}
+
+/// A port an app of this thread may serve on: not privileged, not one of System's own.
+pub(crate) fn validate_port(port: u16) -> anyhow::Result<()> {
+    ensure!(
+        port >= 1024 && !RESERVED_PREVIEW_PORTS.contains(&port),
+        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED_PREVIEW_PORTS:?}"
+    );
+    Ok(())
+}
+
+/// A start command: one line that `sh -c` runs.
+pub(crate) fn validate_start(start: &str) -> anyhow::Result<()> {
     ensure!(
         !start.trim().is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n', '\r']),
         "start must be one line of 1-1024 bytes"
