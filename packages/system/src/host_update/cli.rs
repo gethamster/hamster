@@ -293,13 +293,19 @@ pub(super) fn run(args: &[String]) -> Result<Value> {
                 .ok()
                 .and_then(|v| v["status"].as_str())
                 .unwrap_or("failed");
-            let (instance, image) = source.instance()?;
-            let observed = engine.observed(status, &instance, &image)?;
-            source.report(
-                &config.status_bucket,
-                &format!("{}current.json", config.status_prefix),
-                &serde_json::to_vec(&observed)?,
-            )?;
+            let report = (|| {
+                let (instance, image) = source.instance()?;
+                let observed = engine.observed(status, &instance, &image)?;
+                source.report(
+                    &config.status_bucket,
+                    &format!("{}current.json", config.status_prefix),
+                    &serde_json::to_vec(&observed)?,
+                )
+            })();
+            if super::platform_telemetry::sync(&config, &source).is_err() {
+                eprintln!("Platform telemetry key synchronization pending");
+            }
+            report?;
             result
         }
     }
