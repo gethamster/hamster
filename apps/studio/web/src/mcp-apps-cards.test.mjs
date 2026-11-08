@@ -375,6 +375,12 @@ test("without a change, a delivered thread keeps its pull request and preview; a
   assert.equal(delivered(change("pending", { studioUrl: "https://evil.example/#releases" })).change.studioUrl, "");
 });
 
+test("without a change, a thread still at work offers Studio first, then its preview", () => {
+  assert.deepEqual(plan(delivered(null, { state: "running" })), ["*Open in Studio", "Open preview"]);
+  assert.deepEqual(plan(delivered(null, { state: "running", previews: [] })), ["*Open in Studio"]);
+  assert.deepEqual(plan(delivered(null)), ["*Open preview"]);
+});
+
 test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
   assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });

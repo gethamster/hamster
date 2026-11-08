@@ -173,7 +173,7 @@ export const SURFACES = [
   {
     id: "thread", name: "Delivery thread", tool: "show_thread",
     job: "Know where a piece of delivery work stands, and open what it delivered.",
-    actions: [["Working or waiting", "Open in Studio"], ["Delivered", "Open pull request (primary), Open preview"], ["Change available", "Submit for review (primary), Open preview"],
+    actions: [["Working or waiting", "Open in Studio (primary), Open preview"], ["Delivered", "Open pull request (primary), Open preview"], ["Change available", "Submit for review (primary), Open preview"],
       ["Change awaiting approval", "Approve and merge (primary), Open preview; Review in Releases without merge access"], ["Merging, merged, held", "Open preview or Open in Releases"]],
     states: [
       { id: "working", label: "Working", result: "thread-working.shaped" },

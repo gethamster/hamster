@@ -183,7 +183,6 @@ function WorkspaceApp() {
     // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
     if(!orgId||(!threadsActive&&loadedRef.current))return;
     const controller=new AbortController();
-    // One guard per run: cleanup aborts this run's read, and the next run is not held behind it.
     const refresh=singleFlight(async()=>{
       try {
         const issued=createdRef.current.length;
@@ -260,7 +259,6 @@ function WorkspaceApp() {
   useEffect(()=>{
     if(!threadsActive||!openId)return;
     const controller=new AbortController();
-    // One guard per run: cleanup aborts this run's read, and the next run is not held behind it.
     const refresh=singleFlight(async()=>{
       try {
         const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});

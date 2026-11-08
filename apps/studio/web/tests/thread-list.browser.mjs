@@ -35,6 +35,16 @@ const quietDetail={...quietFields,teamWork:undefined,messages:[{id:'m-detail',au
 // A command's response is the thread's detail, whose statuses come from a live refresh: here they differ from the list's.
 const sent={id:'m-sent',authorId:'owner',author:'Owner',text:'Ship it',at};
 const commandDetail={...quietDetail,version:3,phase:'released',stage:'Released',state:'Done',teamWork:{attention:{stage:'Released',state:'Done',waitingFor:null}},lifecycle:{currentVersionId:'version-1',versions:[],questions:[],reviews:[],findings:[],release:{versionId:'version-1',policy:'manual',status:'verified',requiredReviewerIds:[]},events:[]},messages:[...quietDetail.messages,sent]};
+// A recovery whose lost window holds both the thread's message and a discussion's: the divider marks the thread's own
+// timeline only, as its start images and previews do.
+const asideText='An aside written after the restore';
+const aside={id:'discussion-quiet',ownerId:'thread-quiet',parentId:null,title:'Quiet aside',handoff:'',pinned:false};
+const recoveredSummary={...quiet,version:4,discussions:[{...aside,lastMessage:null}]};
+const recoveredDetail={...quietDetail,version:4,
+ teamWork:{attention:{stage:'Working',state:'Working',waitingFor:null},state:'running',progress:null,workspace:null,deliveries:[],questions:[],scopeBinding:null,startImages:[],previews:[],screenshots:[],
+  recovery:{generation:2,lostGeneration:1,lostSandboxId:'sandbox-1',sandboxId:'sandbox-2',restarted:false,lostReason:null,lostAt:'2026-11-07T11:00:00Z',recoveredAt:'2026-11-07T11:01:00Z',replaces:[1],filesLost:false,checkpointId:'checkpoint-1',checkpointSavedAt:'2026-11-07T09:00:00Z',restoreLostAt:'2026-11-07T11:00:00Z',captureWindowSeconds:60,captureBoundSeconds:120,withinBound:true,reconciledAt:null}},
+ discussions:[{...aside,object:null,recordIds:[],conversationId:null,messages:[{id:'m-aside',authorId:'owner',author:'Owner',text:asideText,at:'2026-11-07T10:30:00Z'}]}]};
+let quietListed=quiet, detailBody=quietDetail;
 for(const value of [quiet,forwarded,question])assert.ok(!JSON.stringify(value).includes(detailText),'the detail-only message is in no summary');
 
 const reads={list:0,detail:0,presentation:0,commands:0};
@@ -50,7 +60,7 @@ await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
  if(route.request().method()!=='GET')return reply(route,[]);
  reads.list++;
  const gate=listGate;if(gate)await gate.promise;
- return reply(route,[quiet,forwarded,question]);
+ return reply(route,[quietListed,forwarded,question]);
 });
 await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
  if(route.request().method()==='POST'&&route.request().url().endsWith(`/api/v1/threads/${quiet.id}/commands`)){reads.commands++;return reply(route,commandDetail);}
@@ -58,7 +68,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
  assert.equal(new URL(route.request().url()).pathname,`/api/v1/threads/${quiet.id}`,'only the open thread is read in full');
  reads.detail++;
  const gate=detailGate;if(gate)await gate.promise;
- return reply(route,quietDetail);
+ return reply(route,detailBody);
 });
 try {
  const base=server.resolvedUrls.local[0];
@@ -124,6 +134,16 @@ try {
  detailGate.resolve();detailGate=null;
  await page.getByText(detailText).first().waitFor();
  console.log('Detail poll: reopening a thread while its aborted detail was pending read it again at once.');
+
+ quietListed=recoveredSummary;detailBody=recoveredDetail;
+ const divider=page.locator('.recovery-divider');
+ await divider.first().waitFor();
+ assert.equal(await divider.count(),1,'the thread’s own timeline marks where work was lost');
+ await page.goBack();
+ await page.getByRole('button',{name:/Quiet aside/}).click();
+ await page.getByText(asideText,{exact:true}).first().waitFor();
+ assert.equal(await divider.count(),0,'a discussion’s timeline has no lost-work divider');
+ console.log('Recovery divider: shown in the thread, not in its discussion.');
 
  await page.waitForTimeout(500);
  assert.deepEqual(errors,[]);

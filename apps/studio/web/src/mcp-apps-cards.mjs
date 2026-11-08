@@ -536,15 +536,17 @@ export function changeAct(card) {
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
  * preview, change: the change in Studio's Releases, studio: the thread in Studio). A change offers its next step and
  * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
- * delivered thread offers its pull request and preview, any other thread Studio. Never a button its person can't use:
- * Submit and Approve need their approval (`changeAct`). */
+ * delivered thread offers its pull request and preview, any other thread Studio and its preview. Never a button its
+ * person can't use: Submit and Approve need their approval (`changeAct`). */
 export function threadActionPlan(card) {
   const preview = card.previewUrl ? [{ key: "preview", label: THREAD_WORDS.openPreview }] : [];
   const change = card.change;
   const plan = (() => {
     if (!change) {
+      const studio = { key: "studio", label: THREAD_WORDS.openInStudio };
+      if (card.work !== "completed") return [studio, ...preview];
       const delivered = [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : []), ...preview];
-      return delivered.length ? delivered : [{ key: "studio", label: THREAD_WORDS.openInStudio }];
+      return delivered.length ? delivered : [studio];
     }
     // The change's page in Studio's Releases, named apart from the thread's own "Open in Studio"; the thread's page
     // when the change has no link.
