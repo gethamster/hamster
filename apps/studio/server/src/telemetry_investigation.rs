@@ -58,7 +58,8 @@ pub async fn execute(
         row.get("backend_tenant_id"),
         row.get("backend_project_id"),
     )?;
-    let client = crate::integrations::clients::Clients::configured(context.organization_id)?;
+    let client = crate::integrations::clients::Clients::configured(context.organization_id)?
+        .within_signals_project(project);
     let mut path = vec!["v1".to_string(), "investigations".to_string()];
     match input.action.as_str() {
         "claim" => {

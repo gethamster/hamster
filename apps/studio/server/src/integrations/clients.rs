@@ -23,7 +23,8 @@ pub struct Clients {
     pub harness: url::Url,
     pub horde: Option<url::Url>,
     pub releases: Option<url::Url>,
-    pub signals: Option<url::Url>,
+    signals: Option<url::Url>,
+    signals_project: Option<Uuid>,
     secret: String,
     principal: system_identity::Principal,
     audience: String,
@@ -31,6 +32,12 @@ pub struct Clients {
     retained_transport: HashMap<String, url::Url>,
     owner_aliases: super::runtime_owners::Aliases,
 }
+
+enum SignalsAccess {
+    Operator,
+    Diagnosis,
+}
+
 #[derive(Serialize)]
 struct Assertion {
     organization_id: String,
@@ -72,6 +79,7 @@ impl Clients {
             horde: optional_base("STUDIO_HORDE_URL")?,
             releases: optional_base("STUDIO_RELEASES_URL")?,
             signals: optional_base("STUDIO_SIGNALS_URL")?,
+            signals_project: None,
             secret,
             principal: crate::agent_access::local_principal()?,
             audience: studio_core::env::var("STUDIO_HARNESS_SERVICE_AUDIENCE")
@@ -87,8 +95,66 @@ impl Clients {
             .filter(|g| g.tenant_id == tenant)
             .ok_or(AppError::Forbidden)
     }
+    pub(crate) fn within_signals_project(mut self, project: Uuid) -> Self {
+        self.signals_project = Some(project);
+        self
+    }
+
+    fn private_signals<'a>(
+        &self,
+        grant: &'a Credentials,
+    ) -> Option<&'a studio_core::credentials::SignalsConnection> {
+        grant.signals_connection.as_ref().filter(|connection| {
+            !connection.studio_project_id.is_nil()
+                && self.signals_project == Some(connection.studio_project_id)
+        })
+    }
+
+    pub(crate) fn uses_private_signals(&self, project: &str, tenant: &str) -> AppResult<bool> {
+        Ok(self.private_signals(self.grant(project, tenant)?).is_some())
+    }
+
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
-        Ok(self.grant(project, tenant)?.signals_token.is_some())
+        if self.signals.is_none()
+            && !self
+                .credentials
+                .get(project)
+                .is_some_and(|grant| self.private_signals(grant).is_some())
+        {
+            return Ok(false);
+        }
+        let grant = self.grant(project, tenant)?;
+        Ok(self.private_signals(grant).is_some() || grant.signals_token.is_some())
+    }
+
+    fn signals_connection(
+        &self,
+        project: &str,
+        tenant: &str,
+        access: SignalsAccess,
+    ) -> AppResult<(url::Url, &str)> {
+        let grant = self.grant(project, tenant)?;
+        let (url, token) = if let Some(connection) = self.private_signals(grant) {
+            let token = match access {
+                SignalsAccess::Operator => Some(connection.token.as_str()),
+                SignalsAccess::Diagnosis => connection.diagnosis_token.as_deref(),
+            };
+            (base(&connection.url)?, token)
+        } else {
+            let url = self
+                .signals
+                .clone()
+                .ok_or_else(|| AppError::Unavailable("Signals is not configured.".into()))?;
+            let token = match access {
+                SignalsAccess::Operator => grant.signals_token.as_deref(),
+                SignalsAccess::Diagnosis => grant.signals_diagnosis_token.as_deref(),
+            };
+            (url, token)
+        };
+        let token = token
+            .filter(|value| !value.trim().is_empty())
+            .ok_or(AppError::Forbidden)?;
+        Ok((url, token))
     }
     pub fn conversation_request(
         &self,
@@ -238,18 +304,10 @@ impl Clients {
         operation: &str,
         body: &Value,
     ) -> AppResult<Value> {
-        let base = self
-            .signals
-            .as_ref()
-            .ok_or_else(|| AppError::Unavailable("Signals is not configured.".into()))?;
-        let token = self
-            .grant(project, tenant)?
-            .signals_diagnosis_token
-            .as_ref()
-            .ok_or(AppError::Forbidden)?;
+        let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Diagnosis)?;
         json_response(
             self.http
-                .post(endpoint(base, segments)?)
+                .post(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .header("Idempotency-Key", operation)
@@ -267,18 +325,10 @@ impl Clients {
         operation: &str,
         body: &Value,
     ) -> AppResult<Value> {
-        let base = self
-            .signals
-            .as_ref()
-            .ok_or_else(|| AppError::Unavailable("Signals is not configured.".into()))?;
-        let token = self
-            .grant(project, tenant)?
-            .signals_token
-            .as_ref()
-            .ok_or(AppError::Forbidden)?;
+        let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
         json_response(
             self.http
-                .post(endpoint(base, segments)?)
+                .post(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .header("Idempotency-Key", operation)
@@ -330,18 +380,10 @@ impl Clients {
                 "Signals project scope comes from Studio.".into(),
             ));
         }
-        let base = self
-            .signals
-            .as_ref()
-            .ok_or_else(|| AppError::Unavailable("Signals is not configured.".into()))?;
-        let token = self
-            .grant(project, tenant)?
-            .signals_token
-            .as_ref()
-            .ok_or(AppError::Forbidden)?;
+        let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
         json_response(
             self.http
-                .get(endpoint(base, segments)?)
+                .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .query(&[("project_id", project)])

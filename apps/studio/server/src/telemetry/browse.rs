@@ -79,6 +79,7 @@ async fn read(
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
     Clients::configured(org)?
+        .within_signals_project(project)
         .signals_read_query(&backend, &tenant, path, query)
         .await
 }
@@ -90,6 +91,7 @@ async fn sources(
 ) -> AppResult<Response> {
     let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
     let data = Clients::configured(org)?
+        .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "telemetry", "sources"])
         .await?;
     let items = data["items"]
@@ -192,6 +194,7 @@ async fn read_incident(
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let value = Clients::configured(org)?
+        .within_signals_project(project)
         .signals_read(&backend, &tenant, &["v1", "incidents", &id.to_string()])
         .await?;
     if value["tenant_id"] != tenant

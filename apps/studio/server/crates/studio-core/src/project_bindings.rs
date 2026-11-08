@@ -109,6 +109,7 @@ mod tests {
                 }),
                 signals_token: None,
                 signals_diagnosis_token: None,
+                signals_connection: None,
                 repo: Some("/private/repos/welcome".into()),
             },
         )]);

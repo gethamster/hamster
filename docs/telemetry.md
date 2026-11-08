@@ -65,6 +65,57 @@ Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an exact restricted Studio proje
 UUID to send new reports from `submit_feedback` to that project's Discovery queue.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
+## Platform Operations in Foundry
+
+The platform receives aggregate reports from Hamster installations and stores
+them in its own Signals backend. Each installation keeps its own ClickHouse
+and raw traces. System traces describe the installed Hamster services.
+Inference traces describe model execution and timing. Product traces describe
+applications customers build in their projects. The current producer
+credential scopes include `system`, `delivery`, and `product`. Inference is
+a trace category within the built-in telemetry under this configuration.
+
+Bind the internal Foundry project to platform Signals through private Studio
+configuration.
+
+1. Configure the intended backend repository key in
+   `STUDIO_BACKEND_CREDENTIALS_JSON` with its existing `organizationId`,
+   `tenantId`, and `repo`. In the Foundry organization's project settings,
+   create **Platform Operations** and choose that repository connection.
+   The authenticated equivalent is
+   `POST /api/v1/admin/organizations/{org}/projects` with
+   `{"name":"Platform Operations","repositoryId":"<backend project key>"}`.
+2. Set `signalsConnection` on that backend entry to
+   `{"studioProjectId":"<created Studio project UUID>","url":"https://<private Signals origin>","token":"<Signals operator token>"}`.
+   Use the backend repository key as the Signals project ID and the entry's
+   `tenantId` as its Signals tenant ID. The separate optional
+   `signalsConnection.diagnosisToken` applies only if this backend uses the
+   dedicated investigation callbacks. Keep these credentials in installation
+   secrets. The project UUID also distinguishes other projects that share the
+   repository key. They use the installation's local Signals URL and token.
+3. In the Platform Operations project, create an agent connection as a member
+   who can create project Threads and run Discovery. The authenticated
+   equivalent is `POST /api/v1/agent-connections` with
+   `{"projectId":"<Studio project UUID>","clientId":"other","label":"Platform Signals Discovery"}`.
+   Add the returned `connection.id` as `grant_id` beside
+   the Platform Operations `project_id` in
+   `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`. Apply the Studio configuration,
+   then verify live metrics and incidents created after the Discovery cursor
+   was enrolled. Use the platform Signals environment that matches the release
+   evidence for the affected deployment.
+
+The public OTLP route and customer application credentials belong to the local
+Signals backend. Manage platform reporting credentials through platform
+provisioning. Keep qualification reports in the separate test environment.
+
+When investigating a platform incident, use Foundry as the repair workspace
+and the reporting installations as the source of the measurements. Identify
+the release target from the affected track and the approved release evidence.
+The Discovery Thread includes the aggregate window's affected and reporting
+installation counts and the reported releases. Follow its incident link for
+the underlying Signals evidence. Confirm deployment and recovery through
+verified release receipts and fresh observations from the affected fleet.
+
 ## Built-in producers
 
 Run the bundled `signals/runtime/configure-telemetry.py` with a private operator

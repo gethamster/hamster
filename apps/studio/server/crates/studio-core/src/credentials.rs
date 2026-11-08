@@ -13,6 +13,7 @@ pub struct Credentials {
     pub releases_scope: Option<ReleaseScope>,
     pub signals_token: Option<String>,
     pub signals_diagnosis_token: Option<String>,
+    pub signals_connection: Option<SignalsConnection>,
     pub repo: Option<String>,
 }
 
@@ -22,4 +23,14 @@ pub struct Credentials {
 pub struct ReleaseScope {
     pub tenant_id: String,
     pub project_id: String,
+}
+
+/// A private Signals backend for one Studio project within a repository binding.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SignalsConnection {
+    pub studio_project_id: Uuid,
+    pub url: String,
+    pub token: String,
+    pub diagnosis_token: Option<String>,
 }
