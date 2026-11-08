@@ -44,6 +44,12 @@ mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.cod
 set -a
 . "$state/current/minion.env"
 set +a
+export SYSTEM_MINION_CONFIG="$state/current/binding.json"
+# Recovery uses the same GitHub authorization as a regular checkout.
+"$agent" system-relay &
+relay_pid=$!
+agent_pid=
+trap 'kill ${agent_pid:+"$agent_pid"} "$relay_pid" 2>/dev/null || true' EXIT INT TERM
 # Only previously requested checkouts needed by recovery are placed by the owner.
 if [ -f "$state/current/repositories.json" ]; then
   "$agent" source-restore "$state/current/repositories.json" ||
@@ -112,7 +118,6 @@ if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
   git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
     commit --quiet -m "Example application"
 fi
-SYSTEM_MINION_CONFIG="$state/current/binding.json"
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
 # Native calls keep Studio model budgets for local providers too.
@@ -122,13 +127,10 @@ SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
 ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
-export SYSTEM_MINION_CONFIG SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
+export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
-"$agent" system-relay &
-relay_pid=$!
 "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
   --public-url "$ADAM_PUBLIC_URL" --no-schedules &
 agent_pid=$!
-trap 'kill "$agent_pid" "$relay_pid" 2>/dev/null || true' EXIT INT TERM
 wait "$agent_pid"

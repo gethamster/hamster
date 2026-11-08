@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, Uri},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -16,10 +16,49 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 const LIMIT: usize = 2 * 1024 * 1024;
+const GITHUB_AUTHORIZE: &str = "/_source/github/authorize";
 
 /// Where the in-sandbox agent reaches Studio's tools: this relay on guest loopback.
 pub(crate) fn url() -> String {
     format!("http://127.0.0.1:{}/", system_identity::SYSTEM_RELAY_PORT)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct GithubRemote {
+    path: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct GithubAccess {
+    pub can_write: bool,
+}
+
+/// Git runs without Studio's signing environment. Ask the relay process to use
+/// the current generation's existing, read-only runtime authority.
+pub(crate) async fn authorize_github(path: &str) -> anyhow::Result<GithubAccess> {
+    let client = crate::client_transport::scoped()?;
+    let endpoint = format!("{}{}", url().trim_end_matches('/'), GITHUB_AUTHORIZE);
+    let input = GithubRemote { path: path.into() };
+    let mut retries = 0;
+    let response = loop {
+        match client
+            .post(&endpoint)
+            .timeout(Duration::from_secs(15))
+            .json(&input)
+            .send()
+            .await
+        {
+            // Recovery can start just before the local relay binds its port.
+            Err(error) if error.is_connect() && retries < 20 => {
+                retries += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => break result?.error_for_status()?,
+        }
+    };
+    Ok(serde_json::from_slice(&read_body(response, 1024).await?)?)
 }
 
 /// Bound a peer's response while reading, including chunked bodies.
@@ -89,10 +128,43 @@ pub(crate) fn router() -> Router {
     Router::new()
         .route("/_relay/next", get(next))
         .route("/_relay/reply/{id}", post(reply))
+        .route(
+            GITHUB_AUTHORIZE,
+            post(github_access).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .fallback(request)
         .layer(axum::extract::DefaultBodyLimit::max(LIMIT))
         .with_state(queue)
         .merge(crate::model_relay::router())
+}
+
+async fn github_access(
+    uri: Uri,
+    headers: HeaderMap,
+    Json(input): Json<GithubRemote>,
+) -> Result<Json<GithubAccess>, StatusCode> {
+    if uri.query().is_some()
+        || headers.contains_key("cookie")
+        || headers.contains_key("origin")
+        || !crate::source_checkout::valid_github_path(&input.path)
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let scope = crate::minion::session()
+        .map_err(|_| StatusCode::FORBIDDEN)?
+        .ok_or(StatusCode::FORBIDDEN)?;
+    let client = crate::client::StudioClient::from_minion_session(&scope)
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    let result = client
+        .execute(
+            "team.source.authorize_remote",
+            serde_json::json!({"path":input.path}),
+        )
+        .await
+        .map_err(|_| StatusCode::FORBIDDEN)?;
+    serde_json::from_value(result)
+        .map(Json)
+        .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 
 async fn request(
@@ -213,6 +285,29 @@ mod tests {
     use super::*;
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn github_access_refuses_browser_and_unbounded_repository_requests() {
+        for (path, origin) in [
+            ("org/repo.git", Some("https://preview.test")),
+            ("org/../repo.git", None),
+        ] {
+            let mut request = axum::http::Request::post(GITHUB_AUTHORIZE)
+                .header("content-type", "application/json");
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            let response = router()
+                .oneshot(
+                    request
+                        .body(Body::from(serde_json::json!({"path":path}).to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+    }
 
     #[tokio::test]
     async fn relay_returns_only_the_matching_response_and_refuses_admin_routes() {

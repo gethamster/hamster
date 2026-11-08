@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -16,6 +17,7 @@ const HELPER: &str = "/usr/local/bin/system-agent";
 const GITHUB_TOKEN: &str = "GITHUB_INSTALLATION_TOKEN";
 const GITHUB_USER: &str = "GITHUB_USER_TOKEN";
 const OUR_GIT_PREFIX: &str = "OUR_GIT_TOKEN_";
+const CREDENTIAL_REQUEST_LIMIT: u64 = 4096;
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -302,7 +304,7 @@ pub fn credential(args: &[String]) -> Result<()> {
     let token = if our_git {
         provider_environment::var(key)?
     } else {
-        provider_environment::var(GITHUB_USER)?.or(provider_environment::var(GITHUB_TOKEN)?)
+        github_token(std::io::stdin().lock()).unwrap_or_default()
     };
     if let Some(token) = token.filter(|value| {
         value
@@ -316,8 +318,66 @@ pub fn credential(args: &[String]) -> Result<()> {
     }) {
         let username = if our_git { "x" } else { "x-access-token" };
         println!("username={username}\npassword={token}");
+    } else if !our_git {
+        // Git must stop even when another inherited credential helper is available.
+        println!("quit=1");
     }
     Ok(())
+}
+
+pub(crate) fn valid_github_path(path: &str) -> bool {
+    path.strip_suffix(".git")
+        .and_then(|name| name.split_once('/'))
+        .is_some_and(|(owner, repository)| safe_component(owner) && safe_component(repository))
+}
+
+fn credential_path(input: impl Read) -> Result<String> {
+    let mut body = String::new();
+    input
+        .take(CREDENTIAL_REQUEST_LIMIT + 1)
+        .read_to_string(&mut body)?;
+    ensure!(
+        body.len() as u64 <= CREDENTIAL_REQUEST_LIMIT,
+        "Git credential request exceeds the size limit"
+    );
+    let (mut protocol, mut host, mut path) = (None, None, None);
+    for line in body.lines().take_while(|line| !line.is_empty()) {
+        let (key, value) = line
+            .split_once('=')
+            .context("Invalid Git credential field")?;
+        let field = match key {
+            "protocol" => &mut protocol,
+            "host" => &mut host,
+            "path" => &mut path,
+            _ => continue,
+        };
+        ensure!(
+            field.replace(value).is_none(),
+            "Duplicate Git credential field"
+        );
+    }
+    ensure!(
+        protocol == Some("https") && host == Some("github.com"),
+        "Invalid GitHub credential origin"
+    );
+    Ok(path
+        .filter(|path| valid_github_path(path))
+        .context("Missing or invalid GitHub repository path")?
+        .to_owned())
+}
+
+fn github_token(input: impl Read) -> Result<Option<String>> {
+    let path = credential_path(input)?;
+    let access = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(crate::system_relay::authorize_github(&path))?;
+    if access.can_write
+        && let Some(user) = provider_environment::var(GITHUB_USER)?
+    {
+        return Ok(Some(user));
+    }
+    provider_environment::var(GITHUB_TOKEN)
 }
 
 pub fn restore(args: &[String]) -> Result<()> {
@@ -353,6 +413,27 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn github_credential_requires_one_exact_https_repository_path() -> Result<()> {
+        let valid = "protocol=https\nhost=github.com\npath=Org/repo.git\n\n";
+        assert_eq!(credential_path(valid.as_bytes())?, "Org/repo.git");
+        for invalid in [
+            "protocol=http\nhost=github.com\npath=org/repo.git\n\n",
+            "protocol=https\nhost=github.com:443\npath=org/repo.git\n\n",
+            "protocol=https\nhost=api.github.com\npath=org/repo.git\n\n",
+            "protocol=https\nhost=github.com\n\n",
+            "protocol=https\nhost=github.com\npath=org/../repo.git\n\n",
+            "protocol=https\nhost=github.com\npath=org/repo.git/other\n\n",
+            "protocol=https\nhost=github.com\npath=org/repo%2fgit.git\n\n",
+            "protocol=https\nhost=github.com\npath=org/repo.git\npath=org/other.git\n\n",
+        ] {
+            assert!(credential_path(invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+        let oversized = "x".repeat(CREDENTIAL_REQUEST_LIMIT as usize + 1);
+        assert!(credential_path(oversized.as_bytes()).is_err());
+        Ok(())
+    }
 
     /// Dumb HTTP over real bare repositories exercises git clone without a gateway fixture.
     async fn serve(root: PathBuf) -> Result<(String, tokio::task::JoinHandle<()>)> {
