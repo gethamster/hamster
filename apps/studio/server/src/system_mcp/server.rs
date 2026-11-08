@@ -281,6 +281,9 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
                 tools::outcome(&call, self.decide_on_request(&call, access).await?)
             }
+            Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
+                tools::outcome(&call, self.project_feedback(&call, access).await?)
+            }
             Ok(tools::Resolved::Call(call)) => {
                 let result =
                     tools::outcome(&call, self.perform(&call, access, context, None).await?);
@@ -575,6 +578,27 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    async fn project_feedback(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = feedback::record_project(&self.state, &access.grant, &call.arguments).await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            feedback::PROJECT_OPERATION,
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
     }
 
     /// `submit_feedback`: a report about System's own tools, recorded as the grant's and

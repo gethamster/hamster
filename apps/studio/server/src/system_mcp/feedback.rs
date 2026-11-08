@@ -9,6 +9,7 @@ use crate::{
     AppState,
     agent_access::Grant,
     error::{AppError, AppResult},
+    intelligence::events::{Envelope, enqueue_in_tx},
     knowledge_files::Storage,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,8 +17,17 @@ use rmcp::model::{Implementation, Tool, ToolAnnotations};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use std::sync::LazyLock;
 use uuid::Uuid;
+
+mod project;
+
+pub(super) use project::record as record_project;
+pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
+const INTAKE_PRODUCER: &str = "studio:signals.feedback";
+const INTAKE_KIND: &str = "signals.feedback.received";
+const MAINTENANCE_PROJECT_ENV: &str = "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID";
 
 pub const NAME: &str = "submit_feedback";
 /// The `agent.operation` audit label of a report, outside the `external_agents` catalogue.
@@ -252,22 +262,45 @@ pub async fn record(
     client: Option<&Implementation>,
     report: Report,
 ) -> AppResult<Value> {
+    let maintenance = match studio_core::env::var(MAINTENANCE_PROJECT_ENV) {
+        Ok(value) => match Uuid::parse_str(value.trim()) {
+            Ok(id) => Some(id),
+            Err(_) => {
+                tracing::warn!("Invalid Studio feedback maintenance project ID");
+                None
+            }
+        },
+        Err(_) => None,
+    };
+    record_tool_report(state, grant, client, report, maintenance).await
+}
+
+async fn record_tool_report(
+    state: &AppState,
+    grant: &Grant,
+    client: Option<&Implementation>,
+    report: Report,
+    maintenance: Option<Uuid>,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    lock_reporter(&mut tx, grant.actor_id).await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
     )
     .bind(grant.actor_id)
     .bind(grant.project_id)
     .bind(&report.digest)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = existing {
+        tx.commit().await?;
         return Ok(receipt(id, true));
     }
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM mcp_feedback WHERE actor_id=$1 AND created_at > now() - interval '1 hour'",
     )
     .bind(grant.actor_id)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
     if recent >= PER_HOUR {
         return Err(AppError::TooMany(format!(
@@ -308,10 +341,69 @@ pub async fn record(
     .bind(&image_ref)
     .bind(image_type)
     .bind(&report.digest)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await?;
+    if let Some(project) = maintenance {
+        enqueue_tool_report(&mut tx, project, id, &report).await?;
+    }
+    tx.commit().await?;
     tracing::info!(feedback_id = %id, kind = %report.kind, tool = ?report.tool, client_id = %grant.client_id, "System MCP feedback recorded");
     Ok(receipt(id, false))
+}
+
+async fn lock_reporter(conn: &mut PgConnection, actor: Uuid) -> AppResult<()> {
+    // Calls may share a grant guard, and the reporter may have several connections.
+    // Serialize their report writes to enforce deduplication and the hourly limit.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("mcp-feedback:{actor}"))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn enqueue_tool_report(
+    conn: &mut PgConnection,
+    project: Uuid,
+    id: Uuid,
+    report: &Report,
+) -> AppResult<()> {
+    let organization: Option<Uuid> = sqlx::query_scalar(
+        "SELECT p.org_id FROM projects p
+         JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'
+         WHERE p.id=$1 FOR KEY SHARE OF p, r",
+    )
+    .bind(project)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(organization) = organization else {
+        tracing::warn!("Studio feedback maintenance project is unavailable");
+        return Ok(());
+    };
+
+    // Keep the reporter's project, client, tool arguments, and screenshot in the original
+    // report. Discovery in the maintenance project receives the description for its audience.
+    enqueue_in_tx(
+        conn,
+        organization,
+        &Envelope {
+            resource_id: project,
+            producer: INTAKE_PRODUCER.into(),
+            operation_id: format!("studio-feedback:{id}"),
+            direction: "inbox".into(),
+            kind: INTAKE_KIND.into(),
+            payload: json!({
+                "title": "Studio tool feedback",
+                "summary": "A report about a Studio tool.",
+                "evidence": {"feedbackId": id, "body": report.body, "kind": report.kind}
+            }),
+            connection_id: None,
+            provider_message_id: None,
+            thread_key: None,
+            body_digest: None,
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 fn receipt(id: Uuid, replayed: bool) -> Value {

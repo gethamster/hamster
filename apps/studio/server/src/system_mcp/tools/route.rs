@@ -166,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 35] = [
+pub(super) static ROUTES: [Route; 36] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -250,6 +250,16 @@ pub(super) static ROUTES: [Route; 35] = [
                 },
             ],
             "chief.start",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::Text("traceId", "traceId")],
+        ..base(
+            &[Seg::Lit("feedback")],
+            crate::system_mcp::feedback::PROJECT_OPERATION,
         )
     },
     base(
