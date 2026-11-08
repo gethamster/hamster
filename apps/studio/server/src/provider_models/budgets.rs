@@ -1,4 +1,4 @@
-//! Bounded interactive admission for direct OpenShell calls.
+//! Bounded interactive admission for direct and hosted provider calls.
 use super::*;
 use crate::intelligence::budgets as native;
 use chrono::{DateTime, Utc};
@@ -37,6 +37,16 @@ fn config() -> AppResult<studio_core::model_access_config::Config> {
         AppError::Unavailable("A bounded model policy is required for this installation.".into())
     })
 }
+/// Hosted permits use the broker's admission namespace, independently of the
+/// OpenShell workspace that owns provider connections and direct-call receipts.
+pub(crate) fn hosted_config() -> AppResult<studio_core::model_access_config::Config> {
+    if let Some(config) = crate::model_access::vertex::from_env()?.filter(|config| config.brokered)
+    {
+        return Ok(config.admission);
+    }
+    crate::model_access::config::from_env()?
+        .ok_or_else(|| AppError::Unavailable("Hosted provider admission is unavailable.".into()))
+}
 /// Return None only for calls still owned by the installation's existing model path.
 pub(crate) async fn try_execute(
     state: &AppState,
@@ -69,7 +79,7 @@ pub(crate) async fn try_execute(
     match capability {
         "budget.policy" => policy(&state, &context, &selection).await.map(Some),
         "budget.reserve" if args["hostedBroker"] == true => {
-            crate::model_access::reserve_selected(&state, &config()?, args, &selection)
+            crate::model_access::reserve_selected(&state, &hosted_config()?, args, &selection)
                 .await
                 .map(Some)
         }
