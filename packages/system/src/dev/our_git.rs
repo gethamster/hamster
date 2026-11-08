@@ -86,6 +86,8 @@ server {{
 struct Tokens {
     source: String,
     delivery: String,
+    #[serde(default)]
+    read: String,
     store_access: String,
     store_secret: String,
 }
@@ -109,6 +111,7 @@ impl OurGit {
                 format!("[\"{}\"]", self.address),
             ),
             ("STUDIO_OUR_GIT_MERGE_TOKEN", self.tokens.source.clone()),
+            ("STUDIO_OUR_GIT_READ_TOKEN", self.tokens.read.clone()),
             (
                 "STUDIO_OUR_GIT_DELIVERY_TOKEN",
                 self.tokens.delivery.clone(),
@@ -182,7 +185,7 @@ auto_create_on_push = false
 [server.auth]
 mode = "token"
 anonymous_read = false
-tokens = [{ principal = "source", token_env = "WALGIT_TOKEN_SOURCE", write = true, admin = true }, { principal = "delivery", token_env = "WALGIT_TOKEN_DELIVERY", write = true, admin = false }]
+tokens = [{ principal = "source", token_env = "WALGIT_TOKEN_SOURCE", write = true, admin = true }, { principal = "delivery", token_env = "WALGIT_TOKEN_DELIVERY", write = true, admin = false }, { principal = "read", token_env = "WALGIT_TOKEN_READ", write = false, admin = false }]
 [store]
 backend = "s3"
 bucket = "walgit"
@@ -198,15 +201,21 @@ max_bytes = "1GiB"
 "#;
 
 fn tokens(path: &std::path::Path) -> Result<Tokens> {
-    if path.exists() {
-        return serde_json::from_slice(&fs::read(path)?).context("read our-git/tokens.json");
-    }
-    let tokens = Tokens {
-        source: token()?,
-        delivery: token()?,
-        store_access: format!("git{}", &token()?[..17]).to_lowercase(),
-        store_secret: token()?,
+    let mut tokens: Tokens = if path.exists() {
+        serde_json::from_slice(&fs::read(path)?).context("read our-git/tokens.json")?
+    } else {
+        Tokens {
+            source: token()?,
+            delivery: token()?,
+            read: String::new(),
+            store_access: format!("git{}", &token()?[..17]).to_lowercase(),
+            store_secret: token()?,
+        }
     };
+    if !tokens.read.is_empty() {
+        return Ok(tokens);
+    }
+    tokens.read = token()?;
     private_file(path, &serde_json::to_vec_pretty(&tokens)?)?;
     Ok(tokens)
 }
@@ -281,6 +290,7 @@ fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
         ("AWS_SECRET_ACCESS_KEY", &tokens.store_secret),
         ("WALGIT_TOKEN_SOURCE", &tokens.source),
         ("WALGIT_TOKEN_DELIVERY", &tokens.delivery),
+        ("WALGIT_TOKEN_READ", &tokens.read),
     ]
     .iter()
     .map(|(key, value)| format!("{key}={value}\n"))
@@ -294,11 +304,28 @@ fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
         format!("{name}:/object-data"),
     );
     // Published on no port: only the edge reaches it.
-    let unpublished = || docker(&["port", &name]).is_ok_and(|ports| ports.is_empty());
+    let current = || {
+        docker(&["port", &name]).is_ok_and(|ports| ports.is_empty())
+            && docker(&[
+                "inspect",
+                "--format",
+                "{{ index .Config.Labels \"supabuild.our-git-reader\" }}",
+                &name,
+            ])
+            .is_ok_and(|label| label.trim() == "1")
+    };
     ensure_container(
         &name,
-        unpublished,
-        &["--env-file", &env_path, "-v", &volume, IMAGE],
+        current,
+        &[
+            "--label",
+            "supabuild.our-git-reader=1",
+            "--env-file",
+            &env_path,
+            "-v",
+            &volume,
+            IMAGE,
+        ],
         (config, "/config"),
     )
     .context(
@@ -392,6 +419,7 @@ mod tests {
             tokens: Tokens {
                 source: "s".into(),
                 delivery: "d".into(),
+                read: "r".into(),
                 store_access: "a".into(),
                 store_secret: "k".into(),
             },
@@ -405,6 +433,10 @@ mod tests {
         assert_eq!(
             environment["STUDIO_OUR_GIT_ALLOWED_IPS"],
             "[\"192.168.1.4\"]"
+        );
+        assert_ne!(
+            environment["STUDIO_OUR_GIT_READ_TOKEN"],
+            environment["STUDIO_OUR_GIT_DELIVERY_TOKEN"]
         );
         assert_ne!(
             environment["STUDIO_OUR_GIT_MERGE_TOKEN"],
