@@ -2,6 +2,7 @@
 use axum::{extract::Request, middleware::Next, response::Response};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     io::Read,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     sync::OnceLock,
@@ -10,60 +11,80 @@ use std::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
+static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 
-fn exporter() -> Option<mpsc::Sender<Value>> {
+fn exporter() -> Option<&'static mpsc::Sender<Value>> {
     EXPORT
         .get_or_init(|| {
-            let setup = || -> anyhow::Result<mpsc::Sender<Value>> {
-                let origin = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")?;
-                let url = url::Url::parse(&origin)?;
-                anyhow::ensure!(
-                    matches!(url.scheme(), "http" | "https")
-                        && url.host_str().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none(),
-                    "invalid telemetry origin"
-                );
-                let file = std::fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW)
-                    .open(std::env::var("SYSTEM_TELEMETRY_TOKEN_FILE")?)?;
-                anyhow::ensure!(
-                    file.metadata()?.is_file()
-                        && file.metadata()?.permissions().mode() & 0o777 == 0o600,
-                    "telemetry credential must be private"
-                );
-                let mut token = String::new();
-                file.take(512).read_to_string(&mut token)?;
-                let token = token.trim().to_string();
-                anyhow::ensure!(token.len() == 43, "invalid telemetry token");
-                let client = reqwest::Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_secs(5))
-                    .build()?;
-                let (send, mut receive) = mpsc::channel::<Value>(1024);
-                tokio::spawn(async move {
-                    while let Some(body) = receive.recv().await {
-                        let result = client
-                            .post(format!("{}/v1/traces", origin.trim_end_matches('/')))
-                            .bearer_auth(&token)
-                            .json(&body)
-                            .send()
-                            .await;
-                        if !result.is_ok_and(|r| r.status().is_success()) {
-                            tracing::warn!("Studio telemetry export failed");
-                        }
-                    }
-                });
-                Ok(send)
-            };
-            setup().ok()
+            let path = std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE")?;
+            start_exporter(path).ok()
         })
-        .clone()
+        .as_ref()
 }
+
+fn inference_exporter() -> Option<&'static mpsc::Sender<Value>> {
+    INFERENCE_EXPORT
+        .get_or_init(|| {
+            let Some(path) = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE") else {
+                return exporter().cloned();
+            };
+            let sender = start_exporter(path);
+            if sender.is_err() {
+                tracing::warn!("Studio inference telemetry configuration unavailable");
+            }
+            sender.ok()
+        })
+        .as_ref()
+}
+
+fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
+    let origin = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")?;
+    let url = url::Url::parse(&origin)?;
+    anyhow::ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "invalid telemetry origin"
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file() && metadata.permissions().mode() & 0o777 == 0o600,
+        "telemetry credential must be private"
+    );
+    let mut token = String::new();
+    file.take(512).read_to_string(&mut token)?;
+    let token = token.trim().to_string();
+    anyhow::ensure!(token.len() == 43, "invalid telemetry token");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let endpoint = format!("{}/v1/traces", origin.trim_end_matches('/'));
+    let (send, mut receive) = mpsc::channel::<Value>(1024);
+    tokio::spawn(async move {
+        while let Some(body) = receive.recv().await {
+            let result = client
+                .post(&endpoint)
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+                .await;
+            if !result.is_ok_and(|r| r.status().is_success()) {
+                tracing::warn!("Studio telemetry export failed");
+            }
+        }
+    });
+    Ok(send)
+}
+
 pub async fn observe(request: Request, next: Next) -> Response {
     // Export requests cannot create further telemetry recursively.
     if request.uri().path().starts_with("/otlp/") {
@@ -108,8 +129,15 @@ pub async fn observe(request: Request, next: Next) -> Response {
     response
 }
 
-fn record(name: &'static str, start: u128, attributes: Vec<(&str, String)>, failed: bool) {
-    let Some(exporter) = exporter() else { return };
+fn record_inference(
+    name: &'static str,
+    start: u128,
+    attributes: Vec<(&str, String)>,
+    failed: bool,
+) {
+    let Some(exporter) = inference_exporter() else {
+        return;
+    };
     let end = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -149,7 +177,7 @@ pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
             (claimed - created).num_milliseconds().to_string(),
         ));
     }
-    record(
+    record_inference(
         "gen_ai.authority.call",
         created.timestamp_nanos_opt().unwrap_or_default().max(0) as u128,
         attributes,
@@ -269,7 +297,7 @@ pub(crate) fn native_inference(
     span: Value,
 ) -> crate::error::AppResult<()> {
     let safe = native_span(context, session, binding, span)?;
-    if let Some(exporter) = exporter()
+    if let Some(exporter) = inference_exporter()
         && exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
         tracing::warn!("Studio native telemetry queue full; sample dropped");
     }

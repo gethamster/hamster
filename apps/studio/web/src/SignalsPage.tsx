@@ -120,7 +120,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     && (!incidentSearch || [item.summary, item.kind, item.service, item.model, item.provider, item.environment, item.status]
       .filter(Boolean).join(" ").toLocaleLowerCase().includes(incidentSearch)));
   const traceItems = traces.items;
-  const sourceOptions = [...new Set(["system", "delivery", "product", ...(sourceList.data?.items ?? []).map(item => item.scope)])];
+  const sourceOptions = [...new Set(["system", "inference", "delivery", "product", ...(sourceList.data?.items ?? []).map(item => item.scope)])];
   const environmentOptions = [...new Set([
     ...(sourceList.data?.items ?? []).filter(item => !scope || item.scope === scope).map(item => item.environment),
     ...incidentItems.map(item => item.environment ?? ""), ...traceItems.map(item => item.environment), environment,

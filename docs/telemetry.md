@@ -12,7 +12,7 @@ committed development candidate before release publication. Generated files unde
 
 Applications send OTLP HTTP or gRPC to the Studio origin. Studio forwards producer
 authentication to Signals. The producer credential fixes tenant, project, scope
-(`system`, `delivery`, or `product`), and environment. Payload attributes cannot
+(`system`, `inference`, `delivery`, or `product`), and environment. Payload attributes cannot
 change that binding. The private collector batches exports, persists its bounded
 queue, retries ClickHouse outages, and reports rejected/dropped exports. Accepted
 ingestion means collector acceptance, not confirmed ClickHouse persistence.
@@ -71,9 +71,8 @@ The platform receives aggregate reports from Hamster installations and stores
 them in its own Signals backend. Each installation keeps its own ClickHouse
 and raw traces. System traces describe the installed Hamster services.
 Inference traces describe model execution and timing. Product traces describe
-applications customers build in their projects. The current producer
-credential scopes include `system`, `delivery`, and `product`. Inference is
-a trace category within the built-in telemetry under this configuration.
+applications customers build in their projects. Each trace scope uses its own
+producer credential.
 
 Bind the internal Foundry project to platform Signals through private Studio
 configuration.
@@ -129,8 +128,22 @@ Native service launchers and `system dev` load only the permitted telemetry
 variables from those files. `system dev` also writes OpenShell's OTLP trace
 configuration. OpenShell security-event bodies are not enabled by this setup.
 `signals/runtime/observe-openshell.py` can sample sandbox health every 60 seconds with a separate producer token; it performs no repairs. For individually managed processes, apply their producer environment through
-their ordinary service manager. Signals and Studio use the endpoint and private
-`SYSTEM_TELEMETRY_TOKEN_FILE`; the broker and Adam use the same variables.
+their ordinary service manager.
+
+Studio, the System agent, and the model broker each have a sibling inference
+producer directory. The launcher maps the sibling token file to
+`SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE` and verifies that both producers use
+the same installation-local OTLP endpoint. Individually managed services can
+set the variable directly to a private mode-0600 inference token file.
+`SYSTEM_TELEMETRY_TOKEN_FILE` continues to authorize System spans.
+
+To upgrade a configured installation, install the Signals release that supports
+the inference scope and rerun `configure-telemetry.py` against the same private
+configuration and output directory. It retains existing credentials and issues
+the new inference credentials. Restart the affected services to load them.
+Until the inference credential is configured, inference continues to export
+with the existing System credential. Historical traces remain queryable in
+their original scope.
 
 The broker records admission, credential retrieval, upstream headers, first byte,
 first visible content, stream gaps, downstream waits, bytes/tokens, and terminal
