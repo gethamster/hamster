@@ -90,7 +90,7 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(federation, {'agent_runtime', 'model_broker'})
 
     def test_package_jobs_stay_separate(self):
-        sandbox, _ = jobs(['packages/sandbox-access/src/lib.rs', 'packages/sandbox-credential-relay/src/lib.rs'])
+        sandbox, _ = jobs(['packages/sandbox-access/src/lib.rs'])
         self.assertEqual(sandbox, {'sandbox_access'})
         broker, _ = jobs(['packages/model-broker/Cargo.lock'])
         self.assertEqual(broker, {'model_broker'})
@@ -101,6 +101,8 @@ class CheckScopeTest(unittest.TestCase):
         self.assertTrue(flags['bridge'])
 
     def test_shared_crates_reach_their_dependents(self):
+        relay, _ = jobs(['packages/sandbox-credential-relay/src/lib.rs'])
+        self.assertEqual(relay, {'sandbox_access', 'studio_runtime', 'studio_database'})
         identity, _ = jobs(['packages/identity/src/lib.rs'])
         self.assertEqual(identity, {
             'system_runtime', 'native_macos', 'studio_runtime', 'studio_database',
