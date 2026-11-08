@@ -1,12 +1,12 @@
 import { Activity, CircleAlert, Radio } from "lucide-react";
-import { Button } from "./components/ui/button";
+import { SignalRowTitle } from "./SignalResults";
 import { Badge } from "./components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
 import { signalDuration, signalKey, signalLabel } from "./signals.mjs";
-import type { SignalRecord, SignalView } from "./signals-types";
+import type { SignalRecord, LegacySignalView } from "./signals-types";
 
 export function SignalStatus({ value }: { value?: string }) {
-  return value ? <Badge variant={value === "failed" ? "destructive" : "secondary"}>{signalLabel(value)}</Badge> : null;
+  return value ? <Badge variant={value === "failed" || value === "error" ? "destructive" : "secondary"}>{value === "ok" ? "OK" : signalLabel(value)}</Badge> : null;
 }
 
 export function SignalTime({ value }: { value?: string }) {
@@ -14,7 +14,7 @@ export function SignalTime({ value }: { value?: string }) {
 }
 
 export function SignalList({ items, view, selected, onOpen }: {
-  items: SignalRecord[]; view: SignalView; selected: string; onOpen: (id: string) => void;
+  items: SignalRecord[]; view: LegacySignalView; selected: string; onOpen: (id: string) => void;
 }) {
   const inference = view === "inference";
   const Icon = inference ? Activity : view === "incidents" ? Radio : CircleAlert;
@@ -27,11 +27,11 @@ export function SignalList({ items, view, selected, onOpen }: {
     </TableRow></TableHeader>
     <TableBody>{items.map(item => {
       const key = signalKey(item);
-      const title = inference ? item.model || item.service || "Inference" : item.summary || signalLabel(item.kind) || item.service || "Incident";
+      const title = inference ? item.model || item.service || "Inference" : item.summary || item.evidence?.name || signalLabel(item.kind) || item.service || "Incident";
       return <TableRow key={key} data-state={selected === key ? "selected" : undefined} onClick={() => onOpen(key)}>
-        <TableCell><Button variant="ghost" className="signal-row-title" onClick={event => { event.stopPropagation(); onOpen(key); }} aria-label={`Open ${title}`} aria-current={selected === key ? "true" : undefined}>
-          <Icon size={17} aria-hidden="true" /><span><strong>{title}</strong><span>{[inference ? signalLabel(item.provider) : item.model || item.service, item.environment].filter(Boolean).join(" · ")}</span><span className="signal-mobile-time"><SignalTime value={item.timestamp || item.last_seen_at || item.opened_at} /></span></span>
-        </Button></TableCell>
+        <TableCell><SignalRowTitle title={title} detail={[inference ? signalLabel(item.provider) : item.model || item.service, item.environment].filter(Boolean).join(" · ")}
+          selected={selected === key} onOpen={() => onOpen(key)} icon={<Icon size={17} aria-hidden="true" />}
+          mobile={<SignalTime value={item.timestamp || item.last_seen_at || item.opened_at} />} /></TableCell>
         {(inference || view === "incidents") && <TableCell><SignalStatus value={item.outcome || item.status} /></TableCell>}
         {inference && <><TableCell className="signal-extra-column signal-number">{signalDuration(item.first_token_ms)}</TableCell><TableCell className="signal-number">{signalDuration(item.duration_ms)}</TableCell></>}
         <TableCell className="signal-time-column"><SignalTime value={item.timestamp || item.last_seen_at || item.opened_at} /></TableCell>

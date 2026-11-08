@@ -47,3 +47,69 @@
 .signal-close-form { display: grid; gap: var(--space-3); font-size: var(--text-body); }
 @container signals-list (max-width: 40rem) { .signal-extra-column { display: none; } .signal-time-column { white-space: normal; min-width: 5rem; } }
 @container signals-list (max-width: 30rem) { .signal-time-column { display: none; } .signal-table th, .signal-table td { padding-inline: var(--space-1); } .signal-row-title > span > .signal-mobile-time { display: block; } }
+.signals-list .page-view-tabs { margin-top: var(--space-3); }
+.signals-list [role="tabpanel"] { padding-top: 0; gap: 0; }
+.signals-list .signal-service-input { width: 7.5rem; min-width: 0; }
+.signal-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-3); padding-block: var(--space-3); }
+.signal-more p, .signal-action-error { color: var(--destructive); }
+.signal-action-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.signal-detail .signals-results { gap: var(--space-3); }
+.signal-detail .panel-content-actions { align-self: start; }
+.signal-detail .signal-suggestions, .signal-detail .signal-waterfall { list-style: none; margin: 0; padding: 0; }
+
+.signal-waterfall-heading { display: flex; align-items: baseline; justify-content: space-between; }
+.signal-waterfall-heading > span { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.signal-span {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: center;
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  text-align: start;
+}
+.signal-span:hover, .signal-span:focus-visible { background: var(--surface-hover); }
+.signal-span:focus-visible { border-color: var(--stroke-strong); }
+.signal-span[aria-pressed="true"] { background: var(--surface-selected); }
+.signal-span-name { display: grid; gap: var(--space-1); min-width: 0; padding-inline-start: min(calc(var(--span-depth) * var(--space-2)), 30%); }
+.signal-span-name strong { overflow-wrap: anywhere; font-size: var(--text-body); font-weight: var(--weight-medium); }
+.signal-span-name > span, .signal-span-timing { color: var(--text-muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.signal-span-timing { display: grid; gap: var(--space-1); font-variant-numeric: tabular-nums; }
+.signal-span-bar { position: relative; width: 100%; height: var(--space-2); background: var(--surface-control); border-radius: var(--radius-control); }
+.signal-span-bar i { position: absolute; inset-block: 0; left: var(--span-offset); width: max(2px, var(--span-width)); max-width: calc(100% - var(--span-offset)); border-radius: var(--radius-control); background: var(--info); }
+.signal-span-bar.is-error i { background: var(--destructive); }
+.signal-span-error { color: var(--destructive); }
+.signal-span-details { display: grid; gap: var(--space-3); margin-top: var(--space-3); }
+
+.signal-metric-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.signal-metric-controls > button { max-width: 100%; }
+.signal-chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+}
+.signal-chart-scale { display: flex; flex-direction: column; justify-content: space-between; padding-block: var(--space-1); height: 10rem; }
+.signal-chart-scale > :only-child { margin-block: auto; }
+.signal-chart svg { width: 100%; height: 10rem; overflow: visible; }
+.signal-chart polyline { fill: none; stroke: var(--metric-color); stroke-width: 2px; }
+.signal-chart circle { fill: var(--metric-color); }
+.signal-chart-grid { fill: none; stroke: var(--stroke-default); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.signal-chart-time { display: flex; justify-content: space-between; gap: var(--space-2); }
+.signal-chart-time time:last-child { text-align: end; }
+.signal-chart-legend { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.signal-chart-legend span { display: flex; align-items: center; gap: var(--space-2); overflow-wrap: anywhere; }
+.signal-chart-legend svg { width: var(--space-4); height: var(--space-2); flex-shrink: 0; }
+.signal-chart-values > summary { cursor: pointer; width: fit-content; margin-block: var(--space-2); font-size: var(--text-body); }
+.signal-chart-values td { overflow-wrap: anywhere; }
+
+.signal-suggestion { display: grid; gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--stroke-default); overflow-wrap: anywhere; }
+.signal-suggestion:last-child { border: 0; }
+.signal-timeline li > div { min-width: 0; }
+.signal-trace-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); min-width: 0; }
+.signal-incident-metric { display: grid; justify-items: start; gap: var(--space-2); overflow-wrap: anywhere; }

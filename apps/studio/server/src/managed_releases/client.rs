@@ -100,6 +100,14 @@ impl Client {
     }
 
     pub(crate) async fn get_segments(&self, segments: &[&str]) -> AppResult<Value> {
+        self.get_query(segments, &[]).await
+    }
+
+    pub(crate) async fn get_query(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<Value> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
@@ -109,6 +117,7 @@ impl Client {
             .http
             .get(endpoint)
             .bearer_auth(&self.token)
+            .query(query)
             .send()
             .await
             .map_err(|_| unavailable())?;

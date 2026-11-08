@@ -7,7 +7,8 @@ is the whole contract: every path that exists, what each verb does on it, and wh
 back. The tools name operations, not kinds of documents: your team's knowledge types are its
 own. `read` with path `/` returns this file again at any time.
 A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
-tools errors, misleads you or lacks what the task needs.
+tools errors, misleads you or lacks what the task needs. Use `create feedback` when the
+person asks to share feedback with this project.
 
 - `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
 - `read` reads one thing or lists a collection, including your own private memory. It changes nothing.
@@ -89,6 +90,16 @@ you: never the teammate's messages, progress or result. Answer with `update` as 
 nothing waits for your answer, the read returns `not_found`.
 
 For structured output, say so in `body`, for example "Answer as JSON matching: …".
+
+## feedback
+
+When the person asks to share feedback with this project, describe what happened,
+what they expected, and how it affected their work. Include a trace ID if they have
+one for the operation in question.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| create | `feedback?key=<key>[&traceId=<traceId>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
 ## threads
 

@@ -14,6 +14,7 @@ use uuid::Uuid;
 pub(crate) mod attention;
 mod code_checkpoint;
 mod completion;
+pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub use recovery::link_continuations;

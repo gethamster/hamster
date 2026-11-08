@@ -19,7 +19,7 @@ mod project_source;
 mod providers;
 mod revisions;
 mod selection;
-pub(crate) use changes::{approve_as_member, submit_as_member, thread_change};
+pub(crate) use changes::{approve_as_member, github_thread_merge, submit_as_member, thread_change};
 pub(crate) use project_source::{ProjectSource, project_sources};
 mod status;
 mod submissions;

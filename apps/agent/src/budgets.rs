@@ -71,6 +71,53 @@ pub(crate) fn earlier_files_as_names(request: &mut ModelRequest) {
     }
 }
 
+pub(crate) fn signals_discovery(auth: &adam_protocol::SessionAuthContext) -> bool {
+    matches!(auth.attributes.get("studio_dream_run"),
+        Some(adam_protocol::AuthAttributeValue::One(run)) if run == "signals")
+}
+
+/// The signed job only receives one bounded analysis. Removing tools from the
+/// request and their events from the response keeps the native sandbox read-only.
+fn confine_signals_model(request: &mut ModelRequest) -> bool {
+    let active = adam::context::load_context().ok().is_some_and(|context| {
+        let guard = context.lock();
+        guard.get(&SESSION_KEY).is_some_and(|session| {
+            session
+                .auth
+                .current
+                .as_ref()
+                .or(session.auth.initiator.as_ref())
+                .is_some_and(signals_discovery)
+        })
+    });
+    if active {
+        request.tools.clear();
+        request.tool_choice = None;
+        request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
+    }
+    active
+}
+
+fn signals_stream(stream: ModelStream, confined: bool) -> ModelStream {
+    if !confined {
+        return stream;
+    }
+    stream
+        .filter_map(|part| async move {
+            match &part {
+                Ok(
+                    ModelStreamPart::ToolInputStart { .. }
+                    | ModelStreamPart::ToolInputDelta { .. }
+                    | ModelStreamPart::ToolInputEnd { .. }
+                    | ModelStreamPart::ToolCall { .. }
+                    | ModelStreamPart::ToolResult { .. },
+                ) => None,
+                _ => Some(part),
+            }
+        })
+        .boxed()
+}
+
 struct BudgetedModel {
     inner: SharedModel,
 }
@@ -415,6 +462,7 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         earlier_files_as_names(&mut request);
+        let confined = confine_signals_model(&mut request);
         Box::pin(async move {
             let mut timing = timing::Call::start(
                 self.inner.provider(),
@@ -437,7 +485,9 @@ impl LanguageModel for BudgetedModel {
                 timing.dispatch("broker_dispatch");
                 let result =
                     crate::model_broker::stream(model.clone(), request, scope, bytes).await;
-                return timing.open(result);
+                return timing
+                    .open(result)
+                    .map(|stream| signals_stream(stream, confined));
             }
             let mut observation = crate::telemetry::inference::Observation::new(
                 model.provider(),
@@ -454,7 +504,10 @@ impl LanguageModel for BudgetedModel {
             if original.kind == "unmetered" {
                 timing.dispatch("model_dispatch");
                 let result = model.stream(request).await;
-                return Ok(observation.stream(timing.open(result)?));
+                return Ok(signals_stream(
+                    observation.stream(timing.open(result)?),
+                    confined,
+                ));
             }
             metered_stream(
                 client,
@@ -467,6 +520,7 @@ impl LanguageModel for BudgetedModel {
                 observation,
             )
             .await
+            .map(|stream| signals_stream(stream, confined))
         })
     }
 }

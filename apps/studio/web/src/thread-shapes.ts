@@ -278,6 +278,7 @@ export interface ThreadDetail extends ThreadFields {
   /** The full team-work status (`team_work::status`), of which a summary carries the attention. */
   teamWork: TeamWorkStatus;
   backend?: ThreadBackend;
+  signalIncidentId?: string;
   executionArtifactVersions?: unknown;
   executionBrief?: string;
   conversationId?: string | null;

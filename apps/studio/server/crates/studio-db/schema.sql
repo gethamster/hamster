@@ -2337,6 +2337,44 @@ CREATE TABLE public.sandbox_access_bindings (
 );
 
 --
+-- Name: signals_discovery_cursors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_discovery_cursors (
+    project_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    enabled_at timestamp with time zone DEFAULT now() NOT NULL,
+    cursor text DEFAULT ''::text NOT NULL
+);
+
+--
+-- Name: signals_discovery_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_discovery_jobs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    source_key text NOT NULL,
+    kind text NOT NULL,
+    incident_id uuid,
+    title text NOT NULL,
+    summary text DEFAULT ''::text NOT NULL,
+    reference jsonb NOT NULL,
+    analysis_input jsonb,
+    state text DEFAULT 'pending'::text NOT NULL,
+    grant_id uuid,
+    conversation_id uuid,
+    dispatched_at timestamp with time zone,
+    start_actor_id uuid,
+    thread_id uuid,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
+    CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
+);
+
+--
 -- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4270,6 +4308,41 @@ ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_pkey PRIMARY KEY (tenant_id, sandbox_ref);
 
 --
+-- Name: signals_discovery_cursors signals_discovery_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_cursors
+    ADD CONSTRAINT signals_discovery_cursors_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_pkey PRIMARY KEY (id);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_project_id_incident_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_project_id_incident_id_key UNIQUE (project_id, incident_id);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_project_id_source_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_project_id_source_key_key UNIQUE (project_id, source_key);
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_thread_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+
+--
 -- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4969,6 +5042,18 @@ CREATE INDEX resources_parent ON public.resources USING btree (org_id, parent_id
 --
 
 CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, project_id, kind, id);
+
+--
+-- Name: signals_discovery_jobs_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING btree (project_id, next_attempt_at, id) WHERE (state = ANY (ARRAY['pending'::text, 'thread_pending'::text]));
+
+--
+-- Name: signals_discovery_jobs_suggestions; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
 
 --
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
@@ -6758,6 +6843,41 @@ ALTER TABLE ONLY public.sandbox_access_bindings
 
 ALTER TABLE ONLY public.sandbox_access_bindings
     ADD CONSTRAINT sandbox_access_bindings_org_id_resource_id_fkey FOREIGN KEY (org_id, resource_id) REFERENCES public.resources(org_id, id);
+
+--
+-- Name: signals_discovery_cursors signals_discovery_cursors_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_cursors
+    ADD CONSTRAINT signals_discovery_cursors_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE SET NULL;
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_jobs signals_discovery_jobs_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_jobs
+    ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
 
 --
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

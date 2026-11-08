@@ -334,7 +334,7 @@ fn result(reply: Value) -> Value {
 
 /// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
 /// the conversation's latest ask is reported.
-async fn invocation(
+pub(crate) async fn invocation(
     state: &AppState,
     grant: &Grant,
     id: Uuid,

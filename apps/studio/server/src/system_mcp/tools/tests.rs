@@ -166,8 +166,13 @@ fn effect(operation: &str) -> Effect {
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
         // A new proposed document: shared, but it adds and never changes or decides anything.
-        "memory.remember" | "memory.forget" | "knowledge.create" | "knowledge.decide"
-        | "webhook.save" | "webhook.remove" => Effect::Records,
+        "memory.remember"
+        | "memory.forget"
+        | "knowledge.create"
+        | "knowledge.decide"
+        | "webhook.save"
+        | "webhook.remove"
+        | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -241,6 +246,7 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "team.retry",
             "chief.start",
+            crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
             "memory.remember"
         ]
@@ -369,6 +375,7 @@ fn read_root_is_the_ontology() {
         "How to call",
         "Rules",
         "discovery",
+        "feedback",
         "threads",
         "knowledge",
         "Errors",
@@ -665,6 +672,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            "feedback?key=report-1&traceId=0000000000000000000000000000000a".into(),
+            Some("Checkout lost the cart."),
+            crate::system_mcp::feedback::PROJECT_OPERATION,
+            json!({"operationId":"report-1","body":"Checkout lost the cart.","traceId":"0000000000000000000000000000000a"}),
+        ),
+        (
+            Verb::Create,
             "memory?key=remember-1".into(),
             Some("Prefers release notes as short bullet lists."),
             "memory.remember",
@@ -903,6 +917,18 @@ fn writes_need_a_key_and_refusals_teach_it() {
 
 #[test]
 fn bodies_queries_and_ids_are_checked_in_path_terms() {
+    says(
+        &refused(Verb::Create, "feedback?key=report-1", None),
+        &["create feedback", "body"],
+    );
+    says(
+        &refused(
+            Verb::Create,
+            "feedback?key=report-1&traceId=not-a-trace",
+            Some("Checkout lost the cart."),
+        ),
+        &["?traceId"],
+    );
     says(
         &refused(Verb::Create, "discovery?key=ask-1", None),
         &["create discovery", "body"],

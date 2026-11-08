@@ -1,13 +1,16 @@
-export type SignalView = "issues" | "incidents" | "inference";
+export type SignalTab = "traces" | "metrics" | "incidents";
+export type LegacySignalView = "issues" | "incidents" | "inference";
+export type SignalView = SignalTab | LegacySignalView;
+
 export type SignalRecord = {
   id?: string; issue_id?: string; name?: string; service?: string; model?: string;
   provider?: string; kind?: string; summary?: string; environment?: string; scope?: string;
   status?: string; outcome?: string; timestamp?: string; last_seen_at?: string;
-  opened_at?: string; recovered_at?: string; closed_at?: string; closure_reason?: string;
+  opened_at?: string; last_failure_at?: string; recovered_at?: string; closed_at?: string; closure_reason?: string;
   trace_id?: string; span_id?: string; first_token_ms?: number | null;
   first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null;
   upstream_headers_ms?: number | null; downstream_wait_ms?: number | null;
-  duration_ms?: number | null; max_chunk_gap_ms?: number | null;
+  duration_ms?: number | null; max_chunk_gap_ms?: number | null; evidence?: MetricEvidence;
 };
 export type SignalOccurrence = SignalRecord & { observed_at: string; failed: boolean; source_ref: string };
 export type SignalIssue = {
@@ -17,4 +20,69 @@ export type SignalIssue = {
   incidents: SignalRecord[];
   investigations: (SignalRecord & { hypotheses?: string[]; limitations?: string[]; evidence?: string[] })[];
   resolutions: { id: string; verified_at: string; release_id: string; commit_sha: string; summary: string }[];
+};
+
+export type SignalWindow = { start: string; end: string; scope?: string; environment?: string };
+export type SignalSource = { scope: string; environment: string };
+export type TraceSummary = {
+  trace_id: string;
+  span_id: string;
+  operation: string;
+  service: string;
+  status: string;
+  timestamp: string;
+  duration_ms: number;
+  scope: string;
+  environment: string;
+};
+export type TraceSpan = TraceSummary & {
+  parent_span_id?: string;
+  attributes?: Record<string, string | number | boolean>;
+  inference?: Partial<SignalRecord>;
+};
+
+export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
+export type MetricDescriptor = { name: string; type: MetricType; unit: string; description?: string };
+export type MetricEvidence = SignalWindow & Pick<MetricDescriptor, "name" | "type" | "unit"> & {
+  rule_id: string;
+  service: string;
+  aggregation: string;
+  operator: "gt" | "lt";
+  threshold: number;
+  value: number;
+};
+export type MetricPoint = { timestamp: string; value: number | null };
+export type MetricSeries = { label: string; points: MetricPoint[] };
+export type MetricResponse = {
+  series: MetricSeries[];
+  attributes: { name: string; values: string[] }[];
+  step_seconds: number;
+};
+
+export type SignalInvestigation =
+  | { kind: "trace"; evidence: SignalWindow & { traceId: string } }
+  | { kind: "metric"; evidence: SignalWindow & Pick<MetricDescriptor, "name" | "type" | "unit"> & {
+    service?: string; aggregation?: string; attribute?: string; attribute_value?: string; group_by?: string;
+  } };
+
+export type SignalSuggestion = {
+  id: string;
+  kind: string;
+  title: string;
+  summary?: string;
+  status: string;
+  thread_id?: string;
+  evidence?: unknown;
+};
+
+export type IncidentWork = {
+  thread_id?: string;
+  status?: string;
+  releases: {
+    build_id: string;
+    commit_sha: string;
+    artifacts: { name: string; sha256: string }[];
+    stage: string;
+    verified_at?: string;
+  }[];
 };

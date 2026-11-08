@@ -628,6 +628,54 @@ async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_feedback", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let reporter = member(&state, "Reporter").await?;
+        let unrelated = member(&state, "Unrelated").await?;
+        let send = |body: &'static str, grant: agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let reply = call_as(
+                    state, grant, Some(guard), "create",
+                    json!({"path":"feedback?key=checkout&traceId=0000000000000000000000000000000a","body":body}),
+                )
+                .await?;
+                anyhow::Ok(reply["result"]["structuredContent"].clone())
+            }
+        };
+        let first = send("Checkout lost the cart.", reporter.clone()).await?;
+        let retry = send("Checkout lost the cart.", reporter.clone()).await?;
+        assert_eq!(first["replayed"], false, "{first}");
+        assert_eq!(retry["replayed"], true, "{retry}");
+        assert_eq!(retry["feedbackId"], first["feedbackId"]);
+        let refused = send("Checkout worked.", reporter.clone()).await?;
+        assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+
+        let other = send("Checkout lost the cart.", unrelated.clone()).await?;
+        assert_ne!(other["feedbackId"], first["feedbackId"]);
+        let rows: Vec<(uuid::Uuid, Value)> = sqlx::query_as(
+            "SELECT resource_id, payload->'evidence' FROM intelligence_events
+             WHERE producer='studio:signals.feedback' ORDER BY cursor",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![
+                (reporter.project_id, json!({"feedbackId":first["feedbackId"],"body":"Checkout lost the cart."})),
+                (unrelated.project_id, json!({"feedbackId":other["feedbackId"],"body":"Checkout lost the cart."})),
+            ]
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_paths_run_their_studio_operations_under_the_grant() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_crud_tools", crud_paths).await
 }

@@ -174,3 +174,49 @@ fn failures_say_whether_to_retry() {
     assert_eq!(ok["isError"], false);
     assert_eq!(ok["structuredContent"]["replayed"], false);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_feedback_maintenance", |pool| async move {
+        use crate::system_mcp::events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let reporter = member(&state, "Reporter").await?;
+        let maintenance = member(&state, "Maintenance").await?;
+        let arguments = json!({
+            "kind":"broken",
+            "body":"The thread list failed.",
+            "tool":"read threads/private",
+            "expected":"A list",
+            "error":"Origin project details"
+        });
+        let submit = |target| {
+            record_tool_report(&state, &reporter, None, accepted(arguments.clone()), target)
+        };
+        let first = submit(Some(maintenance.project_id)).await?;
+        let again = submit(Some(maintenance.project_id)).await?;
+        assert_eq!(again["feedbackId"], first["feedbackId"]);
+        assert_eq!(again["replayed"], true);
+
+        let rows: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
+            "SELECT org_id, resource_id, payload FROM intelligence_events WHERE producer=$1",
+        )
+        .bind(INTAKE_PRODUCER)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![(
+                maintenance.org_id,
+                maintenance.project_id,
+                json!({
+                    "title":"Studio tool feedback",
+                    "summary":"A report about a Studio tool.",
+                    "evidence":{"feedbackId":first["feedbackId"],"kind":"broken","body":"The thread list failed."}
+                })
+            )]
+        );
+        Ok(())
+    })
+    .await
+}

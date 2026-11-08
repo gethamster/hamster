@@ -314,6 +314,22 @@ impl Clients {
         tenant: &str,
         segments: &[&str],
     ) -> AppResult<Value> {
+        self.signals_read_query(project, tenant, segments, &[])
+            .await
+    }
+
+    pub(crate) async fn signals_read_query(
+        &self,
+        project: &str,
+        tenant: &str,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<Value> {
+        if query.iter().any(|(name, _)| *name == "project_id") {
+            return Err(AppError::Invalid(
+                "Signals project scope comes from Studio.".into(),
+            ));
+        }
         let base = self
             .signals
             .as_ref()
@@ -329,6 +345,7 @@ impl Clients {
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .query(&[("project_id", project)])
+                .query(query)
                 .send()
                 .await,
         )
@@ -399,7 +416,20 @@ pub async fn json_response(
             409 => AppError::Conflict(
                 "The backend rejected a conflicting operation or version.".into(),
             ),
-            400 | 422 => AppError::Invalid("The backend rejected this request.".into()),
+            400 | 422 => {
+                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let message = match body["error"].as_str() {
+                    Some("metric_query_too_wide") => {
+                        "Narrow the time range, service, or metric labels."
+                    }
+                    Some("incompatible_metric_histograms") => {
+                        "Select a service or label with matching histogram buckets."
+                    }
+                    Some("select_telemetry_scope") => "Select a telemetry source or environment.",
+                    _ => "The backend rejected this request.",
+                };
+                AppError::Invalid(message.into())
+            }
             _ => AppError::Unavailable(
                 "Backend operation may be incomplete; reconcile with the same operation ID.".into(),
             ),

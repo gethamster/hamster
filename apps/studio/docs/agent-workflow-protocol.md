@@ -28,6 +28,19 @@ client's name and version, stores the image in knowledge object storage, and aud
 call as `feedback.send`. An identical report from the same member and project within a day
 is recorded once, and a member may send 20 an hour (`rate_limited` past that).
 
+To share feedback with the connected project, use `create` with
+`feedback?key=<key>[&traceId=<traceId>]` and a report of up to 4,000 characters.
+Studio records the report and returns `feedbackId` and `replayed`. Retries with
+the same key and input return the same report. Studio attaches a trace reference
+after verifying it in that project and accepts the report when trace data is
+unavailable. Discovery can propose a Thread for the project to start.
+
+Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
+of a maintenance project in that installation. Limit access to the team that builds Studio.
+New `submit_feedback` reports then queue the submitted description and category
+for Discovery in that project. The original report retains the source project,
+grant, client, tool context, and any screenshot.
+
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
 tool search still load it. `search` and `read` are read-only and closed-world;

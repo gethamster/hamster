@@ -239,6 +239,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
+        "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+        "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",
         "STUDIO_VOCABULARY_SOURCES_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
