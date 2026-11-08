@@ -1,6 +1,6 @@
 import { agentStreamStart, type AgentStreamCursor, agentMessages, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, agentResponsePending, agentResponseStage, type AgentModel, type PendingMessage } from "./agent-events";
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
-import { ApiError,apiSession,consumeNdjson,post,request } from "./api";
+import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { useEffect,useRef,useState } from "react";
 import { History,Plus,MessageCircle,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
@@ -21,7 +21,7 @@ import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
 
 type ConversationScope="personal";
-type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[]};
+type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor};
 type Message={id?:string;role?:string;author?:string;text?:string;content?:string;model?:AgentModel};
 export function SystemConversation({active,orgId,projectId,onConnectAgent}:{active:boolean;orgId:string;projectId:string;threads:any[];onOpenThread:(id:string)=>void;onConnectAgent:()=>void}) {
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
@@ -46,7 +46,14 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
   const awaitingDelivery=useRef<PendingMessage|undefined>(undefined);
   const followLatest=useRef(true);
   const generation=useRef(0);
-  const intelligence=useIntelligence(orgId,undefined,conversationId||undefined,active&&!historyOpen);
+  const viewingConversation=useRef(false);
+  viewingConversation.current=active&&!historyOpen;
+  const [connectionRevision,setConnectionRevision]=useState(0);
+  const intelligence=useIntelligence(orgId,undefined,conversationId||undefined,{
+    active:active&&!historyOpen&&!!conversationId,poll:false,
+  });
+  const refreshConnections=()=>setConnectionRevision(value=>value+1);
+  function refreshPanels(){intelligence.refresh();refreshConnections();}
   function publish(next:any[]){
     const changed=next!==events.current;events.current=next;
     if(changed)setMessages(agentMessages(next));
@@ -56,27 +63,73 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     setResponding(waiting);if(!waiting)awaitingDelivery.current=undefined;
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
+  async function readSnapshot(id:string,signal:AbortSignal){
+    const conversation=await request<Conversation>(`/api/v1/conversations/${id}`,{signal});
+    if(signal.aborted)return;
+    const cursor=conversation.streamCursor;
+    if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
+    publish(mergeAgentHistory(events.current,conversation.events||[]));
+    setLoadError("");
+    return conversation;
+  }
   async function observe(targetId:string,sessionId:string|undefined,controller:AbortController,current:number){
     const isCurrent=()=>!controller.signal.aborted&&generation.current===current&&stream.current===controller;
+    let retries=0;
     try{
-      // Stored history paints first; resume live events at its session-bound cursor.
-      let nextIndex=agentStreamStart(streamCursor.current,sessionId);
-      const query=new URLSearchParams({startIndex:String(nextIndex)});
-      if(sessionId)query.set('sessionId',sessionId);
-      await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
-        if(!isCurrent()||event.$eve)return;
-        nextIndex++;
-        if(sessionId&&(streamCursor.current?.sessionId!==sessionId||nextIndex>streamCursor.current.nextIndex))streamCursor.current={sessionId,nextIndex};
-        publish(appendAgentEvent(events.current,event));
-        if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
-      },controller.signal);
-      if(isCurrent()){
-        intelligence.refresh();
-        const latest=await request(`/api/v1/conversations/${targetId}`,{signal:controller.signal});
-        if(isCurrent())publish(mergeAgentHistory(events.current,latest.events||[]));
+      while(isCurrent()){
+        let leaseEnded=false;
+        let interrupted=false;
+        let nextIndex=agentStreamStart(streamCursor.current,sessionId);
+        const query=new URLSearchParams({startIndex:String(nextIndex)});
+        if(sessionId)query.set("sessionId",sessionId);
+        try{
+          await consumeNdjson(`/api/v1/conversations/${targetId}/stream?${query}`,event=>{
+            if(!isCurrent())return;
+            if(event.$eve){
+              leaseEnded=event.$eve==="stream.lease-ended";
+              return;
+            }
+            nextIndex++;
+            if(sessionId)streamCursor.current={sessionId,nextIndex};
+            const next=appendAgentEvent(events.current,event);
+            if(next===events.current)return;
+            if(retries){retries=0;setError("");}
+            publish(next);
+            if(event.type==="input.requested"||event.type==="input.resolved")intelligence.refresh();
+            let authorization=event;
+            while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
+            if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
+            if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
+          },controller.signal);
+        }catch(cause){
+          if(!isCurrent())return;
+          interrupted=isTransientError(cause)||cause instanceof TypeError;
+          if(!interrupted||retries>0)setError((cause as Error).message);
+          if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;
+        }
+        if(!isCurrent())return;
+        if(leaseEnded){
+          // Renewal uses the stream cursor. A normal lease expiry needs no snapshot or panel reads.
+          if(document.hidden&&!agentResponsePending(events.current,awaitingDelivery.current))return;
+          continue;
+        }
+        const before=events.current;
+        const latest=await readSnapshot(targetId,controller.signal);
+        if(!isCurrent()||!latest)return;
+        if(events.current!==before)refreshPanels();
+        const waiting=agentResponsePending(events.current,awaitingDelivery.current);
+        const nextSession=latest.agentSessionId;
+        if(!nextSession||retries>=3)return;
+        if(!waiting&&nextSession===sessionId&&(!interrupted||retries>0))return;
+        sessionId=nextSession;
+        retries++;
+        await new Promise<void>(resolve=>window.setTimeout(resolve,1000*retries));
       }
-    }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError")setError((cause as Error).message);}
-    finally{if(stream.current===controller)stream.current=null;}
+    }catch(cause){
+      if(isCurrent())setLoadError((cause as Error).message);
+    }finally{
+      if(stream.current===controller){stream.current=null;controller.abort();}
+    }
   }
   function select(id:string|null){stream.current?.abort();delivery.current=null;generation.current++;setPending(false);setResponding(false);setOutbox(null);awaitingDelivery.current=undefined;followLatest.current=true;setMessages([]);events.current=[];streamCursor.current=null;setError("");setCatalogError("");setLoadError("");setDeliveryError("");setSessionEnded(false);setConversationId(id);setHistoryOpen(false);try{sessionStorage.setItem(storageKey,id||"");}catch{}}
   function startNew(transferDraft=false){
@@ -112,20 +165,32 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     if(!active||!conversationId||historyOpen)return;const abort=new AbortController();
     const identity=pendingOperation<{text:string}>(`chief-message:${conversationId}`);if(identity)setDraft(identity.value.text);
     let loading=false;
-    const load=async()=>{if(loading)return;loading=true;try{
-      const conversation=await request(`/api/v1/conversations/${conversationId}`,{signal:abort.signal});
-      if(!abort.signal.aborted){
-        const cursor=conversation.streamCursor as AgentStreamCursor|undefined;
-        if(cursor&&(streamCursor.current?.sessionId!==cursor.sessionId||cursor.nextIndex>streamCursor.current.nextIndex))streamCursor.current=cursor;
-        publish(mergeAgentHistory(events.current,conversation.events||[]));setLoadError("");
-        if(conversation.agentSessionId&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
+    const load=async()=>{
+      if(loading||delivery.current||stream.current&&!stream.current.signal.aborted)return;
+      loading=true;
+      try{
+        const conversation=await readSnapshot(conversationId,abort.signal);
+        if(conversation?.agentSessionId&&!delivery.current&&(!stream.current||stream.current.signal.aborted)){
           const controller=new AbortController();stream.current=controller;
           void observe(conversationId,conversation.agentSessionId,controller,generation.current);
         }
-      }
-    }catch(cause){if(!abort.signal.aborted)setLoadError((cause as Error).message);}finally{loading=false;}};
-    void load();const timer=window.setInterval(()=>{if(!document.hidden)void load();},3000);
-    return()=>{abort.abort();window.clearInterval(timer);stream.current?.abort();};
+      }catch(cause){
+        if(!abort.signal.aborted)setLoadError((cause as Error).message);
+      }finally{loading=false;}
+    };
+    const resume=()=>{
+      if(document.hidden)return;
+      refreshPanels();
+      void load();
+    };
+    void load();
+    window.addEventListener("focus",resume);
+    window.addEventListener("online",resume);
+    return()=>{
+      abort.abort();stream.current?.abort();
+      window.removeEventListener("focus",resume);
+      window.removeEventListener("online",resume);
+    };
   },[active,conversationId,historyOpen]);
   useEffect(()=>{
     const el=container.current;if(!active||!el)return;
@@ -140,6 +205,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     const current=generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     const isCurrent=()=>!controller.signal.aborted&&ownsDelivery();
+    let observing=false;
     let targetId=conversationId;
     let created:Conversation|undefined;
     const waiting=pendingMessage(events.current,draft);
@@ -157,14 +223,23 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       });
       if(!ownsDelivery())return;clearDraft();if(created)remember(created);setResponseStage(agentResponseStage(events.current,awaitingDelivery.current));
       // Delivery is complete; observing future events may never reach EOF.
-      if(isCurrent())void observe(targetId,receipt.agentSessionId,controller,current);
+      if(viewingConversation.current){
+        const observer=controller.signal.aborted?new AbortController():controller;
+        stream.current=observer;observing=true;
+        void observe(targetId,receipt.agentSessionId,observer,current);
+      }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
       setError((cause as Error).message);
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}
-    finally{if(ownsDelivery()){delivery.current=null;setPending(false);}}
+    finally{
+      if(ownsDelivery()){
+        delivery.current=null;setPending(false);
+        if(!observing&&stream.current===controller)stream.current=null;
+      }
+    }
   }
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
@@ -185,7 +260,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
       <PageContent width="conversation" className="conversation-header">
         <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
-        <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen}/>
+        <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
       <section className="conversation" aria-label="Chief conversation" data-empty={messages.length===0&&!outbox||undefined}>
         <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">

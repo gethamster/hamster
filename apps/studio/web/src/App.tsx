@@ -126,7 +126,8 @@ function WorkspaceApp() {
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
   const [creating,setCreating] = useState(false);
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
-  const intelligence=useIntelligence(orgId);
+  const threadsActive=section==="Threads";
+  const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [session.projects, orgId]);
@@ -175,9 +176,14 @@ function WorkspaceApp() {
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
   useEffect(()=>{
-    // The tab's last first page shows at once; the first poll replaces it.
+    // The tab's last first page shows at once; the first fetch replaces it.
+    loadedRef.current=false;
     setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);createdRef.current=[];
-    if(!orgId){setLoading(false);return;}
+    if(!orgId)setLoading(false);
+  },[orgId]);
+  useEffect(()=>{
+    // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
+    if(!orgId||(!threadsActive&&loadedRef.current))return;
     const controller=new AbortController();
     // A list slower than the poll interval is not requested again until it answers.
     const refresh=async()=>{
@@ -198,9 +204,9 @@ function WorkspaceApp() {
       finally{if(current===listGeneration.current)listPending.current=false;}
     };
     void refresh();
-    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{listGeneration.current++;listPending.current=false;loadedRef.current=false;controller.abort();window.clearInterval(timer);};
-  },[orgId]);
+    const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
+    return ()=>{listGeneration.current++;listPending.current=false;controller.abort();window.clearInterval(timer);};
+  },[orgId,threadsActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
@@ -256,7 +262,7 @@ function WorkspaceApp() {
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
   useEffect(()=>{
-    if(!openId)return;
+    if(!threadsActive||!openId)return;
     const controller=new AbortController();
     // A detail slower than the poll interval is not requested again until it answers.
     const refresh=async()=>{
@@ -270,11 +276,11 @@ function WorkspaceApp() {
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
     return ()=>{detailGeneration.current++;detailPending.current=false;controller.abort();window.clearInterval(timer);};
-  },[openId]);
+  },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
-  const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,section==="Threads"&&!!thread);
+  const workIntelligence=useIntelligence(orgId,contextResource,actualConversationId,{active:threadsActive&&!!thread});
   const visibleNativeRecords=intelligence.records.filter(record=>{
     const types = Array.isArray(listPreference.type) ? listPreference.type : listPreference.type === "all" ? [] : [listPreference.type];
     if(types.length && !types.some((type: string) => type === "goal" ? ["goal","measure"].includes(record.kind) : type === "initiative" && record.kind === "initiative")) return false;
