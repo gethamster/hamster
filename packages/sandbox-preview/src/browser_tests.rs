@@ -1,4 +1,4 @@
-use crate::tests::{Fixture, fixture, thread_owner};
+use crate::tests::{Fixture, fixture, thread_owner, value};
 use axum::{Router, body::Body, extract::State, http::Request, response::IntoResponse};
 use std::{
     path::PathBuf,
@@ -89,9 +89,12 @@ async fn browser_gate(mut f: Fixture, script: &str) {
     );
     let prefix = f.app.config.preview_host_prefix.clone();
     let domain = f.app.config.preview_domain.clone();
+    // The open page's code check runs against the service's own session-cap body.
+    let sessions_full = value(crate::Error::sessions_full().into_response()).await;
     let fixture = serde_json::json!({"preview_host_prefix":prefix,"preview_domain":domain,
         "conversation":f.conversation,"thread":f.thread,
-        "cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev")});
+        "cookie_name":crate::policy::session_name("https://tenant-a.tryhamster.dev"),
+        "sessions_full":sessions_full});
     let server =
         crate::wire_tests::Server::new(Router::new().fallback(front).with_state(f.app.clone()))
             .await;

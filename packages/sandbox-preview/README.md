@@ -186,6 +186,9 @@ unconsumed operation retries return the same ticket; changed or consumed operati
 conflict. Revoke JSON is `{preview_host}` and requires the same initiating user
 and original tenant session. Opening a thread again when the member already holds
 two previews replaces their oldest one, because the open page has no revoke control.
+Errors are `{error}` JSON with a short message. When the preview session cap is
+full, the 429 also carries `"code":"sessions_full"`. The open page stops waiting on
+that code; it waits through any other 429 or 503.
 
 The isolated host answers the ticket with a 200 page that sets a separate
 `__Host-preview` Secure, HttpOnly, SameSite=Strict cookie and refreshes to `/`.
@@ -295,7 +298,8 @@ add no authorize call from this service), and headless Chromium tests: the
 control page's form, cookie and revocation on one site, and the open page's
 sign-in redirect, "Starting the app", cross-site `.io` handoff with a Strict
 cookie, and a WebSocket
-echo that closes on revoke. Set `PREVIEW_PROOF_DIR` to save the open page's
+echo that closes on revoke, and that the open page stops on a `sessions_full` 429 but
+waits through one without that code. Set `PREVIEW_PROOF_DIR` to save the open page's
 screenshots. Chromium uses a
 disposable local CONNECT proxy and self-signed TLS fixture; certificate bypass is
 confined to that isolated test browser, with no external destination permitted.

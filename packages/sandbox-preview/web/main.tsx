@@ -13,16 +13,15 @@ type Session={user:Named;csrfToken:string;organizations:Named[];previewHostPrefi
 type Launch={url:string;ticket:string};
 const base='/sandbox-previews';
 const unavailable='Preview access is unavailable.';
-// Error::sessions_full in src/lib.rs: the session cap, unlike a busy call window.
-const sessionsFull='Too many previews are open. Try again later.';
 const POLL_MS=5_000;
 const WAKE_MS=180_000;
 
-class Refused extends Error{constructor(message:string,readonly status:number){super(message);}}
+/** A refused call; `code` is the stable code from Error in src/lib.rs, when it has one. */
+class Refused extends Error{constructor(message:string,readonly status:number,readonly code?:string){super(message);}}
 async function call(path:string,csrf?:string,body?:unknown){
   const response=await fetch(`${base}${path}`,{credentials:'same-origin',method:body?'POST':'GET',
     headers:body?{'Content-Type':'application/json','X-Studio-CSRF':csrf||''}:{},body:body?JSON.stringify(body):undefined});
-  if(!response.ok)throw new Refused((await response.json().catch(()=>({}))).error||unavailable,response.status);
+  if(!response.ok){const refusal=await response.json().catch(()=>({}));throw new Refused(refusal.error||unavailable,response.status,refusal.code);}
   return response.status===204?null:response.json();
 }
 
@@ -78,13 +77,11 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
   useEffect(()=>{
     let live=true;let timer=0;const started=Date.now();
     async function poll(session:Session){
-      let launching=false;
       try{
         const {ready}=await call('/resolve',session.csrfToken,{thread_id:thread,port});
         if(!live)return;
         if(ready){
           setOpening({phase:'opening'});
-          launching=true;
           const launch=await call('/launch',session.csrfToken,{thread_id:thread,port,operation_id:crypto.randomUUID()});
           if(live)handOff(session,launch,'_self');
           return;
@@ -92,7 +89,7 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
       }catch(cause){
         // A busy Studio or preview service, or a sandbox that is not ready yet, is part of
         // waking. The session cap is not: waiting out the wake does not lift it.
-        if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)&&!(launching&&cause.message===sessionsFull)))throw cause;
+        if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)&&cause.code!=='sessions_full'))throw cause;
       }
       if(!live)return;
       if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}
