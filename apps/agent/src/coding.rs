@@ -572,17 +572,16 @@ impl Supervisor {
         command.envs(crate::sandbox_env::egress_trust(std::env::vars()));
         // Git reaches GitHub with credential placeholders only: the gateway
         // substitutes the project's installation token or the member's own.
-        for key in [
-            "GITHUB_USER_TOKEN",
-            "GITHUB_INSTALLATION_TOKEN",
-            "GIT_CONFIG_GLOBAL",
-        ] {
-            if let Ok(value) = std::env::var(key) {
+        for key in ["GITHUB_USER_TOKEN", "GITHUB_INSTALLATION_TOKEN"] {
+            if let Some(value) = crate::provider_environment::var(key)? {
+                if key == "GITHUB_USER_TOKEN" {
+                    command.env("GH_TOKEN", &value);
+                }
                 command.env(key, value);
             }
         }
-        if let Ok(token) = std::env::var("GITHUB_USER_TOKEN") {
-            command.env("GH_TOKEN", token);
+        if let Some(config) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+            command.env("GIT_CONFIG_GLOBAL", config);
         }
         // The coding process uses the member's subscription only; never the
         // installation API key that the minion's own model client uses.

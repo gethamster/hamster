@@ -144,7 +144,8 @@ fn read(path: &Path, key: &str) -> Result<Option<Option<String>>> {
 }
 
 pub(crate) fn var(key: &str) -> Result<Option<String>> {
-    if crate::minion::active()
+    // Git invokes its helper from a coding process that has a clean environment.
+    if (crate::minion::active() || git_token_key(key))
         && let Some(value) = read(Path::new(PATH), key)?
     {
         // A present snapshot is authoritative even when a key was revoked.

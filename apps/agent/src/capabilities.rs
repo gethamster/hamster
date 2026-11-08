@@ -367,14 +367,14 @@ pub async fn native_tools(
             Empty,
             "repositories_list",
             "team.source.list",
-            Delivery,
+            Collaboration,
             "List the connected repositories this Thread can access."
         );
         tool!(
             crate::source_checkout::Input,
             "repository_checkout",
             "team.source.checkout",
-            Delivery,
+            Collaboration,
             "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. Call for each repository you need."
         );
     }
@@ -486,7 +486,7 @@ pub async fn native_tools(
             "coding_session",
             "team.coding",
             Collaboration,
-            "Supervise this thread's one primary Claude Code or Codex session against /sandbox/app: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
+            "Supervise this thread's one primary Claude Code or Codex session in the Thread workspace: start, steer the same native session, inspect state and heartbeat, or cancel. Use stable operation IDs and retry uncertain results with identical arguments. A finished or heartbeating process is not validation or delivery. Each result reports codeCheckpoint: the repositories saved to System for recovery, or why they were not."
         );
     }
     tool!(
