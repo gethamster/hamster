@@ -379,8 +379,10 @@ pub(crate) async fn confine(
         return Ok(());
     };
     let row = sqlx::query(
-        "SELECT j.grant_id,j.state,j.dispatched_at FROM agent_conversations c
+        "SELECT j.grant_id,j.state,j.dispatched_at,e.grant_id IS NOT NULL AS enrolled
+         FROM agent_conversations c
          LEFT JOIN signals_discovery_jobs j ON j.conversation_id=c.id
+         LEFT JOIN signals_discovery_cursors e ON e.project_id=j.project_id AND e.grant_id=j.grant_id
          WHERE c.id=$1 AND c.isolated AND starts_with(c.creation_operation,$2)",
     )
     .bind(id)
@@ -393,6 +395,7 @@ pub(crate) async fn confine(
     context.capabilities.retain(|cap| cap == "context");
     let grant: Option<Uuid> = row.get("grant_id");
     if grant.is_none()
+        || !row.get::<bool, _>("enrolled")
         || context.external_grant_id != grant
         || row.get::<Option<String>, _>("state").as_deref() != Some("pending")
         || row

@@ -415,6 +415,7 @@ async fn claim(conn: &mut PgConnection, grant: &agent_access::Grant) -> AppResul
          WHERE j.id=(
            SELECT id FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2
            AND (grant_id IS NULL OR grant_id=$3)
+           AND EXISTS (SELECT 1 FROM signals_discovery_cursors e WHERE e.project_id=$2 AND e.grant_id=$3)
            AND state IN ('pending','thread_pending') AND next_attempt_at<=now()
            AND (grant_id=$3 OR NOT EXISTS (
                SELECT 1 FROM signals_discovery_jobs active
@@ -452,6 +453,16 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         || live.org_id != job.org_id
         || live.actor_id != grant.actor_id
     {
+        return Err(AppError::Forbidden);
+    }
+    let enrolled: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2)",
+    )
+    .bind(job.project_id)
+    .bind(grant.id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !enrolled {
         return Err(AppError::Forbidden);
     }
     let state = AppState {
@@ -810,6 +821,8 @@ mod tests {
                 id: Uuid::new_v4(), org_id: org, project_id: project, actor_id: actor,
                 client_id: "discovery-test".into(),
             };
+            sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+                .bind(project).bind(grant.id).execute(&pool).await?;
             let mut tx = pool.begin().await?;
             let claimed = claim(&mut tx, &grant).await?.unwrap();
             tx.commit().await?;
