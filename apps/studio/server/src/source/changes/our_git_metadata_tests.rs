@@ -1,0 +1,294 @@
+use super::*;
+use axum::{
+    Json, Router,
+    extract::{Query, State as HttpState},
+    http::{HeaderMap, StatusCode},
+    routing::get,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+fn sha(byte: char) -> String {
+    byte.to_string().repeat(40)
+}
+fn history(entries: &[(char, &[char])]) -> History {
+    History {
+        sha: sha(entries[0].0),
+        commits: entries
+            .iter()
+            .map(|(id, parents)| Commit {
+                sha: sha(*id),
+                parents: parents.iter().map(|id| sha(*id)).collect(),
+            })
+            .collect(),
+        _more: false,
+    }
+}
+
+#[test]
+fn merge_parents_and_incomplete_pages_preserve_ancestry() {
+    let mut graph = Graph::default();
+    graph
+        .add(history(&[('e', &['d', 'b']), ('d', &['a'])]))
+        .unwrap();
+    assert!(graph.reaches(&sha('e'), &sha('b')).unwrap().found);
+    assert!(
+        graph
+            .reaches(&sha('e'), &sha('f'))
+            .unwrap()
+            .missing
+            .contains(&sha('b'))
+    );
+    graph.add(history(&[('b', &['a']), ('a', &[])])).unwrap();
+    let unrelated = graph.reaches(&sha('e'), &sha('f')).unwrap();
+    assert!(!unrelated.found && unrelated.missing.is_empty());
+}
+
+#[test]
+fn malformed_or_conflicting_parent_data_is_refused() {
+    let mut graph = Graph::default();
+    graph.add(history(&[('a', &[])])).unwrap();
+    assert!(graph.add(history(&[('a', &['b'])])).is_err());
+    let mut cycle = Graph::default();
+    cycle.add(history(&[('a', &['b']), ('b', &['a'])])).unwrap();
+    assert!(cycle.reaches(&sha('a'), &sha('f')).is_err());
+    assert!(
+        Graph::default()
+            .add(History {
+                sha: sha('a'),
+                commits: vec![Commit {
+                    sha: "invalid".into(),
+                    parents: vec![],
+                }],
+                _more: false
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn private_transport_keeps_the_canonical_binding_scoped() {
+    let binding = RepositoryBinding {
+        provider: crate::source::Provider::OurGit,
+        repository_id: Uuid::new_v4().to_string(),
+        full_name: "owner/repo".into(),
+        base_branch: "main".into(),
+        remote: Some("https://source.example/owner/repo.git".into()),
+    };
+    assert_eq!(
+        api_base(&binding, None, None).unwrap().as_str(),
+        "https://source.example/owner/repo/api/"
+    );
+    assert_eq!(
+        api_base(
+            &binding,
+            Some("https://source.example/"),
+            Some("http://127.0.0.1:17460/")
+        )
+        .unwrap()
+        .as_str(),
+        "http://127.0.0.1:17460/owner/repo/api/"
+    );
+    assert_eq!(
+        api_base(
+            &binding,
+            Some("https://different.example/"),
+            Some("http://127.0.0.1:17460/")
+        )
+        .unwrap()
+        .as_str(),
+        "https://source.example/owner/repo/api/"
+    );
+    assert!(
+        api_base(
+            &binding,
+            Some("https://source.example/"),
+            Some("http://remote.example/")
+        )
+        .is_err()
+    );
+    assert!(
+        api_base(
+            &binding,
+            Some("https://source.example/"),
+            Some("https://user:secret@remote.example/")
+        )
+        .is_err()
+    );
+    assert_eq!(
+        binding.remote.as_deref(),
+        Some("https://source.example/owner/repo.git")
+    );
+}
+
+#[derive(Clone, Default)]
+struct Fixture {
+    refs: Arc<Mutex<Vec<(String, String)>>>,
+    parents: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    reads: Arc<Mutex<Vec<(String, String)>>>,
+    denied: Arc<AtomicBool>,
+    malformed_refs: Arc<AtomicBool>,
+}
+fn allowed(headers: &HeaderMap, fixture: &Fixture) -> bool {
+    !fixture.denied.load(Ordering::SeqCst)
+        && headers.get("authorization").and_then(|v| v.to_str().ok())
+            == Some("Bearer fixture-token")
+        && headers.get("cache-control").and_then(|v| v.to_str().ok()) == Some("no-cache")
+}
+async fn refs(
+    HttpState(fixture): HttpState<Fixture>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    if !allowed(&headers, &fixture) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if fixture.malformed_refs.load(Ordering::SeqCst) {
+        return Ok(Json(
+            json!({"refs":[{"name":"threads/\n","sha":sha('a')}],"more":false}),
+        ));
+    }
+    let after = params.get("after").cloned().unwrap_or_default();
+    let prefix = params.get("prefix").cloned().unwrap_or_default();
+    let mut matches: Vec<_> = fixture
+        .refs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix) && name > &after)
+        .cloned()
+        .collect();
+    matches.sort();
+    let more = matches.len() > 1;
+    matches.truncate(1); // Exercise `after` even though the client asks for a larger page.
+    fixture.reads.lock().unwrap().push(("refs".into(), after));
+    Ok(Json(
+        json!({"refs":matches.into_iter().map(|(name,sha)|json!({"name":name,"sha":sha})).collect::<Vec<_>>(),"more":more}),
+    ))
+}
+async fn commits(
+    HttpState(fixture): HttpState<Fixture>,
+    headers: HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, StatusCode> {
+    if !allowed(&headers, &fixture) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let requested = params.get("ref").ok_or(StatusCode::BAD_REQUEST)?;
+    let sha = if let Some(name) = requested.strip_prefix("refs/heads/") {
+        fixture
+            .refs
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, sha)| sha.clone())
+            .ok_or(StatusCode::NOT_FOUND)?
+    } else {
+        requested.clone()
+    };
+    let parents = fixture
+        .parents
+        .lock()
+        .unwrap()
+        .get(&sha)
+        .cloned()
+        .ok_or(StatusCode::NOT_FOUND)?;
+    fixture
+        .reads
+        .lock()
+        .unwrap()
+        .push(("commits".into(), requested.clone()));
+    // A history page can end at a byte boundary before its parents. The client must
+    // follow those immutable parents, rather than conclude that they are unrelated.
+    Ok(Json(
+        json!({"sha":sha,"commits":[{"sha":sha,"parents":parents}],"more":true}),
+    ))
+}
+
+#[tokio::test]
+async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
+    let fixture = Fixture::default();
+    let ids: Vec<_> = (1..=5).map(Uuid::from_u128).collect();
+    *fixture.parents.lock().unwrap() = HashMap::from([
+        (sha('a'), vec![]),
+        (sha('b'), vec![sha('a')]),
+        (sha('c'), vec![sha('b')]),
+        (sha('d'), vec![sha('a')]),
+        (sha('e'), vec![sha('d'), sha('b')]),
+    ]);
+    *fixture.refs.lock().unwrap() = vec![
+        ("main".into(), sha('b')),
+        (format!("threads/{}", ids[0]), sha('c')),
+        (format!("threads/{}", ids[1]), sha('a')),
+        (format!("threads/{}", ids[2]), sha('d')),
+        (format!("threads/{}", ids[3]), sha('e')),
+    ];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route("/repo/api/refs/branches", get(refs))
+        .route("/repo/api/commits", get(commits))
+        .with_state(fixture.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let api = Api {
+        base: format!("http://{address}/repo/api/").parse().unwrap(),
+        token: "fixture-token".into(),
+    };
+    let key = (Uuid::new_v4().to_string(), api.base.to_string());
+    let first = compare(&api, "main", &ids, key.clone()).await.unwrap();
+    assert_eq!(first.len(), 4);
+    assert_eq!(first[&ids[0]].state, State::Available);
+    assert_eq!(first[&ids[1]].state, State::Merged);
+    assert_eq!(first[&ids[2]].state, State::Held);
+    assert_eq!(first[&ids[3]].state, State::Available);
+    fixture.reads.lock().unwrap().clear();
+    let second = compare(&api, "main", &ids, key.clone()).await.unwrap();
+    assert_eq!(second.len(), 4);
+    assert_eq!(
+        fixture
+            .reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(kind, _)| kind == "commits")
+            .count(),
+        1,
+        "only the fresh base head needs a read when immutable parents are retained"
+    );
+    fixture
+        .refs
+        .lock()
+        .unwrap()
+        .retain(|(name, _)| name != &format!("threads/{}", ids[0]));
+    assert!(
+        !compare(&api, "main", &ids, key.clone())
+            .await
+            .unwrap()
+            .contains_key(&ids[0])
+    );
+    fixture
+        .refs
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|(name, _)| name == "main")
+        .unwrap()
+        .1 = sha('e');
+    assert_eq!(
+        compare(&api, "main", &ids, key.clone()).await.unwrap()[&ids[3]].state,
+        State::Merged
+    );
+    fixture.malformed_refs.store(true, Ordering::SeqCst);
+    assert!(compare(&api, "main", &ids, key.clone()).await.is_err());
+    fixture.malformed_refs.store(false, Ordering::SeqCst);
+    fixture.denied.store(true, Ordering::SeqCst);
+    assert!(
+        compare(&api, "main", &ids, key).await.is_err(),
+        "cached parents never authorize a denied head read"
+    );
+    task.abort();
+}

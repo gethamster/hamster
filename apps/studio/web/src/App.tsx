@@ -18,7 +18,7 @@ import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceNavigation } from "./components/WorkspaceNavigation";
@@ -36,7 +36,7 @@ import { SignalsPage } from "./SignalsPage";
 import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
 import { navigateReleases } from "./release-changes";
-import { isSignalsHash } from "./signals.mjs";
+import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash } from "./knowledge.mjs";
 import { DecisionRequest } from "./DecisionRequest";
@@ -48,6 +48,14 @@ import { HostedDashboard } from "./auth/HostedDashboard";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
+
+function RetainedPage({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return active || visited
+    ? <div hidden={!active} inert={!active} style={{ display: active ? "contents" : "none" }}>{children}</div>
+    : null;
+}
 
 function conversationResource(node: ConversationNode | undefined): string {
   if (!node) throw new Error("This thread is no longer available.");
@@ -123,6 +131,23 @@ function WorkspaceApp() {
   const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
+  if (pageRoutes.current.context !== pageContext) {
+    pageRoutes.current = { context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" };
+  }
+  useEffect(() => {
+    const remember = () => {
+      if (pageRoutes.current.context !== pageContext) return;
+      const hash = window.location.hash;
+      if (isKnowledgeHash(hash)) pageRoutes.current.Knowledge = hash;
+      if (isSignalsHash(hash)) pageRoutes.current.Signals = hash;
+      if (releasesRoute(hash)) pageRoutes.current.Releases = hash;
+    };
+    remember();
+    window.addEventListener("hashchange", remember);
+    return () => window.removeEventListener("hashchange", remember);
+  }, [pageContext]);
   useEffect(() => {
     const select = () => {
       const route = releasesRoute(window.location.hash);
@@ -335,7 +360,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={id => { setProjectId(id); if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -356,11 +381,11 @@ function WorkspaceApp() {
           history.replaceState(null, "", window.location.pathname);
         }}
         onSettings={() => setSettingsOpen(true)}
-        onKnowledge={() => { window.location.hash = "knowledge"; }}
+        onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
         creating={creating}
-        onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash="signals"; }}
+        onSignals={() => { setSection("Signals"); setCreating(false); setSelected(null); setNativeRecordId(null); window.location.hash=pageRoutes.current.Signals; }}
         signalsActive={section === "Signals"}
-        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = "releases"; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = pageRoutes.current.Releases; } : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => !creating && selected === target.id)}
@@ -408,11 +433,11 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
-        {section === "Signals" && <SignalsPage key={`signals:${orgId}`} orgId={orgId} />}
-        {section === "Releases" && <PageContent><ManagedReleases key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} /></PageContent>}
+        <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
+        <RetainedPage key={`releases:${session.user.id}:${orgId}:${projectId}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={projectId} active={section === "Releases"} /></PageContent></RetainedPage>
 
         {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
-        {section === "Knowledge" && <KnowledgePage key={`knowledge:${orgId}`} orgId={orgId} />}
+        <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel
             className="thread-inbox"

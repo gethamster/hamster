@@ -6,39 +6,37 @@ use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-impl Owner {
-    pub(super) async fn observe_preparation(
-        &self,
-        thread: &str,
-        name: &str,
-        sandbox: &str,
-    ) -> Value {
-        let observation = async {
-            let authority = self.authority(thread)?;
-            let bytes = self
-                .placement
-                .capture(
-                    &authority,
-                    name,
-                    sandbox,
-                    vec![
-                        "/usr/bin/python3".into(),
-                        "/usr/local/lib/system/dependency-preparation/preparation.py".into(),
-                        "status".into(),
-                    ],
-                )
-                .await?;
-            ensure!(bytes.len() <= 65536, "preparation status is too large");
-            serde_json::from_slice::<Value>(&bytes).map_err(anyhow::Error::from)
-        };
-        match tokio::time::timeout(Duration::from_secs(5), observation).await {
-            Ok(Ok(value)) => value,
-            _ => {
-                serde_json::json!({"status":"installing_normally","reason":"Preparation status is unavailable."})
-            }
+pub(super) async fn observe(
+    placement: &dyn super::placement::Placement,
+    authority: &Authority,
+    name: &str,
+    sandbox: &str,
+) -> Value {
+    let observation = async {
+        let bytes = placement
+            .capture(
+                authority,
+                name,
+                sandbox,
+                vec![
+                    "/usr/bin/python3".into(),
+                    "/usr/local/lib/system/dependency-preparation/preparation.py".into(),
+                    "status".into(),
+                ],
+            )
+            .await?;
+        ensure!(bytes.len() <= 65536, "preparation status is too large");
+        serde_json::from_slice::<Value>(&bytes).map_err(anyhow::Error::from)
+    };
+    match tokio::time::timeout(Duration::from_secs(5), observation).await {
+        Ok(Ok(value)) => value,
+        _ => {
+            serde_json::json!({"status":"installing_normally","reason":"Preparation status is unavailable."})
         }
     }
+}
 
+impl Owner {
     pub(super) async fn place_preparations(
         &self,
         thread: &str,

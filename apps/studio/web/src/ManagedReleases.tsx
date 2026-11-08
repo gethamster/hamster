@@ -17,12 +17,20 @@ import { ReleaseDiff } from './ReleaseDiff';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
+import { releasesRoute } from './managed-releases';
 import './releases.css';
 
-export function ManagedReleases(props: ProjectSettingsProps) {
+export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
+  const active = props.active ?? true;
   const [location, setLocation] = useState(releaseLocation);
-  useEffect(() => { const update = () => setLocation(releaseLocation()); window.addEventListener('hashchange', update); return () => window.removeEventListener('hashchange', update); }, []);
+  useEffect(() => {
+    if (!active) return;
+    const update = () => { if (releasesRoute(window.location.hash)) setLocation(releaseLocation()); };
+    update();
+    window.addEventListener('hashchange', update);
+    return () => window.removeEventListener('hashchange', update);
+  }, [active]);
   const project = session.projects.find(value => value.id === props.projectId && value.orgId === props.orgId);
   const allowed = session.organizations.find(value => value.id === props.orgId)?.canManageOrganization;
   return <section aria-label="Releases" className="release-workspace">
@@ -31,10 +39,10 @@ export function ManagedReleases(props: ProjectSettingsProps) {
       items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}
       panels={{
         changes: project && (allowed || project.canReadGit)
-          ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} active={location.view === 'changes'} />
+          ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} active={active && location.view === 'changes'} />
           : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />,
-        builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} active={location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
-        tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
+        builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
+        tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={active && location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
       }} />
   </section>;
 }
@@ -51,6 +59,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const pending = useRef(false);
   const generation = useRef(0);
   const frozen = useRef<ReleaseChange | null>(null);
+  const loadedReview = useRef("");
   const alive = useRef(true);
   const receivedChanges = useRef(false);
   const refreshedAt = useRef(0);
@@ -78,6 +87,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           receivedChanges.current = true;
           setChanges([]);
           setWarnings([]);
+          frozen.current = null;
+          loadedReview.current = "";
+          setDetail(null);
         }
         setError((failure as Error).message);
       }
@@ -89,12 +101,13 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     return () => { alive.current = false; };
   }, []);
   useEffect(() => {
+    if (!active || sourceProvider !== null) return;
     const controller = new AbortController();
     // Source connection only controls the optional imported-history workflow.
     request<{ provider: string }>(`/api/v1/admin/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/source`, { signal: controller.signal })
       .then(value => { if (!controller.signal.aborted) setSourceProvider(value.provider); }).catch(() => {});
     return () => controller.abort();
-  }, [orgId, projectId]);
+  }, [orgId, projectId, active]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -118,20 +131,27 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     return () => { generation.current++; pending.current = false; controller.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', load); };
   }, [orgId, projectId, active]);
   useEffect(() => {
+    if (!active) return;
+    const reviewKey = `${selected}:${detailCycle}`;
+    if (frozen.current?.id === selected && loadedReview.current === reviewKey) return;
     const controller = new AbortController();
-    frozen.current = null; setDetail(null);
+    if (frozen.current?.id !== selected) { frozen.current = null; setDetail(null); }
     if (selected) void loadChange(orgId, projectId, selected, controller.signal).then(value => {
-      if (!controller.signal.aborted) { frozen.current = value; setDetail(value); }
-    }).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
+      if (!controller.signal.aborted) { loadedReview.current = reviewKey; frozen.current = value; setDetail(value); }
+    }).catch(failure => {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && [401, 403].includes(failure.status)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
+      setError((failure as Error).message);
+    });
     return () => controller.abort();
-  }, [orgId, projectId, selected, detailCycle]);
+  }, [orgId, projectId, selected, detailCycle, active]);
   async function act(action: 'review' | 'approve') {
     if (!detail || busy) return;
     setBusy(true); setError('');
     try {
       const value = await changeAction(orgId, projectId, detail, action);
       if (!alive.current) return;
-      if (currentReview.current.active && currentReview.current.selected === detail.id) {
+      if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
         await refresh();

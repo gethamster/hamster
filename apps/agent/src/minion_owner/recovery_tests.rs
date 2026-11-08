@@ -61,6 +61,7 @@ struct Scripted {
     start_image: Mutex<Option<Value>>,
     /// The `binding.json` the entry moved into `current/` and the agent serves.
     serving: Mutex<Option<Value>>,
+    stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 impl Scripted {
@@ -224,6 +225,10 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
+        let gate = self.stop_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         self.set(name, id, Phase::Stopped)?;
         Ok(Sandbox {
             id: id.to_owned(),
@@ -1992,7 +1997,7 @@ async fn a_changed_desired_state_ends_the_readiness_wait() {
 }
 
 #[tokio::test]
-async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
+async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
     let agent = MockServer::start().await;
     Mock::given(method("GET"))
@@ -2006,6 +2011,8 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
     h.owner
         .store
         .update(THREAD, |r| Record {
+            generation: Some(4),
+            binding_id: Some(BINDING_4.into()),
             verify_key: Some("verify-key".into()),
             system_principal: Some(principal.clone()),
             ..r
@@ -2027,6 +2034,170 @@ async fn an_answering_agent_is_reported_ready_by_a_later_pass() {
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0]["generation"], 4);
     assert!(h.owner.backoff.ready(THREAD, Instant::now()));
+}
+
+#[tokio::test]
+async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
+    for workspace in [false, true] {
+        let action = if workspace {
+            "workspace_ready"
+        } else {
+            "ready"
+        };
+        let subject = if workspace { "ready-project" } else { THREAD };
+        let key = if workspace {
+            workspace_key(subject)
+        } else {
+            subject.to_owned()
+        };
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
+        let agent = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/eve/v1/health"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(25)))
+            .mount(&agent)
+            .await;
+        h.owner
+            .store
+            .update(THREAD, |record| Record {
+                generation: Some(4),
+                binding_id: Some(BINDING_4.into()),
+                verify_key: Some("verify-key".into()),
+                system_principal: Some(
+                    serde_json::from_value(json!({
+                        "issuer":"https://system.example", "subject":"studio"
+                    }))
+                    .unwrap(),
+                ),
+                ..record
+            })
+            .unwrap();
+        if workspace {
+            let record = h.owner.store.get(THREAD).unwrap().clone();
+            h.owner
+                .store
+                .put(
+                    &key,
+                    Record {
+                        kind: Some("workspace".into()),
+                        ..record
+                    },
+                )
+                .unwrap();
+        }
+        let ready = if workspace {
+            Ready::Workspace {
+                project: subject.into(),
+                sandbox: SANDBOX.into(),
+                generation: 4,
+                binding: BINDING_4.into(),
+                started: Instant::now(),
+            }
+        } else {
+            booted(THREAD)
+        };
+        *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
+        let slow = "workspace:slow-project";
+        h.owner
+            .store
+            .put(
+                slow,
+                Record {
+                    kind: Some("workspace".into()),
+                    name: "tw-slow".into(),
+                    sandbox_id: Some("slow-sandbox".into()),
+                    generation: Some(3),
+                    port: free_port(),
+                    authority: Some(Authority::default()),
+                    ..Record::default()
+                },
+            )
+            .unwrap();
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert("tw-slow".into(), ("slow-sandbox".into(), Phase::Ready));
+        *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+        h.owner.await_ready(&key, agent.address().port(), ready);
+        let slow = json!({"kind":"workspace","projectId":"slow-project","organizationId":"org-1",
+        "phase":"lost","want":"run","generation":3});
+        let converging = h.owner.converge(&slow);
+        tokio::pin!(converging);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    result = &mut converging => panic!("slow stop returned: {result:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+                let requests = h.system.received_requests().await.unwrap();
+                if requests.iter().any(|request| {
+                    serde_json::from_slice::<Value>(&request.body).is_ok_and(|body| {
+                        body["action"] == action
+                            && body[if workspace { "projectId" } else { "threadId" }] == subject
+                    })
+                }) {
+                    assert!(h.placement.calls().contains(&"stop tw-slow".into()));
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("ready notification must not wait for the blocked stop");
+    }
+}
+
+#[tokio::test]
+async fn a_new_generation_cancels_the_previous_readiness_publication() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(100)))
+        .mount(&agent)
+        .await;
+    h.owner
+        .store
+        .update(THREAD, |record| Record {
+            generation: Some(4),
+            binding_id: Some(BINDING_4.into()),
+            verify_key: Some("verify-key".into()),
+            system_principal: Some(
+                serde_json::from_value(json!({
+                    "issuer":"https://system.example", "subject":"studio"
+                }))
+                .unwrap(),
+            ),
+            ..record
+        })
+        .unwrap();
+    *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
+    h.owner
+        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+    let probe = h.owner.booting[THREAD].probe.abort_handle();
+    let reservation = h.owner.booting[THREAD].reservation.clone().unwrap();
+    let mut newer = starting(THREAD);
+    newer["generation"] = json!(5);
+    assert!(!h.owner.awaiting_boot(&newer, THREAD));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !probe.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(h.sent("ready").await.is_empty());
+    assert!(!reservation.current());
+}
+
+#[tokio::test]
+async fn an_acknowledged_generation_keeps_its_pending_publication() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    let mut active = starting(THREAD);
+    active["phase"] = json!("active");
+    assert!(h.owner.awaiting_boot(&active, THREAD));
+    assert!(h.owner.booting.contains_key(THREAD));
 }
 
 #[tokio::test]
@@ -2066,6 +2237,8 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
                 &key,
                 Record {
                     kind: workspace.then(|| "workspace".into()),
+                    generation: Some(4),
+                    binding_id: Some(BINDING_4.into()),
                     verify_key: Some("verify-key".into()),
                     system_principal: Some(principal),
                     ..record
@@ -2181,6 +2354,7 @@ async fn a_boot_that_never_answers_is_replaced_but_a_refused_boot_is_not() {
                     Booting {
                         probe,
                         ready: booted(THREAD),
+                        reservation: None,
                     },
                 );
                 tokio::time::timeout(Duration::from_secs(5), async {
@@ -2318,6 +2492,7 @@ async fn a_probe_the_gateway_declined_waits_again_without_counting() {
         Booting {
             probe,
             ready: booted(THREAD),
+            reservation: None,
         },
     );
     settle_when_probed(&mut h, THREAD).await;
@@ -2336,6 +2511,14 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
     // used to reboot without counting; now the read is one of the owner's commands,
     // so it waits within the window and then counts like any failing command.
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |record| Record {
+            generation: Some(4),
+            binding_id: Some(BINDING_4.into()),
+            ..record
+        })
+        .unwrap();
     let agent = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/eve/v1/health"))
@@ -2352,7 +2535,11 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
         Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
     );
     h.owner.booting.get_mut(THREAD).unwrap().probe.abort();
-    h.owner.booting.get_mut(THREAD).unwrap().probe = tokio::spawn(async { Ok(()) });
+    h.owner.booting.get_mut(THREAD).unwrap().probe = tokio::spawn(async {
+        Ok(readiness::Outcome::CommandFailed(anyhow::anyhow!(
+            "no current boot"
+        )))
+    });
     settle_when_probed(&mut h, THREAD).await;
     let lost = h.sent("lost").await;
     assert_eq!(lost.len(), 1);

@@ -23,11 +23,64 @@ pub struct Route {
 }
 
 #[derive(Clone, Default)]
-pub struct Routes(Arc<RwLock<HashMap<String, Route>>>);
+pub struct Routes(Arc<RwLock<HashMap<String, Entry>>>);
+
+struct Entry {
+    binding: Option<String>,
+    route: Option<Route>,
+}
+
+#[derive(Clone)]
+pub(super) struct Reservation {
+    routes: Routes,
+    name: String,
+    binding: String,
+}
+
+impl Reservation {
+    pub fn activate(&self, route: Route) -> bool {
+        let Ok(mut routes) = self.routes.0.write() else {
+            return false;
+        };
+        let Some(entry) = routes.get_mut(&self.name) else {
+            return false;
+        };
+        if entry.binding.as_deref() != Some(&self.binding) {
+            return false;
+        }
+        entry.route = Some(route);
+        true
+    }
+
+    pub fn current(&self) -> bool {
+        self.routes.0.read().ok().is_some_and(|routes| {
+            routes
+                .get(&self.name)
+                .is_some_and(|entry| entry.binding.as_deref() == Some(&self.binding))
+        })
+    }
+
+    pub fn cancel(&self) {
+        if let Ok(mut routes) = self.routes.0.write()
+            && routes
+                .get(&self.name)
+                .is_some_and(|entry| entry.binding.as_deref() == Some(&self.binding))
+        {
+            routes.remove(&self.name);
+        }
+    }
+}
+
 impl Routes {
     pub fn set(&self, name: &str, route: Route) {
         if let Ok(mut routes) = self.0.write() {
-            routes.insert(name.to_owned(), route);
+            routes.insert(
+                name.to_owned(),
+                Entry {
+                    binding: None,
+                    route: Some(route),
+                },
+            );
         }
     }
     pub fn remove(&self, name: &str) {
@@ -36,7 +89,24 @@ impl Routes {
         }
     }
     fn get(&self, name: &str) -> Option<Route> {
-        self.0.read().ok()?.get(name).cloned()
+        self.0.read().ok()?.get(name)?.route.clone()
+    }
+
+    pub(super) fn reserve(&self, name: &str, binding: &str) -> Reservation {
+        if let Ok(mut routes) = self.0.write() {
+            routes.insert(
+                name.to_owned(),
+                Entry {
+                    binding: Some(binding.to_owned()),
+                    route: None,
+                },
+            );
+        }
+        Reservation {
+            routes: self.clone(),
+            name: name.to_owned(),
+            binding: binding.to_owned(),
+        }
     }
 }
 
@@ -186,6 +256,35 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_readiness_reservation_cannot_replace_the_current_route() {
+        let routes = Routes::default();
+        let first = routes.reserve("workspace", "first-binding");
+        let second = routes.reserve("workspace", "second-binding");
+        let value = Route {
+            port: 12345,
+            verify_key: "verify-key".into(),
+            principal: serde_json::from_value(serde_json::json!({
+                "issuer":"https://system.example", "subject":"studio"
+            }))
+            .unwrap(),
+        };
+        assert!(!first.activate(value.clone()));
+        first.cancel();
+        assert!(second.activate(value.clone()));
+        assert_eq!(routes.get("workspace").unwrap().port, 12345);
+        routes.set(
+            "workspace",
+            Route {
+                port: 12346,
+                ..value.clone()
+            },
+        );
+        assert!(!second.activate(value));
+        second.cancel();
+        assert_eq!(routes.get("workspace").unwrap().port, 12346);
+    }
 
     #[tokio::test]
     async fn an_unpublished_route_says_nothing_was_forwarded() {

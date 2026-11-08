@@ -15,8 +15,8 @@ import { SignalMetrics, SignalMetricDetail } from "./SignalMetrics";
 import { SignalTraceDetail, SignalTraces } from "./SignalTraces";
 import { SignalSuggestions, signalMutation } from "./SignalSuggestions";
 import { SignalMore, SignalResults } from "./SignalResults";
-import { useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
-import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
+import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
+import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
 
@@ -38,7 +38,7 @@ const statusOptions = {
 };
 const tabOf = (view: string): SignalTab => view === "issues" ? "incidents" : view === "inference" ? "traces" : view as SignalTab;
 
-export function SignalsPage({ orgId }: { orgId: string }) {
+export function SignalsPage({ orgId, active = true }: { orgId: string; active?: boolean }) {
   const { session } = useAuth();
   const projects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [orgId, session.projects]);
   const [project, setProject] = useProjectSelection(orgId, projects);
@@ -48,29 +48,40 @@ export function SignalsPage({ orgId }: { orgId: string }) {
   const config = projects.find(item => item.id === activeProject);
 
   useEffect(() => {
-    const onHash = () => setRoute(signalsRoute(window.location.hash));
+    if (!active) return;
+    const onHash = () => { if (isSignalsHash(window.location.hash)) setRoute(signalsRoute(window.location.hash)); };
+    onHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [active]);
   useEffect(() => {
+    if (!active || !isSignalsHash(window.location.hash) || signalsRoute(window.location.hash).project !== route.project) return;
     if (route.project && config) setProject(route.project);
-  }, [route.project, config, setProject]);
+  }, [active, route.project, config, setProject]);
   useEffect(() => {
+    if (!active || !isSignalsHash(window.location.hash)) return;
     if (project === previousProject.current) return;
     previousProject.current = project;
     if (project !== route.project) window.location.hash = signalsHash(tabOf(route.view), "", { project });
-  }, [project, route.project, route.view]);
+  }, [active, project, route.project, route.view]);
 
-  return <ProjectSignals key={activeProject} orgId={orgId} project={activeProject} route={route} configured={!!config?.backendProjectId} accessible={!!config} />;
+  return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId} project={activeProject} route={route} configured={!!config?.backendProjectId} accessible={!!config} /></SignalActivity.Provider>;
 }
 
-function ProjectSignals({ orgId, project, route, configured, accessible }: {
+function ProjectSignals({ orgId, project, route, configured, accessible, active }: {
   orgId: string;
   project: string;
   route: Route;
   configured: boolean;
   accessible: boolean;
+  active: boolean;
 }) {
+  const current = useRef({ active, route });
+  current.current = { active, route };
+  useEffect(() => {
+    current.current = { ...current.current, active };
+    return () => { current.current = { ...current.current, active: false }; };
+  }, [active]);
   const view = tabOf(route.view);
   const stacked = useStackedPanes();
   const [range, setRange] = useState("1");
@@ -122,19 +133,21 @@ function ProjectSignals({ orgId, project, route, configured, accessible }: {
   }, [route.view, route.signal]);
 
   const navigate = (nextView: SignalView, signal = "", context = {}) => {
+    if (!current.current.active || !isSignalsHash(window.location.hash)) return;
     setSuggestions(false);
     window.location.hash = signalsHash(nextView, signal, { ...context, project });
   };
   const close = () => navigate(view);
 
   function openSuggestions() {
+    if (!current.current.active || !isSignalsHash(window.location.hash)) return;
     focusSuggestions.current = true;
     setSuggestions(true);
   }
 
   function closeSuggestions() {
     setSuggestions(false);
-    requestAnimationFrame(() => suggestButton.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => { if (current.current.active) suggestButton.current?.focus({ preventScroll: true }); });
   }
 
   async function investigate(input: SignalInvestigation) {
@@ -146,7 +159,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible }: {
     try {
       const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
       setQueued(suggestion);
-      openSuggestions();
+      if (current.current.route === route) openSuggestions();
     } catch (cause) {
       setActionError((cause as Error).message);
       setFailedInvestigation(input);
@@ -190,7 +203,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible }: {
   ];
   const metricWindow = route.start && route.end ? windowForDetail : selectedWindow;
 
-  return <ReorderablePanels scope={`signals:${orgId}`} className="signals-panels">
+  return <ReorderablePanels hidden={!active} scope={`signals:${orgId}`} className="signals-panels">
     <Panel id="list" label="Signals" surface="plain" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
       <ListPanel title="Signals" className="signals-list"
         actions={configured && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
@@ -223,7 +236,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible }: {
       </div>}
       {busy && <p className="signal-evidence" role="status">Requesting investigation…</p>}
       {configured && suggestions ? <SignalSuggestions base={base} project={project} queued={queued} onClose={closeSuggestions}
-        onFocus={focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
+        onFocus={active && focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
         : configured && traceDetails ? <SignalTraceDetail key={detailKey} base={base} traceId={route.signal} window={windowForDetail} selected={route.span}
           onSelect={span => { window.location.hash = signalsHash("traces", route.signal, { ...windowForDetail, project, span: traceSpanKey(span) }); }}
           onClose={close} onInvestigate={input => void investigate(input)} />

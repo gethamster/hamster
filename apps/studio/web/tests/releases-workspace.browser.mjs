@@ -101,6 +101,25 @@ try {
  assert.ok(reads.tracks>warmReads.tracks,'the visible tracks view stays current');
  console.log('Warm tab cycle: 0 additional reads. Inactive views: 0 reads across 10.5 seconds.');
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
+ await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('signed');
+ await page.evaluate(() => { window.retainedChanges = document.querySelector('[aria-label="Search changes"]'); });
+ await page.getByRole('button',{name:'Signals',exact:true}).click();
+ await page.getByRole('tablist',{name:'Signals views'}).waitFor();
+ const inactiveReads = { ...reads };
+ await page.waitForTimeout(5500);
+ assert.deepEqual(reads,inactiveReads,'leaving Releases pauses every retained release view');
+ const returnPaint = await page.evaluate(async () => {
+  const start = performance.now();
+  document.querySelector('nav[aria-label="Releases"] button').click();
+  await new Promise(requestAnimationFrame);
+  await new Promise(requestAnimationFrame);
+  return performance.now() - start;
+ });
+ console.log(`Retained Releases return painted in ${returnPaint.toFixed(1)} ms.`);
+ assert.equal(await page.getByRole('textbox',{name:'Search changes',exact:true}).inputValue(),'signed','returning to Releases preserves its search');
+ assert.equal(await page.evaluate(() => window.retainedChanges === document.querySelector('[aria-label="Search changes"]')),true,'returning reuses the loaded page DOM');
+
+ await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('');
 
  await page.getByRole('textbox',{name:'Search changes',exact:true}).fill('signed');
