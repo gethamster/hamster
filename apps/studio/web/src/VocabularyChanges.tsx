@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { request, post } from "./api";
+import { ApiError, request, post } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
@@ -10,7 +10,7 @@ type Change = { id: string; termId: string; operation: string; origin: string; s
 type Status = { paused: boolean; capture: boolean; lastRunAt?: string | null; nextDueAt?: string | null; held: { name: string; reason: string }[]; runs: { runId: string; mode: string; state: string; createdAt: string; summary?: any }[] };
 
 /** The Vocabulary changed feed: every applied change, with Undo, Not a term and Correct. */
-export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectId: string; onClose: () => void; onOpenTerm: (id: string) => void }) {
+export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = true }: { projectId: string; active?: boolean; onClose: () => void; onOpenTerm: (id: string) => void }) {
   const [changes, setChanges] = useState<Change[] | null>(null);
   const [canEdit, setCanEdit] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
@@ -19,14 +19,19 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm }: { projectI
   const [correcting, setCorrecting] = useState<Change | null>(null);
   const [reload, setReload] = useState(0);
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     void Promise.all([
       request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
       request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
-    ]).then(([loaded, current]) => { setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
-      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable."); });
+    ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
+      .catch(failure => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setChanges(null); setStatus(null); setCanEdit(false); }
+        setError(failure instanceof Error ? failure.message : "The vocabulary feed is unavailable.");
+      });
     return () => controller.abort();
-  }, [projectId, reload]);
+  }, [projectId, reload, active]);
   async function act(key: string, path: string, body: unknown = {}) {
     setPending(key); setError("");
     try { await post(path, body); setCorrecting(null); setReload(v => v + 1); }

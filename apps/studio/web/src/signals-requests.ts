@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { request } from "./api";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { ApiError, request } from "./api";
+
+export const SignalActivity = createContext(true);
 
 export function useSignalRead<T>(url: string | null, pollMs = 0) {
+  const active = useContext(SignalActivity);
   const [result, setResult] = useState<{ url: string; data: T | null; error: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!url) return;
+    if (!url || !active) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function load(path: string) {
@@ -15,7 +18,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
         if (!controller.signal.aborted) setResult({ url: path, data, error: "" });
       } catch (cause) {
         if (!controller.signal.aborted) {
-          setResult(previous => ({ url: path, data: previous?.url === path ? previous.data : null, error: (cause as Error).message }));
+          setResult(previous => ({ url: path, data: !(cause instanceof ApiError && [401, 403].includes(cause.status)) && previous?.url === path ? previous.data : null, error: (cause as Error).message }));
         }
       } finally {
         if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path), pollMs);
@@ -23,7 +26,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
     }
     void load(url);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [url, attempt, pollMs]);
+  }, [url, attempt, pollMs, active]);
 
   const data = result?.url === url ? result.data : null;
   const error = result?.url === url ? result.error : "";
@@ -34,6 +37,7 @@ type Collection = "items" | "spans";
 type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null };
 
 export function useSignalPages<T>(url: string | null, collection: Collection = "items") {
+  const active = useContext(SignalActivity);
   const first = useSignalRead<Page<T>>(url);
   const [more, setMore] = useState<{ first: Page<T>; items: T[]; cursor: string | null; error: string } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -45,10 +49,10 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
   useEffect(() => () => {
     pending.current?.abort();
     pending.current = null;
-  }, [url, first.data]);
+  }, [url, first.data, active]);
 
   async function next() {
-    if (!url || !first.data || !cursor || pending.current) return;
+    if (!active || !url || !first.data || !cursor || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setLoadingMore(true);

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, Circle, X } from 'lucide-react';
-import { request } from './api';
+import { ApiError, request } from './api';
 import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { EmptyList } from './components/EmptyList';
@@ -25,7 +25,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  async function refresh(signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
   try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted)setError((failure as Error).message)}
+  catch(failure){if(current===generation.current&&!signal?.aborted){if(failure instanceof ApiError&&[401,403].includes(failure.status))setData(null);setError((failure as Error).message)}}
   finally{if(current===generation.current){pending.current=false;setBusy(false)}}
  }
  useEffect(() => {

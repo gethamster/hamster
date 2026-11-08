@@ -1,3 +1,4 @@
+import { ApiError } from './api';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useRef, useState } from 'react';
@@ -63,7 +64,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
       refreshed.current = { key: selected ?? '', at: Date.now() };
       setError('');
     } catch (failure) {
-      if (!signal?.aborted && alive.current && current === generation.current) setError((failure as Error).message);
+      if (!signal?.aborted && alive.current && current === generation.current) {
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setData(null); setDetails({}); setForm(null); setChecks(''); }
+        setError((failure as Error).message);
+      }
     } finally {
       if (current === generation.current) pending.current = false;
     }

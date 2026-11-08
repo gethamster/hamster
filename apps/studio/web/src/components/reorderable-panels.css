@@ -175,7 +175,7 @@
   height: var(--page-shell-height);
   min-height: 0;
 }
-.page-shell:has(.reorderable-panels.is-split) {
+.page-shell:has(.reorderable-panels.is-split:not([hidden])) {
   padding: var(--space-3) var(--space-4) var(--space-4);
 }
 .page-shell:has(.workspace-panes:not([hidden])) > .detail-pane,
@@ -233,7 +233,7 @@
   .workspace-panes .artifact-document-scroll {
     overscroll-behavior: auto;
   }
-  .page-shell:has(.reorderable-panels.is-split),
+  .page-shell:has(.reorderable-panels.is-split:not([hidden])),
   .page-shell:has(.workspace-panes:not([hidden])) {
     padding: var(--space-2);
   }
