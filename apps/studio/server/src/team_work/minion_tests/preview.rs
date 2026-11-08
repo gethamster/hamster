@@ -569,14 +569,43 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     // preview holds the next request for a fresh 60 minutes.
     let mut tx = pool.begin().await?;
     used(1, 61).execute(&mut *tx).await?;
-    assert!(admission_ready(&mut tx, t.thread).await?);
+    delivered(&mut tx, t.thread).await?;
     assert!(
         request_suspension(&mut tx, &gen1, &request).await?,
         "a delivered turn ends the earlier hold"
     );
     tx.rollback().await?;
-    // A request racing that admission is held without starting a hold: waiting on the
-    // admission would start one as the turn starts, which a long turn then outlasts.
+    // A delivery that fails to send runs no turn, so the hold it was admitted under
+    // stands: its retries cannot keep restarting the 60 minutes.
+    used(1, 30).execute(pool).await?;
+    let (lifecycle, progress): (String, String) =
+        sqlx::query_as("SELECT state,progress FROM team_work WHERE thread_id=$1")
+            .bind(t.thread)
+            .fetch_one(pool)
+            .await?;
+    let failing = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,next_attempt_at) VALUES($1,$2,'unsent',now()-interval '1 day')")
+        .bind(failing).bind(t.thread).execute(pool).await?;
+    let dispatched = crate::team_work::dispatch_one(state).await;
+    let (attempts, hold): (i32, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT d.attempts,e.preview_hold_started_at FROM team_deliveries d JOIN team_delivery_environments e USING(thread_id) WHERE d.id=$1")
+        .bind(failing).fetch_one(pool).await?;
+    assert_eq!(
+        attempts, 1,
+        "the failing delivery was attempted: {dispatched:?}"
+    );
+    assert!(hold.is_some(), "a failed send keeps the hold");
+    sqlx::query("DELETE FROM team_deliveries WHERE id=$1")
+        .bind(failing)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_work SET state=$2,progress=$3 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(lifecycle)
+        .bind(progress)
+        .execute(pool)
+        .await?;
+    // A request racing a delivery being sent is held without starting a hold: waiting on
+    // the delivery would start one as its turn starts, which a long turn then outlasts.
     used(1, 61).execute(pool).await?;
     let mut admitting = pool.begin().await?;
     assert!(admission_ready(&mut admitting, t.thread).await?);
@@ -588,9 +617,10 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     .await;
     assert!(
         matches!(racing, Ok(Ok(true))),
-        "a request racing an admission is held: {racing:?}"
+        "a request racing a delivery is held: {racing:?}"
     );
     tx.commit().await?;
+    delivered(&mut admitting, t.thread).await?;
     admitting.commit().await?;
     let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
         "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",

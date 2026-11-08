@@ -178,15 +178,21 @@ pub(super) async fn connect(
             org,
         )
         .await
-        .map_err(|error| {
-            tracing::warn!(%error,"provider connection failed");
-            if matches!(error, crate::sandbox_access::Error::ExecutionScopeMismatch) {
-                return AppError::Unavailable("This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".into());
-            }
-            AppError::Unavailable(
-                "Could not connect this provider. Check the credentials and retry.".into(),
-            )
-        })
+        .map_err(connection_error)
+}
+
+pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError {
+    tracing::warn!(%error, "provider connection failed");
+    let message = match error {
+        crate::sandbox_access::Error::ExecutionScopeMismatch => {
+            "This provider uses a different execution scope. Disconnect it and create a new connection for this installation."
+        }
+        crate::sandbox_access::Error::Status(tonic::Code::ResourceExhausted) => {
+            "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect."
+        }
+        _ => "Could not connect this provider. Check the credentials and retry.",
+    };
+    AppError::Unavailable(message.into())
 }
 pub(super) async fn select(state: &AppState, id: Uuid) -> AppResult<()> {
     activate(state, id, false).await

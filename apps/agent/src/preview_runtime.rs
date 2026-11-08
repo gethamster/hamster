@@ -242,7 +242,7 @@ where
         }
         match suspend().await {
             Ok(requested) if requested["held"] == true => {
-                tracing::info!("Idle suspension held while a preview is in use");
+                tracing::info!("Idle suspension held for now; asking again");
                 sleep(POLL).await;
             }
             Ok(_) => {

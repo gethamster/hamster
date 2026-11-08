@@ -653,7 +653,7 @@ pub async fn execute(
                 return Ok(
                     json!({"held":true,"draftPublished":false,"receipt":requested["receipt"],
                     "sandboxId":binding.sandbox_id,"codeCheckpoint":requested["codeCheckpoint"],
-                    "note":"Suspension is held while a member views this thread's preview. Nothing else to do: the runtime suspends this thread once the preview is idle."}),
+                    "note":"Suspension is held for now (a preview is in use or the thread is about to run again). Nothing else to do: the runtime suspends this thread once it is idle."}),
                 );
             }
             return Ok(
@@ -965,7 +965,7 @@ pub async fn execute(
 /// it saves the code and requests suspension; the owner stops it after acknowledgement.
 /// `draft_checkpoint` is the digest of the private working copy, or none when this
 /// process saved none. Studio answers `{"held":true}` instead while a member is using
-/// one of the thread's previews.
+/// one of the thread's previews, or while it is updating the thread's environment.
 pub async fn request_suspension(
     client: &StudioClient,
     binding: &crate::minion::Binding,
