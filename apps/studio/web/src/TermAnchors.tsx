@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { request } from "./api";
+import { ApiError, request } from "./api";
 
 type Resolved = { anchor: string; resolution: "resolved" | "dangling" | "invalid" | "unknown"; repo?: string; commit?: string; detail?: string };
 const LABEL: Record<Resolved["resolution"], string> = {
@@ -10,16 +10,21 @@ const LABEL: Record<Resolved["resolution"], string> = {
 };
 
 /** Whether each code anchor a term names still exists in the newest inventory. */
-export function TermAnchors({ projectId, termId }: { projectId: string; termId: string }) {
+export function TermAnchors({ projectId, termId, active = true }: { projectId: string; termId: string; active?: boolean }) {
   const [anchors, setAnchors] = useState<Resolved[] | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     void request<{ anchors: Resolved[] }>(`/api/v1/projects/${projectId}/vocabulary/terms/${termId}/anchors`, { signal: controller.signal })
-      .then(value => setAnchors(value.anchors))
-      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "Anchors are unavailable."); });
+      .then(value => { if (!controller.signal.aborted) { setAnchors(value.anchors); setError(""); } })
+      .catch(failure => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) setAnchors(null);
+        setError(failure instanceof Error ? failure.message : "Anchors are unavailable.");
+      });
     return () => controller.abort();
-  }, [projectId, termId]);
+  }, [projectId, termId, active]);
   if (error) return <p role="alert">{error}</p>;
   if (!anchors?.length) return null;
   return <section className="term-anchors" aria-label="Anchors">

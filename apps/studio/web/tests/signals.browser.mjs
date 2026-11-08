@@ -24,16 +24,38 @@ const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate que
 let proposal;
 const traceRequests = [];
 const metricRequests = [];
-const base = "/api/v1/organizations/org-1/projects/project-1/telemetry";
+const base = "/api/v1/organizations/org-1/projects/11111111-1111-4111-8111-111111111111/telemetry";
 let releaseRead = false;
+let telemetryReads = 0;
+const projectId = "11111111-1111-4111-8111-111111111111";
+const documentId = "22222222-2222-4222-8222-222222222222";
+const revision = "33333333-3333-4333-8333-333333333333";
+const document = { id: documentId, path: "guidance/latency.md", title: "Latency guidance", type: "guidance", standing: "proposed", revision, content: "Keep interaction acknowledgment fast." };
+let releaseDecision;
+const decisionGate = new Promise(resolve => { releaseDecision = resolve; });
+let releaseKnowledge;
+const knowledgeGate = new Promise(resolve => { releaseKnowledge = resolve; });
+let holdKnowledge = false;
+let denyKnowledge = false;
+
 
 await page.route("**/api/**", route => reply(route, []));
 await page.route("**/auth/session", route => reply(route, {
   user: { id: "owner", name: "Owner" }, csrfToken: "fixture",
   organizations: [{ id: "org-1", name: "Fixture" }],
-  projects: [{ id: "project-1", orgId: "org-1", name: "Studio", backendProjectId: "bound-project" }],
+  projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project" }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
 }));
+await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
+await page.route("**/knowledge/**", async route => {
+  const path = new URL(route.request().url()).pathname;
+  if (path.endsWith("/decisions")) { await decisionGate; return reply(route, {}); }
+  if (holdKnowledge) await knowledgeGate;
+  if (denyKnowledge) return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "Knowledge access removed." }) });
+  if (path.endsWith(documentId)) return reply(route, { document, revision, head: revision, canDecide: true, canEdit: false, links: { outgoing: [], backlinks: [], unresolved: [] }, history: [], receipts: [] });
+  return reply(route, { documents: [document] });
+});
 await page.route(url => url.pathname.startsWith(base), async route => {
+  if (route.request().method() === "GET") telemetryReads++;
   const url = new URL(route.request().url());
   const params = Object.fromEntries(url.searchParams);
   const path = url.pathname.slice(base.length);
@@ -97,8 +119,42 @@ try {
   await tabs.waitFor();
   assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Incidents"]);
   await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  const initialPadding = await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding);
   const first = traceRequests.at(-1);
   assert.equal(Date.parse(first.end) - Date.parse(first.start), 3600000);
+
+  await page.evaluate(() => { window.retainedTrace = document.querySelector('[aria-label="Open POST /jobs"]'); });
+  await page.getByRole("button", { name: "Knowledge", exact: true }).click();
+  await page.getByRole("button", { name: "Latency guidance", exact: true }).click();
+  await page.getByRole("textbox", { name: "Search knowledge" }).fill("guidance");
+  await page.getByRole("button", { name: "Review proposal", exact: true }).click();
+  await page.getByRole("button", { name: "Use as guidance", exact: true }).click();
+  const decision = page.waitForResponse(response => response.url().endsWith("/knowledge/decisions"));
+  await page.getByRole("button", { name: "Signals", exact: true }).click();
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  assert.equal(await page.evaluate(() => window.retainedTrace === document.querySelector('[aria-label="Open POST /jobs"]')), true, "Signals preserves the loaded row DOM while inactive");
+  assert.equal(await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding), initialPadding, "hidden Knowledge panes do not change the active page layout");
+  releaseDecision();
+  await decision;
+  await page.waitForTimeout(100);
+  assert.ok(new URL(page.url()).hash.startsWith("#signals"), "a hidden Knowledge mutation must not take over navigation");
+  holdKnowledge = true;
+  const returnPaint = await page.evaluate(async () => {
+    const start = performance.now();
+    document.querySelector('nav[aria-label="Knowledge"] button').click();
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return performance.now() - start;
+  });
+  console.log(`Retained Knowledge return painted in ${returnPaint.toFixed(1)} ms with revalidation held.`);
+  assert.equal(await page.getByRole("textbox", { name: "Search knowledge" }).inputValue(), "guidance", "Knowledge keeps its search while revalidation is pending");
+  await page.getByRole("button", { name: "Use as guidance", exact: true }).waitFor();
+  assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).isVisible(), true, "the loaded document remains visible without waiting for revalidation");
+  denyKnowledge = true;
+  releaseKnowledge();
+  await page.getByText("Knowledge access removed.", { exact: true }).first().waitFor();
+  assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).count(), 0, "authorization denial discards retained document content");
+  await page.getByRole("button", { name: "Signals", exact: true }).click();
 
   const search = page.getByRole("textbox", { name: "Search traces" });
   const slow = page.waitForRequest(request => new URL(request.url()).searchParams.get("q") === "slow");
@@ -139,6 +195,12 @@ try {
   assert.equal(releaseRead, true);
   await page.getByRole("button", { name: "Close incident", exact: true }).waitFor();
   assert.equal(await page.getByText("Recovery observed", { exact: true }).count(), 0);
+  await page.getByRole("button", { name: "Knowledge", exact: true }).click();
+  const inactiveReads = telemetryReads;
+  await page.waitForTimeout(10500);
+  assert.equal(telemetryReads, inactiveReads, "inactive Signals cancels telemetry polling");
+  await page.getByRole("button", { name: "Signals", exact: true }).click();
+  await page.getByText("Deployment verified", { exact: true }).waitFor();
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("button", { name: "View trace" }).click();
   await page.getByText("First token", { exact: true }).waitFor();
@@ -148,6 +210,12 @@ try {
   await page.getByRole("button", { name: "Close trace" }).click();
   await tabs.waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await page.getByRole("combobox", { name: "Project", exact: true }).click();
+  await page.getByRole("option", { name: "Empty project", exact: true }).click();
+  await page.getByText("Telemetry isn’t configured for this project.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Open POST /jobs" }).count(), 0, "changing projects discards retained telemetry");
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("project"), "44444444-4444-4444-8444-444444444444", "the old Signals route cannot undo project selection");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

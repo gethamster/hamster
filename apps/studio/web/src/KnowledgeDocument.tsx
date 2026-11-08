@@ -18,8 +18,8 @@ type View = "document" | "activity" | "people" | "links" | "review";
 const DocumentIdIcon = createLucideIcon("DocumentId", [
   ["path", { d: "M5 6v12M2 6h6M2 18h6M12 6v12h3a6 6 0 0 0 0-12z", key: "id" }],
 ]);
-export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide }: {
-  view: DocumentView; projectId: string; onClose: () => void; onSaved: (view: DocumentView) => void;
+export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide, active = true }: {
+  view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
   rationale: string; setRationale: (value: string) => void; pending: boolean;
   open: (id: string, revision?: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
 }) {
@@ -51,7 +51,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
       {view.document.term && <TermFacts term={view.document.term} />}
-      {view.document.term && view.document.term.represents.length > 0 && <TermAnchors projectId={projectId} termId={view.document.id} />}
+      {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       {!atHead && <div className="document-history-notice"><span>Historical version</span><Button variant="ghost" size="sm" onClick={() => open(view.document.id)}>View current</Button></div>}
       {decidable && <div className="document-history-notice" role="status"><span>Proposal waiting for your decision</span><Button variant="secondary" size="sm" onClick={() => setSection("review")}>Review and decide</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"

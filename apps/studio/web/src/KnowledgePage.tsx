@@ -1,10 +1,10 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { useEffect, useState, useRef } from "react";
-import { apiSession, request, post, operationId } from "./api";
+import { ApiError, apiSession, request, post, operationId } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
-import { knowledgeRoute, knowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults, STANDING_GROUPS } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, standingLabel, knowledgeListPaths, mergeKnowledgeResults, STANDING_GROUPS } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
@@ -29,7 +29,7 @@ function kindMatches(item: Summary, kinds: string[]) {
 const standings = [["", "All"], ...STANDING_GROUPS];
 
 /** Browse canonical OKF documents and open their content in the shared panels. */
-export function KnowledgePage({ orgId }: { orgId?: string }) {
+export function KnowledgePage({ orgId, active = true }: { orgId?: string; active?: boolean }) {
   const [route, setRoute] = useState(() => knowledgeRoute(window.location.hash));
   const [projects, setProjects] = useState<{ id: string; name: string }[]>(() =>
     (apiSession()?.projects || []).filter(project => !orgId || project.orgId === orgId));
@@ -49,22 +49,35 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
   const [docError, setDocError] = useState("");
   const [pending, setPending] = useState(false);
   const [reload, setReload] = useState(0);
+  const loadedDocument = useRef("");
+  const current = useRef({ active, route });
+  current.current = { active, route };
+  useEffect(() => {
+    current.current = { ...current.current, active };
+    return () => { current.current = { ...current.current, active: false }; };
+  }, [active]);
 
   useEffect(() => {
-    const onHash = () => setRoute(knowledgeRoute(window.location.hash));
+    if (!active) return;
+    const onHash = () => { if (isKnowledgeHash(window.location.hash)) setRoute(knowledgeRoute(window.location.hash)); };
+    onHash();
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [active]);
   useEffect(() => {
-    void request<{ id: string; name: string }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`)
-      .then(items => {
-        setProjects(items);
-
-      })
-      .catch(failure => setListError(failure instanceof Error ? failure.message : "Projects are unavailable."));
-  }, [orgId]);
+    if (!active) return;
+    const controller = new AbortController();
+    void request<{ id: string; name: string }[]>(`/api/v1/projects${orgId ? `?orgId=${encodeURIComponent(orgId)}` : ""}`, { signal: controller.signal })
+      .then(items => { if (!controller.signal.aborted) setProjects(items); })
+      .catch(failure => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setProjects([]); setResults([]); setView(null); }
+        setListError(failure instanceof Error ? failure.message : "Projects are unavailable.");
+      });
+    return () => controller.abort();
+  }, [orgId, active]);
   useEffect(() => {
-    if (!projects.length) return;
+    if (!active || !isKnowledgeHash(window.location.hash) || knowledgeRoute(window.location.hash).project !== route.project || !projects.length) return;
     if (route.project && projects.some(project => project.id === route.project)) {
       if (lastRouteProject.current !== route.project) {
         lastRouteProject.current = route.project;
@@ -74,30 +87,39 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
       lastRouteProject.current = null;
       window.location.hash = knowledgeHash({ project: selectedProject });
     }
-  }, [route.project, projects, selectedProject, selectProject]);
+  }, [active, route.project, projects, selectedProject, selectProject]);
   useEffect(() => {
-    if (!route.project) return;
+    if (!active || !route.project) return;
     const controller = new AbortController();
     const paths = knowledgeListPaths(route.project, query, standing);
     void Promise.all(paths.map(path => request<{ results?: Summary[]; documents?: Summary[] }>(path, { signal: controller.signal })))
         .then(values => { if (!controller.signal.aborted) { setResults(mergeKnowledgeResults(values, !!query.trim())); setListError(""); } })
-        .catch(failure => { if (!controller.signal.aborted) setListError(failure instanceof Error ? failure.message : "Search failed."); });
+        .catch(failure => {
+          if (controller.signal.aborted) return;
+          if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setResults([]); setView(null); }
+          setListError(failure instanceof Error ? failure.message : "Search failed.");
+        });
     return () => controller.abort();
-  }, [route.project, query, standing, reload]);
+  }, [active, route.project, query, standing, reload]);
   useEffect(() => {
-    setView(null);
+    if (!active) return;
+    const documentKey = `${route.project}:${route.doc}:${route.revision || "current"}`;
+    if (loadedDocument.current !== documentKey) { setView(null); setRationale(""); }
     setDocError("");
     if (!route.project || !route.doc) return;
-    setRationale("");
     const controller = new AbortController();
     const revision = route.revision ? `?revision=${route.revision}` : "";
     void request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${route.doc}${revision}`, { signal: controller.signal })
-      .then(value => { setView(value); setDocError(""); })
-      .catch(failure => { if (!controller.signal.aborted) setDocError(failure instanceof Error ? failure.message : "The document is unavailable."); });
+      .then(value => { if (!controller.signal.aborted) { loadedDocument.current = documentKey; setView(value); setDocError(""); } })
+      .catch(failure => {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && [401, 403].includes(failure.status)) setView(null);
+        setDocError(failure instanceof Error ? failure.message : "The document is unavailable.");
+      });
     return () => controller.abort();
-  }, [route.project, route.doc, route.revision, reload]);
+  }, [active, route.project, route.doc, route.revision, reload]);
 
-  const open = (doc: string, revision?: string) => { window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
+  const open = (doc: string, revision?: string) => { if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return; window.location.hash = knowledgeHash({ project: route.project, doc, revision }); };
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDocError("Keep the reason to 4,000 bytes or fewer."); return; }
@@ -105,14 +127,14 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
     try {
       await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
-      window.location.hash = knowledgeHash({ project: route.project, doc: view.document.id });
+      if (current.current.active && current.current.route === route && isKnowledgeHash(window.location.hash)) window.location.hash = knowledgeHash({ project: route.project, doc: view.document.id });
       setReload(value => value + 1);
     } catch (failure) { setDocError(failure instanceof Error ? failure.message : "The decision was not recorded."); }
     finally { setPending(false); }
   }
 
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project }); };
-  return <ReorderablePanels scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
+  return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
     <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" contentWidth="standard" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
         actions={<>
@@ -133,11 +155,11 @@ export function KnowledgePage({ orgId }: { orgId?: string }) {
       </ListPanel>
     </Panel>
     <Panel id="vocabulary" label="Vocabulary changed" hidden={!feed || !route.project} minWidth={320}>
-      {feed && route.project && <VocabularyChanges key={route.project} projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
+      {feed && route.project && <VocabularyChanges active={active} key={route.project} projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={id => { setCreating(false); open(id); }} />}
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={320}>
       {creating && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { setCreating(false); setStanding([]); setQuery(""); setReload(value => value + 1); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <><KnowledgeDocument key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+        : view && view.document.id === route.doc && route.project ? <><KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
           onSaved={updated => { setView(updated); setResults(items => items.map(item => item.id === updated.document.id ? { ...item, title: updated.document.title, revision: updated.revision } : item)); }}
           rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
           {docError && <p role="alert">{docError}</p>}</>

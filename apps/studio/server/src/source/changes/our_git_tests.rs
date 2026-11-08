@@ -56,31 +56,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let branch = format!("threads/{thread}");
     git(&repo, &["checkout", "-q", "-b", &branch])?;
     let head = commit(&repo, "first change")?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
-    let executable = git(&repo, &["--exec-path"])?;
-    let network_log = tempfile::tempfile()?;
-    let mut daemon = tokio::process::Command::new(FsPath::new(&executable).join("git-daemon"))
-        .args([
-            "--export-all",
-            "--reuseaddr",
-            "--verbose",
-            "--listen=127.0.0.1",
-        ])
-        .arg(format!("--port={port}"))
-        .arg(format!("--base-path={}", root.path().display()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(network_log.try_clone()?))
-        .kill_on_drop(true)
-        .spawn()?;
-    let address = format!("127.0.0.1:{port}");
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while tokio::net::TcpStream::connect(&address).await.is_err() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    let (remote, server, network_requests) =
+        http_fixture(root.path().to_path_buf(), repo.clone()).await?;
     sqlx::query(
         "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Source changes','source-changes')",
     )
@@ -97,14 +74,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)").bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":"Fix login"})).execute(&pool).await?;
     let key = repository.simple().to_string();
-    let remote = format!("git://{address}/repo");
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
         .bind(repository).bind(format!("source-{repository}")).bind(org).bind(actor)
         .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
     sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
     sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
         .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
-    // Listing twenty changed threads must transfer their shared Git objects only once.
+    // Listing twenty changed threads uses metadata and transfers no Git objects.
     let mut other_branches = Vec::new();
     for index in 0..19 {
         let other = Uuid::new_v4();
@@ -122,7 +98,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         user_id: actor,
         session_id: Uuid::new_v4(),
     };
-    let started = std::time::Instant::now();
     let discovered = changes::list(
         State(state.clone()),
         user,
@@ -131,19 +106,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?
     .0;
-    use std::io::{Read, Seek};
-    let mut log = network_log.try_clone()?;
-    log.rewind()?;
-    let mut requests = String::new();
-    log.read_to_string(&mut requests)?;
     assert_eq!(
-        requests.matches("Request upload-pack").count(),
-        2,
-        "{requests}"
-    );
-    eprintln!(
-        "20-thread discovery: {:?}, 2 Git connections",
-        started.elapsed()
+        network_requests.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "discovery reads metadata without transferring Git objects"
     );
     let discovered = discovered["changes"].as_array().unwrap();
     assert_eq!(discovered.len(), 20);
@@ -242,15 +208,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let tree = git(&repo, &["rev-parse", &format!("{base}^{{tree}}")])?;
     sqlx::query("INSERT INTO source_merged_revisions(id,project_id,provider,repository_id,branch_ref,commit_sha,tree_sha,approval_reference,merged_at) VALUES($1,$2,'our_git',$3,'refs/heads/main',$4,$5,'our_git:import:fixture',now())")
         .bind(accepted).bind(project).bind(repository.to_string()).bind(&base).bind(tree).execute(&pool).await?;
-    let count_requests = || -> anyhow::Result<usize> {
-        let mut log = network_log.try_clone()?;
-        log.rewind()?;
-        let mut requests = String::new();
-        log.read_to_string(&mut requests)?;
-        Ok(requests.matches("Request upload-pack").count())
-    };
+    let count_requests =
+        || Ok::<usize, anyhow::Error>(network_requests.load(std::sync::atomic::Ordering::SeqCst));
     let requests_before = count_requests()?;
-    let started = std::time::Instant::now();
     let history = changes::list(
         State(state.clone()),
         user,
@@ -260,10 +220,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(count_requests()?, requests_before);
-    eprintln!(
-        "Recorded changes: {:?}, 0 Git connections",
-        started.elapsed()
-    );
     assert!(
         history["changes"]
             .as_array()
@@ -291,6 +247,183 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await,
         Err(AppError::NotFound)
     ));
-    daemon.kill().await?;
+    server.abort();
     Ok(())
+}
+
+#[derive(Clone)]
+struct HttpFixture {
+    root: std::path::PathBuf,
+    repo: std::path::PathBuf,
+    git_requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+async fn http_fixture(
+    root: std::path::PathBuf,
+    repo: std::path::PathBuf,
+) -> anyhow::Result<(
+    String,
+    tokio::task::JoinHandle<()>,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+)> {
+    let git_requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let state = HttpFixture {
+        root,
+        repo,
+        git_requests: git_requests.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            axum::Router::new().fallback(source_http).with_state(state),
+        )
+        .await
+        .unwrap();
+    });
+    Ok((
+        format!("http://{address}/fixture/repo.git"),
+        server,
+        git_requests,
+    ))
+}
+
+async fn source_http(
+    State(state): State<HttpFixture>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        != Some("Bearer source-review-fixture")
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let path = request.uri().path().to_owned();
+    let query = request.uri().query().unwrap_or("").to_owned();
+    if let Some(operation) = path.strip_prefix("/fixture/repo/api/") {
+        let params: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        let result = if operation == "refs/branches" {
+            metadata_refs(&state.repo, &params)
+        } else if operation == "commits" {
+            metadata_commits(&state.repo, &params)
+        } else {
+            return axum::http::StatusCode::NOT_FOUND.into_response();
+        };
+        return match result {
+            Ok(value) => Json(value).into_response(),
+            Err(_) => axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        };
+    }
+    state
+        .git_requests
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let method = request.method().as_str().to_owned();
+    let content_type = request
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
+        Ok(body) => body,
+        Err(_) => return axum::http::StatusCode::BAD_REQUEST.into_response(),
+    };
+    let output = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        use std::io::Write;
+        let executable = git(&state.repo, &["--exec-path"])?;
+        let mut child = Command::new(FsPath::new(&executable).join("git-http-backend"))
+            .env("GIT_PROJECT_ROOT", &state.root)
+            .env("GIT_HTTP_EXPORT_ALL", "1")
+            .env("REQUEST_METHOD", method)
+            .env("QUERY_STRING", query)
+            .env("PATH_INFO", path.replace("/fixture/repo.git", "/repo"))
+            .env("CONTENT_TYPE", content_type)
+            .env("CONTENT_LENGTH", body.len().to_string())
+            .env("REMOTE_USER", "source")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(&body)?;
+        Ok(child.wait_with_output()?.stdout)
+    })
+    .await;
+    let Ok(Ok(output)) = output else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Some(boundary) = output.windows(4).position(|v| v == b"\r\n\r\n") else {
+        return axum::http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let mut response = axum::response::Response::builder();
+    for line in String::from_utf8_lossy(&output[..boundary]).split("\r\n") {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("status") {
+                if let Some(code) = value
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<u16>().ok())
+                {
+                    response = response.status(code);
+                }
+            } else {
+                response = response.header(name, value.trim());
+            }
+        }
+    }
+    response
+        .body(axum::body::Body::from(output[boundary + 4..].to_vec()))
+        .unwrap()
+}
+
+fn metadata_refs(
+    repo: &FsPath,
+    params: &std::collections::HashMap<String, String>,
+) -> anyhow::Result<Value> {
+    let output = git(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=refname",
+            "--format=%(refname:strip=2) %(objectname)",
+            "refs/heads/",
+        ],
+    )?;
+    let prefix = params.get("prefix").map(String::as_str).unwrap_or("");
+    let after = params.get("after").map(String::as_str).unwrap_or("");
+    let n = params.get("n").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let mut refs: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| name.starts_with(prefix) && *name > after)
+        .map(|(name, sha)| json!({"name":name,"sha":sha}))
+        .collect();
+    let more = refs.len() > n;
+    refs.truncate(n);
+    Ok(json!({"refs":refs,"more":more}))
+}
+
+fn metadata_commits(
+    repo: &FsPath,
+    params: &std::collections::HashMap<String, String>,
+) -> anyhow::Result<Value> {
+    let reference = params
+        .get("ref")
+        .ok_or_else(|| anyhow::anyhow!("missing ref"))?;
+    let output = git(repo, &["log", "--format=%H %P", "-n", "200", reference])?;
+    let commits: Vec<_> = output
+        .lines()
+        .map(|line| {
+            let mut parts = line.split_whitespace();
+            let sha = parts.next().unwrap();
+            json!({"sha":sha,"parents":parts.collect::<Vec<_>>()})
+        })
+        .collect();
+    Ok(json!({"sha":git(repo, &["rev-parse", reference])?,"commits":commits,"more":false}))
 }
