@@ -181,12 +181,15 @@ mod tests {
             format!("https://studio.example/#thread={thread_id}")
         );
         let shot = Uuid::new_v4();
-        let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"label":"after","path":format!("/api/v1/threads/{thread_id}/screenshots/{shot}")}],
+        let mut status = json!({"threadId":thread_id,"screenshots":[{"id":shot,"index":0,"caption":"Saved plan","side":"after","path":format!("/api/v1/threads/{thread_id}/screenshots/{shot}")}],
             "previews":[{"port":5173,"active":true,"canOpen":true},{"port":3000,"active":false,"canOpen":true},{"port":4000,"active":true,"canOpen":false},{"port":80,"active":true,"canOpen":true}]});
         annotate("team.get", &mut status, ORIGIN, project);
         assert_eq!(status["studioUrl"], threads[0]["studioUrl"]);
         // A walkthrough image is never a URL or path the model can render: only the card draws it.
-        assert_eq!(status["screenshots"][0], json!({"id":shot,"label":"after"}));
+        assert_eq!(
+            status["screenshots"][0],
+            json!({"id":shot,"index":0,"caption":"Saved plan","side":"after"})
+        );
         assert_eq!(
             status["previews"][0]["url"],
             format!("https://studio.example/sandbox-previews/open/{thread_id}/5173")

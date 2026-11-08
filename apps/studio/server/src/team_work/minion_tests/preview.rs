@@ -893,13 +893,6 @@ pub(super) async fn runtime_after_wake(
         .bind(t.conversation)
         .execute(pool)
         .await?;
-    // SAFETY: this ignored contract test runs alone in its own process invocation.
-    unsafe {
-        std::env::set_var(
-            "STUDIO_SANDBOX_PREVIEW_URL",
-            "http://sandbox-preview.contract",
-        )
-    };
     let declared = declare(3000, "p-wake");
     // A generation that does not match is refused by the handler, after authority.
     let suspend = json!({"operationId":"runtime-suspend","generation":winner["generation"].as_i64().unwrap() + 1,
@@ -930,7 +923,6 @@ pub(super) async fn runtime_after_wake(
             );
         }
     }
-    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
     sqlx::query("UPDATE agent_conversations SET harness_session_id='minion-session' WHERE id=$1")
         .bind(t.conversation)
         .execute(pool)

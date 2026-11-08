@@ -48,6 +48,11 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
         std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
+        // The installation offers previews, so a minion may declare one (`team.preview`).
+        std::env::set_var(
+            "STUDIO_SANDBOX_PREVIEW_URL",
+            "http://sandbox-preview.contract",
+        );
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();
