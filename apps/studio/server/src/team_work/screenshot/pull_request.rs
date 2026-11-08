@@ -147,9 +147,11 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// `body` with its marked section replaced by `section`, or with `section` appended.
+/// `body` with its marked section replaced by `section`, or with `section` appended. The
+/// section is the last START and the first END after it, so a START whose END a person
+/// deleted pairs with nothing and their text after it is kept.
 fn with_section(body: &str, section: &str) -> String {
-    if let Some(start) = body.find(START)
+    if let Some(start) = body.rfind(START)
         && let Some(end) = body[start..].find(END)
     {
         let end = start + end + END.len();
@@ -239,6 +241,24 @@ mod tests {
             "a later completion replaces only its own section"
         );
         assert_eq!(with_section("", &after), after);
+    }
+
+    #[test]
+    fn a_section_missing_its_end_never_takes_the_person_text_after_it() {
+        let first = section(&[image(0, "Gray button", None)]);
+        let unclosed = format!(
+            "## What changed\n\n{}\n\n## Notes\n\nKept.",
+            first.strip_suffix(END).unwrap()
+        );
+        let after = section(&[image(0, "Green button", None)]);
+        let appended = with_section(&unclosed, &after);
+        assert_eq!(appended, format!("{unclosed}\n\n{after}"));
+        let last = section(&[image(0, "The new page", None)]);
+        assert_eq!(
+            with_section(&appended, &last),
+            format!("{unclosed}\n\n{last}"),
+            "the next publish replaces only the well-formed section"
+        );
     }
 
     #[test]
