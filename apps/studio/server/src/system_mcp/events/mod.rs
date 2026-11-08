@@ -35,12 +35,13 @@ pub const THREAD_UPDATED: &str = "thread.updated";
 pub const DECISION_REQUESTED: &str = "decision.requested";
 pub const SUBSCRIPTION_HEADER: &str = "x-mcp-subscription-id";
 const CALLBACK_ENDPOINT_ERROR: i32 = -32015;
+/// A subscription's default lifetime, and the longest finite one (`ttlMs: null` never expires).
 const DEFAULT_TTL_MS: i64 = 24 * 3600 * 1000;
 const MIN_TTL_MS: i64 = 60 * 1000;
-/// How long a callback's answered challenge stands for its grant and URL: the longest lifetime
-/// a subscription is granted, so its refresh or another event to the same URL is not challenged
-/// again, while a callback still proves control at least daily.
-pub(super) const VERIFIED_FOR: chrono::Duration = chrono::Duration::hours(24);
+/// How long a callback's answered challenge stands for its grant and URL: a subscription's
+/// default lifetime, so its refresh or another event to the same URL is not challenged again,
+/// while a callback still proves control at least daily.
+pub(super) const VERIFIED_FOR: chrono::Duration = chrono::Duration::milliseconds(DEFAULT_TTL_MS);
 /// How long a refreshed subscription's previous secret still signs beside the new one. A
 /// delivery's retries end within about 80 s; an hour also covers a receiver still switching
 /// over, and a replaced secret stops signing soon after.
