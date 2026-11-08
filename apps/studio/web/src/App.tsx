@@ -9,6 +9,7 @@ import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
+import { singleFlight } from "./single-flight.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
@@ -111,8 +112,6 @@ function WorkspaceApp() {
   useEffect(()=>{if(detail)detailCache.current.set(detail.id,detail);},[detail]);
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
-  const listPending = useRef(false), listGeneration = useRef(0);
-  const detailPending = useRef(false), detailGeneration = useRef(0);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
   const createdRef = useRef<string[]>([]);
   const [loading,setLoading] = useState(true);
@@ -184,27 +183,25 @@ function WorkspaceApp() {
     // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
     if(!orgId||(!threadsActive&&loadedRef.current))return;
     const controller=new AbortController();
-    // A list slower than the poll interval is not requested again until it answers.
-    const refresh=async()=>{
-      if(listPending.current)return;listPending.current=true;const current=++listGeneration.current;
+    // One guard per run: cleanup aborts this run's read, and the next run is not held behind it.
+    const refresh=singleFlight(async()=>{
       try {
         const issued=createdRef.current.length;
         // A poll refreshes every loaded thread, within the server's page limit.
         const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
         const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
         const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(current===listGeneration.current&&!controller.signal.aborted){
+        if(!controller.signal.aborted){
           const beyond=itemsRef.current.length>limit;
           setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
           if(!beyond)setNextCursor(cursor);
           loadedRef.current=true;setLoading(false);setLoaded(true);
         }
-      } catch(error){if(current===listGeneration.current&&!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
-      finally{if(current===listGeneration.current)listPending.current=false;}
-    };
+      } catch(error){if(!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
+    });
     void refresh();
     const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    return ()=>{listGeneration.current++;listPending.current=false;controller.abort();window.clearInterval(timer);};
+    return ()=>{controller.abort();window.clearInterval(timer);};
   },[orgId,threadsActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
@@ -263,18 +260,16 @@ function WorkspaceApp() {
   useEffect(()=>{
     if(!threadsActive||!openId)return;
     const controller=new AbortController();
-    // A detail slower than the poll interval is not requested again until it answers.
-    const refresh=async()=>{
-      if(detailPending.current)return;detailPending.current=true;const current=++detailGeneration.current;
+    // One guard per run: cleanup aborts this run's read, and the next run is not held behind it.
+    const refresh=singleFlight(async()=>{
       try {
         const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(current===detailGeneration.current&&!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(current===detailGeneration.current&&!controller.signal.aborted)setNotice((error as Error).message);}
-      finally{if(current===detailGeneration.current)detailPending.current=false;}
-    };
+        if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
+      } catch(error){if(!controller.signal.aborted)setNotice((error as Error).message);}
+    });
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{detailGeneration.current++;detailPending.current=false;controller.abort();window.clearInterval(timer);};
+    return ()=>{controller.abort();window.clearInterval(timer);};
   },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;

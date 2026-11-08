@@ -111,6 +111,20 @@ try {
  assert.equal(await page.getByRole('button',{name:/^Prototype/}).count(),1,'the command’s detail adds no rows');
  console.log('Rows: an unopened thread showed its question and prototype; opening a thread and a command left its row as listed.');
 
+ // Closing a thread aborts its pending detail read; reopening it reads the detail again at once instead of waiting on the aborted one.
+ detailGate=deferred();
+ const beforeReopen=reads.detail;
+ await quietRow.click();
+ await until(()=>reads.detail>beforeReopen,'opening the thread reads its detail');
+ const abandoned=reads.detail;
+ await page.goBack();
+ await quietRow.waitFor();
+ await quietRow.click();
+ await until(()=>reads.detail>abandoned,'reopening the thread while its previous detail is pending reads it again',2000);
+ detailGate.resolve();detailGate=null;
+ await page.getByText(detailText).first().waitFor();
+ console.log('Detail poll: reopening a thread while its aborted detail was pending read it again at once.');
+
  await page.waitForTimeout(500);
  assert.deepEqual(errors,[]);
  console.log('Thread list summaries, the open thread’s detail and the list, detail and presentation poll guards passed.');
