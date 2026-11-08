@@ -12,6 +12,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import tarfile
@@ -27,6 +28,20 @@ PLATFORMS = {
     ('linux', 'arm64'): 'linux/arm64',
     ('darwin', 'arm64'): 'darwin/arm64',
 }
+
+
+def clear_inherited_setgid(root):
+    """Drop the setgid bit directories inherit from a setgid staging parent.
+
+    A payload staged on a host whose working directory is setgid (a shared
+    group-owned spool) gets setgid on every directory it creates. The bit is
+    an accident of where staging ran, not part of the component, so it is
+    removed; privileged bits on files are still rejected by the payload check.
+    """
+    for path in [root, *root.rglob('*')]:
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode) and mode & stat.S_ISGID:
+            path.chmod(stat.S_IMODE(mode) & ~stat.S_ISGID)
 
 
 def record_payload(plan, name, root, receipt_path, inputs):
@@ -277,6 +292,7 @@ def import_component(plan, name, receipt_path, receipt_sha256, artifact_director
             metadata = json.loads(measured('component.json').read_bytes())
             identity_runtime(plan, root, metadata, artifact, system_source, identity_version, inputs)
         provenance = Path(temporary) / 'provenance.json'
+        clear_inherited_setgid(root)
         record_payload(plan, name, root, provenance, inputs)
         if name == 'system-helper':
             inventory = producer.inventory(root)
