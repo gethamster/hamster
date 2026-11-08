@@ -252,7 +252,7 @@ mod delivery_tests {
 }
 
 /// Whether a manifest's exports serve `GET` on the minion health route
-/// (`system_agent::minion::HEALTH_PATH`).
+/// (`system_agent::minion::HEALTH_PATH`), which answers the loaded binding.
 #[cfg(test)]
 fn serves_minion_health(mut exports: impl Iterator<Item = adam::Export>) -> bool {
     exports.any(|export| {

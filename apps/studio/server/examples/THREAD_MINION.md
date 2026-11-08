@@ -46,7 +46,9 @@ consumed, so the entry discards it; an upload still in progress is kept. The
 agent's `/internal/minion/health` route reports the binding it loaded. The owner
 reports a generation ready only when the binding the entry moved into
 `current/binding.json` is the generation's own; otherwise it clears the unconsumed
-`boot/` and reports the generation lost.
+`boot/` and reports the generation lost. Both checks exist for now: thread images
+older than the route cannot answer it, so the owner moves to the route only once
+every thread image serves it.
 
 ## Run it
 

@@ -7,6 +7,7 @@
 # uploaded for it. (Files an aborted upload left are overwritten, not removed.) The
 # agent reports the binding it loaded on its minion health route; the owner reports
 # a generation ready only when the binding moved into current/binding.json is its own.
+# Both exist while older thread images lack the route; the owner moves to it later.
 set -eu
 umask 077
 agent=${1:-/usr/local/bin/system-agent}
