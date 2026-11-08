@@ -390,3 +390,81 @@ async fn verify_applied(tx: &mut PgConnection, org: Uuid, receipt: &Value) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL"]
+    async fn dry_run_applies_once_and_keeps_archive_authority() -> Result<()> {
+        studio_db::test_util::isolated("foundry_cutover", |pool| async move {
+            let authz = Authorization::new(pool.clone()).await?;
+            let actor = Uuid::new_v4();
+            let reader = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Operator'),($2,'Contributor')")
+                .bind(actor).bind(reader).execute(&mut *tx).await?;
+            let org = authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(org).bind(reader).execute(&mut *tx).await?;
+            let mut old_projects = Vec::new();
+            for (name, slug) in std::iter::once(("Foundry", "foundry"))
+                .chain(SYSTEM.iter().chain(PLATFORM).map(|name| (*name, *name)))
+            {
+                let project = Uuid::new_v4();
+                old_projects.push(project);
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                    .bind(project).bind(org).bind(name).bind(slug).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                    .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+                if name == "Foundry" {
+                    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,42,'example','Organization')")
+                        .bind(org).execute(&mut *tx).await?;
+                    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,43,'example/bootstrap','main')")
+                        .bind(project).bind(org).execute(&mut *tx).await?;
+                    continue;
+                }
+                let repository = Uuid::new_v4();
+                sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$2,'organization',$3,$2,$2,$2,'active')")
+                    .bind(repository).bind(name).bind(org).execute(&mut *tx).await?;
+                sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+                    .bind(repository).bind(project).bind(format!("gethamster/{name}")).execute(&mut *tx).await?;
+            }
+            let old_system = old_projects[1];
+            let role = Uuid::new_v4();
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor',ARRAY['read','edit','git_read','git_write'])")
+                .bind(role).bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES(gen_random_uuid(),$1,$2,'user',$3,$4,'allow')")
+                .bind(org).bind(old_system).bind(reader).bind(role).execute(&mut *tx).await?;
+            tx.commit().await?;
+
+            let plan = run(&pool, org, actor, None).await?;
+            assert_eq!(plan["applied"], false);
+            assert_eq!(plan["blockers"], json!([]));
+            assert!(run(&pool, org, actor, Some("not-the-receipt")).await.is_err());
+            let active: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NULL")
+                .fetch_one(&pool).await?;
+            assert_eq!(active, 14);
+
+            let digest = plan["confirmation"].as_str().context("Missing confirmation")?;
+            let applied = run(&pool, org, actor, Some(digest)).await?;
+            assert_eq!(run(&pool, org, actor, Some(digest)).await?, applied);
+            let system: Uuid = serde_json::from_value(applied["projects"]["System"].clone())?;
+            assert!(authz.check(reader, org, old_system, "read").await.is_ok());
+            assert!(authz.check(reader, org, old_system, "git_read").await.is_ok());
+            assert!(authz.check(reader, org, old_system, "edit").await.is_err());
+            assert!(authz.check(reader, org, old_system, "git_write").await.is_err());
+            assert!(authz.check(reader, org, system, "git_write").await.is_ok());
+            assert!(authz.check(reader, org, old_projects[2], "git_read").await.is_err());
+            let bootstrap: i64 = sqlx::query_scalar("SELECT repository_id FROM project_repositories WHERE project_id=$1")
+                .bind(old_projects[0]).fetch_one(&pool).await?;
+            assert_eq!(bootstrap, 43);
+            let new_work: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM resources WHERE project_id=$1 AND id<>$1)",
+            ).bind(system).fetch_one(&pool).await?;
+            assert!(!new_work);
+            Ok(())
+        }).await
+    }
+}
