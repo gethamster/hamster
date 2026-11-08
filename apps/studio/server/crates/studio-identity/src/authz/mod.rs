@@ -335,8 +335,8 @@ impl Authorization {
         if revision.is_none() {
             return Ok(denied);
         }
-        let kind: Option<String> =
-            sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+        let kind: Option<(String, bool)> =
+            sqlx::query_as("SELECT r.kind,p.archived_at IS NOT NULL FROM resources r LEFT JOIN projects p ON p.id=COALESCE(r.project_id,r.id) AND p.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2")
                 .bind(org)
                 .bind(resource)
                 .fetch_optional(&mut *conn)
