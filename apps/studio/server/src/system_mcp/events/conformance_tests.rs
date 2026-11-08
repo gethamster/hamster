@@ -120,8 +120,17 @@ async fn callback_failures_report_only_documented_reasons() -> anyhow::Result<()
             assert!(!error.message.contains(leaked), "{url}: {}", error.message);
         }
     }
-    assert_eq!(CallbackReason::of(Failure::Timeout).describe().0, "timeout");
-    assert_eq!(CallbackReason::of(Failure::Tls).describe().0, "tls_error");
+    assert_eq!(
+        CallbackReason::of(Failure::Timeout).describe(),
+        (
+            "timeout",
+            "The callback did not answer the challenge in time."
+        )
+    );
+    assert_eq!(
+        CallbackReason::of(Failure::Tls).describe(),
+        ("tls_error", "The TLS handshake with the callback failed.")
+    );
     Ok(())
 }
 

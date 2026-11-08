@@ -312,7 +312,8 @@ fn arguments(offer: &Offer, params: &Value) -> Result<(Value, Option<Uuid>), Err
     }
 }
 
-/// The time until a subscription expires: the default lifetime by default, `null` for none.
+/// The time until a subscription expires: `DEFAULT_TTL_MS` when `ttlMs` is absent, `null` for
+/// none.
 fn expiry(params: &Value) -> Result<Option<i64>, ErrorData> {
     match params.get("ttlMs") {
         None => Ok(Some(DEFAULT_TTL_MS)),
