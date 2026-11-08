@@ -276,6 +276,12 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not read event help")
                     }
                 }
+                match source::readiness(&self.state, &access.grant).await {
+                    Ok(source) => tools::with_source(&mut result, &source),
+                    Err(error) => {
+                        tracing::warn!(?error, "System MCP read / could not read source readiness")
+                    }
+                }
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {

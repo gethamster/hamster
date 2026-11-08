@@ -1186,11 +1186,18 @@ pub(crate) async fn delegate_in(
     }
     // Delivery starts only once the project has the repositories its thread would work on;
     // Chief relays the setup steps to the person (System MCP clients also see `read source`).
-    let readiness = crate::source::readiness::delivery(
+    let mut readiness = crate::source::readiness::delivery(
         &state.pool,
         state.config.origin(),
         grant.org_id,
         grant.project_id,
+    )
+    .await?;
+    crate::source::readiness::with_subscription(
+        &state.pool,
+        grant.org_id,
+        grant.actor_id,
+        &mut readiness,
     )
     .await?;
     if readiness["ready"] != true {

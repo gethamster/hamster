@@ -65,11 +65,23 @@ pub(super) async fn page(
         Err(error) => return Err(error),
     };
     let projects = state.authz.accessible_projects(user.user_id).await?;
-    if projects.is_empty() {
+    // An organization admin with no project yet creates one on the consent page; anyone
+    // else is told an admin has to add them to one first.
+    let creatable = if projects.is_empty() {
+        admin_organizations(&state, user.user_id).await?
+    } else {
+        Vec::new()
+    };
+    if projects.is_empty() && creatable.is_empty() {
+        const NO_PROJECT: &str = "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent.";
         if metadata {
-            return Ok((StatusCode::FORBIDDEN, Json(json!({"error":"Ask your administrator for project access before connecting an agent."}))).into_response());
+            return Ok((StatusCode::FORBIDDEN, Json(json!({"error":NO_PROJECT}))).into_response());
         }
-        return html(StatusCode::FORBIDDEN,"<h1>No project access</h1><p>Ask your administrator for project access before connecting an agent.</p>".into(),&nonce);
+        return html(
+            StatusCode::FORBIDDEN,
+            format!("<h1>No project yet</h1><p>{NO_PROJECT}</p>"),
+            &nonce,
+        );
     }
     if !metadata {
         // The fragment carries the original public OAuth parameters without
@@ -86,10 +98,30 @@ pub(super) async fn page(
             "redirectHost":registration::redirect_host(&request.redirect_uri)},
         "userName":identity.get::<String,_>("name"),
         "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"]})).collect::<Vec<_>>(),
+        "createProjectIn":creatable,
         "request":request,"csrfToken":identity.get::<String,_>("csrf_token")
     })).into_response();
     response
         .headers_mut()
         .insert(header::VARY, "Accept".parse().expect("static header"));
     Ok(response)
+}
+
+/// Organizations where the member may create a project (`manage_org`), by name.
+async fn admin_organizations(state: &AppState, user: Uuid) -> AppResult<Vec<serde_json::Value>> {
+    let orgs: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT o.id,o.name FROM organizations o JOIN memberships m ON m.org_id=o.id WHERE m.user_id=$1 AND m.active ORDER BY o.name",
+    )
+    .bind(user)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut admin = Vec::new();
+    for (id, name) in orgs {
+        match state.authz.check(user, id, id, "manage_org").await {
+            Ok(_) => admin.push(json!({"id": id, "name": name})),
+            Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(admin)
 }

@@ -17,7 +17,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 /// Most repositories a project's threads clone.
-const MAX_PROJECT_REPOSITORIES: usize = 10;
+pub(crate) const MAX_PROJECT_REPOSITORIES: usize = 10;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

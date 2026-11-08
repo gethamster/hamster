@@ -8,7 +8,7 @@ use crate::{
     agent_access::Grant,
     error::{AppError, AppResult},
     github::{GitHubApp, app::Repository},
-    source::github::{Selected, replace},
+    source::github::{MAX_PROJECT_REPOSITORIES, Selected, replace},
 };
 use serde_json::{Value, json};
 
@@ -22,23 +22,27 @@ pub(super) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    let admin = match state
-        .authz
-        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
-        .await
-    {
-        Ok(_) => true,
-        Err(AppError::Forbidden | AppError::NotFound) => false,
-        Err(other) => return Err(other),
-    };
+    let admin = is_admin(state, grant).await?;
     if operation == READINESS_OPERATION {
-        return readiness(state, grant, admin).await;
+        return readiness_as(state, grant, admin).await;
     }
     if !admin {
         return Err(AppError::Forbidden);
     }
-    let available = granted(state, grant).await?;
+    let Granted {
+        all: available,
+        unreachable,
+    } = granted(state, grant).await?;
     if operation == SELECT_OPERATION {
+        // GitHub only: choosing GitHub repositories here would silently switch a project off
+        // its Our Git source, so that switch stays a deliberate step in Studio.
+        let current = readiness_as(state, grant, true).await?;
+        if current["provider"] == "our_git" {
+            return Err(AppError::Conflict(format!(
+                "This project uses Our Git. Switching it to GitHub is done in Studio at {}, not here.",
+                current["studioUrl"].as_str().unwrap_or_default()
+            )));
+        }
         let picks = parse(args["body"].as_str().unwrap_or_default())?;
         let chosen = resolve(&picks, &available)?;
         replace(
@@ -50,8 +54,8 @@ pub(super) async fn execute(
         )
         .await?;
     }
-    let selected: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT repository_id,COALESCE(base_branch,default_branch) FROM project_repositories WHERE project_id=$1 AND org_id=$2",
+    let selected: Vec<Selection> = sqlx::query_as(
+        "SELECT repository_id,COALESCE(base_branch,default_branch),full_name,installation_id FROM project_repositories WHERE project_id=$1 AND org_id=$2",
     )
     .bind(grant.project_id)
     .bind(grant.org_id)
@@ -62,8 +66,8 @@ pub(super) async fn execute(
         .map(|(installation, account, repo)| {
             let base = selected
                 .iter()
-                .find(|(id, _)| *id == repo.id as i64)
-                .map(|(_, branch)| branch);
+                .find(|(id, ..)| *id == repo.id as i64)
+                .map(|(_, branch, ..)| branch);
             json!({
                 "fullName": repo.full_name,
                 "account": account,
@@ -75,12 +79,54 @@ pub(super) async fn execute(
             })
         })
         .collect();
-    let mut result = readiness(state, grant, true).await?;
+    // A selected repository GitHub no longer grants (and whose account did answer) can't be
+    // cloned: the project isn't really ready until an admin fixes it.
+    let revoked = revoked(&selected, &available, &unreachable);
+    let mut result = readiness_as(state, grant, true).await?;
     result["available"] = json!(repositories);
+    result["unreachableAccounts"] = json!(
+        unreachable
+            .iter()
+            .map(|(_, account)| account)
+            .collect::<Vec<_>>()
+    );
+    if !revoked.is_empty() {
+        let step = format!(
+            "{} {} no longer granted to Studio's GitHub App: grant access again in GitHub, or choose other repositories.",
+            revoked.join(", "),
+            if revoked.len() == 1 { "is" } else { "are" }
+        );
+        result["notGranted"] = json!(revoked);
+        result["ready"] = json!(false);
+        result["sourceReady"] = json!(false);
+        if let Some(missing) = result["missing"].as_array_mut() {
+            missing.push(json!(step));
+        }
+        crate::source::readiness::for_member(&mut result, true);
+    }
     Ok(result)
 }
 
-async fn readiness(state: &AppState, grant: &Grant, admin: bool) -> AppResult<Value> {
+/// `read source` for the grant's member, as `read /` also shows it.
+pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let admin = is_admin(state, grant).await?;
+    readiness_as(state, grant, admin).await
+}
+
+/// The member's own `manage_org`, not the grant's project ceiling.
+async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(other) => Err(other),
+    }
+}
+
+async fn readiness_as(state: &AppState, grant: &Grant, admin: bool) -> AppResult<Value> {
     let mut result = crate::source::readiness::delivery(
         &state.pool,
         state.config.origin(),
@@ -88,12 +134,19 @@ async fn readiness(state: &AppState, grant: &Grant, admin: bool) -> AppResult<Va
         grant.project_id,
     )
     .await?;
+    crate::source::readiness::with_subscription(
+        &state.pool,
+        grant.org_id,
+        grant.actor_id,
+        &mut result,
+    )
+    .await?;
     crate::source::readiness::for_member(&mut result, admin);
     Ok(result)
 }
 
 /// Every repository the organization's connected GitHub installations grant the App now.
-async fn granted(state: &AppState, grant: &Grant) -> AppResult<Vec<(i64, String, Repository)>> {
+async fn granted(state: &AppState, grant: &Grant) -> AppResult<Granted> {
     let installations: Vec<(i64, String)> = sqlx::query_as(
         "SELECT installation_id,account_login FROM github_installations WHERE org_id=$1 ORDER BY account_login",
     )
@@ -101,16 +154,54 @@ async fn granted(state: &AppState, grant: &Grant) -> AppResult<Vec<(i64, String,
     .fetch_all(&state.pool)
     .await?;
     if installations.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Granted {
+            all: Vec::new(),
+            unreachable: Vec::new(),
+        });
     }
     let app = GitHubApp::configured()?;
     let mut all = Vec::new();
+    let mut unreachable = Vec::new();
     for (installation, account) in installations {
-        for repo in app.repositories(installation as u64).await? {
-            all.push((installation, account.clone(), repo));
+        // One uninstalled or failing account must not hide every other account's repositories.
+        match app.repositories(installation as u64).await {
+            Ok(repositories) => all.extend(
+                repositories
+                    .into_iter()
+                    .map(|repo| (installation, account.clone(), repo)),
+            ),
+            Err(error) => {
+                tracing::warn!(%installation, %error, "GitHub installation repositories unavailable");
+                unreachable.push((installation, account));
+            }
         }
     }
-    Ok(all)
+    Ok(Granted { all, unreachable })
+}
+
+struct Granted {
+    all: Vec<(i64, String, Repository)>,
+    /// Connected accounts GitHub didn't answer for (uninstalled, suspended or failing).
+    unreachable: Vec<(i64, String)>,
+}
+
+/// A project's selected repository: id, base branch, full name, installation.
+type Selection = (i64, String, String, i64);
+
+/// Selected repositories GitHub no longer grants, among accounts that answered.
+fn revoked<'s>(
+    selected: &'s [Selection],
+    available: &[(i64, String, Repository)],
+    unreachable: &[(i64, String)],
+) -> Vec<&'s str> {
+    selected
+        .iter()
+        .filter(|(id, _, _, installation)| {
+            !unreachable.iter().any(|(i, _)| i == installation)
+                && !available.iter().any(|(_, _, repo)| repo.id as i64 == *id)
+        })
+        .map(|(_, _, name, _)| name.as_str())
+        .collect()
 }
 
 /// One repository per line, `owner/name` or `owner/name@branch` (or a space before the
@@ -131,6 +222,15 @@ fn parse(body: &str) -> AppResult<Vec<(String, Option<String>)>> {
             (name, parts.next().map(str::to_owned))
         })
         .collect();
+    let mut picks = picks;
+    // The same repository named twice (in any case) is one pick; the first branch given wins.
+    let mut seen = std::collections::HashSet::new();
+    picks.retain(|(name, _)| seen.insert(name.to_ascii_lowercase()));
+    if picks.len() > MAX_PROJECT_REPOSITORIES {
+        return Err(AppError::Invalid(format!(
+            "A project can work on at most {MAX_PROJECT_REPOSITORIES} repositories."
+        )));
+    }
     if picks.is_empty() {
         return Err(AppError::Invalid(
             "Name at least one repository, one per line as owner/name or owner/name@branch.".into(),
@@ -199,6 +299,24 @@ mod tests {
         assert!(
             resolve(&picks, &available).is_err(),
             "acme/docs isn't granted"
+        );
+    }
+
+    #[test]
+    fn a_selection_github_stopped_granting_is_revoked_unless_its_account_is_unreachable() {
+        let available = vec![(7, "acme".to_owned(), repo(1, "acme/web"))];
+        let selected = vec![
+            (1, "main".to_owned(), "acme/web".to_owned(), 7),
+            (2, "main".to_owned(), "acme/old".to_owned(), 7),
+            (3, "main".to_owned(), "other/app".to_owned(), 9),
+        ];
+        assert_eq!(
+            revoked(&selected, &available, &[(9, "other".into())]),
+            ["acme/old"]
+        );
+        assert_eq!(
+            revoked(&selected, &available, &[]),
+            ["acme/old", "other/app"]
         );
     }
 }

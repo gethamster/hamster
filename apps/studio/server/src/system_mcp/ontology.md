@@ -55,7 +55,8 @@ person asks to share feedback with this project.
   `read source/repositories`, ask which ones and which base branch each uses, then
   `update source/repositories`); otherwise tell them an admin has to set it up. Then
   `read source` again. Ask for delivery only once it is `ready`: until then Chief starts no
-  thread.
+  thread. Once it is ready, pick the person's request back up without being asked again:
+  message the Discovery ask Chief refused, saying the project is set up.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -131,15 +132,16 @@ Threads can't be created here. To start one, `create discovery` once `read sourc
 
 The project's code: the repositories its delivery threads clone and open pull requests in.
 Delivery needs a connected GitHub account and at least one repository, each with the base
-branch threads start from. Only an organization admin sets these up: GitHub is connected in
+branch threads start from, and the person's own coding subscription (Claude Code or Codex),
+which coding sessions run on and which every member connects for themselves. Only an organization admin sets these up: GitHub is connected in
 Studio at `studioUrl`, and repositories can be chosen here or there. A member who isn't an admin
 gets `forbidden` on `source/repositories`: tell them an admin has to set it up.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source` | none | Whether the project can start delivery: `ready`, `provider`, `githubConnected`, `repositories` (each with its `fullName` and `baseBranch`), `missing` (each step a person still has to take, in order), `studioUrl`, where they take them, `canConfigure` (whether you are an organization admin, who can set it up) and `nextStep`, what to tell the person (null once ready). |
-| read | `source/repositories` | none | The same, plus `available`: every repository the connected GitHub accounts grant Studio's GitHub App, each with its `fullName`, `account`, `defaultBranch`, `private`, whether it is `selected` and its `baseBranch`. Show them to the person to choose from. |
-| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's repositories with exactly these, from one GitHub account, at most 10, each branch checked to exist; returns the same as the read. New threads use them; existing threads keep theirs. Sending the same list again changes nothing. |
+| read | `source` | none | Whether the project can start delivery: `ready`, `provider`, `appConfigured` (false when Studio's GitHub App isn't set up: an operator fixes that, not the person), `githubConnected`, `repositories` (each with its `fullName` and `baseBranch`), `missing` (each step a person still has to take, in order), `studioUrl`, where they take them, `codingSubscription` (whether the person connected their own Claude Code or Codex), `canConfigure` (whether you are an organization admin, who can set up the project's source) and `nextStep`, what to tell the person or, once ready, how to continue a waiting request. `read /` also shows it while the project isn't ready. |
+| read | `source/repositories` | none | The same, plus `available`: every repository the connected GitHub accounts grant Studio's GitHub App, each with its `fullName`, `account`, `defaultBranch`, `private`, whether it is `selected` and its `baseBranch`; `notGranted`, selected repositories GitHub no longer grants (the project is then not `ready`); and `unreachableAccounts`, connected GitHub accounts that didn't answer. Show them to the person to choose from. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's repositories with exactly these, from one GitHub account, at most 10, each branch checked to exist; returns the same as the read. New threads use them; existing threads keep theirs. Sending the same list again changes nothing. A project on Our Git is refused (`conflict`): switching it to GitHub is done in Studio. |
 
 ## knowledge
 

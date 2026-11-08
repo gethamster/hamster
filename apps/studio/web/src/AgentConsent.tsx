@@ -5,12 +5,15 @@ import { PageHeader } from './components/PageHeader';
 import { PageShell } from './components/PageShell';
 import { PillPicker } from './components/PillPicker';
 import { Button } from './components/ui/button';
+import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 
 type ConsentView = {
   client: { name: string; verified: boolean; redirectHost: string };
   userName: string;
   projects: { id: string; name: string }[];
+  /** Organizations where a member with no project yet may create one. */
+  createProjectIn?: { id: string; name: string }[];
   request: Record<string, string | null>;
   csrfToken: string;
 };
@@ -25,6 +28,8 @@ export function AgentConsent() {
   const [signedOut, setSignedOut] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const [createOrg, setCreateOrg] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
@@ -63,6 +68,26 @@ export function AgentConsent() {
     }
   }
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); void decide(true); }
+  // An organization admin with no project creates the one this agent connects to.
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const org = view?.createProjectIn?.find(item => item.id === createOrg) ?? view?.createProjectIn?.[0];
+    if (busy || !view || !org || !projectName.trim()) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/v1/admin/organizations/${encodeURIComponent(org.id)}/projects`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Studio-CSRF': view.csrfToken },
+        body: JSON.stringify({ name: projectName.trim() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to create the project.');
+      setView({ ...view, projects: [{ id: result.id, name: projectName.trim() }] });
+      setProject(result.id);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Unable to create the project.');
+    } finally { setBusy(false); }
+  }
 
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
@@ -78,7 +103,15 @@ export function AgentConsent() {
         {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
         <p>This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.</p>
         <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>
-        <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
+        {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
+          <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+          {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
+            value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
+            options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
+          <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
+          <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Creating…' : 'Create project'}</Button>
+        </form>}
+        {!!view.projects.length && <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
           <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}
             placeholder="Choose a project" disabled={busy} onChange={setProject}
             options={view.projects.map(item => ({ value: item.id, label: item.name }))} /></Field>
@@ -86,7 +119,7 @@ export function AgentConsent() {
             <Button type="submit" disabled={busy || !project}>{busy ? 'Connecting…' : 'Connect agent'}</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => void decide(false)}>Cancel</Button>
           </div>
-        </form>
+        </form>}
       </>}
     </div>
   </PageContent></PageShell>;

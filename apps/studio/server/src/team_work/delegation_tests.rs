@@ -196,8 +196,41 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         message.contains("organization admin") && message.contains("/source"),
         "{message}"
     );
+    // GitHub rows alone don't help while this installation has no GitHub App: an operator fixes that.
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')").bind(project).bind(org).execute(&pool).await?;
+    let refused = delegate_as(&state, &approver, request.clone()).await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected a configure-the-App conflict, got {refused:?}");
+    };
+    assert!(message.contains("operator"), "{message}");
+    sqlx::query("DELETE FROM project_repositories WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    // An active Our Git source (no GitHub App needed) carries the rest of this journey.
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "auto-scope") };
+    let source = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) VALUES($1,'auto-scope','our-git','token','delegation-fixture','organization',$2,'Our Git','fixture','fixture','active',jsonb_build_object('remote','https://git.example/fixture/repo.git'))").bind(source).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(source).bind(project).execute(&pool).await?;
+    // With a source but no coding subscription, delivery still waits: no thread that can't run.
+    let refused = delegate_as(&state, &approver, request.clone()).await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected a connect-a-subscription conflict, got {refused:?}");
+    };
+    assert!(
+        message.contains("#settings/providers") && !message.contains("organization admin"),
+        "{message}"
+    );
+    for member in [owner, editor] {
+        sqlx::query(
+            "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        )
+        .bind(member)
+        .execute(&pool)
+        .await?;
+    }
 
     // An approving member: the request becomes an accepted scope and the thread binds it.
     let started = delegate_as(&state, &approver, request.clone()).await?;
