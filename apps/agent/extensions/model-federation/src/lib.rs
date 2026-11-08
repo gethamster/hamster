@@ -17,7 +17,8 @@ use zeroize::Zeroizing;
 /// The error type of a 502 whose model request may have reached the provider without a
 /// response. The model broker and the sandbox owner's relay mark their unknown outcomes
 /// with it, and the native client never sends such a call again (see
-/// `docs/model-broker-contract.md`). Both sides import this one value, so they cannot drift.
+/// `docs/model-broker-contract.md`). Both sides import this one value, so they cannot drift
+/// within a build. They deploy separately, so a test pins the wire value.
 pub const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 
 pub type Result<T> = std::result::Result<T, Error>;

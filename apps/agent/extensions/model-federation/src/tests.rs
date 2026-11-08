@@ -479,3 +479,9 @@ async fn already_cancelled_caller_never_receives_a_ready_cached_credential() {
         );
     }
 }
+
+#[test]
+fn the_outcome_unknown_marker_keeps_its_wire_value() {
+    // Renaming it is a protocol break: deployed brokers and agents would stop recognising it.
+    assert_eq!(OUTCOME_UNKNOWN, "model_relay_outcome_unknown");
+}
