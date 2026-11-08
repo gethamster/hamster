@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel } from "./signals.mjs";
+import { signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -9,7 +9,7 @@ test("Signals detail routes preserve the selected view and trace across navigati
   assert.deepEqual(signalsRoute(hash), { view: "inference", signal: key });
   assert.deepEqual(signalsRoute(`#${signalsHash("inference")}`), { view: "inference", signal: "" });
   assert.equal(isSignalsHash("#thread=signals"), false);
-  assert.equal(signalsRoute("#signals&view=unknown").view, "issues");
+  assert.equal(signalsRoute("#signals&view=unknown").view, "traces");
 });
 
 test("Trace history targets one span without confusing calls sharing a trace", () => {
@@ -27,4 +27,28 @@ test("Absent timing is distinct from a measured zero", () => {
   assert.equal(signalDuration(1547), "1.55 s");
   assert.equal(signalLabel("openrouter.chat"), "OpenRouter");
   assert.equal(signalLabel("inference.failed"), "Inference failed");
+});
+
+
+test("A trace link pins its project, time window, and selected scoped span", () => {
+  const span = traceSpanKey({ scope: "product", environment: "qa", span_id: "span" });
+  const context = { project: "project", start: "2026-11-07T10:00:00Z", end: "2026-11-07T11:00:00Z", scope: "product", environment: "qa", span };
+  assert.deepEqual(signalsRoute(signalsHash("traces", "trace", context)), { view: "traces", signal: "trace", ...context });
+});
+
+test("Waterfall positions spans at their nanosecond timestamps without mixing parents across environments", () => {
+  const root = { scope: "product", environment: "qa", span_id: "root" };
+  const child = { ...root, span_id: "child", parent_span_id: "root" };
+  const other = { ...child, environment: "production" };
+  assert.deepEqual(traceRows([root, child, other]).map(({ span, depth }) => [span.environment, span.span_id, depth]),
+    [["qa", "root", 0], ["qa", "child", 1], ["production", "child", 0]]);
+  const start = timestampNanos("2026-11-07T10:00:00.000000001Z");
+  const end = timestampNanos("2026-11-07T10:00:00.000000051Z");
+  assert.equal(end - start, 50n);
+});
+
+test("A chart preserves measured zero and splits at explicit and implicit gaps", () => {
+  const points = [0, 1, null, 4, 5, undefined, 0].flatMap((value, second) => value === undefined ? [] :
+    [{ timestamp: new Date(second * 1000).toISOString(), value }]);
+  assert.deepEqual(metricSegments(points, 1).map(segment => segment.map(point => point.value)), [[0, 1], [4, 5], [0]]);
 });

@@ -1,0 +1,49 @@
+import type { ReactNode } from "react";
+import { EmptyList } from "./components/EmptyList";
+import { LoadingPulse } from "./components/LoadingPulse";
+import { Button } from "./components/ui/button";
+
+export function SignalResults({ loading, error, refresh, empty, children }: {
+  loading: boolean;
+  error: string;
+  refresh: () => void;
+  empty?: string;
+  children?: ReactNode;
+}) {
+  return <div className="signals-results" aria-busy={loading}>
+    {error && <EmptyList role="alert" message={error} action={{ label: "Retry", onClick: refresh }} />}
+    {loading && <LoadingPulse label="Loading…" />}
+    {empty && !loading && !error && <EmptyList message={empty} />}
+    {children}
+  </div>;
+}
+
+export function SignalMore({ hasMore, loadingMore, moreError, next }: {
+  hasMore: boolean;
+  loadingMore: boolean;
+  moreError: string;
+  next: () => Promise<void>;
+}) {
+  if (!hasMore) return null;
+  return <div className="signal-more">
+    {moreError && <p role="alert">{moreError}</p>}
+    <Button size="sm" variant="outline" disabled={loadingMore} onClick={() => void next()}>
+      {loadingMore ? "Loading…" : moreError ? "Retry" : "Load more"}
+    </Button>
+  </div>;
+}
+
+export function SignalRowTitle({ title, detail, selected, onOpen, icon, mobile }: {
+  title: string;
+  detail?: string;
+  selected: boolean;
+  onOpen: () => void;
+  icon?: ReactNode;
+  mobile?: ReactNode;
+}) {
+  return <Button variant="ghost" className="signal-row-title" onClick={event => { event.stopPropagation(); onOpen(); }}
+    aria-label={`Open ${title}`} aria-current={selected ? "true" : undefined}>
+    {icon}
+    <span><strong>{title}</strong>{detail && <span>{detail}</span>}{mobile && <span className="signal-mobile-time">{mobile}</span>}</span>
+  </Button>;
+}

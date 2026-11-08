@@ -1,95 +1,270 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { request } from "./api";
 import { useAuth } from "./auth/AuthBoundary";
 import { ListPanel } from "./components/ListPanel";
+import { ListToolbar } from "./components/ListToolbar";
+import { PageTabs } from "./components/PageTabs";
 import { SearchInput } from "./components/SearchInput";
-import { EmptyList } from "./components/EmptyList";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useProjectSelection } from "./components/useProjectSelection";
 import { Button } from "./components/ui/button";
+import { Input } from "./components/ui/input";
 import { SignalList } from "./SignalList";
 import { SignalDetail } from "./SignalDetail";
-import { signalsRoute, signalsHash, signalKey, signalLabel } from "./signals.mjs";
-import type { SignalRecord, SignalView } from "./signals-types";
-import { LoadingPulse } from "./components/LoadingPulse";
+import { SignalMetrics, SignalMetricDetail } from "./SignalMetrics";
+import { SignalTraceDetail, SignalTraces } from "./SignalTraces";
+import { SignalSuggestions, signalMutation } from "./SignalSuggestions";
+import { SignalMore, SignalResults } from "./SignalResults";
+import { useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
+import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
+import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
+
+type Route = ReturnType<typeof signalsRoute> & Partial<Record<"project" | "start" | "end" | "scope" | "environment" | "span" | "service" | "aggregation" | "attribute" | "attribute_value" | "group_by", string>>;
+const tabs: { value: SignalTab; label: string }[] = [
+  { value: "traces", label: "Traces" }, { value: "metrics", label: "Metrics" }, { value: "incidents", label: "Incidents" },
+];
+const ranges = [
+  { value: "0.25", label: "Last 15 minutes" }, { value: "1", label: "Last hour" }, { value: "6", label: "Last 6 hours" },
+  { value: "24", label: "Last 24 hours" }, { value: "168", label: "Last 7 days" }, { value: "720", label: "Last 30 days" },
+];
+const durationOptions = [
+  { value: "", label: "Any duration" }, { value: "10", label: "10 ms or more" }, { value: "100", label: "100 ms or more" },
+  { value: "1000", label: "1 s or more" }, { value: "10000", label: "10 s or more" },
+];
+const statusOptions = {
+  traces: [{ value: "", label: "Any status" }, { value: "error", label: "Error" }, { value: "ok", label: "OK" }, { value: "unset", label: "Unset" }],
+  incidents: [{ value: "", label: "Any status" }, { value: "open", label: "Open" }, { value: "recovered", label: "Recovered" }, { value: "closed", label: "Closed" }],
+};
+const tabOf = (view: string): SignalTab => view === "issues" ? "incidents" : view === "inference" ? "traces" : view as SignalTab;
 
 export function SignalsPage({ orgId }: { orgId: string }) {
   const { session } = useAuth();
-  const projects = session.projects.filter(project => project.orgId === orgId);
-  const [project] = useProjectSelection(orgId, projects);
-  const configured = !!projects.find(item => item.id === project)?.backendProjectId;
-  const [route, setRoute] = useState(() => signalsRoute(window.location.hash));
-  const view = route.view as SignalView;
-  const [loaded, setLoaded] = useState<{ key: string; items: SignalRecord[] } | null>(null);
-  const [error, setError] = useState("");
-  const [query, setQuery] = useState("");
-  const [environments, setEnvironments] = useState<string[]>([]);
-  const [sources, setSources] = useState<string[]>([]);
-  const [retry, setRetry] = useState(0);
-  const stacked = useStackedPanes();
+  const projects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [orgId, session.projects]);
+  const [project, setProject] = useProjectSelection(orgId, projects);
+  const [route, setRoute] = useState<Route>(() => signalsRoute(window.location.hash));
   const previousProject = useRef(project);
-  const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
-  const key = `${base}?view=${view}`;
-  const currentKey = useRef(key); currentKey.current = key;
-  const data = configured && loaded?.key === key ? loaded.items : null;
+  const activeProject = route.project || project;
+  const config = projects.find(item => item.id === activeProject);
+
   useEffect(() => {
     const onHash = () => setRoute(signalsRoute(window.location.hash));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   useEffect(() => {
-    if (project !== previousProject.current) {
-      previousProject.current = project;
-      window.location.hash = signalsHash(view);
-    }
-  }, [project, view]);
+    if (route.project && config) setProject(route.project);
+  }, [route.project, config, setProject]);
   useEffect(() => {
-    setError("");
-    if (!project || !configured) return;
-    const controller = new AbortController();
-    void request<{ items: SignalRecord[] }>(key, { signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setLoaded({ key, items: result.items }); })
-      .catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
-    return () => controller.abort();
-  }, [key, configured, project, retry]);
-  async function refresh() {
-    const result = await request<{ items: SignalRecord[] }>(key);
-    if (currentKey.current === key) setLoaded({ key, items: result.items });
-  }
-  const selected = data?.find(item => signalKey(item) === route.signal);
-  const search = query.trim().toLocaleLowerCase();
-  const visible = (data || []).filter(item => (!environments.length || environments.includes(item.environment || ""))
-    && (!sources.length || sources.includes(item.scope || ""))
-    && (!search || [item.model, item.provider, item.service, item.summary, item.kind, item.environment, item.status, item.outcome].filter(Boolean).join(" ").toLocaleLowerCase().includes(search)));
-  const environmentOptions = [...new Set([...environments, ...(data || []).map(item => item.environment).filter((value): value is string => !!value)])];
-  const loading = !!project && configured && !data && !error;
-  const empty = !project ? "Select a project to view Signals." : !configured ? "Telemetry isn’t configured for this project." : data && !visible.length ? search || environments.length || sources.length ? "No matching signals." : `No ${view} yet.` : "";
-  const navigate = (nextView: SignalView, signal = "") => { window.location.hash = signalsHash(nextView, signal); };
+    if (project === previousProject.current) return;
+    previousProject.current = project;
+    if (project !== route.project) window.location.hash = signalsHash(tabOf(route.view), "", { project });
+  }, [project, route.project, route.view]);
+
+  return <ProjectSignals key={activeProject} orgId={orgId} project={activeProject} route={route} configured={!!config?.backendProjectId} accessible={!!config} />;
+}
+
+function ProjectSignals({ orgId, project, route, configured, accessible }: {
+  orgId: string;
+  project: string;
+  route: Route;
+  configured: boolean;
+  accessible: boolean;
+}) {
+  const view = tabOf(route.view);
+  const stacked = useStackedPanes();
+  const [range, setRange] = useState("1");
+  const [times, setTimes] = useState(() => signalWindow(1));
+  const [scope, setScope] = useState("");
+  const [environment, setEnvironment] = useState("");
+  const [service, setService] = useState("");
+  const [duration, setDuration] = useState("");
+  const [statuses, setStatuses] = useState({ traces: "", incidents: "" });
+  const [queries, setQueries] = useState({ traces: "", metrics: "", incidents: "" });
+  const [suggestions, setSuggestions] = useState(false);
+  const [queued, setQueued] = useState<SignalSuggestion>();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [failedInvestigation, setFailedInvestigation] = useState<SignalInvestigation>();
+  const suggesting = useRef(false);
+  const suggestButton = useRef<HTMLButtonElement>(null);
+  const focusSuggestions = useRef(false);
+  const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
+  const sourceList = useSignalRead<{ items: SignalSource[] }>(configured ? `${base}/sources` : null);
+  const rawQuery = queries[view];
+  const query = useSignalSearch(rawQuery);
+  const serviceQuery = useSignalSearch(service);
+  const filtering = rawQuery !== query || service !== serviceQuery;
+  const selectedWindow: SignalWindow = { ...times, scope, environment };
+  const listQuery = { ...selectedWindow, service: serviceQuery.trim(), q: query.trim() };
+  const traces = useSignalPages<TraceSummary>(configured && view === "traces" && !filtering
+    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null);
+  const metrics = useSignalPages<MetricDescriptor>(configured && view === "metrics" && !filtering ? signalQuery(`${base}/metrics`, listQuery) : null);
+  const incidents = useSignalRead<{ items: SignalRecord[] }>(configured && view === "incidents" ? `${base}?view=incidents` : null, 10000);
+  const incidentItems = incidents.data?.items ?? [];
+  const incidentSearch = rawQuery.trim().toLocaleLowerCase();
+  const visibleIncidents = incidentItems.filter(item => (!environment || item.environment === environment)
+    && (!scope || item.scope === scope) && (!statuses.incidents || item.status === statuses.incidents)
+    && (!service.trim() || item.service?.toLocaleLowerCase().includes(service.trim().toLocaleLowerCase()))
+    && (!incidentSearch || [item.summary, item.kind, item.service, item.model, item.provider, item.environment, item.status]
+      .filter(Boolean).join(" ").toLocaleLowerCase().includes(incidentSearch)));
+  const traceItems = traces.items;
+  const sourceOptions = [...new Set(["system", "delivery", "product", ...(sourceList.data?.items ?? []).map(item => item.scope)])];
+  const environmentOptions = [...new Set([
+    ...(sourceList.data?.items ?? []).filter(item => !scope || item.scope === scope).map(item => item.environment),
+    ...incidentItems.map(item => item.environment ?? ""), ...traceItems.map(item => item.environment), environment,
+  ])].filter(Boolean).sort();
+
+  useEffect(() => {
+    setSuggestions(false);
+    setActionError("");
+    setFailedInvestigation(undefined);
+  }, [route.view, route.signal]);
+
+  const navigate = (nextView: SignalView, signal = "", context = {}) => {
+    setSuggestions(false);
+    window.location.hash = signalsHash(nextView, signal, { ...context, project });
+  };
   const close = () => navigate(view);
+
+  function openSuggestions() {
+    focusSuggestions.current = true;
+    setSuggestions(true);
+  }
+
+  function closeSuggestions() {
+    setSuggestions(false);
+    requestAnimationFrame(() => suggestButton.current?.focus({ preventScroll: true }));
+  }
+
+  async function investigate(input: SignalInvestigation) {
+    if (suggesting.current) return;
+    suggesting.current = true;
+    setBusy(true);
+    setActionError("");
+    setFailedInvestigation(undefined);
+    try {
+      const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
+      setQueued(suggestion);
+      openSuggestions();
+    } catch (cause) {
+      setActionError((cause as Error).message);
+      setFailedInvestigation(input);
+    } finally {
+      suggesting.current = false;
+      setBusy(false);
+    }
+  }
+
+  function openHistoricalTrace(key: string, record?: SignalRecord) {
+    const [traceId, span] = key.split(":");
+    const times = record?.timestamp
+      ? traceWindow(record.timestamp, signalWindow(720))
+      : signalWindow(720);
+    navigate("traces", traceId, { ...times, scope: record?.scope, environment: record?.environment, span });
+  }
+
+  const traceDetails = route.signal && route.view === "traces";
+  const metric = route.view === "metrics" && route.signal
+    ? metrics.items.find(item => metricKey(item) === route.signal) ?? metricSelection(route.signal) as MetricDescriptor | null
+    : null;
+  const windowForDetail: SignalWindow = route.start && route.end
+    ? { start: route.start, end: route.end, scope: route.scope, environment: route.environment } : selectedWindow;
+  const selectedIncident = route.view === "incidents" ? incidentItems.find(item => signalKey(item) === route.signal) : undefined;
+  const detailKey = [route.view, route.signal, windowForDetail.start, windowForDetail.end, windowForDetail.scope, windowForDetail.environment].join(":");
+  const record = route.signal && (route.view === "issues" || route.view === "incidents" || route.view === "inference");
+  const unconfigured = !project ? "Select a project to view Signals."
+    : !accessible ? "This project is unavailable." : !configured ? "Telemetry isn’t configured for this project." : "";
+  const list = view === "traces" ? traces : view === "metrics" ? metrics : incidents;
+  const empty = unconfigured || (view === "traces" && traces.data && !traceItems.length ? "No matching traces."
+    : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
+      : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents." : undefined);
+  const filters = [
+    { ariaLabel: "Telemetry source", value: scope, options: [{ value: "", label: "All sources" }, ...sourceOptions.map(value => ({ value, label: signalLabel(value) }))], onChange: setScope },
+    { ariaLabel: "Environment", value: environment, options: [{ value: "", label: "All environments" }, ...environmentOptions.map(value => ({ value, label: value }))], onChange: setEnvironment },
+    ...(view !== "metrics" ? [{
+      ariaLabel: "Status", value: statuses[view], options: statusOptions[view],
+      onChange: (value: string) => setStatuses(previous => ({ ...previous, [view]: value })),
+    }] : []),
+    ...(view === "traces" ? [{ ariaLabel: "Minimum duration", value: duration, options: durationOptions, onChange: setDuration }] : []),
+  ];
+  const metricWindow = route.start && route.end ? windowForDetail : selectedWindow;
+
   return <ReorderablePanels scope={`signals:${orgId}`} className="signals-panels">
-    <Panel id="list" label="Signals" surface="plain" hidden={stacked && !!route.signal} minWidth={320}>
-      <ListPanel title="Signals" className="signals-list" search={<SearchInput label="Search signals" value={query} onChange={setQuery} />}
-        filters={[
-          { ariaLabel: "Signals view", singularLabel: "View", pluralLabel: "Views", multiple: false, values: [view], onChange: values => { if (values[0]) navigate(values[0] as SignalView); }, options: ["issues", "incidents", "inference"].map(value => ({ value, label: signalLabel(value) })) },
-          { ariaLabel: "Environment", singularLabel: "Environment", pluralLabel: "Environments", values: environments, onChange: setEnvironments, options: environmentOptions.map(value => ({ value, label: value })) },
-          { ariaLabel: "Telemetry source", singularLabel: "Source", pluralLabel: "Sources", values: sources, onChange: setSources, options: ["system", "delivery", "product"].map(value => ({ value, label: signalLabel(value) })) },
-        ]}>
-        <div className="signals-results" aria-busy={loading}>
-          {error && <div className="signals-feedback" role="alert"><p>{error}</p><Button variant="outline" onClick={() => setRetry(value => value + 1)}>Retry</Button></div>}
-          {loading && <div className="signals-feedback"><LoadingPulse label="Loading…" /></div>}
-          {empty && <EmptyList message={empty} action={data?.length && (search || environments.length || sources.length) ? { label: "Clear filters", onClick: () => { setQuery(""); setEnvironments([]); setSources([]); } } : undefined} />}
-          {visible.length > 0 && <SignalList items={visible} view={view} selected={route.signal} onOpen={id => navigate(view, id)} />}
-        </div>
+    <Panel id="list" label="Signals" surface="plain" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
+      <ListPanel title="Signals" className="signals-list"
+        actions={configured && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
+        <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)}>
+          {configured && <ListToolbar
+            search={<SearchInput label={`Search ${view}`} placeholder={view === "traces" ? "Trace ID or operation" : `Search ${view}`}
+              value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
+            pickers={[
+              ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {
+                setRange(value); setTimes(signalWindow(Number(value)));
+              } }] : []),
+              ...filters,
+            ]}
+            actions={<Input aria-label="Service" placeholder="Service" className="signal-service-input" value={service} maxLength={128} onChange={event => setService(event.target.value)} />}
+          />}
+          <SignalResults {...list} empty={empty}>
+            {view === "traces" && traceItems.length > 0 && <SignalTraces items={traceItems} selected={route.signal} onOpen={trace =>
+              navigate("traces", trace.trace_id, { ...traceWindow(trace.timestamp, times), scope: trace.scope, environment: trace.environment, span: traceSpanKey(trace) })} />}
+            {view === "metrics" && metrics.items.length > 0 && <SignalMetrics items={metrics.items} selected={route.signal} onOpen={item => navigate("metrics", metricKey(item))} />}
+            {view === "incidents" && visibleIncidents.length > 0 && <SignalList items={visibleIncidents} view="incidents" selected={route.signal} onOpen={id => navigate("incidents", id)} />}
+            {view === "traces" && <SignalMore {...traces} />}
+            {view === "metrics" && <SignalMore {...metrics} />}
+          </SignalResults>
+        </PageTabs>
       </ListPanel>
     </Panel>
-    <Panel id="detail" label="Signal details" hidden={!route.signal} minWidth={320}>
-      {selected ? <SignalDetail key={`${base}:${view}:${route.signal}`} item={selected} view={view} base={base} onClose={close} onInference={id => navigate("inference", id)} onChanged={refresh} /> : <>
-        <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
-        {loading ? <div className="signals-feedback"><LoadingPulse label="Loading…" /></div>
-          : <div className="signals-feedback" role="alert">This signal is unavailable for this project.</div>}
-      </>}
+    <Panel id="detail" label="Signal details" hidden={!suggestions && !route.signal} minWidth={320}>
+      {actionError && <div className="signal-action-error" role="alert"><p>{actionError}</p>
+        {failedInvestigation && <Button size="sm" variant="outline" onClick={() => void investigate(failedInvestigation)}>Retry investigation</Button>}
+      </div>}
+      {busy && <p className="signal-evidence" role="status">Requesting investigation…</p>}
+      {configured && suggestions ? <SignalSuggestions base={base} project={project} queued={queued} onClose={closeSuggestions}
+        onFocus={focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
+        : configured && traceDetails ? <SignalTraceDetail key={detailKey} base={base} traceId={route.signal} window={windowForDetail} selected={route.span}
+          onSelect={span => { window.location.hash = signalsHash("traces", route.signal, { ...windowForDetail, project, span: traceSpanKey(span) }); }}
+          onClose={close} onInvestigate={input => void investigate(input)} />
+          : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={metricWindow}
+            service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
+            : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
+              onChanged={async () => incidents.refresh()} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
+              : route.signal && <UnavailableDetail message={unconfigured || "This signal is unavailable for this project."} close={close} />}
     </Panel>
   </ReorderablePanels>;
+}
+
+function UnavailableDetail({ message, close, loading = false, retry = () => {} }: {
+  message?: string; close: () => void; loading?: boolean; retry?: () => void;
+}) {
+  return <>
+    <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
+    <SignalResults loading={loading} error={message ?? ""} refresh={retry} />
+  </>;
+}
+
+function RecordDetail({ base, project, route, item, close, onChanged, onTrace, onIncident, onInvestigate }: {
+  base: string; project: string; route: Route; item?: SignalRecord; close: () => void; onChanged: () => Promise<void>;
+  onTrace: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void;
+  onInvestigate: (input: SignalInvestigation) => void;
+}) {
+  const encodedId = encodeURIComponent(route.signal);
+  const [fallbackWindow] = useState(() => signalWindow(720));
+  const issue = useSignalRead<SignalIssue>(route.view === "issues" ? `${base}/issues/${encodedId}` : null);
+  const incident = useSignalRead<SignalRecord>(route.view === "incidents" && !item ? `${base}/incidents/${encodedId}` : null, 10000);
+  const inference = useSignalRead<{ items: SignalRecord[] }>(route.view === "inference" ? `${base}?view=inference` : null);
+  const record = item ?? incident.data ?? issue.data?.issue ?? inference.data?.items.find(row => signalKey(row) === route.signal);
+  const status = route.view === "issues" ? issue : route.view === "incidents" ? incident : inference;
+  if (!record && route.view === "inference" && !inference.loading && /^[a-f0-9]{32}(?::[a-f0-9]{16})?$/i.test(route.signal)) {
+    const [traceId, span] = route.signal.split(":");
+    return <SignalTraceDetail base={base} traceId={traceId} window={fallbackWindow} selected={span} onClose={close}
+      onSelect={selected => onTrace(`${traceId}:${selected.span_id}`, selected)}
+      onInvestigate={onInvestigate} />;
+  }
+  return record
+    ? <SignalDetail item={record} view={route.view as LegacySignalView} base={base} project={project} initialDetail={issue.data}
+      onClose={close} onInference={onTrace} onIncident={onIncident} onChanged={async () => { incident.refresh(); await onChanged(); }} />
+    : <UnavailableDetail close={close} loading={status.loading} message={status.error || (status.loading ? undefined : "This signal is unavailable for this project.")} retry={status.refresh} />;
 }
