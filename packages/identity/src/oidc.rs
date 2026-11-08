@@ -56,6 +56,7 @@ struct Metadata {
 #[derive(Clone)]
 pub struct Authority {
     issuer: String,
+    issuer_transport_origin: Option<Url>,
     client: reqwest::Client,
     metadata: Arc<Mutex<Option<Metadata>>>,
 }
@@ -97,9 +98,51 @@ impl Authority {
         }
         Ok(Self {
             issuer: issuer.into(),
+            issuer_transport_origin: None,
             client: builder.build().map_err(|_| Error::InvalidTrust)?,
             metadata: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Route this issuer's requests to its operator-configured local listener.
+    /// The public issuer remains the authority for metadata and token verification.
+    pub(crate) fn with_transport_origin(self, origin: &str) -> Result<Self, Error> {
+        let origin = Url::parse(origin).map_err(|_| Error::InvalidTrust)?;
+        let loopback = match origin.host() {
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            _ => false,
+        };
+        if origin.scheme() != "http"
+            || !loopback
+            || origin.port() == Some(0)
+            || origin.path() != "/"
+            || !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+        {
+            return Err(Error::InvalidTrust);
+        }
+        Ok(Self {
+            issuer_transport_origin: Some(origin),
+            ..self
+        })
+    }
+
+    fn request(&self, method: reqwest::Method, endpoint: Url) -> reqwest::RequestBuilder {
+        let Some(origin) = &self.issuer_transport_origin else {
+            return self.client.request(method, endpoint);
+        };
+        let mut target = origin.clone();
+        target.set_path(endpoint.path());
+        target.set_query(endpoint.query());
+        let host = &endpoint[url::Position::BeforeHost..url::Position::AfterPort];
+        self.client
+            .request(method, target)
+            .header(reqwest::header::HOST, host)
+            .header("X-Forwarded-Host", host)
+            .header("X-Forwarded-Proto", endpoint.scheme())
     }
 
     async fn read<T: serde::de::DeserializeOwned>(
@@ -148,14 +191,16 @@ impl Authority {
         }
         let discovery: Discovery = self
             .read(
-                self.client
-                    .get(format!(
+                self.request(
+                    reqwest::Method::GET,
+                    self.endpoint(&format!(
                         "{}/.well-known/openid-configuration",
                         self.issuer.trim_end_matches('/')
-                    ))
-                    .send()
-                    .await
-                    .map_err(Error::from_transport)?,
+                    ))?,
+                )
+                .send()
+                .await
+                .map_err(Error::from_transport)?,
             )
             .await?;
         if discovery.issuer != self.issuer {
@@ -165,8 +210,7 @@ impl Authority {
         let introspection_endpoint = self.endpoint(&discovery.introspection_endpoint)?;
         let keys = self
             .read(
-                self.client
-                    .get(self.endpoint(&discovery.jwks_uri)?)
+                self.request(reqwest::Method::GET, self.endpoint(&discovery.jwks_uri)?)
                     .send()
                     .await
                     .map_err(Error::from_transport)?,
@@ -230,7 +274,11 @@ impl Authority {
             .introspection_endpoint
             .clone();
         let response = self
-            .client_auth(self.client.post(endpoint), client_id, client_secret)
+            .client_auth(
+                self.request(reqwest::Method::POST, endpoint),
+                client_id,
+                client_secret,
+            )
             .form(&[("token", token), ("token_type_hint", "access_token")])
             .send()
             .await
@@ -283,7 +331,11 @@ impl Authority {
             .token_endpoint
             .clone();
         let response = self
-            .client_auth(self.client.post(endpoint), client_id, client_secret)
+            .client_auth(
+                self.request(reqwest::Method::POST, endpoint),
+                client_id,
+                client_secret,
+            )
             .form(&[
                 ("grant_type", "client_credentials"),
                 ("scope", &scopes.join(" ")),
@@ -343,7 +395,11 @@ impl Authority {
             .token_endpoint
             .clone();
         let response = self
-            .client_auth(self.client.post(endpoint), client_id, client_secret)
+            .client_auth(
+                self.request(reqwest::Method::POST, endpoint),
+                client_id,
+                client_secret,
+            )
             .form(&[
                 (
                     "grant_type",
@@ -420,3 +476,7 @@ impl Authority {
 #[cfg(test)]
 #[path = "oidc_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "loopback_tests.rs"]
+mod loopback_tests;

@@ -629,8 +629,16 @@ pub(crate) async fn open_questions(
     viewer: Uuid,
     threads: &[Uuid],
 ) -> AppResult<std::collections::HashSet<Uuid>> {
+    open_questions_in_tx(&state.pool, viewer, threads).await
+}
+
+pub(super) async fn open_questions_in_tx<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+    viewer: Uuid,
+    threads: &[Uuid],
+) -> AppResult<std::collections::HashSet<Uuid>> {
     Ok(sqlx::query_scalar("SELECT DISTINCT thread_id FROM workspace_questions WHERE thread_id=ANY($1) AND status='open' AND assignee_id=$2")
-        .bind(threads).bind(viewer).fetch_all(&state.pool).await?.into_iter().collect())
+        .bind(threads).bind(viewer).fetch_all(executor).await?.into_iter().collect())
 }
 
 /// A thread's team-work attention (none without team work) with the stage and state a person

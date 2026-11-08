@@ -11,8 +11,8 @@
 //! new Run builds", after which production stopped creating `backend_runs`) keeps whatever was
 //! stored before, stale once that execution moves (a stop, retry or feedback command, or the
 //! run finishing). Reviving executions requires the list to read a refreshed status.
-use super::projection::{current_reviews, message, open_questions, review, thread_attention};
-use super::visibility::{self, readable};
+use super::projection::{current_reviews, message, open_questions_in_tx, review, thread_attention};
+use super::visibility::{self, readable_in_tx};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -56,13 +56,60 @@ pub async fn list_thread_page(
     cursor: Option<&str>,
     limit: i64,
 ) -> AppResult<(Vec<Value>, Option<String>)> {
-    let pool = &state.pool;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let result = list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit).await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+/// Every authorization decision and projected row comes from the same read snapshot.
+pub(super) async fn list_thread_page_in_tx(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    org: Option<Uuid>,
+    project: Option<Uuid>,
+    cursor: Option<&str>,
+    limit: i64,
+) -> AppResult<(Vec<Value>, Option<String>)> {
     let limit = limit.clamp(1, MAX_PAGE);
     let after = cursor.map(decode_cursor).transpose()?;
+    let scope = match state.authz.read_query_scope() {
+        Ok(scope) => scope,
+        Err(AppError::Forbidden) => return Ok((Vec::new(), None)),
+        Err(error) => return Err(error),
+    };
     // Apply the canonical policy predicate before the page limit, so hidden
     // resources cannot displace visible resources or disclose pagination state.
-    let mut page=sqlx::query_as::<_,(Uuid,DateTime<Utc>)>("SELECT r.id,r.updated_at FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND ($4::timestamptz IS NULL OR r.updated_at<$4 OR (r.updated_at=$4 AND r.id>$5)) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT $6")
-        .bind(actor).bind(org).bind(project).bind(after.map(|(at, _)| at)).bind(after.map(|(_, id)| id)).bind(limit + 1).fetch_all(pool).await?;
+    let mut page = sqlx::query_as::<_, (Uuid, DateTime<Utc>)>(r#"
+        SELECT r.id,r.updated_at FROM (
+          SELECT r.id,r.org_id,r.updated_at FROM resources r
+          JOIN workspace_threads t ON t.id=r.id
+          WHERE ($2::uuid IS NULL OR r.org_id=$2)
+            AND ($3::uuid IS NULL OR r.project_id=$3)
+            AND ($4::timestamptz IS NULL OR r.updated_at<$4 OR (r.updated_at=$4 AND r.id>$5))
+            AND r.kind=ANY($12)
+            AND ($7::uuid IS NULL OR r.org_id=$7)
+            AND ($8::uuid IS NULL OR r.project_id=$8 OR (r.id=$8 AND r.kind='project'))
+            AND ($9::uuid IS NULL OR EXISTS(
+              SELECT 1 FROM unnest($10::uuid[],$11::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version
+            ) OR EXISTS(WITH RECURSIVE a AS (
+              SELECT r.id,r.parent_id,ARRAY[r.id] seen
+              UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id
+              WHERE p.org_id=r.org_id AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128
+            ) SELECT 1 FROM a WHERE a.id=$9))
+          ORDER BY r.updated_at DESC,r.id OFFSET 0
+        ) r WHERE authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[])
+        ORDER BY r.updated_at DESC,r.id LIMIT $6
+    "#)
+        .bind(actor).bind(org).bind(project).bind(after.map(|(at, _)| at))
+        .bind(after.map(|(_, id)| id)).bind(limit + 1)
+        .bind(scope.organization).bind(scope.project).bind(scope.resource)
+        .bind(&scope.source_ids).bind(&scope.source_versions).bind(crate::authz::RESOURCE_KINDS)
+        .fetch_all(&mut *conn).await?;
     let next = (page.len() as i64 > limit)
         .then(|| {
             page.truncate(limit as usize);
@@ -73,31 +120,56 @@ pub async fn list_thread_page(
     // The first page also carries the viewer's pinned threads beyond it, so every pin shows
     // before the list is scrolled that far. Later pages skip what the client already holds.
     if after.is_none() {
-        let pinned=sqlx::query_scalar::<_,Uuid>("SELECT DISTINCT r.id FROM workspace_pins p JOIN resources r ON r.id=p.thread_id JOIN workspace_threads t ON t.id=r.id WHERE p.user_id=$1 AND ($2::uuid IS NULL OR r.org_id=$2) AND ($3::uuid IS NULL OR r.project_id=$3) AND NOT r.id=ANY($4) AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[])")
-            .bind(actor).bind(org).bind(project).bind(&ids).fetch_all(pool).await?;
+        let pinned = sqlx::query_scalar::<_, Uuid>(r#"
+            SELECT DISTINCT r.id FROM workspace_pins p JOIN resources r ON r.id=p.thread_id
+            JOIN workspace_threads t ON t.id=r.id
+            WHERE p.user_id=$1 AND ($2::uuid IS NULL OR r.org_id=$2)
+              AND ($3::uuid IS NULL OR r.project_id=$3) AND NOT r.id=ANY($4)
+              AND r.kind=ANY($10)
+              AND ($5::uuid IS NULL OR r.org_id=$5)
+              AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project'))
+              AND ($7::uuid IS NULL OR EXISTS(
+                SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version
+              ) OR EXISTS(WITH RECURSIVE a AS (
+                SELECT r.id,r.parent_id,ARRAY[r.id] seen
+                UNION ALL SELECT a_parent.id,a_parent.parent_id,a.seen||a_parent.id FROM resources a_parent JOIN a ON a_parent.id=a.parent_id
+                WHERE a_parent.org_id=r.org_id AND NOT a_parent.id=ANY(a.seen) AND cardinality(a.seen)<128
+              ) SELECT 1 FROM a WHERE a.id=$7))
+              AND authz_permission_valid(r.org_id,$1,r.id,'read',false,ARRAY[]::uuid[])
+        "#)
+            .bind(actor).bind(org).bind(project).bind(&ids)
+            .bind(scope.organization).bind(scope.project).bind(scope.resource)
+            .bind(&scope.source_ids).bind(&scope.source_versions).bind(crate::authz::RESOURCE_KINDS)
+            .fetch_all(&mut *conn).await?;
         ids.extend(pinned);
     }
     if ids.is_empty() {
         return Ok((Vec::new(), next));
     }
-    // These metadata reads share only the authorized page IDs. Run them together so a
-    // list waits for the collections together instead of one round trip per collection.
-    let (threads, pins, parent_rows, discussions, artifacts, runs, forwarded) = tokio::try_join!(
-        sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.thread_kind,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
-            .bind(&ids).fetch_all(pool),
-        sqlx::query_as::<_, (Uuid, Uuid)>("SELECT thread_id,resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=ANY($2)")
-            .bind(actor).bind(&ids).fetch_all(pool),
-        sqlx::query_as::<_, (Uuid, Uuid)>("SELECT child_id,parent_id FROM workspace_thread_parents WHERE child_id=ANY($1) ORDER BY child_id,parent_id")
-            .bind(&ids).fetch_all(pool),
-        sqlx::query("SELECT d.id,d.thread_id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=ANY($1) ORDER BY d.created_at,d.id")
-            .bind(&ids).fetch_all(pool),
-        sqlx::query("SELECT a.thread_id,a.document_id,a.kind,d.org_id,d.data,d.version FROM workspace_artifacts a JOIN resources d ON d.id=a.document_id AND d.kind='document' AND d.data->>'format'='okf' WHERE a.thread_id=ANY($1) ORDER BY a.created_at,a.document_id")
-            .bind(&ids).fetch_all(pool),
-        sqlx::query_as::<_, (Uuid, Value)>("SELECT thread_id,evidence FROM backend_runs WHERE thread_id=ANY($1)")
-            .bind(&ids).fetch_all(pool),
-        sqlx::query_as::<_, (Uuid, String)>("SELECT DISTINCT thread_id,provenance->>'sourceId' FROM workspace_messages WHERE thread_id=ANY($1) AND provenance->>'sourceId' IS NOT NULL")
-            .bind(&ids).fetch_all(pool),
-    )?;
+    // The selected IDs were authorized in this snapshot; hydrate them without rechecking.
+    let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.thread_kind,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id WHERE r.id=ANY($1)")
+            .bind(&ids).fetch_all(&mut *conn).await?;
+    let pins = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "SELECT thread_id,resource_id FROM workspace_pins WHERE user_id=$1 AND thread_id=ANY($2)",
+    )
+    .bind(actor)
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let parent_rows = sqlx::query_as::<_, (Uuid, Uuid)>("SELECT child_id,parent_id FROM workspace_thread_parents WHERE child_id=ANY($1) ORDER BY child_id,parent_id")
+            .bind(&ids).fetch_all(&mut *conn).await?;
+    let discussions = sqlx::query("SELECT d.id,d.thread_id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=ANY($1) ORDER BY d.created_at,d.id")
+            .bind(&ids).fetch_all(&mut *conn).await?;
+    let artifacts = sqlx::query("SELECT a.thread_id,a.document_id,a.kind,d.org_id,d.data,d.version FROM workspace_artifacts a JOIN resources d ON d.id=a.document_id AND d.kind='document' AND d.data->>'format'='okf' WHERE a.thread_id=ANY($1) ORDER BY a.created_at,a.document_id")
+            .bind(&ids).fetch_all(&mut *conn).await?;
+    let runs = sqlx::query_as::<_, (Uuid, Value)>(
+        "SELECT thread_id,evidence FROM backend_runs WHERE thread_id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let forwarded = sqlx::query_as::<_, (Uuid, String)>("SELECT DISTINCT thread_id,provenance->>'sourceId' FROM workspace_messages WHERE thread_id=ANY($1) AND provenance->>'sourceId' IS NOT NULL")
+            .bind(&ids).fetch_all(&mut *conn).await?;
     let org_of: HashMap<Uuid, Uuid> = threads
         .iter()
         .map(|r| (r.get("id"), r.get("org_id")))
@@ -130,7 +202,7 @@ pub async fn list_thread_page(
 
     // Everything the summaries name is read-checked in one batch per organization, as each
     // thread's detail checks it: under the thread's organization, an artifact under its own.
-    let mut named: Vec<(Uuid, Uuid)> = org_of.iter().map(|(id, org)| (*org, *id)).collect();
+    let mut named: Vec<(Uuid, Uuid)> = Vec::new();
     for (thread, org) in &org_of {
         let in_thread_org = |id: &Uuid| (*org, *id);
         named.extend(parents.get(thread).into_iter().flatten().map(in_thread_org));
@@ -165,7 +237,10 @@ pub async fn list_thread_page(
             visibility::forward_source(Some(source))?,
         ))
     }));
-    let readable = readable(state, actor, named).await?;
+    let selected: HashSet<(Uuid, Uuid)> = org_of.iter().map(|(id, org)| (*org, *id)).collect();
+    named.retain(|resource| !selected.contains(resource));
+    let mut readable = readable_in_tx(state, conn, actor, named).await?;
+    readable.extend(ids.iter().copied());
 
     // A message forwarded from a conversation the viewer can't read stays hidden, as it is in
     // the thread's detail, so the latest message is the latest one the viewer can read.
@@ -190,18 +265,12 @@ pub async fn list_thread_page(
         .copied()
         .filter(|id| readable.contains(id))
         .collect();
-    let (latest, review_rows, mut attention, asked) = tokio::try_join!(
-        async {
-            sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
-                .bind(&ids).bind(&conversations).bind(&hidden_in).bind(&hidden).fetch_all(pool).await.map_err(AppError::from)
-        },
-        async {
-            sqlx::query("SELECT id,document_id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=ANY($1) ORDER BY created_at,id")
-                .bind(&documents).fetch_all(pool).await.map_err(AppError::from)
-        },
-        crate::team_work::attention::attentions(state, &listed, actor),
-        open_questions(state, actor, &listed),
-    )?;
+    let latest = sqlx::query("SELECT DISTINCT ON (m.thread_id,m.context_id) m.thread_id,m.context_id,m.id,m.author_id,m.text,m.provenance,m.created_at,u.name FROM workspace_messages m JOIN users u ON u.id=m.author_id WHERE m.thread_id=ANY($1) AND (m.context_id IS NULL OR m.context_id=ANY($2)) AND NOT EXISTS(SELECT 1 FROM unnest($3::uuid[],$4::text[]) h(thread_id,source) WHERE h.thread_id=m.thread_id AND h.source=m.provenance->>'sourceId') ORDER BY m.thread_id,m.context_id,m.created_at DESC,m.id DESC")
+        .bind(&ids).bind(&conversations).bind(&hidden_in).bind(&hidden).fetch_all(&mut *conn).await?;
+    let review_rows = sqlx::query("SELECT id,document_id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=ANY($1) ORDER BY created_at,id")
+        .bind(&documents).fetch_all(&mut *conn).await?;
+    let mut attention = crate::team_work::attention::attentions_in_tx(conn, &listed, actor).await?;
+    let asked = open_questions_in_tx(&mut *conn, actor, &listed).await?;
     let mut latest: HashMap<(Uuid, Option<Uuid>), Value> = latest
         .iter()
         .map(|r| ((r.get("thread_id"), r.get("context_id")), message(r)))

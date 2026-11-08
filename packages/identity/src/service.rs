@@ -20,6 +20,8 @@ struct Config {
     introspection_client_secret_file: PathBuf,
     #[serde(default)]
     issuer_ca_file: Option<PathBuf>,
+    #[serde(default)]
+    issuer_transport_origin: Option<String>,
     scopes: Vec<String>,
     #[serde(default = "default_lifetime")]
     max_lifetime_seconds: u64,
@@ -65,6 +67,10 @@ impl ServiceClient {
             .map(|path| private_file(path, 1024 * 1024))
             .transpose()?;
         let authority = Authority::new(&config.issuer, ca.as_deref())?;
+        let authority = match &config.issuer_transport_origin {
+            Some(origin) => authority.with_transport_origin(origin)?,
+            None => authority,
+        };
         Ok(Self {
             authority,
             principal,
