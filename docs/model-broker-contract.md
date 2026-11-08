@@ -91,7 +91,10 @@ Permits expire after 60 seconds unless claimed. Unknown reservations remain char
 
 ## Provider transport and claim
 
-Only `POST /openai/v1/responses` and `POST /anthropic/v1/messages` are supported. Requests carry:
+The provider routes are `POST /openai/v1/responses`,
+`POST /anthropic/v1/messages`, `POST /openrouter/v1/chat/completions`, and
+`POST /tuara/v1/chat/completions`. OpenRouter and Tuara use fixed provider
+endpoints and accept their colon-suffixed model IDs. Requests carry:
 
 - `Authorization: Bearer <opaque call permit>`
 - `X-Model-Service-Authorization: Bearer <tenant model ingress credential>`
@@ -250,8 +253,12 @@ this transport and `STUDIO_VERTEX_BROKER_AUTHORITY` supplies independent broker
 authority. The owner uses the existing `SYSTEM_AGENT_MODEL_BROKER_*` settings.
 The boot file selects `SYSTEM_AGENT_MODEL_BROKER_RELAY=1`, which is legal only in
 a bound sandbox with native budgets enabled and without direct broker credentials.
-The current loopback routes support OpenAI Responses, Anthropic Messages and the
-pinned Gemini model. Streaming input/output, concurrent calls and duration remain
+The current loopback routes support OpenAI Responses, Anthropic Messages,
+OpenRouter and Tuara Chat Completions, and the pinned Gemini model. Selected
+Provider Library connections use a host-only credential returned by Studio
+after current selection and authority checks. The broker removes that key from
+the lease before heartbeat and streaming tasks clone it. API-key Anthropic
+calls use `x-api-key`; enrolled federated calls retain bearer authentication. Streaming input/output, concurrent calls and duration remain
 bounded; client disconnects close the associated stream.
 
 Owner-placed thread and team sandboxes use the operator-pinned policies that
