@@ -37,15 +37,13 @@ pub(super) async fn list(
         return Err(AppError::NotFound);
     }
     let catalog = Catalog::configured()?;
-    let owners: Vec<String> = catalog.get("/services/api/owners").await?;
+    let owners: Vec<String> = catalog.get("services/api/owners").await?;
     if owners.len() > MAX_OWNERS || !owners.iter().all(|owner| valid_name(owner)) {
         return Err(unavailable());
     }
     let mut repositories = Vec::new();
     for owner in owners {
-        let names: Vec<String> = catalog
-            .get(&format!("/services/api/owners/{owner}"))
-            .await?;
+        let names: Vec<String> = catalog.get(&format!("services/api/owners/{owner}")).await?;
         if repositories.len() + names.len() > MAX_REPOSITORIES
             || !names.iter().all(|name| valid_name(name))
         {
@@ -89,13 +87,7 @@ impl Catalog {
             .ok_or_else(|| {
                 AppError::Unavailable("Installation source access is not configured.".into())
             })?;
-        let origin = studio_core::env::var("STUDIO_OUR_GIT_URL")
-            .ok()
-            .and_then(|url| url::Url::parse(&url).ok())
-            .filter(|url| matches!(url.scheme(), "https" | "http") && url.path() == "/")
-            .ok_or_else(|| {
-                AppError::Unavailable("Our Git is not configured for this installation.".into())
-            })?;
+        let origin = super::our_git::installation_base()?;
         let http = reqwest::Client::builder()
             .user_agent(concat!("hamster-source/", env!("CARGO_PKG_VERSION")))
             .no_proxy()

@@ -37,6 +37,35 @@ pub(super) struct InstallationEnrollment {
     base_branch: String,
 }
 
+/// This installation's Our Git base URL. It may carry a path (a Standalone
+/// serves Our Git under `/git/`), so callers join relative paths onto it.
+pub(super) fn installation_base() -> AppResult<url::Url> {
+    let configured = studio_core::env::var("STUDIO_OUR_GIT_URL").map_err(|_| {
+        AppError::Unavailable("Our Git is not configured for this installation.".into())
+    })?;
+    parse_installation_base(&configured)
+        .ok_or_else(|| AppError::Unavailable("Invalid Our Git installation URL.".into()))
+}
+
+fn parse_installation_base(configured: &str) -> Option<url::Url> {
+    let mut base = url::Url::parse(configured).ok()?;
+    if !base.path().ends_with('/') {
+        let path = format!("{}/", base.path());
+        base.set_path(&path);
+    }
+    (matches!(base.scheme(), "https" | "http")
+        && base.host_str().is_some()
+        && base.username().is_empty()
+        && base.password().is_none()
+        && base.query().is_none()
+        && base.fragment().is_none()
+        && !base
+            .path()
+            .split('/')
+            .any(|segment| matches!(segment, "." | "..")))
+    .then_some(base)
+}
+
 pub(super) fn installation_access_available() -> bool {
     studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
@@ -81,23 +110,7 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
             "Enter a repository, branch, and access token.".into(),
         ));
     }
-    let configured = studio_core::env::var("STUDIO_OUR_GIT_URL").map_err(|_| {
-        AppError::Unavailable("Our Git is not configured for this installation.".into())
-    })?;
-    let base = url::Url::parse(&configured)
-        .map_err(|_| AppError::Unavailable("Invalid Our Git installation URL.".into()))?;
-    if !matches!(base.scheme(), "https" | "http")
-        || base.host_str().is_none()
-        || base.path() != "/"
-        || !base.username().is_empty()
-        || base.password().is_some()
-        || base.query().is_some()
-        || base.fragment().is_some()
-    {
-        return Err(AppError::Unavailable(
-            "Invalid Our Git installation URL.".into(),
-        ));
-    }
+    let base = installation_base()?;
     let remote = base
         .join(&format!("{}.git", input.full_name))
         .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
@@ -412,5 +425,34 @@ mod tests {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod base_tests {
+    use super::parse_installation_base;
+
+    #[test]
+    fn installation_base_keeps_its_path_for_relative_joins() {
+        let root = parse_installation_base("http://10.0.0.2:17460/").unwrap();
+        assert_eq!(
+            root.join("team/app.git").unwrap().as_str(),
+            "http://10.0.0.2:17460/team/app.git"
+        );
+        let prefixed = parse_installation_base("https://source.example.test/git").unwrap();
+        assert_eq!(prefixed.as_str(), "https://source.example.test/git/");
+        assert_eq!(
+            prefixed.join("services/api/owners").unwrap().as_str(),
+            "https://source.example.test/git/services/api/owners"
+        );
+        for bad in [
+            "ftp://x/",
+            "https://u:p@x/",
+            "https://x/?q",
+            "https://x/#f",
+            "not a url",
+        ] {
+            assert!(parse_installation_base(bad).is_none(), "{bad}");
+        }
     }
 }
