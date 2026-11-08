@@ -161,6 +161,8 @@ fn effect(operation: &str) -> Effect {
         | "memory.recall"
         | "memory.search"
         | "help.get"
+        | "source.get"
+        | "source.repositories"
         | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
@@ -172,6 +174,7 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.decide"
         | "webhook.save"
         | "webhook.remove"
+        | "source.select"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -257,6 +260,7 @@ fn search_and_read_split_queries_from_lookups() {
             "team.answer",
             "chief.update",
             "knowledge.decide",
+            "source.select",
             "webhook.save",
             "memory.remember"
         ]
@@ -599,6 +603,21 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
+        (Verb::Read, "source".into(), None, "source.get", json!({})),
+        (
+            Verb::Read,
+            "source/repositories".into(),
+            None,
+            "source.repositories",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "source/repositories".into(),
+            Some("acme/web@main"),
+            "source.select",
+            json!({"body":"acme/web@main"}),
+        ),
         (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
         (
             Verb::Update,

@@ -27,24 +27,35 @@ pub(super) struct Selection {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Selected {
-    installation_id: i64,
-    repository_id: i64,
-    base_branch: Option<String>,
+pub(crate) struct Selected {
+    pub(crate) installation_id: i64,
+    pub(crate) repository_id: i64,
+    pub(crate) base_branch: Option<String>,
 }
 
-/// Replace a project's repositories. Every one must come from a single
-/// installation this organization connected, and be granted to it right now.
+/// `PUT .../projects/{project}/repositories`: [`replace`] as the signed-in member.
 pub(super) async fn select(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Selection>,
 ) -> AppResult<Json<Value>> {
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
+    replace(&state, user.user_id, org, project, input.repositories)
+        .await
+        .map(Json)
+}
+
+/// Replace a project's repositories, as `actor` with `manage_org`. Every one must come
+/// from a single installation this organization connected, and be granted to it right now.
+pub(crate) async fn replace(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repositories: Vec<Selected>,
+) -> AppResult<Value> {
+    let input = Selection { repositories };
+    state.authz.check(actor, org, org, "manage_org").await?;
     let app = GitHubApp::configured()?;
     if input.repositories.len() > MAX_PROJECT_REPOSITORIES {
         return Err(AppError::Invalid(format!(
@@ -108,7 +119,7 @@ pub(super) async fn select(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE")
@@ -136,7 +147,7 @@ pub(super) async fn select(
             .bind(repository.id as i64)
             .bind(&repository.full_name)
             .bind(&repository.default_branch)
-            .bind(user.user_id)
+            .bind(actor)
             .bind(branch)
             .execute(&mut *tx)
             .await?;
@@ -145,17 +156,17 @@ pub(super) async fn select(
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        user.user_id,
+        actor,
         project,
         "project.repositories",
         json!({"repositories": names, "baseBranches":chosen.iter().map(|(repository,branch)|json!({"repository":repository.full_name,"branch":branch.unwrap_or(&repository.default_branch)})).collect::<Vec<_>>()}),
     )
     .await?;
     tx.commit().await?;
-    if let Err(error) = tokens::rotate_project(&state, org, project).await {
+    if let Err(error) = tokens::rotate_project(state, org, project).await {
         tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
     }
-    Ok(Json(json!({"projectId": project, "repositories": names})))
+    Ok(json!({"projectId": project, "repositories": names}))
 }
 
 /// The GitHub providers a thread's environment attaches: its project's

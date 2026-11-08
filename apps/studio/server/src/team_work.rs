@@ -1184,6 +1184,20 @@ pub(crate) async fn delegate_in(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
+    // Delivery starts only once the project has the repositories its thread would work on;
+    // Chief relays the setup steps to the person (System MCP clients also see `read source`).
+    let readiness = crate::source::readiness::delivery(
+        &state.pool,
+        state.config.origin(),
+        grant.org_id,
+        grant.project_id,
+    )
+    .await?;
+    if readiness["ready"] != true {
+        return Err(AppError::Conflict(
+            crate::source::readiness::not_ready_message(&readiness),
+        ));
+    }
     // A small, clear request is its own scope: System publishes it as the
     // member's proposal and accepts it with their approve authority, keeping the
     // accepted-scope record delivery binds to. Replays reuse the same document.

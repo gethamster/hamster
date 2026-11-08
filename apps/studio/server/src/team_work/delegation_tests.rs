@@ -187,6 +187,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     assert!(message.contains("Settings > Agents"), "{message}");
 
+    // Until the project has a connected GitHub repository, delivery waits for an admin.
+    let refused = delegate_as(&state, &approver, request.clone()).await;
+    let Err(AppError::Conflict(message)) = refused else {
+        anyhow::bail!("expected a set-up-the-source conflict, got {refused:?}");
+    };
+    assert!(
+        message.contains("organization admin") && message.contains("/source"),
+        "{message}"
+    );
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')").bind(project).bind(org).execute(&pool).await?;
+
     // An approving member: the request becomes an accepted scope and the thread binds it.
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;

@@ -40,7 +40,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const inUse=source.repositories.map(r=>r.fullName).join(', ');
  return <div className="grid gap-5">
   <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
-  <p className="text-sm text-muted-foreground">{inUse?`In use: ${providerLabel[active]}. New threads use ${inUse}.`:'New threads start without a repository.'} Existing threads keep the repositories they started with.</p>
+  <p className="text-sm text-muted-foreground">{inUse?`In use: ${providerLabel[active]}. New threads use ${inUse}.`:'Choose a repository to start delivery: Chief starts threads only once this project has one.'} Existing threads keep the repositories they started with.</p>
   {view!==active&&inUse&&<p role="note" className="text-sm">Choosing a {providerLabel[view]} repository switches this project away from {providerLabel[active]}.</p>}
   {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={refresh}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
  </div>;

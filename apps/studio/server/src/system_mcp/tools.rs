@@ -368,6 +368,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("source.get", object(json!({}), &[])),
+        (
+            crate::system_mcp::source::LIST_OPERATION,
+            object(json!({}), &[]),
+        ),
+        (
+            crate::system_mcp::source::SELECT_OPERATION,
+            object(json!({"body":text()}), &["body"]),
+        ),
         ("webhook.get", object(json!({}), &[])),
         (
             "webhook.save",
@@ -648,6 +657,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
+        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),

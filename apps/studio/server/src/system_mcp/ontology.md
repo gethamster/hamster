@@ -48,6 +48,14 @@ person asks to share feedback with this project.
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
+- **Check the project before delivery.** Before `create discovery` asks for code changes,
+  `read source`. While `ready` is false, tell the person its `nextStep`. Only an organization
+  admin sets the project up: when `canConfigure` is true the person is one, so take them
+  through it (connecting GitHub happens in Studio at `studioUrl`; to choose repositories,
+  `read source/repositories`, ask which ones and which base branch each uses, then
+  `update source/repositories`); otherwise tell them an admin has to set it up. Then
+  `read source` again. Ask for delivery only once it is `ready`: until then Chief starts no
+  thread.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -117,7 +125,21 @@ doing the work.
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
 | delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, its sandbox is deleted (work not pushed is lost), and it takes no more messages, answers or retries. Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
-Threads can't be created here. To start one, `create discovery`.
+Threads can't be created here. To start one, `create discovery` once `read source` is `ready`.
+
+## source
+
+The project's code: the repositories its delivery threads clone and open pull requests in.
+Delivery needs a connected GitHub account and at least one repository, each with the base
+branch threads start from. Only an organization admin sets these up: GitHub is connected in
+Studio at `studioUrl`, and repositories can be chosen here or there. A member who isn't an admin
+gets `forbidden` on `source/repositories`: tell them an admin has to set it up.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `source` | none | Whether the project can start delivery: `ready`, `provider`, `githubConnected`, `repositories` (each with its `fullName` and `baseBranch`), `missing` (each step a person still has to take, in order), `studioUrl`, where they take them, `canConfigure` (whether you are an organization admin, who can set it up) and `nextStep`, what to tell the person (null once ready). |
+| read | `source/repositories` | none | The same, plus `available`: every repository the connected GitHub accounts grant Studio's GitHub App, each with its `fullName`, `account`, `defaultBranch`, `private`, whether it is `selected` and its `baseBranch`. Show them to the person to choose from. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's repositories with exactly these, from one GitHub account, at most 10, each branch checked to exist; returns the same as the read. New threads use them; existing threads keep theirs. Sending the same list again changes nothing. |
 
 ## knowledge
 

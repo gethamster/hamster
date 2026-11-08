@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, tools};
+use super::{Access, feedback, links, mcp_apps, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -283,6 +283,16 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if [
+                    source::READINESS_OPERATION,
+                    source::LIST_OPERATION,
+                    source::SELECT_OPERATION,
+                ]
+                .contains(&call.operation()) =>
+            {
+                tools::outcome(&call, self.project_repositories(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call)) => {
                 let result =
@@ -578,6 +588,35 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
+    /// grant's project only, audited as an agent operation (`source.rs`).
+    async fn project_repositories(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = source::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
     }
 
     async fn project_feedback(
