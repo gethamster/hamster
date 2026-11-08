@@ -62,6 +62,9 @@ struct Scripted {
     /// The `binding.json` the entry moved into `current/` and the agent serves.
     serving: Mutex<Option<Value>>,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    stop_refused: Mutex<bool>,
+    start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
 }
 
 impl Scripted {
@@ -214,6 +217,10 @@ impl Placement for Scripted {
     }
     async fn start(&self, _: &Authority, name: &str, id: &str) -> Result<()> {
         self.log(format!("start {name}"));
+        let gate = self.start_gates.lock().unwrap().get(name).cloned();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if *self.start_fails.lock().unwrap() {
             self.set(name, id, Phase::Failed)?;
             if *self.start_fails_unanswered.lock().unwrap() {
@@ -225,7 +232,19 @@ impl Placement for Scripted {
     }
     async fn stop(&self, _: &Authority, name: &str, id: &str) -> Result<Sandbox> {
         self.log(format!("stop {name}"));
-        let gate = self.stop_gate.lock().unwrap().clone();
+        if *self.stop_refused.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell stop returned",
+                &tonic::Status::resource_exhausted("rate limit"),
+            ));
+        }
+        let gate = self
+            .stop_gates
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .or_else(|| self.stop_gate.lock().unwrap().clone());
         if let Some(gate) = gate {
             gate.notified().await;
         }
@@ -1128,13 +1147,9 @@ async fn a_running_workspace_reboots_in_place_under_any_grant() {
         h.owner.store.remove(THREAD).unwrap();
         h.owner.store.put(&key, old).unwrap();
         // Stop before activation; this test owns no real runtime or provider.
-        assert!(
-            h.owner
-                .provision_workspace(&json!({"projectId":"project-1",
-            "organizationId":"org-1","generation":3}))
-                .await
-                .is_err()
-        );
+        let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
+        h.owner.provision_workspace(&work).await.unwrap();
+        assert!(complete_workspace_steps(&mut h, &work).await.is_err());
         assert_eq!(
             h.placement.calls(),
             ["stop tw-project1", "start tw-project1"],
@@ -2120,9 +2135,8 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
             .insert("tw-slow".into(), ("slow-sandbox".into(), Phase::Ready));
         *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
         h.owner.await_ready(&key, agent.address().port(), ready);
-        let slow = json!({"kind":"workspace","projectId":"slow-project","organizationId":"org-1",
-        "phase":"lost","want":"run","generation":3});
-        let converging = h.owner.converge(&slow);
+        let authority = Authority::default();
+        let converging = h.placement.stop(&authority, "tw-slow", "slow-sandbox");
         tokio::pin!(converging);
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
@@ -2587,12 +2601,262 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
         standard_workspace(&mut h);
         *h.placement.start_fails.lock().unwrap() = true;
         *h.placement.start_fails_unanswered.lock().unwrap() = unanswered;
-        let provisioned = h
-            .owner
-            .provision_workspace(&json!({"projectId":"project-1",
-                "organizationId":"org-1","generation":3}))
-            .await;
+        let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
+        h.owner.provision_workspace(&work).await.unwrap();
+        let provisioned = complete_workspace_steps(&mut h, &work).await;
         assert!(provisioned.is_err(), "{unanswered}");
         assert_eq!(h.placement.calls(), expected, "unanswered: {unanswered}");
     }
+}
+
+#[tokio::test]
+async fn a_blocked_workspace_stop_does_not_delay_another_workspace_recovery() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    standard_workspace(&mut h);
+    let slow = active_workspace();
+    let mut slow = slow;
+    slow["phase"] = json!("lost");
+    let mut fast = slow.clone();
+    fast["projectId"] = json!("project-2");
+    fast["sandboxId"] = json!("sandbox-2");
+    let record = h
+        .owner
+        .store
+        .get(&workspace_key("project-1"))
+        .unwrap()
+        .clone();
+    h.owner
+        .store
+        .put(
+            &workspace_key("project-2"),
+            Record {
+                name: "tw-project2".into(),
+                sandbox_id: Some("sandbox-2".into()),
+                port: free_port(),
+                relay_port: Some(free_port()),
+                ..record
+            },
+        )
+        .unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tw-project2".into(), ("sandbox-2".into(), Phase::Ready));
+    h.placement
+        .stop_gates
+        .lock()
+        .unwrap()
+        .insert("tw-project1".into(), Arc::new(tokio::sync::Notify::new()));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let _ = h.owner.converge(&slow).await;
+            let _ = h.owner.converge(&fast).await;
+            if h.sent("workspace_activate")
+                .await
+                .iter()
+                .any(|body| body["projectId"] == "project-2")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("workspace B must reach activation while workspace A still stops");
+    let calls = h.placement.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "stop tw-project1")
+            .count(),
+        1
+    );
+    assert!(!calls.iter().any(|call| call == "start tw-project1"));
+    assert!(calls.iter().any(|call| call == "start tw-project2"));
+}
+
+async fn complete_workspace_steps(h: &mut Harness, work: &Value) -> Result<()> {
+    let key = workspace_key(text(work, "projectId")?);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.owner.workspace_steps.contains_key(&key) {
+            h.owner.advance_workspace_step(work).await?;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        Ok(())
+    })
+    .await
+    .context("workspace placement steps did not finish")?
+}
+
+#[tokio::test]
+async fn a_changed_workspace_waits_for_its_inflight_stop_and_cannot_boot_the_old_generation() {
+    for changed in ["generation", "binding", "authority", "sandbox", "want"] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = standard_workspace(&mut h);
+        let mut work = active_workspace();
+        work["phase"] = json!("lost");
+        let gate = Arc::new(tokio::sync::Notify::new());
+        h.placement
+            .stop_gates
+            .lock()
+            .unwrap()
+            .insert("tw-project1".into(), gate.clone());
+        h.owner.converge(&work).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !h
+                .placement
+                .calls()
+                .iter()
+                .any(|call| call == "stop tw-project1")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        match changed {
+            "generation" => work["generation"] = json!(4),
+            "want" => {
+                work["want"] = json!("stop");
+                work["phase"] = json!("stopping");
+            }
+            _ => h
+                .owner
+                .store
+                .update(&key, |mut record| {
+                    match changed {
+                        "binding" => record.binding_id = Some(BINDING_4.into()),
+                        "authority" => {
+                            record.authority.as_mut().unwrap().organization = "different".into()
+                        }
+                        "sandbox" => record.sandbox_id = Some("successor".into()),
+                        _ => unreachable!(),
+                    }
+                    record
+                })
+                .unwrap(),
+        }
+        for _ in 0..3 {
+            h.owner.converge(&work).await.unwrap();
+            assert!(h.owner.workspace_steps.contains_key(&key), "{changed}");
+        }
+        assert_eq!(h.placement.calls(), ["stop tw-project1"], "{changed}");
+        gate.notify_one();
+        complete_workspace_steps(&mut h, &work).await.unwrap();
+        assert_eq!(h.placement.calls(), ["stop tw-project1"], "{changed}");
+        assert!(h.sent("workspace_activate").await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn workspace_stop_keeps_the_acknowledged_transition_and_reports_missing_sandboxes() {
+    for missing in [false, true] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![
+                lifecycle("workspace_acknowledge", 200),
+                lifecycle("workspace_stopped", 200),
+            ],
+        )
+        .await;
+        let key = standard_workspace(&mut h);
+        let mut work = active_workspace();
+        work["want"] = json!("stop");
+        work["phase"] = json!("idle");
+        let gate = Arc::new(tokio::sync::Notify::new());
+        h.placement
+            .stop_gates
+            .lock()
+            .unwrap()
+            .insert("tw-project1".into(), gate.clone());
+        h.owner.converge(&work).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while h.placement.calls().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        work["phase"] = json!("stopping");
+        h.owner.converge(&work).await.unwrap();
+        assert!(h.owner.workspace_steps.contains_key(&key));
+        if missing {
+            h.placement.sandboxes.lock().unwrap().remove("tw-project1");
+        }
+        gate.notify_one();
+        complete_workspace_steps(&mut h, &work).await.unwrap();
+        assert_eq!(h.sent("workspace_acknowledge").await.len(), 1);
+        assert_eq!(h.sent("workspace_stopped").await.len(), 1);
+        assert_eq!(h.placement.calls(), ["stop tw-project1"]);
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limited_workspace_stop_retries_without_counting_or_replacing() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let mut work = active_workspace();
+    work["phase"] = json!("lost");
+    *h.placement.stop_refused.lock().unwrap() = true;
+    h.owner.converge(&work).await.unwrap();
+    let error = complete_workspace_steps(&mut h, &work).await.unwrap_err();
+    assert!(backoff::refused_by_caller(&error));
+    h.owner.settled(
+        "project-1",
+        &work["want"],
+        &work["phase"],
+        &work["generation"],
+        Err(error),
+    );
+    assert!(!h.owner.backoff.ready("project-1", Instant::now()));
+    assert_eq!(h.owner.losses(&key), 0);
+    assert_eq!(h.placement.calls(), ["stop tw-project1"]);
+    assert!(h.sent("workspace_lost").await.is_empty());
+    *h.placement.stop_refused.lock().unwrap() = false;
+    h.owner.backoff.succeeded("project-1");
+    h.owner.converge(&work).await.unwrap();
+    assert!(
+        complete_workspace_steps(&mut h, &work).await.is_err(),
+        "fixture stops at activation"
+    );
+    assert_eq!(
+        h.placement.calls(),
+        ["stop tw-project1", "stop tw-project1", "start tw-project1"]
+    );
+}
+
+#[tokio::test]
+async fn a_changed_generation_cannot_activate_after_its_inflight_start() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let mut work = active_workspace();
+    work["phase"] = json!("suspended");
+    let gate = Arc::new(tokio::sync::Notify::new());
+    h.placement
+        .start_gates
+        .lock()
+        .unwrap()
+        .insert("tw-project1".into(), gate.clone());
+    h.owner.converge(&work).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !h
+            .placement
+            .calls()
+            .iter()
+            .any(|call| call == "start tw-project1")
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    work["generation"] = json!(4);
+    h.owner.converge(&work).await.unwrap();
+    assert!(h.owner.workspace_steps.contains_key(&key));
+    gate.notify_one();
+    complete_workspace_steps(&mut h, &work).await.unwrap();
+    assert_eq!(h.placement.calls(), ["start tw-project1"]);
+    assert!(h.sent("workspace_activate").await.is_empty());
+    assert_eq!(h.owner.store.get(&key).unwrap().generation, Some(3));
 }
