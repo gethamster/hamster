@@ -106,9 +106,11 @@ progress.
 
 After validation passes on the final commit, capture in this sandbox, a pair's
 two sides back to back, the same way:
-1. before (a pair only): `git worktree add /tmp/base $(git merge-base HEAD
-   origin/<default branch>)` and install its dependencies with the repository's
-   lockfile command; everything else: the repository at the final commit.
+1. before (a pair only): call walkthrough_base with the repository's path
+   (/sandbox/app, or /sandbox/repos/<repository>). It checks out the commit the work
+   started from, with or without a remote, at the path it returns (/tmp/base); install
+   its dependencies there with the repository's lockfile command. Everything else: the
+   repository at the final commit.
 2. Build the app the way the repository builds it, with the same command for both
    sides; prefer its production build when it has one.
 3. Call thread_screenshot with `start`, one line that changes into that checkout
@@ -128,7 +130,7 @@ two sides back to back, the same way:
    app redirected, the page reported errors, or the page or the app's own styles or
    images did not load; read its error and the app log it names, fix the cause, and
    retry once, then stop.
-4. After before, `git worktree remove /tmp/base`.
+4. After before, `git -C <repository> worktree remove /tmp/base`.
 Call thread_screenshot once per image, in order from index 0 (at most 8),
 each with kind image, its caption, side before or after on a pair's two images
 and a stable operationId. To retake an image, send

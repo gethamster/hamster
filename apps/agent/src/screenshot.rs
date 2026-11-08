@@ -34,6 +34,11 @@ const SANDBOX: &str = "/sandbox";
 /// Each capture's app log (`<port>.log`) and PNG.
 const SHOTS: &str = "/sandbox/.system-minion/shots";
 const MAX_STEPS: usize = 16;
+/// Where `walkthrough_base` checks out the base of a Before / After pair.
+const BASE: &str = "/tmp/base";
+/// The default branch of a repository with no remote: /sandbox/app, which the thread entry
+/// creates with `--initial-branch=main`.
+const LOCAL_DEFAULT_BRANCH: &str = "main";
 /// The browser's own limit for one action, so a wait that never matches fails rather than
 /// holding the session.
 const BROWSER_ACTION_MS: &str = "60000";
@@ -183,6 +188,72 @@ pub async fn take(client: StudioClient, input: Take) -> anyhow::Result<Value> {
     }
     let result = client.execute(CAPABILITY, args).await?;
     Ok(json!({"screenshot": result.get("screenshot").cloned().unwrap_or(Value::Null)}))
+}
+
+/// Check out the commit this thread's work started from, for the Before image of a pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Base {
+    /// Absolute path of the repository at the final commit: /sandbox/app, or
+    /// /sandbox/repos/<repository>.
+    pub repository: String,
+}
+
+/// `walkthrough_base`: checks out the base at [`BASE`] and says which commit it is.
+pub async fn base(input: Base) -> anyhow::Result<Value> {
+    let repository = std::path::PathBuf::from(input.repository);
+    ensure!(
+        repository.is_absolute(),
+        "repository must be the absolute path of a repository in this sandbox"
+    );
+    tokio::task::spawn_blocking(move || check_out_base(&repository, Path::new(BASE))).await?
+}
+
+/// Adds a detached worktree at `path` on the fork point of `repository`'s work.
+fn check_out_base(repository: &Path, path: &Path) -> anyhow::Result<Value> {
+    let shown = path.display();
+    ensure!(
+        !path.exists(),
+        "{shown} already exists. Remove the earlier base with `git -C <its repository> \
+         worktree remove {shown}`, then call walkthrough_base again."
+    );
+    let (from, commit) = fork_point(repository)?;
+    let target = path.to_str().context("The base path is not UTF-8")?;
+    // A base whose directory went away (a cleared /tmp) is still registered until pruned.
+    crate::code_checkpoint::git(repository, &["worktree", "prune"])?;
+    crate::code_checkpoint::git(
+        repository,
+        &["worktree", "add", "--detach", target, &commit],
+    )?;
+    Ok(json!({"path": path, "commit": commit, "from": from}))
+}
+
+/// The commit the work branched from, and the branch it branched from: the merge base of
+/// HEAD with the remote's default branch, or with [`LOCAL_DEFAULT_BRANCH`] when the
+/// repository has no remote.
+fn fork_point(repository: &Path) -> anyhow::Result<(String, String)> {
+    use crate::code_checkpoint::{git, git_ok};
+    let remote = git_ok(repository, &["remote"])
+        .is_some_and(|names| names.lines().any(|name| name == "origin"));
+    let from = if remote {
+        git(
+            repository,
+            &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+        )
+        .context(
+            "origin names no default branch (refs/remotes/origin/HEAD); run `git remote \
+             set-head origin --auto` in the repository, then call walkthrough_base again",
+        )?
+    } else {
+        LOCAL_DEFAULT_BRANCH.to_owned()
+    };
+    let commit = git(repository, &["merge-base", "HEAD", &from])?;
+    ensure!(
+        commit != git(repository, &["rev-parse", "HEAD"])?,
+        "HEAD has no commits beyond {from}, so there is no Before to show. Send the image \
+         without a side."
+    );
+    Ok((from, commit))
 }
 
 /// Starts the app from `cwd`, captures its page into `shots`, then closes the browser and
@@ -533,6 +604,116 @@ mod tests {
         assert!(png(&file("big.png", &largest)).await.is_err());
         assert!(png(&file("a.gif", b"GIF89a")).await.is_err());
         assert!(png(&dir.path().join("missing.png")).await.is_err());
+    }
+
+    /// Runs git in `dir` with a fixed identity, panicking on failure.
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// A commit of `file` in `dir`; returns its id.
+    fn commit(dir: &Path, file: &str) -> String {
+        std::fs::write(dir.join(file), file).unwrap();
+        run_git(dir, &["add", "-A"]);
+        run_git(dir, &["commit", "-qm", file]);
+        run_git(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn the_base_of_an_app_without_a_remote_is_where_the_work_left_main() {
+        // /sandbox/app has no remote, so `origin/<default branch>` never resolved there and
+        // those projects got no Before image.
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir(&app).unwrap();
+        run_git(&app, &["init", "-q", "-b", "main"]);
+        let base = commit(&app, "a");
+        run_git(&app, &["switch", "-qc", "system/abcd1234-change"]);
+        commit(&app, "b");
+        let checkout = dir.path().join("base");
+        let found = check_out_base(&app, &checkout).unwrap();
+        assert_eq!(
+            (found["commit"].as_str(), found["from"].as_str()),
+            (Some(base.as_str()), Some("main"))
+        );
+        assert_eq!(run_git(&checkout, &["rev-parse", "HEAD"]), base);
+        // A second base over the first is refused rather than mixed into it.
+        assert!(check_out_base(&app, &checkout).is_err());
+        // A base whose directory was cleared without `worktree remove` is checked out again.
+        std::fs::remove_dir_all(&checkout).unwrap();
+        assert!(check_out_base(&app, &checkout).is_ok());
+        // Work committed straight on main has no Before.
+        run_git(&app, &["switch", "-q", "main"]);
+        commit(&app, "c");
+        let error = fork_point(&app).unwrap_err().to_string();
+        assert!(error.contains("no commits beyond main"), "{error}");
+    }
+
+    #[test]
+    fn the_base_of_a_clone_is_its_merge_base_with_the_remote_default_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seed, remote, clone) = (
+            dir.path().join("seed"),
+            dir.path().join("remote.git"),
+            dir.path().join("clone"),
+        );
+        std::fs::create_dir(&seed).unwrap();
+        run_git(&seed, &["init", "-q", "-b", "trunk"]);
+        let base = commit(&seed, "a");
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                seed.to_str().unwrap(),
+                remote.to_str().unwrap(),
+            ],
+        );
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                "-q",
+                remote.to_str().unwrap(),
+                clone.to_str().unwrap(),
+            ],
+        );
+        run_git(&clone, &["switch", "-qc", "system/abcd1234-change"]);
+        commit(&clone, "b");
+        // The default branch moves on after the work branched; the base stays put.
+        run_git(
+            &seed,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        commit(&seed, "c");
+        run_git(&seed, &["push", "-q", "origin", "trunk"]);
+        run_git(&clone, &["fetch", "-q"]);
+        // A local branch named like the app's default is not the base of a clone.
+        run_git(&clone, &["branch", "main", "HEAD"]);
+        assert_eq!(
+            fork_point(&clone).unwrap(),
+            ("origin/trunk".to_owned(), base)
+        );
     }
 
     #[test]

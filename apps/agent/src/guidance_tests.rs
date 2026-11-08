@@ -169,3 +169,18 @@ fn delivery_leaves_each_captures_server_and_load_check_to_thread_screenshot() {
         assert!(!instructions.contains(gone), "{gone}");
     }
 }
+
+#[test]
+fn delivery_checks_out_the_before_base_through_walkthrough_base() {
+    // `git merge-base HEAD origin/<default branch>` never resolved in /sandbox/app, which
+    // has no remote, so those projects got no Before image.
+    let instructions = source("delivery/instructions.md");
+    assert!(instructions.contains("call walkthrough_base with the repository's path"));
+    for gone in [
+        "git merge-base",
+        "origin/<default branch>",
+        "git worktree add",
+    ] {
+        assert!(!instructions.contains(gone), "{gone}");
+    }
+}
