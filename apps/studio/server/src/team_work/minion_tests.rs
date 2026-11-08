@@ -1734,7 +1734,7 @@ async fn superseded_chain(
             && last.contains("restored from the code checkpoint")
             && last.contains("restarted in place")
             && last.contains("Capture window: unknown"),
-        "every unsent recovery since the last notice sent: {last}"
+        "the notice covers every earlier loss in the fold: {last}"
     );
     let progress: String = sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")
         .bind(thread)

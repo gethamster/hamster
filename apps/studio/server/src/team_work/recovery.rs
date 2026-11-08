@@ -168,7 +168,7 @@ impl Fold {
     /// `questions` (already listed, or "none") and its last recorded `progress`.
     pub(super) fn notice(&self, questions: &str, progress: &str) -> String {
         let newest = &self.newest;
-        let replaces = match self.earlier.as_slice() {
+        let covers = match self.earlier.as_slice() {
             [] => String::new(),
             _ => format!(
                 " This notice also covers the earlier {}.",
@@ -192,7 +192,7 @@ impl Fold {
             files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
         }
         format!(
-            "System {} this thread's environment after generation {} ({}) stopped serving: {}.{replaces} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
+            "System {} this thread's environment after generation {} ({}) stopped serving: {}.{covers} Continue the same accepted scope from the bound knowledge baseline on disk and this conversation's history. {} {} Completion must cite a passing validation run recorded in this generation or later; earlier runs remain evidence of what was validated before. Open shared questions still awaiting an answer (do not ask them again; answers arrive as messages): {questions}. Last recorded progress: {}",
             if newest.restarted {
                 "restarted"
             } else {
@@ -570,7 +570,7 @@ mod tests {
     /// Loss 1 had no checkpoint, loss 2 restored one, loss 3 restarted in place: the
     /// notice and progress state the same three facts and the worst window.
     #[test]
-    fn a_fold_keeps_every_unsent_recovery_in_notice_and_progress() {
+    fn a_fold_covers_every_earlier_recovery_in_notice_and_progress() {
         let saved: At = "2026-11-07T15:03:04.805757Z".parse().unwrap();
         let fold = Fold::new(vec![
             reported(1, false, None, None),
@@ -597,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_recovery_replaces_nothing() {
+    fn a_single_recovery_covers_nothing_earlier() {
         let fold = Fold::new(vec![reported(4, false, None, Some(0))]).unwrap();
         assert!(!fold.notice("none", "").contains("This notice also covers"));
         assert!(
