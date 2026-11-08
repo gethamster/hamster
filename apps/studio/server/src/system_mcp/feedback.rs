@@ -1,5 +1,6 @@
-//! `submit_feedback`: an agent's report of a problem with Studio's own tools, sent to the people
-//! who run this Studio installation. The agent calls it itself when a tool fails, misleads
+//! `submit_feedback`: an agent's report of a problem with Studio's own tools, recorded for the
+//! people who run this Studio installation; on a self-hosted install, that is its own operators,
+//! not the vendor. The agent calls it itself when a tool fails, misleads
 //! it or lacks what the task needs, or when the person asks to send feedback. Each report is a
 //! `mcp_feedback` row naming the grant that sent it; an optional screenshot goes to knowledge
 //! object storage. When an operator names a maintenance project, the report is also queued for
@@ -49,7 +50,7 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-const DESCRIPTION: &str = "Sends feedback about Studio's own tools to the people who run this Studio installation: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio or to tell the Studio team about a problem. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
+const DESCRIPTION: &str = "Records feedback about Studio's own tools for the people who run this Studio installation (on a self-hosted install, its own operators): an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Studio tool problem blocks the task, or when the person asks to send feedback about Studio or to tell the Studio team about a problem. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
 
 fn input_schema() -> Value {
     let text =
@@ -411,7 +412,7 @@ fn receipt(id: Uuid, replayed: bool) -> Value {
     json!({
         "feedbackId": id,
         "replayed": replayed,
-        "message": "Sent to the people who run this Studio installation: one report covers this problem. Carry on with the task.",
+        "message": "Recorded for the people who run this Studio installation: one report covers this problem. Carry on with the task.",
     })
 }
 
