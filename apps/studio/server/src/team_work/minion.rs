@@ -896,6 +896,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),
     };
     tx.commit().await?;
+    if phase == "starting" {
+        match action {
+            "ready" => crate::platform_telemetry::sandbox(true),
+            "lost" => crate::platform_telemetry::sandbox(false),
+            _ => {}
+        }
+    }
     activation_identity(state, result).await
 }
 

@@ -62,6 +62,22 @@ from personal Settings without changing their identity or history. See
 Older published distributions retain their prior behavior until upgraded to a
 distribution containing this feature.
 
+System sends one-minute summaries of platform usage and errors to
+`https://telemetry.tryhamster.dev`. New installs and upgrades enable reporting
+unless the operator has disabled it. A fresh interactive `system install` asks
+whether to share these summaries. For unattended installations, pass
+`--product-telemetry yes` or `--product-telemetry no` to set the preference.
+Use `system telemetry status`, `system telemetry enable`, or
+`system telemetry disable` against the same state directory. Disabling stops
+capture and clears queued summaries as the running Studio observes the change.
+
+Each installation keeps its own traces in local Signals. System traces describe
+the platform, Inference traces describe model execution, and Product traces
+describe the application the customer builds. Fleet reporting sends only counts,
+latency buckets, fixed outcome codes, and installed release information. Managed
+installations use a provisioned write key, and standalone installations generate
+a private key and enroll on first export.
+
 Installation and initial setup require no model credential file. Inference is
 configured separately through the supported provider and authentication method
 for the selected runtime, including providers connected through Settings. The

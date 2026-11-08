@@ -450,6 +450,7 @@ pub(super) async fn complete(
         .await?;
     tx.commit().await?;
     crate::telemetry_http::model_call(&row, outcome);
+    crate::platform_telemetry::inference(outcome);
     Ok(json!({"settled":true}))
 }
 

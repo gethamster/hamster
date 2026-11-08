@@ -302,6 +302,13 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
         }
     };
     tx.commit().await?;
+    if phase == "starting" {
+        match action {
+            "workspace_ready" => crate::platform_telemetry::sandbox(true),
+            "workspace_lost" => crate::platform_telemetry::sandbox(false),
+            _ => {}
+        }
+    }
     minion::activation_identity(state, result).await
 }
 

@@ -70,6 +70,13 @@ pub async fn observe(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let exporter = exporter();
+    let counted = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .is_some_and(|route| {
+            let path = route.as_str();
+            path.starts_with("/api/") && !path.split('/').any(|part| part == "telemetry")
+        });
     let started = Instant::now();
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -83,6 +90,9 @@ pub async fn observe(request: Request, next: Next) -> Response {
         .unwrap_or_else(|| "unmatched".into());
     let mut response = next.run(request).await;
     let elapsed = started.elapsed();
+    if counted {
+        crate::platform_telemetry::request(response.status(), elapsed);
+    }
     // Standard browser timing separates Studio work from transport and rendering.
     if let Ok(value) = format!("studio;dur={:.2}", elapsed.as_secs_f64() * 1000.0).parse() {
         response.headers_mut().append("server-timing", value);

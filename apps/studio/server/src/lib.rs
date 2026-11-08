@@ -13,6 +13,7 @@ pub mod knowledge_files;
 mod log_redact;
 pub mod managed_releases;
 pub mod model_access;
+pub mod platform_telemetry;
 pub mod provider_models;
 pub mod providers;
 mod release_health;
