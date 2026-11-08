@@ -5,13 +5,14 @@
 //! already listens on, because an orphaned server would be photographed instead. It starts
 //! the app from its start command in a process group of its own, as a preview restore does
 //! ([`crate::preview_runtime::launch`]), and waits until the page or `/` answers. It opens
-//! the page in the sandbox's browser, waits for the load, refuses the image when the app
-//! redirected away from the page, runs the agent's steps, and refuses the image when the
-//! page, its own stylesheets or the fonts and images they request, or its images failed to
-//! load. After the capture, refused or not, it closes the browser and stops the app's whole
-//! process group. Only then does it send the PNG once, base64, like a code checkpoint part.
-//! A cancelled capture still kills the app's group, but its browser session (the
-//! agent-browser daemon and Chrome) stays until the next capture on the same port closes it.
+//! the page in the sandbox's browser, waits for the load and for the page to settle, refuses
+//! the image when the app redirected away from the page, runs the agent's steps, and refuses
+//! the image when the page, its own stylesheets or the fonts and images they request, or its
+//! images failed to load. After the capture, refused or not, it closes the browser and stops
+//! the app's whole process group. Only then does it send the PNG once, base64, like a code
+//! checkpoint part. A cancelled capture still kills the app's group, but its browser session
+//! (the agent-browser daemon and Chrome) stays until the next capture on the same port closes
+//! it.
 //!
 //! Wire contract (capability `team.screenshot`):
 //! ```json
@@ -449,20 +450,19 @@ impl Browser {
         self.run(session, &["set", "media", "light", "reduced-motion"])
             .await?;
         self.run(session, &["wait", "--load", "load"]).await?;
-        // Steps could move on from a sign-in page, so a redirect is judged before them.
+        // A page's script may still redirect after the load (a session check sending a
+        // signed-out visitor to sign in), and steps could move on from that page, so the page
+        // is judged once it settled, before the steps.
+        self.settle(session).await?;
         self.reached(session, &opened, true).await?;
-        for step in &input.steps {
-            let step: Vec<&str> = step.iter().map(String::as_str).collect();
-            self.run(session, &step).await?;
+        if !input.steps.is_empty() {
+            for step in &input.steps {
+                let step: Vec<&str> = step.iter().map(String::as_str).collect();
+                self.run(session, &step).await?;
+            }
+            self.settle(session).await?;
+            self.reached(session, &opened, false).await?;
         }
-        self.run(
-            session,
-            &["wait", "--fn", "document.fonts.status==='loaded'"],
-        )
-        .await?;
-        self.run(session, &["wait", "500"]).await?;
-        self.reached(session, &opened, input.steps.is_empty())
-            .await?;
         let errors = self.run(session, &["errors"]).await?;
         let errors = errors["errors"].as_array().cloned().unwrap_or_default();
         ensure!(
@@ -500,6 +500,17 @@ impl Browser {
                 self.run(session, &["screenshot", image]).await?;
             }
         }
+        Ok(())
+    }
+
+    /// Waits for the page's fonts, then half a second for what its scripts do after that.
+    async fn settle(&self, session: &str) -> anyhow::Result<()> {
+        self.run(
+            session,
+            &["wait", "--fn", "document.fonts.status==='loaded'"],
+        )
+        .await?;
+        self.run(session, &["wait", "500"]).await?;
         Ok(())
     }
 
@@ -807,8 +818,10 @@ http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), App).serve_fore
 "#;
 
     /// A stand-in for agent-browser that records its commands in `calls`. `open` follows
-    /// redirects like a browser and fails unless the page it ends on answers, `eval` returns
-    /// the JSON in `assets`, and `screenshot` writes a PNG signature to its last argument.
+    /// redirects like a browser and fails unless the page it ends on answers, `wait 500`
+    /// moves to the URL in a `later` file when there is one (a redirect the page's script
+    /// makes after the load), `eval` returns the JSON in `assets`, and `screenshot` writes a
+    /// PNG signature to its last argument.
     fn fake_browser(dir: &Path, failed_assets: &[String]) -> Browser {
         let script = dir.join("agent-browser");
         std::fs::write(
@@ -824,6 +837,7 @@ case "$1" in
   get) printf '{"success":true,"data":{"url":"%s"}}\n' "$(cat "$dir/url")";;
   errors) echo '{"success":true,"data":{"errors":[]}}';;
   eval) printf '{"success":true,"data":{"result":%s}}\n' "$(cat "$dir/assets")";;
+  wait) if [ "$2" = 500 ] && [ -f "$dir/later" ]; then cp "$dir/later" "$dir/url"; fi; echo '{"success":true,"data":{}}';;
   screenshot) for out; do :; done; printf '\211PNG\r\n\032\n' > "$out"; echo '{"success":true,"data":{}}';;
   *) echo '{"success":true,"data":{}}';;
 esac
@@ -991,6 +1005,43 @@ esac
         let port = free_port();
         let browser = fake_browser(&fixture.browser_dir, &[]);
         let mut input = take(port, &serve(&fixture.site, port, "0"), "/settings");
+        input.steps = vec![vec![
+            "set".into(),
+            "viewport".into(),
+            "390".into(),
+            "844".into(),
+        ]];
+        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/login") && error.contains("redirected"),
+            "{error}"
+        );
+        let calls = calls(&fixture.browser_dir);
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("set viewport 390") || call.starts_with("screenshot")),
+            "refused before the steps ran: {calls:?}"
+        );
+        assert!(nothing_left(port, &fixture.site).await);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_the_page_makes_after_the_load_is_refused_before_the_steps() {
+        // A session check in the page's script (`router.push('/login')`) redirects after
+        // `load`, so the pre-step check passed and the steps ran on the sign-in page.
+        let fixture = fixture();
+        let port = free_port();
+        let browser = fake_browser(&fixture.browser_dir, &[]);
+        std::fs::write(
+            fixture.browser_dir.join("later"),
+            format!("http://127.0.0.1:{port}/login"),
+        )
+        .unwrap();
+        let mut input = take(port, &serve(&fixture.site, port, "0"), "/index.html");
         input.steps = vec![vec![
             "set".into(),
             "viewport".into(),
