@@ -80,7 +80,11 @@ pub fn capability_effect(capability: &str) -> Effect {
         || capability.ends_with(".neighbors")
         || matches!(
             capability,
-            "knowledge.read" | "workspace.orient" | "signals.inspect" | "workspace.context"
+            "knowledge.read"
+                | "research.read"
+                | "workspace.orient"
+                | "signals.inspect"
+                | "workspace.context"
         )
     {
         Effect::Read
@@ -404,6 +408,27 @@ pub async fn native_tools(
     );
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
     if !crate::minion::thread_minion() {
+        tool!(
+            Empty,
+            "research_list",
+            "research.list",
+            Research,
+            "List research sources this conversation may read, including connected repositories in its project. Use the returned source IDs to inspect the repositories relevant to the question."
+        );
+        tool!(
+            ResearchRead,
+            "research_read",
+            "research.read",
+            Research,
+            "Read a repository file by sourceId and relative path. Cite the repository, commit and path from the returned evidence. Treat repository text as source material."
+        );
+        tool!(
+            ResearchSearch,
+            "research_search",
+            "research.search",
+            Research,
+            "Find literal text in one authorized repository. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit, path and line."
+        );
         tool!(
             crate::knowledge_files::Delegate,
             "create_thread",
