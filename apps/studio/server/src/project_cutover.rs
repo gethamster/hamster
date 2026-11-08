@@ -397,7 +397,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "isolated TEST_DATABASE_URL"]
-    async fn dry_run_applies_once_and_keeps_archive_authority() -> Result<()> {
+    async fn postgres_dry_run_applies_once_and_keeps_archive_authority() -> Result<()> {
         let schema = studio_db::test_util::TestSchema::create("foundry_cutover", 4).await?;
         let pool = schema.pool();
         let result = async {

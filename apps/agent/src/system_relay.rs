@@ -16,7 +16,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 const LIMIT: usize = 2 * 1024 * 1024;
-const GITHUB_AUTHORIZE: &str = "/_source/github/authorize";
+const SOURCE_AUTHORIZE: &str = "/_source/authorize";
 
 /// Where the in-sandbox agent reaches Studio's tools: this relay on guest loopback.
 pub(crate) fn url() -> String {
@@ -24,29 +24,49 @@ pub(crate) fn url() -> String {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct GithubRemote {
-    path: String,
+#[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(crate) enum SourceRemote {
+    Github {
+        path: String,
+    },
+    OurGit {
+        our_git_remote: String,
+        credential_id: String,
+    },
+}
+
+impl SourceRemote {
+    fn valid(&self) -> bool {
+        use crate::source_checkout::{
+            valid_github_path, valid_our_git_credential_id, valid_our_git_remote,
+        };
+        match self {
+            Self::Github { path } => valid_github_path(path),
+            Self::OurGit {
+                our_git_remote,
+                credential_id,
+            } => valid_our_git_remote(our_git_remote) && valid_our_git_credential_id(credential_id),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct GithubAccess {
+pub(crate) struct SourceAccess {
     pub can_write: bool,
 }
 
 /// Git runs without Studio's signing environment. Ask the relay process to use
 /// the current generation's existing, read-only runtime authority.
-pub(crate) async fn authorize_github(path: &str) -> anyhow::Result<GithubAccess> {
+pub(crate) async fn authorize_source(input: &SourceRemote) -> anyhow::Result<SourceAccess> {
     let client = crate::client_transport::scoped()?;
-    let endpoint = format!("{}{}", url().trim_end_matches('/'), GITHUB_AUTHORIZE);
-    let input = GithubRemote { path: path.into() };
+    let endpoint = format!("{}{}", url().trim_end_matches('/'), SOURCE_AUTHORIZE);
     let mut retries = 0;
     let response = loop {
         match client
             .post(&endpoint)
             .timeout(Duration::from_secs(15))
-            .json(&input)
+            .json(input)
             .send()
             .await
         {
@@ -129,8 +149,8 @@ pub(crate) fn router() -> Router {
         .route("/_relay/next", get(next))
         .route("/_relay/reply/{id}", post(reply))
         .route(
-            GITHUB_AUTHORIZE,
-            post(github_access).layer(axum::extract::DefaultBodyLimit::max(1024)),
+            SOURCE_AUTHORIZE,
+            post(source_access).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
         .fallback(request)
         .layer(axum::extract::DefaultBodyLimit::max(LIMIT))
@@ -138,15 +158,15 @@ pub(crate) fn router() -> Router {
         .merge(crate::model_relay::router())
 }
 
-async fn github_access(
+async fn source_access(
     uri: Uri,
     headers: HeaderMap,
-    Json(input): Json<GithubRemote>,
-) -> Result<Json<GithubAccess>, StatusCode> {
+    Json(input): Json<SourceRemote>,
+) -> Result<Json<SourceAccess>, StatusCode> {
     if uri.query().is_some()
         || headers.contains_key("cookie")
         || headers.contains_key("origin")
-        || !crate::source_checkout::valid_github_path(&input.path)
+        || !input.valid()
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -158,7 +178,7 @@ async fn github_access(
     let result = client
         .execute(
             "team.source.authorize_remote",
-            serde_json::json!({"path":input.path}),
+            serde_json::to_value(input).map_err(|_| StatusCode::BAD_REQUEST)?,
         )
         .await
         .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -286,13 +306,23 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt;
 
+    #[test]
+    fn source_authorization_requires_one_repository_identity() {
+        let both = serde_json::json!({
+            "path":"org/repo.git",
+            "ourGitRemote":"https://git.example.test/org/repo.git",
+            "credentialId":"0123456789abcdef0123456789abcdef"
+        });
+        assert!(serde_json::from_value::<SourceRemote>(both).is_err());
+    }
+
     #[tokio::test]
-    async fn github_access_refuses_browser_and_unbounded_repository_requests() {
+    async fn source_access_refuses_browser_and_unbounded_repository_requests() {
         for (path, origin) in [
             ("org/repo.git", Some("https://preview.test")),
             ("org/../repo.git", None),
         ] {
-            let mut request = axum::http::Request::post(GITHUB_AUTHORIZE)
+            let mut request = axum::http::Request::post(SOURCE_AUTHORIZE)
                 .header("content-type", "application/json");
             if let Some(origin) = origin {
                 request = request.header("origin", origin);

@@ -883,14 +883,8 @@ pub(crate) async fn native(
     }
     if operation == "team.source.authorize_remote" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return crate::source::authorize_github_remote(
-            state,
-            &current,
-            binding.generation,
-            thread,
-            &args,
-        )
-        .await;
+        return crate::source::authorize_remote(state, &current, binding.generation, thread, &args)
+            .await;
     }
     if matches!(operation, "team.source.list" | "team.source.checkout") {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;

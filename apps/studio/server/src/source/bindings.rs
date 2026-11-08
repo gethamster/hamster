@@ -138,9 +138,9 @@ fn path<'a>(binding: &'a RepositoryBinding, paths: &'a Map<String, Value>) -> &'
         .unwrap_or_else(|| basename(binding))
 }
 
-/// Git can use a member credential broader than Project Source. Recheck the
-/// current checkout and its readers before the helper releases that credential.
-pub(crate) async fn authorize_github_remote(
+/// Recheck the current checkout and its readers before the Git helper supplies
+/// a credential, including while the owner is reconciling provider attachments.
+pub(crate) async fn authorize_remote(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,
     generation: i64,
@@ -150,11 +150,7 @@ pub(crate) async fn authorize_github_remote(
     let project = context.project_id.ok_or(AppError::Forbidden)?;
     let actor = context.actor_id;
     let org = context.organization_id;
-    let name = args["path"]
-        .as_str()
-        .filter(|path| path.len() <= 256)
-        .and_then(|path| path.strip_suffix(".git"))
-        .ok_or(AppError::Forbidden)?;
+    let remote = RemoteRequest::parse(args).ok_or(AppError::Forbidden)?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -178,9 +174,7 @@ pub(crate) async fn authorize_github_remote(
     let (recorded, _) = recorded(&mut tx, thread).await?;
     let binding = recorded
         .iter()
-        .find(|binding| {
-            binding.provider == Provider::Github && binding.full_name.eq_ignore_ascii_case(name)
-        })
+        .find(|binding| remote.matches(binding))
         .ok_or(AppError::Forbidden)?;
     let selected = project_selection(&mut tx, project, org).await?;
     if !selected
@@ -190,10 +184,16 @@ pub(crate) async fn authorize_github_remote(
     {
         return Err(AppError::Forbidden);
     }
-    let can_write = match state
-        .authz
-        .check_in_tx(&mut tx, actor, org, project, "git_write")
-        .await
+    let can_write = match require_repository_access_in(
+        state,
+        &mut tx,
+        actor,
+        org,
+        project,
+        binding,
+        "git_write",
+    )
+    .await
     {
         Ok(()) => true,
         Err(AppError::Forbidden | AppError::NotFound) => false,
@@ -201,6 +201,48 @@ pub(crate) async fn authorize_github_remote(
     };
     tx.commit().await?;
     Ok(json!({"canWrite":can_write}))
+}
+
+enum RemoteRequest<'a> {
+    Github(&'a str),
+    OurGit { remote: url::Url, repository: Uuid },
+}
+
+impl<'a> RemoteRequest<'a> {
+    fn parse(args: &'a Value) -> Option<Self> {
+        match (
+            args["path"].as_str(),
+            args["ourGitRemote"].as_str(),
+            args["credentialId"].as_str(),
+        ) {
+            (Some(path), None, None) if path.len() <= 256 => {
+                Some(Self::Github(path.strip_suffix(".git")?))
+            }
+            (None, Some(remote), Some(id)) if remote.len() <= 2048 && id.len() == 32 => {
+                Some(Self::OurGit {
+                    remote: url::Url::parse(remote).ok()?,
+                    repository: Uuid::parse_str(id).ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn matches(&self, binding: &RepositoryBinding) -> bool {
+        match (self, binding.provider) {
+            (Self::Github(name), Provider::Github) => binding.full_name.eq_ignore_ascii_case(name),
+            (Self::OurGit { remote, repository }, Provider::OurGit) => {
+                Uuid::parse_str(&binding.repository_id).ok().as_ref() == Some(repository)
+                    && binding
+                        .remote
+                        .as_deref()
+                        .and_then(|url| url::Url::parse(url).ok())
+                        .as_ref()
+                        == Some(remote)
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(super) fn same_repository(left: &RepositoryBinding, right: &RepositoryBinding) -> bool {

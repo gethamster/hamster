@@ -82,20 +82,9 @@ impl Repository {
                 let id = Uuid::parse_str(&self.repository_id)
                     .context("Invalid Our Git repository ID")?;
                 let remote = self.remote.as_ref().context("Missing Our Git remote")?;
-                let url = url::Url::parse(remote)?;
                 ensure!(
-                    matches!(url.scheme(), "https" | "http")
-                        && url.host_str().is_some()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                        && url.path().ends_with(&format!("/{}.git", self.full_name))
-                        && url
-                            .path()
-                            .strip_prefix('/')
-                            .is_some_and(|path| path.split('/').all(safe_component))
-                        && !remote.chars().any(char::is_whitespace),
+                    valid_our_git_remote(remote)
+                        && remote.ends_with(&format!("/{}.git", self.full_name)),
                     "Invalid Our Git remote"
                 );
                 Ok((remote.clone(), format!("{OUR_GIT_PREFIX}{}", id.simple())))
@@ -294,18 +283,7 @@ pub fn credential(args: &[String]) -> Result<()> {
     if operation != "get" {
         return Ok(());
     }
-    let our_git = key.strip_prefix(OUR_GIT_PREFIX).is_some_and(|id| {
-        id.len() == 32
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    });
-    ensure!(our_git || key == GITHUB_TOKEN, "Invalid Git credential key");
-    let token = if our_git {
-        provider_environment::var(key)?
-    } else {
-        github_token(std::io::stdin().lock()).unwrap_or_default()
-    };
+    let token = authorized_token(key, std::io::stdin().lock()).unwrap_or_default();
     if let Some(token) = token.filter(|value| {
         value
             .strip_prefix("openshell:resolve:env:")
@@ -316,9 +294,13 @@ pub fn credential(args: &[String]) -> Result<()> {
                         .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
             })
     }) {
-        let username = if our_git { "x" } else { "x-access-token" };
+        let username = if key == GITHUB_TOKEN {
+            "x-access-token"
+        } else {
+            "x"
+        };
         println!("username={username}\npassword={token}");
-    } else if !our_git {
+    } else {
         // Git must stop even when another inherited credential helper is available.
         println!("quit=1");
     }
@@ -331,7 +313,33 @@ pub(crate) fn valid_github_path(path: &str) -> bool {
         .is_some_and(|(owner, repository)| safe_component(owner) && safe_component(repository))
 }
 
-fn credential_path(input: impl Read) -> Result<String> {
+pub(crate) fn valid_our_git_remote(remote: &str) -> bool {
+    remote.len() <= 2048
+        && url::Url::parse(remote).is_ok_and(|url| {
+            url.as_str() == remote
+                && matches!(url.scheme(), "https" | "http")
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url
+                    .path()
+                    .strip_prefix('/')
+                    .and_then(|path| path.strip_suffix(".git"))
+                    .is_some_and(|path| path.contains('/') && path.split('/').all(safe_component))
+        })
+}
+
+pub(crate) fn valid_our_git_credential_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn credential_remote(key: &str, input: impl Read) -> Result<crate::system_relay::SourceRemote> {
+    use crate::system_relay::SourceRemote;
     let mut body = String::new();
     input
         .take(CREDENTIAL_REQUEST_LIMIT + 1)
@@ -356,28 +364,48 @@ fn credential_path(input: impl Read) -> Result<String> {
             "Duplicate Git credential field"
         );
     }
+    let protocol = protocol.context("Missing Git credential protocol")?;
+    let host = host.context("Missing Git credential host")?;
+    let path = path.context("Missing Git credential path")?;
+    if key == GITHUB_TOKEN {
+        ensure!(
+            protocol == "https" && host == "github.com" && valid_github_path(path),
+            "Invalid GitHub repository"
+        );
+        return Ok(SourceRemote::Github { path: path.into() });
+    }
+    let credential_id = key
+        .strip_prefix(OUR_GIT_PREFIX)
+        .filter(|id| valid_our_git_credential_id(id))
+        .context("Invalid Our Git credential key")?;
     ensure!(
-        protocol == Some("https") && host == Some("github.com"),
-        "Invalid GitHub credential origin"
+        matches!(protocol, "http" | "https") && !host.contains(['/', '\\', '@', '?', '#']),
+        "Invalid Our Git credential origin"
     );
-    Ok(path
-        .filter(|path| valid_github_path(path))
-        .context("Missing or invalid GitHub repository path")?
-        .to_owned())
+    let our_git_remote = format!("{protocol}://{host}/{path}");
+    ensure!(
+        valid_our_git_remote(&our_git_remote),
+        "Invalid Our Git repository"
+    );
+    Ok(SourceRemote::OurGit {
+        our_git_remote,
+        credential_id: credential_id.into(),
+    })
 }
 
-fn github_token(input: impl Read) -> Result<Option<String>> {
-    let path = credential_path(input)?;
+fn authorized_token(key: &str, input: impl Read) -> Result<Option<String>> {
+    let remote = credential_remote(key, input)?;
     let access = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(crate::system_relay::authorize_github(&path))?;
-    if access.can_write
+        .block_on(crate::system_relay::authorize_source(&remote))?;
+    if key == GITHUB_TOKEN
+        && access.can_write
         && let Some(user) = provider_environment::var(GITHUB_USER)?
     {
         return Ok(Some(user));
     }
-    provider_environment::var(GITHUB_TOKEN)
+    provider_environment::var(key)
 }
 
 pub fn restore(args: &[String]) -> Result<()> {
@@ -417,7 +445,10 @@ mod tests {
     #[test]
     fn github_credential_requires_one_exact_https_repository_path() -> Result<()> {
         let valid = "protocol=https\nhost=github.com\npath=Org/repo.git\n\n";
-        assert_eq!(credential_path(valid.as_bytes())?, "Org/repo.git");
+        assert_eq!(
+            serde_json::to_value(credential_remote(GITHUB_TOKEN, valid.as_bytes())?)?,
+            json!({"path":"Org/repo.git"})
+        );
         for invalid in [
             "protocol=http\nhost=github.com\npath=org/repo.git\n\n",
             "protocol=https\nhost=github.com:443\npath=org/repo.git\n\n",
@@ -428,10 +459,38 @@ mod tests {
             "protocol=https\nhost=github.com\npath=org/repo%2fgit.git\n\n",
             "protocol=https\nhost=github.com\npath=org/repo.git\npath=org/other.git\n\n",
         ] {
-            assert!(credential_path(invalid.as_bytes()).is_err(), "{invalid:?}");
+            assert!(
+                credential_remote(GITHUB_TOKEN, invalid.as_bytes()).is_err(),
+                "{invalid:?}"
+            );
         }
         let oversized = "x".repeat(CREDENTIAL_REQUEST_LIMIT as usize + 1);
-        assert!(credential_path(oversized.as_bytes()).is_err());
+        assert!(credential_remote(GITHUB_TOKEN, oversized.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn our_git_credential_preserves_the_exact_remote_and_alias() -> Result<()> {
+        let id = "0123456789abcdef0123456789abcdef";
+        let key = format!("{OUR_GIT_PREFIX}{id}");
+        let valid = "protocol=http\nhost=[fd00::1]:8443\npath=git/owner/repo.git\n\n";
+        assert_eq!(
+            serde_json::to_value(credential_remote(&key, valid.as_bytes())?)?,
+            json!({"ourGitRemote":"http://[fd00::1]:8443/git/owner/repo.git","credentialId":id})
+        );
+        assert!(credential_remote(&key.to_uppercase(), valid.as_bytes()).is_err());
+        for invalid in [
+            "protocol=ssh\nhost=git.example.test\npath=git/owner/repo.git\n\n",
+            "protocol=https\nhost=git.example.test/git\npath=owner/repo.git\n\n",
+            "protocol=https\nhost=user@git.example.test\npath=git/owner/repo.git\n\n",
+            "protocol=https\nhost=git.example.test\npath=git/../owner/repo.git\n\n",
+            "protocol=https\nhost=git.example.test\npath=git/owner/repo.git?query\n\n",
+        ] {
+            assert!(
+                credential_remote(&key, invalid.as_bytes()).is_err(),
+                "{invalid:?}"
+            );
+        }
         Ok(())
     }
 

@@ -45,7 +45,7 @@ set -a
 . "$state/current/minion.env"
 set +a
 export SYSTEM_MINION_CONFIG="$state/current/binding.json"
-# Recovery uses the same GitHub authorization as a regular checkout.
+# Recovery uses the same repository authorization as a regular checkout.
 "$agent" system-relay &
 relay_pid=$!
 agent_pid=
