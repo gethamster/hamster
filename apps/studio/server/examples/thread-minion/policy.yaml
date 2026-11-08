@@ -234,3 +234,21 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+  # next/font/google downloads the stylesheet and font files at `next build` (webpack
+  # loader and Turbopack alike) and fails a production build when it cannot reach them.
+  google_fonts:
+    name: google_fonts
+    binaries:
+      - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+    endpoints:
+      - host: fonts.googleapis.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: fonts.gstatic.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
