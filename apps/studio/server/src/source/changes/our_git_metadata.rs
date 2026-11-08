@@ -1,0 +1,422 @@
+//! Live branch heads and immutable commit parents, without downloading repository objects.
+use crate::{
+    error::{AppError, AppResult},
+    source::{RepositoryBinding, git::our_git_token},
+};
+use futures::{StreamExt, TryStreamExt, stream};
+use serde::{Deserialize, de::DeserializeOwned};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+use uuid::Uuid;
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+const MAX_COMMITS: usize = 20_000;
+const MAX_HISTORY_REQUESTS: usize = 256;
+static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+});
+
+// Only immutable SHA-to-parent edges survive a request. Heads, credentials and
+// authorization decisions are always read again. Each edge has at most 64 parents.
+const CACHED_REPOSITORIES: usize = 4;
+const CACHED_COMMITS: usize = 4096;
+static GRAPHS: LazyLock<Mutex<VecDeque<((String, String), Graph)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+fn cached_graph(key: &(String, String)) -> Graph {
+    let Ok(mut graphs) = GRAPHS.lock() else {
+        return Graph::default();
+    };
+    let Some(index) = graphs.iter().position(|(cached, _)| cached == key) else {
+        return Graph::default();
+    };
+    let entry = graphs.remove(index).expect("a known cache entry");
+    let graph = entry.1.clone();
+    graphs.push_back(entry);
+    graph
+}
+
+fn retain_graph(key: (String, String), graph: Graph) {
+    if graph.parents.len() > CACHED_COMMITS {
+        return;
+    }
+    let Ok(mut graphs) = GRAPHS.lock() else {
+        return;
+    };
+    graphs.retain(|(cached, _)| cached != &key);
+    if graphs.len() == CACHED_REPOSITORIES {
+        graphs.pop_front();
+    }
+    graphs.push_back((key, graph));
+}
+
+fn invalid() -> AppError {
+    AppError::Unavailable("Our Git returned invalid or incomplete branch metadata.".into())
+}
+fn oid(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum State {
+    Merged,
+    Available,
+    Held,
+}
+
+pub(super) struct Branch {
+    pub head: String,
+    pub base: String,
+    pub state: State,
+}
+
+struct Api {
+    base: url::Url,
+    token: String,
+}
+impl Api {
+    fn new(binding: &RepositoryBinding) -> AppResult<Self> {
+        let base = api_base(
+            binding,
+            studio_core::env::var("STUDIO_OUR_GIT_URL").ok().as_deref(),
+            studio_core::env::var("STUDIO_OUR_GIT_API_URL")
+                .ok()
+                .as_deref(),
+        )?;
+        Ok(Self {
+            base,
+            token: our_git_token()?,
+        })
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        route: &str,
+        query: &[(&str, String)],
+    ) -> AppResult<T> {
+        let url = self.base.join(route).map_err(|_| invalid())?;
+        let client = HTTP.as_ref().map_err(|_| invalid())?;
+        let mut response = client
+            .get(url)
+            .query(query)
+            .bearer_auth(&self.token)
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+            .map_err(|_| invalid())?;
+        if !response.status().is_success()
+            || response
+                .content_length()
+                .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| invalid())? {
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| invalid())
+    }
+
+    async fn thread_heads(&self, threads: &[Uuid]) -> AppResult<HashMap<Uuid, String>> {
+        let wanted: HashMap<String, Uuid> = threads
+            .iter()
+            .map(|id| (format!("threads/{id}"), *id))
+            .collect();
+        let Some(last_wanted) = wanted.keys().max() else {
+            return Ok(HashMap::new());
+        };
+        let mut heads = HashMap::new();
+        let mut after = String::new();
+        for _ in 0..32 {
+            let page: Refs = self
+                .get(
+                    "refs/branches",
+                    &[
+                        ("prefix", "threads/".into()),
+                        ("after", after.clone()),
+                        ("n", "1000".into()),
+                    ],
+                )
+                .await?;
+            if page.refs.len() > 1000 || page.refs.is_empty() && page.more {
+                return Err(invalid());
+            }
+            for reference in page.refs {
+                if !crate::source::config::valid_branch(&reference.name)
+                    || !reference.name.starts_with("threads/")
+                    || reference.name <= after
+                    || !oid(&reference.sha)
+                {
+                    return Err(invalid());
+                }
+                after = reference.name;
+                if let Some(id) = wanted.get(&after) {
+                    heads.insert(*id, reference.sha);
+                }
+            }
+            if !page.more || heads.len() == wanted.len() || after >= *last_wanted {
+                return Ok(heads);
+            }
+        }
+        Err(invalid())
+    }
+
+    async fn history(&self, reference: &str, expected: Option<&str>) -> AppResult<History> {
+        let history: History = self
+            .get(
+                "commits",
+                &[
+                    ("ref", reference.into()),
+                    ("n", if expected.is_none() { "1" } else { "200" }.into()),
+                ],
+            )
+            .await?;
+        if !oid(&history.sha)
+            || expected.is_some_and(|sha| history.sha != sha)
+            || history.commits.is_empty()
+            || history.commits.len() > 200
+            || history.commits[0].sha != history.sha
+        {
+            return Err(invalid());
+        }
+        Ok(history)
+    }
+}
+
+fn api_base(
+    binding: &RepositoryBinding,
+    canonical: Option<&str>,
+    internal: Option<&str>,
+) -> AppResult<url::Url> {
+    let remote =
+        url::Url::parse(binding.remote.as_deref().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let expected = format!("/{}.git", binding.full_name);
+    if !origin(&remote) || remote.path() != expected {
+        return Err(invalid());
+    }
+    let mut base = remote.clone();
+    // The binding keeps its canonical URL. The override changes only the transport
+    // to the installation's authenticated service for that same canonical origin.
+    if let Some(internal) = internal {
+        let canonical = canonical
+            .and_then(|value| url::Url::parse(value).ok())
+            .filter(origin)
+            .ok_or_else(invalid)?;
+        if remote.origin() == canonical.origin() {
+            let internal = url::Url::parse(internal).map_err(|_| invalid())?;
+            let loopback = internal.host_str().is_some_and(|host| {
+                host == "localhost"
+                    || host
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            });
+            if !origin(&internal)
+                || !internal.path().ends_with('/')
+                || internal.scheme() == "http" && !loopback
+            {
+                return Err(invalid());
+            }
+            base = internal
+                .join(expected.trim_start_matches('/'))
+                .map_err(|_| invalid())?;
+        }
+    }
+    let path = base.path().strip_suffix(".git").ok_or_else(invalid)?;
+    base.set_path(&format!("{path}/api/"));
+    Ok(base)
+}
+
+fn origin(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    name: String,
+    sha: String,
+}
+#[derive(Deserialize)]
+struct Refs {
+    refs: Vec<Reference>,
+    more: bool,
+}
+#[derive(Deserialize)]
+struct Commit {
+    sha: String,
+    parents: Vec<String>,
+}
+#[derive(Deserialize)]
+struct History {
+    sha: String,
+    commits: Vec<Commit>,
+    #[serde(rename = "more")]
+    _more: bool,
+}
+
+#[derive(Clone, Default)]
+struct Graph {
+    parents: HashMap<String, Vec<String>>,
+}
+struct Reach {
+    found: bool,
+    missing: BTreeSet<String>,
+}
+impl Graph {
+    fn add(&mut self, history: History) -> AppResult<()> {
+        for commit in history.commits {
+            if !oid(&commit.sha)
+                || commit.parents.len() > 64
+                || commit.parents.iter().any(|parent| !oid(parent))
+            {
+                return Err(invalid());
+            }
+            if let Some(previous) = self.parents.get(&commit.sha)
+                && *previous != commit.parents
+            {
+                return Err(invalid());
+            }
+            self.parents.insert(commit.sha, commit.parents);
+            if self.parents.len() > MAX_COMMITS {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn reaches(&self, start: &str, target: &str) -> AppResult<Reach> {
+        let mut found = false;
+        let mut missing = BTreeSet::new();
+        let mut visited = HashSet::new();
+        let mut active = HashSet::new();
+        let mut pending = vec![(start, false)];
+        while let Some((sha, leaving)) = pending.pop() {
+            if leaving {
+                active.remove(sha);
+                visited.insert(sha);
+                continue;
+            }
+            if visited.contains(sha) {
+                continue;
+            }
+            if !active.insert(sha) {
+                return Err(invalid());
+            }
+            found |= sha == target;
+            pending.push((sha, true));
+            if let Some(parents) = self.parents.get(sha) {
+                pending.extend(parents.iter().rev().map(|parent| (parent.as_str(), false)));
+            } else {
+                missing.insert(sha.to_owned());
+            }
+        }
+        Ok(Reach { found, missing })
+    }
+}
+
+pub(super) async fn branches(
+    binding: &RepositoryBinding,
+    threads: &[Uuid],
+) -> AppResult<HashMap<Uuid, Branch>> {
+    let api = Api::new(binding)?;
+    let key = (
+        binding.repository_id.clone(),
+        binding.remote.clone().ok_or_else(invalid)?,
+    );
+    compare(&api, &binding.base_branch, threads, key).await
+}
+
+async fn compare(
+    api: &Api,
+    base_branch: &str,
+    threads: &[Uuid],
+    key: (String, String),
+) -> AppResult<HashMap<Uuid, Branch>> {
+    let base_reference = format!("refs/heads/{base_branch}");
+    let (history, heads) = tokio::try_join!(
+        api.history(&base_reference, None),
+        api.thread_heads(threads),
+    )?;
+    let base = history.sha.clone();
+    let mut graph = cached_graph(&key);
+    let mut resolved = HashMap::new();
+    let mut requested = HashSet::new();
+    graph.add(history)?;
+    requested.insert(base.clone());
+    loop {
+        let mut missing = BTreeSet::new();
+        for (id, head) in &heads {
+            if resolved.contains_key(id) {
+                continue;
+            }
+            let merged = graph.reaches(&base, head)?;
+            let ahead = graph.reaches(head, &base)?;
+            let state = if merged.found {
+                Some(State::Merged)
+            } else if ahead.found {
+                Some(State::Available)
+            } else if merged.missing.is_empty() && ahead.missing.is_empty() {
+                Some(State::Held)
+            } else {
+                None
+            };
+            if let Some(state) = state {
+                resolved.insert(
+                    *id,
+                    Branch {
+                        head: head.clone(),
+                        base: base.clone(),
+                        state,
+                    },
+                );
+            } else {
+                missing.extend(merged.missing);
+                missing.extend(ahead.missing);
+            }
+        }
+        if resolved.len() == heads.len() {
+            retain_graph(key, graph);
+            return Ok(resolved);
+        }
+        let next: Vec<_> = missing
+            .into_iter()
+            .filter(|sha| !requested.contains(sha))
+            .take(4)
+            .collect();
+        if next.is_empty() || requested.len() + next.len() > MAX_HISTORY_REQUESTS {
+            return Err(invalid());
+        }
+        requested.extend(next.iter().cloned());
+        let pages = stream::iter(next)
+            .map(|sha| {
+                let api = &api;
+                async move { api.history(&sha, Some(&sha)).await }
+            })
+            .buffer_unordered(4)
+            .try_collect::<Vec<_>>()
+            .await?;
+        // History pages are byte-bounded and may stop before all parents. Address each
+        // unseen parent by immutable SHA, including every parent of a merge; never treat
+        // a page boundary or a first-parent path as proof of non-ancestry.
+        for page in pages {
+            graph.add(page)?;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "our_git_metadata_tests.rs"]
+mod tests;

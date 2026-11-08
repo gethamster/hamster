@@ -109,6 +109,19 @@ private addresses. Loopback, link-local, wildcard, and multicast addresses are
 not valid credential destinations. Existing sandbox-access configuration must
 point to an OpenShell installation supporting the `our-git` provider profile.
 
+
+Source lists read the native Our Git branch and commit-metadata APIs. The
+operator may set `STUDIO_OUR_GIT_API_URL` to a private API origin ending in `/`.
+This transport override applies only to repositories whose stored origin matches
+`STUDIO_OUR_GIT_URL`. Stored repository identities and URLs remain canonical.
+Plain HTTP for this override is limited to loopback. The private endpoint must
+serve the same repository and enforce the same bearer authentication.
+
+Each list refresh reads current branch heads and performs the existing live
+permission checks. A bounded process-local cache holds immutable commit-parent
+relationships for up to four repositories and 4,096 commits per repository.
+Review, submission, and approval continue to fetch and verify exact Git revisions.
+
 Enrollment verifies that the credential can read the requested branch before
 storing it through OpenShell. PostgreSQL contains public connection metadata and
 provider identities; responses never include the token. A failed or interrupted

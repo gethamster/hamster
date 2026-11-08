@@ -7,6 +7,9 @@ use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "our_git_metadata.rs"]
+mod metadata;
+
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
@@ -55,7 +58,7 @@ async fn list_threads(
     threads: Vec<(Uuid, String)>,
 ) -> Vec<AppResult<Change>> {
     // Keep each immutable source binding and its live authorization check. Only
-    // branches with the same validated binding share a request-scoped checkout.
+    // branches with the same validated binding share their metadata reads.
     let mut groups: Vec<(RepositoryBinding, Vec<(Uuid, String)>)> = Vec::new();
     let mut results = Vec::new();
     for (thread, title) in threads {
@@ -73,31 +76,17 @@ async fn list_threads(
     let fetched = stream::iter(groups)
         .map(|(binding, threads)| async move {
             tokio::time::timeout(std::time::Duration::from_secs(12), async {
-                let branches: Vec<_> = threads
-                    .iter()
-                    .map(|(id, _)| format!("threads/{id}"))
-                    .collect();
-                let (checkout, present) = Checkout::fetch_branches(
-                    binding.remote.as_deref().ok_or(AppError::Forbidden)?,
-                    &binding.base_branch,
-                    &branches,
-                )
-                .await?;
+                let ids: Vec<_> = threads.iter().map(|(id, _)| *id).collect();
+                let mut branches = metadata::branches(&binding, &ids).await?;
                 let mut changes = Vec::new();
                 for (thread, title) in threads {
-                    let reference = format!("refs/heads/threads/{thread}");
-                    if present.contains(&reference) {
-                        changes.push(
-                            read_thread(
-                                &checkout,
-                                binding.clone(),
-                                thread,
-                                title,
-                                &reference,
-                                false,
-                            )
-                            .await,
-                        );
+                    if let Some(branch) = branches.remove(&thread) {
+                        changes.push(Ok(project_thread_change(
+                            binding.clone(),
+                            thread,
+                            title,
+                            branch,
+                        )));
                     }
                 }
                 Ok::<_, AppError>(changes)
@@ -233,21 +222,53 @@ async fn read_thread(
     reference: &str,
     detail: bool,
 ) -> AppResult<Change> {
-    let branch = format!("threads/{thread}");
     let head = checkout.run(&["rev-parse", reference], None, None).await?;
     let base = checkout
         .run(&["rev-parse", "refs/heads/base"], None, None)
         .await?;
+    let state = if checkout
+        .run(&["merge-base", "--is-ancestor", &head, &base], None, None)
+        .await
+        .is_ok()
+    {
+        metadata::State::Merged
+    } else if checkout
+        .run(&["merge-base", "--is-ancestor", &base, &head], None, None)
+        .await
+        .is_err()
+    {
+        metadata::State::Held
+    } else {
+        metadata::State::Available
+    };
+    let mut change = project_thread_change(
+        binding,
+        thread,
+        title,
+        metadata::Branch { head, base, state },
+    );
+    if detail {
+        attach_diff(&mut change, checkout).await?;
+    }
+    Ok(change)
+}
+
+fn project_thread_change(
+    binding: RepositoryBinding,
+    thread: Uuid,
+    title: String,
+    branch: metadata::Branch,
+) -> Change {
     let mut change = Change {
         id: format!("thread:{thread}"),
         provider: "our_git".into(),
         title,
         repository_id: binding.repository_id,
         repository: binding.full_name,
-        branch,
+        branch: format!("threads/{thread}"),
         base_branch: binding.base_branch,
-        head_sha: head,
-        base_sha: Some(base),
+        head_sha: branch.head,
+        base_sha: Some(branch.base),
         thread_id: Some(thread),
         url: None,
         author: None,
@@ -260,47 +281,19 @@ async fn read_thread(
         files: None,
         diff: None,
     };
-    if checkout
-        .run(
-            &[
-                "merge-base",
-                "--is-ancestor",
-                &change.head_sha,
-                change.base_sha.as_deref().unwrap_or_default(),
-            ],
-            None,
-            None,
-        )
-        .await
-        .is_ok()
-    {
-        change.state = "merged".into();
-        change.can_review = false;
-    } else if checkout
-        .run(
-            &[
-                "merge-base",
-                "--is-ancestor",
-                change.base_sha.as_deref().unwrap_or_default(),
-                &change.head_sha,
-            ],
-            None,
-            None,
-        )
-        .await
-        .is_err()
-    {
-        change.state = "held".into();
-        change.can_review = false;
-        change.blockers.push(
-            "Reconcile this thread with the current source branch before submitting it for review."
-                .into(),
-        );
+    match branch.state {
+        metadata::State::Merged => {
+            change.state = "merged".into();
+            change.can_review = false;
+        }
+        metadata::State::Held => {
+            change.state = "held".into();
+            change.can_review = false;
+            change.blockers.push("Reconcile this thread with the current source branch before submitting it for review.".into());
+        }
+        metadata::State::Available => {}
     }
-    if detail {
-        attach_diff(&mut change, checkout).await?;
-    }
-    Ok(change)
+    change
 }
 
 async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> {
