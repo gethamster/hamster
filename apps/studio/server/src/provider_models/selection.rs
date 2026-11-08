@@ -80,7 +80,7 @@ pub(super) async fn for_scope(
             Ok(None)
         };
     }
-    let row=sqlx::query("SELECT d.connection_id,d.model_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
+    let row=sqlx::query("SELECT d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
     let Some(row) = row else { return Ok(None) };
     let allowed = crate::providers::selected(
@@ -92,7 +92,8 @@ pub(super) async fn for_scope(
     let name: String = row.get("provider_name");
     let library: String = row.get("library_id");
     let model: String = row.get("model_id");
-    if row.get::<String, _>("state") != "active"
+    if row.get::<String, _>("tenant_id") != tenant()?
+        || row.get::<String, _>("state") != "active"
         || !row.get::<bool, _>("selected")
         || allowed.get(&row.get::<String, _>("slot")) != Some(&name)
         || !model_for_library(&library, &model)
@@ -188,8 +189,8 @@ pub(crate) async fn authorize_selected(
     }) {
         return Err(AppError::Forbidden);
     }
-    let live: bool = sqlx::query_scalar("SELECT state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
-        .bind(expected.connection_id).bind(expected.connection_revision).fetch_one(conn).await?;
+    let live: bool = sqlx::query_scalar("SELECT tenant_id=$3 AND state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
+        .bind(expected.connection_id).bind(expected.connection_revision).bind(tenant()?).fetch_one(conn).await?;
     if !live {
         return Err(AppError::Forbidden);
     }
@@ -207,7 +208,7 @@ pub(crate) async fn authorize_call(
         .await
         .map_err(authorization_error)?
         .ok_or(AppError::Forbidden)?;
-    if row.get::<String, _>("tenant_id") != tenant()?
+    if row.get::<String, _>("tenant_id") != super::budgets::hosted_config()?.tenant
         || Some(current.connection_id) != row.get::<Option<Uuid>, _>("provider_connection_id")
         || current.connection_revision != row.get::<i64, _>("connection_revision")
         || current.wire_provider() != row.get::<String, _>("provider")
@@ -215,8 +216,8 @@ pub(crate) async fn authorize_call(
     {
         return Err(AppError::Forbidden);
     }
-    let live: bool = sqlx::query_scalar("SELECT state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
-        .bind(current.connection_id).bind(current.connection_revision).fetch_one(conn).await?;
+    let live: bool = sqlx::query_scalar("SELECT tenant_id=$3 AND state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
+        .bind(current.connection_id).bind(current.connection_revision).bind(tenant()?).fetch_one(conn).await?;
     if !live {
         return Err(AppError::Forbidden);
     }

@@ -54,8 +54,9 @@ async fn postgres_personal_chief_uses_hosted_selected_provider_without_sharing_c
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
     let cfg = crate::model_access::smoke::config();
+    let registry_tenant = "provider-registry-fixture";
     unsafe {
-        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", &cfg.tenant);
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
         std::env::set_var(
             "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
             "/fixture/operator-config",
@@ -83,7 +84,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::remove_var("STUDIO_MODEL_BROKER_AUTHORITY");
         std::env::remove_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON");
         std::env::remove_var("STUDIO_MODEL_TENANT_ID");
-        std::env::remove_var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON");
+        std::env::set_var(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            serde_json::to_string(&cfg.policy)?,
+        );
     }
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let app = app.merge(router().with_state(state.clone()));
@@ -99,9 +103,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let provider = Uuid::new_v4();
     let name = system_provider_library::connection_name(&provider.simple().to_string());
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,$2,'openrouter','api-key','openrouter','personal',$3,$3,'Mine',$4,$5,'active',true)")
-        .bind(provider).bind(&cfg.tenant).bind(actor).bind(&name).bind(system_provider_library::profile_name(&provider.simple().to_string())).execute(&pool).await?;
+        .bind(provider).bind(registry_tenant).bind(actor).bind(&name).bind(system_provider_library::profile_name(&provider.simple().to_string())).execute(&pool).await?;
     sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,'personal',$2,'system',$3,'particle-ai/particle-1',$2)")
-        .bind(&cfg.tenant).bind(actor).bind(provider).execute(&pool).await?;
+        .bind(registry_tenant).bind(actor).bind(provider).execute(&pool).await?;
     let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
     let choice = selected(&scoped, &context, None).await?.unwrap();
     assert_eq!(choice.provider, "openrouter");
@@ -132,11 +136,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(settings.to_string().find("fixture-key").is_none());
     let instance = Uuid::new_v4();
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,$2,'openai','api-key','openai','instance',$3,'Shared',$4,$5,'active',true)")
-        .bind(instance).bind(&cfg.tenant).bind(actor)
+        .bind(instance).bind(registry_tenant).bind(actor)
         .bind(system_provider_library::connection_name(&instance.simple().to_string()))
         .bind(system_provider_library::profile_name(&instance.simple().to_string())).execute(&pool).await?;
     sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES($1,'instance','system',$2,'gpt-shared',$3)")
-        .bind(&cfg.tenant).bind(instance).bind(actor).execute(&pool).await?;
+        .bind(registry_tenant).bind(instance).bind(actor).execute(&pool).await?;
     assert_eq!(
         selected(&shared, &shared_context, None)
             .await?
@@ -163,6 +167,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    wrong_tenant.tenant = registry_tenant.into();
+    assert!(
+        crate::model_access::reserve_selected(&state, &wrong_tenant, &request, &choice)
+            .await
+            .is_err(),
+        "the registry namespace must not replace the configured admission namespace"
+    );
     let receipt = budgets::try_execute(&state, "budget.reserve", &request)
         .await?
         .unwrap();
@@ -181,8 +192,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Some(provider)
     );
     assert_eq!(row.get::<Option<Uuid>, _>("connection_id"), None);
+    assert_eq!(row.get::<String, _>("tenant_id"), cfg.tenant);
+    let direct_request = json!({"scope":shared_scope,"hostedBroker":false,"callId":Uuid::new_v4(),
+        "requestHash":"c".repeat(64),"provider":"openai.responses","modelId":"gpt-shared",
+        "inputBytes":500,"requestedOutputTokens":100});
+    let direct = budgets::try_execute(&state, "budget.reserve", &direct_request)
+        .await?
+        .unwrap();
+    assert!(direct.get("callPermit").is_none());
+    let direct_tenant: String =
+        sqlx::query_scalar("SELECT tenant_id FROM provider_model_calls WHERE id=$1")
+            .bind(direct_request["callId"].as_str().unwrap().parse::<Uuid>()?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(direct_tenant, registry_tenant);
     let source = Credentials {
-        tenant: cfg.tenant.clone(),
+        tenant: registry_tenant.into(),
         name,
         calls: AtomicUsize::new(0),
         revoke: None,
@@ -195,8 +220,56 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "fixture-key"
     );
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+    sqlx::query("UPDATE model_call_permits SET tenant_id='foreign-admission' WHERE call_id=$1")
+        .bind(row.get::<Uuid, _>("call_id"))
+        .execute(&pool)
+        .await?;
+    let foreign_permit = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1")
+        .bind(row.get::<Uuid, _>("call_id"))
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        credentials::from_source(&state, &foreign_permit, &source, 300)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE model_call_permits SET tenant_id=$2 WHERE call_id=$1")
+        .bind(row.get::<Uuid, _>("call_id"))
+        .bind(&cfg.tenant)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE provider_connections SET tenant_id='foreign-registry' WHERE id=$1")
+        .bind(provider)
+        .execute(&pool)
+        .await?;
+    assert!(
+        credentials::from_source(&state, &row, &source, 300)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE provider_connections SET tenant_id=$2 WHERE id=$1")
+        .bind(provider)
+        .bind(registry_tenant)
+        .execute(&pool)
+        .await?;
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "foreign-registry");
+    }
+    assert!(
+        credentials::from_source(&state, &row, &source, 300)
+            .await
+            .is_err()
+    );
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
+    }
+    assert_eq!(
+        source.calls.load(Ordering::SeqCst),
+        1,
+        "foreign namespaces never reach credential export"
+    );
     let delayed = Credentials {
-        tenant: cfg.tenant.clone(),
+        tenant: registry_tenant.into(),
         name: source.name.clone(),
         calls: AtomicUsize::new(0),
         revoke: None,
@@ -211,6 +284,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
     let claim = json!({"tenant_id":cfg.tenant,"permit":receipt["callPermit"],"route":"openrouter.chat",
         "model_id":"particle-ai/particle-1","wire_sha256":"b".repeat(64),"input_bytes":600,"max_output_tokens":100});
+    let mut foreign_claim = claim.clone();
+    foreign_claim["tenant_id"] = json!(registry_tenant);
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/claim",
+            foreign_claim,
+            Some("isolated-broker-authority-not-a-production-secret"),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        axum::http::StatusCode::FORBIDDEN
+    );
     // An unavailable export leaves the permit unclaimed, so no late claim response
     // strands a live lease or leaks a usable credential.
     let response = http(
@@ -281,7 +369,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         axum::http::StatusCode::OK
     );
     let during_refresh = Credentials {
-        tenant: cfg.tenant.clone(),
+        tenant: registry_tenant.into(),
         name: source.name.clone(),
         calls: AtomicUsize::new(0),
         revoke: Some(pool.clone()),

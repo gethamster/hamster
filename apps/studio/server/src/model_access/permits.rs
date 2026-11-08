@@ -30,10 +30,7 @@ pub(crate) async fn reserve_selected(
     selection: &crate::provider_models::Selection,
 ) -> AppResult<Value> {
     if args["hostedBroker"] != true
-        || studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
-            .ok()
-            .as_deref()
-            != Some(cfg.tenant.as_str())
+        || cfg.tenant != crate::provider_models::budgets::hosted_config()?.tenant
         || args["provider"] != selection.wire_provider()
         || args["modelId"] != selection.model_id
     {
