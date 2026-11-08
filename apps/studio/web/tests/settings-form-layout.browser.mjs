@@ -75,6 +75,7 @@ try {
   await check('source', 'Delivery access token', async () => {
     await page.getByRole('combobox', { name: 'Source provider settings', exact: true }).click();
     await page.getByRole('option', { name: 'Our Git', exact: true }).click();
+    await page.locator('[role="option"]').filter({ hasText: /^Our Git$/ }).waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Connect repository', exact: true }).click();
   });
   await open('roles');
