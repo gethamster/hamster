@@ -57,6 +57,7 @@ struct Scripted {
     /// The gateway declines sandbox commands at its admission limit.
     exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
+    restore_definitions_fails: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
     /// The `binding.json` the entry moved into `current/` and the agent serves.
@@ -109,8 +110,11 @@ impl Placement for Scripted {
         target_name: &str,
         _: &str,
     ) -> Result<()> {
-        ensure!(source.runtime == crate::openshell::runtime::Runtime::Standard);
-        ensure!(target.runtime == crate::openshell::runtime::Runtime::Docker);
+        ensure!(
+            source.runtime == target.runtime
+                || (source.runtime == crate::openshell::runtime::Runtime::Standard
+                    && target.runtime == crate::openshell::runtime::Runtime::Docker)
+        );
         self.log(format!("transfer {source_name} {target_name}"));
         self.set(source_name, source_id, Phase::Other)?;
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
@@ -311,6 +315,20 @@ impl Placement for Scripted {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()> {
+        if command
+            .get(4)
+            .is_some_and(|value| value.starts_with("/tmp/system-image-"))
+        {
+            let restore = command[2].starts_with("test -f");
+            self.log(format!(
+                "{} definitions {name}",
+                if restore { "restore" } else { "save" }
+            ));
+            ensure!(
+                !restore || !*self.restore_definitions_fails.lock().unwrap(),
+                "definition restore failed"
+            );
+        }
         if command.get(1).is_some_and(|value| value == "thaw") {
             ensure!(
                 self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Ready)),
@@ -1279,19 +1297,32 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
     // Stop before activation; this test owns no real runtime or provider.
     assert!(
         h.owner
-            .provision_workspace(&json!({"projectId":"project-1",
+            .provision_workspace(&json!({"kind":"workspace","projectId":"project-1",
         "organizationId":"org-1","generation":3}))
             .await
             .is_err()
     );
-    assert_eq!(h.placement.calls(), ["create tw-project1-4"]);
+    assert!(
+        h.placement
+            .calls()
+            .iter()
+            .any(|call| call == "transfer tw-project1 tw-project1-4")
+    );
+    assert!(
+        h.placement
+            .calls()
+            .iter()
+            .any(|call| call == "restore definitions tw-project1-4")
+    );
     let record = h.owner.store.get(&key).unwrap();
     assert_eq!(record.workspace_image_revision, Some(revision));
     assert_eq!(record.replaced.len(), 1);
     h.owner.delete_replaced(&key).await;
-    assert_eq!(
-        h.placement.calls(),
-        ["create tw-project1-4", "stop tw-project1"]
+    assert!(
+        h.placement
+            .calls()
+            .iter()
+            .any(|call| call == "stop tw-project1")
     );
     assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
     assert!(
@@ -1301,6 +1332,64 @@ async fn changed_workspace_image_creates_successor_and_retains_old_storage() {
             .unwrap()
             .contains_key("tw-project1")
     );
+}
+
+#[tokio::test]
+async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() {
+    use crate::openshell::runtime::Runtime;
+    for runtime in [Runtime::Standard, Runtime::Docker] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = standard_workspace(&mut h);
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                authority: Some(Authority {
+                    runtime,
+                    ..record.authority.unwrap()
+                }),
+                ..record
+            })
+            .unwrap();
+        h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+        h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+        h.owner.config.workspace_image_revision = Some("image-2".into());
+        *h.placement.restore_definitions_fails.lock().unwrap() = true;
+        let work = json!({"kind":"workspace","projectId":"project-1",
+            "organizationId":"org-1","generation":3});
+        assert!(h.owner.provision_workspace(&work).await.is_err());
+        let first = h.owner.store.get(&key).unwrap().clone();
+        assert_eq!(first.name, "tw-project1");
+        assert_eq!(first.sandbox_id.as_deref(), Some(SANDBOX));
+        assert!(h.sent("workspace_activate").await.is_empty());
+        assert!(
+            h.placement
+                .calls()
+                .ends_with(&["start tw-project1".into(), "thaw tw-project1".into()])
+        );
+        // The next pass resumes the saved allocation after a process restart.
+        let encoded = serde_json::to_vec(&first).unwrap();
+        h.owner
+            .store
+            .put(&key, serde_json::from_slice(&encoded).unwrap())
+            .unwrap();
+        *h.placement.restore_definitions_fails.lock().unwrap() = false;
+        // This fixture refuses activation, after the fully transferred target is committed.
+        assert!(h.owner.provision_workspace(&work).await.is_err());
+        let current = h.owner.store.get(&key).unwrap();
+        assert_eq!(current.name, "tw-project1-4");
+        assert_eq!(current.authority.as_ref().unwrap().runtime, runtime);
+        assert_eq!(current.workspace_image_revision.as_deref(), Some("image-2"));
+        assert!(current.promotion.is_none());
+        assert_eq!(current.replaced.len(), 1);
+        assert_eq!(
+            h.placement
+                .calls()
+                .iter()
+                .filter(|call| *call == "create tw-project1-4")
+                .count(),
+            1
+        );
+    }
 }
 
 // Code checkpoints: a replacement sandbox receives the thread's last checkpoint
@@ -1565,6 +1654,7 @@ async fn failed_docker_transfer_keeps_the_source_and_retries_the_same_target() {
                 target_id: None,
                 generation: 4,
                 requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
             });
             record
         })
@@ -1617,6 +1707,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     target_id: None,
                     generation: 4,
                     requests: vec![uuid::Uuid::new_v4().to_string()],
+                    workspace_image_revision: None,
                 });
                 record
             })
@@ -1703,6 +1794,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 target_id: None,
                 generation: 4,
                 requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
             });
             record
         })
@@ -1736,6 +1828,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 target_id: Some(id.clone()),
                 generation: 4,
                 requests: vec!["interrupted-command".into()],
+                workspace_image_revision: None,
             });
             record
         })
