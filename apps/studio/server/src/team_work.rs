@@ -143,17 +143,10 @@ pub(crate) async fn status_with(
     let audience = crate::intelligence::browser_context(state, actor, org, Some(thread))
         .await?
         .audience;
-    let mut respondents = Vec::new();
-    for member in audience {
-        if state
-            .authz
-            .check(member, org, thread, "comment")
-            .await
-            .is_ok()
-        {
-            respondents.push(member);
-        }
-    }
+    let respondents = state
+        .authz
+        .filter_actors(org, thread, audience, "comment")
+        .await?;
     // The thread's title, and the phase and last recorded execution status the thread list
     // reads. Without a detail's `ExecutionView`, the status words its stage and state from
     // these, as the list does; a detail passes its refreshed phase and status instead.

@@ -120,6 +120,15 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    let chief_state = state.clone();
+    let chief_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = studio::integrations::dispatch_chief_message(&chief_state).await {
+                tracing::warn!(%error, "Chief message delivery awaits reconciliation");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
     // Catch-up copies of sessions nobody is reading live (a turn that runs on after its caller
     // left) run on their own, so a slow harness read never delays team dispatch.
     let transcript_state = state.clone();
@@ -188,6 +197,7 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     team_dispatch.abort();
+    chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();
     if let Some(worker) = signals_discovery {

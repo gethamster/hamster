@@ -1,0 +1,282 @@
+//! Browser Chief admission is durable before a workspace or session is ready.
+use super::*;
+use axum::http::HeaderMap;
+
+const QUEUED_AT: &str = "queuedAt";
+const BROWSER: &str = "browserAdmission";
+const OBSERVE_SECONDS: u64 = 25;
+
+pub(super) fn requested(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("prefer")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(',')
+                .any(|preference| preference.trim().eq_ignore_ascii_case("respond-async"))
+        })
+}
+
+async fn personal(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    action: &str,
+) -> AppResult<Conversation> {
+    let conversation = authorized(state, actor, id, action).await?;
+    let eligible: bool = sqlx::query_scalar("SELECT creator_id=$2 AND application_id='system-agent' AND thread_id IS NULL AND project_id IS NOT NULL AND NOT isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions WHERE conversation_id=$1) FROM agent_conversations WHERE id=$1")
+        .bind(id).bind(actor).fetch_one(&state.pool).await?;
+    if !eligible || state.authz.external_grant_id().is_some() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(conversation)
+}
+
+pub(super) async fn accept(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: &Message,
+) -> AppResult<Response> {
+    if input.text.trim().is_empty() || input.text.len() > 32_000 {
+        return Err(AppError::Invalid(
+            "Enter a message of at most 32,000 bytes.".into(),
+        ));
+    }
+    let conversation = personal(state, actor, id, "comment").await?;
+    let mut payload = json!({"text":input.text,"sourceKind":"human"});
+    let mut tx = state.pool.begin().await?;
+    // Admission changes no policy. Share the dispatch guard so another runtime
+    // request cannot delay acknowledgement, while revocation still waits for commit.
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
+        .bind(conversation.org)
+        .fetch_one(&mut *tx)
+        .await?;
+    state
+        .authz
+        .check(actor, conversation.org, id, "comment")
+        .await?;
+    // The timestamp is assigned under this lock, so retries never reorder admissions.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("chief-admit:{id}"))
+        .execute(&mut *tx)
+        .await?;
+    // A browser retry from before async admission keeps its original payload hash.
+    let prior: Option<Value> = sqlx::query_scalar("SELECT request FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='agent_message'")
+        .bind(conversation.org).bind(id).bind(actor).bind(&input.operation_id).fetch_optional(&mut *tx).await?;
+    if prior.is_some_and(|request| request.get("sourceKind").is_none()) {
+        payload
+            .as_object_mut()
+            .expect("message payload is an object")
+            .remove("sourceKind");
+    }
+    let row = operations::reserve_in_tx(
+        &mut tx,
+        conversation.org,
+        id,
+        actor,
+        &input.operation_id,
+        "agent_message",
+        &payload,
+    )
+    .await?;
+    let mut status: String = row.get("state");
+    let mut result: Option<Value> = row.get("result");
+    if status == "complete" {
+        tx.commit().await?;
+        if row.get::<Value, _>("request")[BROWSER] == true {
+            let delivery = row.get::<Value, _>("request")["eventDeliveryId"].clone();
+            return Ok(Json(json!({"conversationId":id,"operationId":input.operation_id,"deliveryId":delivery,"state":status,"result":result})).into_response());
+        }
+        return Ok(Json(result).into_response());
+    }
+    if status == "rejected" && row.get::<Value, _>("request")[BROWSER] != true {
+        sqlx::query("UPDATE backend_operations SET state='pending',result=NULL WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+            .bind(conversation.org).bind(actor).bind(&input.operation_id).execute(&mut *tx).await?;
+        status = "pending".into();
+        result = None;
+    }
+    if row.get::<Value, _>("request")[BROWSER] != true
+        && row.get::<Option<bool>, _>("leased") == Some(true)
+    {
+        return Err(AppError::Unavailable(
+            "This message is already being delivered. Retry with the same operation ID.".into(),
+        ));
+    }
+    sqlx::query("UPDATE backend_operations SET request=request||jsonb_build_object('browserAdmission',true,'queuedAt',clock_timestamp()) WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND NOT request ? 'queuedAt'")
+        .bind(conversation.org).bind(actor).bind(&input.operation_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, [("preference-applied", "respond-async")], Json(json!({"conversationId":id,"operationId":input.operation_id,"state":status,"result":result}))).into_response())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ObserveQuery {
+    #[serde(default)]
+    wait: bool,
+}
+
+/// Long-polls only the submitted operation. Runtime events retain their own stream.
+pub(super) async fn observe(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, operation)): Path<(Uuid, String)>,
+    Query(query): Query<ObserveQuery>,
+) -> AppResult<Json<Value>> {
+    operations::validate_operation(&operation)?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(OBSERVE_SECONDS);
+    loop {
+        if !crate::auth::session_active(&state, user.session_id, user.user_id).await? {
+            return Err(AppError::Unauthorized);
+        }
+        let conversation = personal(&state, user.user_id, id, "read").await?;
+        let row = sqlx::query("SELECT state,result,request->>'eventDeliveryId' AS event_delivery FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='agent_message' AND request->>'browserAdmission'='true'")
+            .bind(conversation.org).bind(id).bind(user.user_id).bind(&operation).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+        let status: String = row.get("state");
+        let result: Option<Value> = row.get("result");
+        let delivery: Option<String> = row.get("event_delivery");
+        if !query.wait
+            || matches!(status.as_str(), "complete" | "rejected")
+            || tokio::time::Instant::now() >= deadline
+        {
+            return Ok(Json(
+                json!({"conversationId":id,"operationId":operation,"deliveryId":delivery,"state":status,"result":result}),
+            ));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+pub(super) async fn pending(
+    state: &AppState,
+    conversation: &Conversation,
+    actor: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query("SELECT o.operation_id,o.request->>'text' AS text,o.request->>'eventDeliveryId' AS event_delivery,o.state,o.result FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.actor_id=$3 AND o.action='agent_message' AND o.request->>'browserAdmission'='true' AND NOT EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=o.resource_id AND e.event->>'type'='message.received' AND e.event->'data'->>'kind' IS NULL AND e.event->'meta'->'deliveryIds' @> jsonb_build_array(o.request->>'eventDeliveryId')) ORDER BY (o.request->>'queuedAt')::timestamptz,o.operation_id LIMIT 50")
+        .bind(conversation.org).bind(conversation.id).bind(actor).fetch_all(&state.pool).await?;
+    Ok(rows.into_iter().map(|row| {
+        let operation: String = row.get("operation_id");
+        json!({"operationId":operation,"deliveryId":row.get::<Option<String>,_>("event_delivery").unwrap_or_else(||format!("{actor}:{operation}")),"text":row.get::<String,_>("text"),"state":row.get::<String,_>("state"),"result":row.get::<Option<Value>,_>("result")})
+    }).collect())
+}
+
+/// Dispatches the oldest unsettled browser admission of one available conversation.
+/// Durable timestamps and leases survive Studio restart and concurrent dispatchers.
+pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query("SELECT o.org_id,o.resource_id,o.actor_id,o.operation_id,o.request FROM backend_operations o WHERE o.action='agent_message' AND o.request->>'browserAdmission'='true' AND o.state IN ('pending','dispatching','unknown') AND (o.lease_until IS NULL OR o.lease_until<=now()) AND NOT EXISTS(SELECT 1 FROM backend_operations prior WHERE prior.resource_id=o.resource_id AND prior.action='agent_message' AND prior.request->>'browserAdmission'='true' AND prior.state NOT IN ('complete','rejected') AND ((prior.request->>'queuedAt')::timestamptz,prior.operation_id)<((o.request->>'queuedAt')::timestamptz,o.operation_id)) ORDER BY o.updated_at,o.operation_id FOR UPDATE OF o SKIP LOCKED LIMIT 1")
+        .fetch_optional(&mut *tx).await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let org: Uuid = row.get("org_id");
+    let id: Uuid = row.get("resource_id");
+    let actor: Uuid = row.get("actor_id");
+    let operation: String = row.get("operation_id");
+    let mut payload: Value = row.get("request");
+    payload
+        .as_object_mut()
+        .ok_or_else(|| AppError::Invalid("Invalid stored message.".into()))?
+        .remove(QUEUED_AT);
+    payload
+        .as_object_mut()
+        .expect("validated message object")
+        .remove(BROWSER);
+    payload
+        .as_object_mut()
+        .expect("validated message object")
+        .remove("eventDeliveryId");
+    let legacy = payload.get("sourceKind").is_none();
+    // Release selection before begin's operation lock. A competing worker can claim this
+    // same operation, but only the worker with its live lease can dispatch it.
+    tx.commit().await?;
+    let lease = match operations::begin_admission(state, org, id, actor, &operation, &payload).await
+    {
+        Ok(operations::Reservation::Held(lease)) => lease,
+        Ok(operations::Reservation::Complete(_)) | Err(AppError::Unavailable(_)) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+    let text = payload["text"]
+        .as_str()
+        .ok_or_else(|| AppError::Invalid("Invalid stored message.".into()))?;
+    let result = async {
+        personal(state, actor, id, "comment").await?;
+        let conversation = load(state, actor, id, "comment").await?;
+        let principal = crate::agent_access::local_principal()?;
+        let delivery = crate::intelligence::presentation::eve_delivery(
+            &principal,
+            org,
+            id,
+            actor,
+            &format!("{actor}:{operation}"),
+        );
+        operations::record_event_delivery(state, org, actor, &operation, &lease, &delivery).await?;
+        send_upstream(
+            state,
+            actor,
+            &conversation,
+            &operation,
+            &json!(text),
+            None,
+            "human",
+            legacy,
+            operations::Dispatch::Queued,
+        )
+        .await
+    }
+    .await;
+    match &result {
+        Ok(receipt) => {
+            operations::finish_as(
+                state,
+                org,
+                actor,
+                &operation,
+                &lease,
+                "complete",
+                Some(receipt),
+            )
+            .await?;
+            if !legacy {
+                tokio::join!(
+                    crate::intelligence::memory::evidence::capture_message(
+                        state, org, actor, id, &operation, text
+                    ),
+                    crate::vocabulary::evidence::capture_message(
+                        state, org, actor, id, &operation, text
+                    ),
+                );
+            }
+        }
+        Err(error) => {
+            let status = match error {
+                AppError::Forbidden
+                | AppError::Unauthorized
+                | AppError::NotFound
+                | AppError::Invalid(_) => "rejected",
+                AppError::AgentSessionStarting => "pending",
+                _ => "unknown",
+            };
+            let message = match error {
+                AppError::Database(_) | AppError::Internal(_) => {
+                    "The message could not be delivered.".to_owned()
+                }
+                _ => error.to_string(),
+            };
+            operations::finish_as(
+                state,
+                org,
+                actor,
+                &operation,
+                &lease,
+                status,
+                Some(&json!({"error":message})),
+            )
+            .await?;
+        }
+    }
+    Ok(result.is_ok())
+}

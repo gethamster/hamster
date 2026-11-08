@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -22,6 +22,9 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
+pub(super) mod admission;
+#[cfg(test)]
+mod admission_tests;
 #[cfg(test)]
 pub(crate) mod fake_harness;
 mod host_context;
@@ -35,6 +38,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/conversations/{id}", get(history))
         .route("/api/v1/conversations/{id}/metadata", get(metadata))
         .route("/api/v1/conversations/{id}/messages", post(message))
+        .route(
+            "/api/v1/conversations/{id}/messages/{operation}",
+            get(admission::observe),
+        )
         .route("/api/v1/conversations/{id}/stream", get(stream))
 }
 
@@ -496,14 +503,21 @@ async fn message(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    headers: HeaderMap,
     Json(input): Json<Message>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Response> {
     let started = std::time::Instant::now();
-    let result = send(&state, user.user_id, id, &input.operation_id, &input.text).await;
+    let result = if admission::requested(&headers) {
+        admission::accept(&state, user.user_id, id, &input).await
+    } else {
+        send(&state, user.user_id, id, &input.operation_id, &input.text)
+            .await
+            .map(|value| Json(value).into_response())
+    };
     tracing::info!(target: "studio::timing", phase="message_admitted", conversation_id=%id,
         operation_id=%input.operation_id, success=result.is_ok(),
         elapsed_ms=started.elapsed().as_secs_f64()*1000.0);
-    result.map(Json)
+    result
 }
 pub async fn send(
     state: &AppState,
@@ -707,6 +721,7 @@ async fn send_scoped(
         provenance,
         source_kind,
         legacy_reservation,
+        operations::Dispatch::Direct,
     )
     .await;
     operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
@@ -750,6 +765,7 @@ async fn send_upstream(
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
+    dispatch: operations::Dispatch,
 ) -> AppResult<Value> {
     let attempt = || {
         send_upstream_once(
@@ -761,6 +777,7 @@ async fn send_upstream(
             provenance,
             source_kind,
             legacy_reservation,
+            dispatch,
         )
     };
     match attempt().await? {
@@ -800,6 +817,7 @@ async fn send_upstream_once(
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
+    dispatch: operations::Dispatch,
 ) -> AppResult<Upstream> {
     let clients = Clients::configured(conversation.org)?;
     // Serializes creation and delivery decisions. The upstream delivery IDs are durable
@@ -838,7 +856,7 @@ async fn send_upstream_once(
             .ensure_audience_subset_in_tx(&mut tx, conversation.org, source, destination)
             .await?;
     }
-    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND state IN ('unknown','dispatching'))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
+    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND (state IN ('unknown','dispatching') OR (state='pending' AND request->>'browserAdmission'='true' AND NOT $5)))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).bind(dispatch == operations::Dispatch::Queued).fetch_one(&mut *tx).await?;
     if uncertain {
         return Err(AppError::Conflict(
             "Reconcile the previous agent message before sending another message.".into(),
@@ -1146,6 +1164,7 @@ async fn history_from(
     }
     let page = transcripts::events(&state.pool, id, before).await?;
     projection["events"] = json!(page.events);
+    projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).
     projection["before"] = json!(page.before);
     // A history read can wait on the harness while access or source audiences change.

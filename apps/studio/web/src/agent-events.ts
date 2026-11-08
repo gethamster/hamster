@@ -13,11 +13,12 @@ export function appendAgentEvent(current:any[],event:any):any[]{
   if(event.$eve||current.some(value=>eventKey(value)===eventKey(event)))return current;
   return [...current,event];
 }
-export type PendingMessage={text:string;seen:string[]};
+export type PendingMessage={text:string;seen:string[];deliveryId?:string};
 export function pendingMessage(events:any[],text:string):PendingMessage {
   return {text,seen:events.map(eventKey)};
 }
 export function receivedPendingMessage(events:any[],pending:PendingMessage):boolean {
+  if(pending.deliveryId)return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.meta?.deliveryIds?.includes(pending.deliveryId));
   const seen=new Set(pending.seen);
   return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.data?.message===pending.text&&!seen.has(eventKey(event)));
 }

@@ -6,10 +6,11 @@ use axum::{
     Json, Router,
     body::Body,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -31,6 +32,8 @@ pub(crate) struct Harness {
     /// When set, a message only records `message.received`; the test emits the rest of the
     /// turn with `emit`. Otherwise every message is answered at once with an echo.
     pub scripted: Arc<AtomicBool>,
+    /// Lose one accepted message response while retaining its delivery receipt.
+    pub lose_next_response: Arc<AtomicBool>,
     /// Live (unbounded) reads opened, to observe reconnects across lease ends.
     pub live_reads: Arc<AtomicUsize>,
     /// Bounded (catch-up) reads served.
@@ -71,11 +74,14 @@ impl Harness {
     pub(crate) async fn serve(&self) -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
-        let router = Router::new()
+        let routes = Router::new()
             .route("/eve/v1/session", post(prewarm))
             .route("/eve/v1/session/{id}", post(message))
             .route("/eve/v1/session/{id}/stream", get(stream))
             .with_state(self.clone());
+        let router = Router::new()
+            .merge(routes.clone())
+            .nest("/sandboxes/test", routes);
         let server = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
@@ -98,6 +104,7 @@ async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Jso
 async fn message(
     State(harness): State<Harness>,
     Path(session): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     if harness.ended.lock().unwrap().contains(&session) {
@@ -115,14 +122,48 @@ async fn message(
         )
             .into_response();
     };
+    let mut messages = harness.messages.lock().unwrap();
+    if body["deliveryId"].is_string()
+        && messages
+            .iter()
+            .any(|prior| prior["deliveryId"] == body["deliveryId"])
+    {
+        return Json(json!({"sessionId":session,"accepted":true})).into_response();
+    }
     let text = summary(&body["message"]);
     let turn = events.len();
-    events.push(json!({"type":"message.received","data":{"message":text,"turnId":turn}}));
+    let delivery = event_delivery(&headers, &body).unwrap_or_else(|| body["deliveryId"].clone());
+    events.push(json!({"type":"message.received","meta":{"deliveryIds":[delivery]},"data":{"message":text,"turnId":turn}}));
     if !harness.scripted.load(Ordering::SeqCst) {
         events.push(json!({"type":"message.completed","data":{"message":format!("Echo: {text}"),"turnId":turn}}));
     }
-    harness.messages.lock().unwrap().push(body);
+    messages.push(body);
+    if harness.lose_next_response.swap(false, Ordering::SeqCst) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"Receipt lost"})),
+        )
+            .into_response();
+    }
     Json(json!({"sessionId":session,"accepted":true})).into_response()
+}
+
+// The real Eve route namespaces the retry key by the signed service context.
+// This mock reads that context only to reproduce its event identity.
+fn event_delivery(headers: &HeaderMap, body: &Value) -> Option<Value> {
+    let token = headers.get("x-studio-assertion")?.to_str().ok()?;
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()?;
+    let context = &claims["context"];
+    let principal = crate::agent_access::local_principal().ok()?;
+    let delivery = crate::intelligence::presentation::eve_delivery(
+        &principal,
+        context["organization_id"].as_str()?.parse().ok()?,
+        context["conversation_id"].as_str()?.parse().ok()?,
+        context["actor_id"].as_str()?.parse().ok()?,
+        body["deliveryId"].as_str()?,
+    );
+    Some(json!(delivery))
 }
 
 /// Adam's `message.received` text: a string as is; parts joined, files as `[file: …]`.

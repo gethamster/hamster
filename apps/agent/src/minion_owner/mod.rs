@@ -30,6 +30,7 @@ mod state;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod workspace_lifecycle;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -107,12 +108,17 @@ struct Owner {
     /// readiness wait runs off the convergence loop, so one environment that never
     /// serves does not delay every other thread and workspace behind it.
     booting: HashMap<String, Booting>,
+    /// One provider mutation at a time per workspace, independent of other workspaces.
+    workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
 }
 
 /// Readiness publication runs independently; local accounting and cleanup stay on
 /// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
+        for pending in self.workspace_steps.values() {
+            pending.task.abort();
+        }
         for booting in self.booting.values() {
             booting.cancel();
         }
@@ -407,6 +413,7 @@ impl Owner {
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
+            workspace_steps: HashMap::new(),
             config,
         })
     }
@@ -457,11 +464,17 @@ impl Owner {
             self.settle_boots().await;
             match self.api(json!({"action": "desired"})).await {
                 Ok(desired) => {
-                    for env in desired["environments"]
+                    let environments = desired["environments"]
                         .as_array()
                         .cloned()
-                        .unwrap_or_default()
-                    {
+                        .unwrap_or_default();
+                    self.workspace_steps.retain(|_, pending| {
+                        !pending.task.is_finished()
+                            || environments.iter().any(|env| {
+                                env["kind"] == "workspace" && &env["projectId"] == pending.project()
+                            })
+                    });
+                    for env in environments {
                         let subject = env
                             .get("threadId")
                             .or(env.get("projectId"))
@@ -469,8 +482,12 @@ impl Owner {
                             .unwrap_or_default()
                             .to_owned();
                         let state = format!("{}:{}", env["phase"], env["generation"]);
-                        if self.backoff.parked(&subject, &state)
-                            || !self.backoff.ready(&subject, Instant::now())
+                        let workspace_key = workspace_key(&subject);
+                        let pending = env["kind"] == "workspace"
+                            && self.workspace_steps.contains_key(&workspace_key);
+                        if !pending
+                            && (self.backoff.parked(&subject, &state)
+                                || !self.backoff.ready(&subject, Instant::now()))
                         {
                             continue;
                         }
@@ -478,13 +495,17 @@ impl Owner {
                             continue;
                         }
                         let result = self.converge(&env).await;
-                        self.settled(
-                            &subject,
-                            &env["want"],
-                            &env["phase"],
-                            &env["generation"],
-                            result,
-                        );
+                        if env["kind"] != "workspace"
+                            || !self.workspace_steps.contains_key(&workspace_key)
+                        {
+                            self.settled(
+                                &subject,
+                                &env["want"],
+                                &env["phase"],
+                                &env["generation"],
+                                result,
+                            );
+                        }
                     }
                 }
                 Err(error) => {
@@ -776,6 +797,9 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if self.workspace_steps.contains_key(&key) {
+            return self.advance_workspace_step(env).await;
+        }
         // System's authority is the source: a record written before placement
         // authority, or by another owner, adopts it.
         if let Some(record) = self.store.records.get(&key).cloned()
@@ -1473,28 +1497,26 @@ impl Owner {
             }
         }
         if allow_wake
-            && let Some(sandbox) = prior
+            && prior
                 .as_ref()
                 .filter(|record| {
                     self.config.workspace_image_revision.is_none()
                         || record.workspace_image_revision == self.config.workspace_image_revision
                 })
-                .and_then(|p| p.sandbox_id.clone())
+                .is_some_and(|p| p.sandbox_id.is_some())
         {
             // A lost agent in a surviving sandbox boots its next generation in
             // place, keeping its identity and drafts: a stopped sandbox starts, a
             // running one reboots so its entry consumes the next boot. Repeated
             // losses replace it; drafts restore from checkpoints.
             let mode = self.in_place(&key, running);
-            let woke = match mode {
+            let action = match mode {
                 InPlace::Replace => None,
-                InPlace::Reboot => Some(self.reboot_workspace_in_place(&key, &sandbox).await),
-                InPlace::Start => Some(self.wake_workspace_in_place(&key, &sandbox).await),
+                InPlace::Reboot => Some(workspace_lifecycle::Action::Reboot),
+                InPlace::Start => Some(workspace_lifecycle::Action::Start),
             };
-            match woke {
-                Some(Ok(())) => return self.boot_workspace(project, &sandbox, generation).await,
-                Some(Err(error)) => self.replaceable(&key, error).await?,
-                None => {}
+            if let Some(action) = action {
+                return self.begin_workspace_step(work, action);
             }
         }
         self.create_workspace(work, prior, generation).await
@@ -1537,32 +1559,7 @@ impl Owner {
         )
         .await?;
         self.unforward(&key).await;
-        let authority = self.authority(&key)?;
-        // A sandbox that is already gone counts as stopped; waking replaces it.
-        let phase = match self
-            .placement
-            .stop(&authority, &record.name, &sandbox)
-            .await
-        {
-            Ok(stopped) => format!("{:?}", stopped.phase),
-            Err(_)
-                if self
-                    .placement
-                    .sandbox(&authority, &record.name)
-                    .await?
-                    .is_none() =>
-            {
-                "missing".into()
-            }
-            Err(error) => return Err(error),
-        };
-        self.api(json!({"action": "workspace_stopped", "projectId": project,
-            "generation": generation}))
-            .await?;
-        self.store
-            .record(json!({"event": "workspace_stopped", "projectId": project,
-            "sandboxId": sandbox, "generation": generation, "phase": phase}));
-        Ok(())
+        self.begin_workspace_step(work, workspace_lifecycle::Action::Stop)
     }
 
     /// Wake a stopped workspace in place on a recorded request: same sandbox and
@@ -1575,18 +1572,7 @@ impl Owner {
         if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
             bail!("System and owner workspace identities differ");
         }
-        let generation = work["generation"].as_i64().context("generation")? + 1;
-        if let Err(error) = self.wake_workspace_in_place(&key, &sandbox).await {
-            // A sleeping sandbox that is gone or failed is replaced; drafts restore from
-            // checkpoints.
-            self.replaceable(&key, error).await?;
-            let prior = self.store.records.get(&key).cloned();
-            return self.create_workspace(work, prior, generation).await;
-        }
-        self.store
-            .record(json!({"event": "workspace_woke", "projectId": project,
-            "sandboxId": sandbox, "generation": generation}));
-        self.boot_workspace(project, &sandbox, generation).await
+        self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
     fn booted_under_other_grant(&self, record: &Record) -> bool {
@@ -1611,24 +1597,6 @@ impl Owner {
             .get(key)
             .filter(|(counted, _)| Some(counted.as_str()) == sandbox)
             .map_or(0, |(_, losses)| *losses)
-    }
-
-    async fn reboot_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
-        let record = self.store.get(key)?.clone();
-        let authority = self.authority(key)?;
-        self.placement
-            .stop(&authority, &record.name, sandbox)
-            .await?;
-        self.placement
-            .start(&authority, &record.name, sandbox)
-            .await
-    }
-
-    async fn wake_workspace_in_place(&mut self, key: &str, sandbox: &str) -> Result<()> {
-        let record = self.store.get(key)?.clone();
-        self.placement
-            .start(&self.authority(key)?, &record.name, sandbox)
-            .await
     }
 
     async fn create_workspace(
