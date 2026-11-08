@@ -3,6 +3,7 @@ pub mod backend;
 pub mod deliveries;
 pub mod email;
 pub mod email_transport;
+pub mod minion;
 pub mod observations;
 pub mod outreach;
 pub mod prewarm;

@@ -87,12 +87,13 @@ struct Owner {
     /// Recovery escalates on them (see `InPlace::after`). The one counting rule, which
     /// `Owner::lose` applies:
     /// - `Loss::Counted` is evidence this sandbox cannot serve: its agent never answered
-    ///   a readiness wait, or stayed unanswered or in a non-serving phase beyond
-    ///   STARTUP_WINDOW, or the owner's own commands in it kept failing beyond that
-    ///   window (`exec_failed`).
+    ///   a readiness wait or reported no binding (an older thread image), or stayed
+    ///   unanswered or in a non-serving phase beyond STARTUP_WINDOW, or the owner's own
+    ///   commands in it kept failing beyond that window (`exec_failed`).
     /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
-    ///   (its leftover boot is cleared), a generation no boot of this process runs, a
-    ///   changed image or grant, or a sandbox stopped, deleting or gone.
+    ///   (the sandbox's next start discards the boot it was left), a generation no boot
+    ///   of this process runs, a changed image or grant, or a sandbox stopped, deleting
+    ///   or gone.
     /// - A refusal by the gateway or Access itself (`backoff::refused_by_caller`) is no
     ///   loss: it says nothing about the sandbox, so the owner backs off and keeps the
     ///   generation.
@@ -254,10 +255,9 @@ impl InPlace {
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
-/// Where the owner uploads a generation's boot; the entry consumes it into `current/`.
+/// Where the owner uploads a generation's boot after starting the sandbox; the entry
+/// consumes only a boot uploaded after its start, into `current/`.
 const BOOT: &str = "/sandbox/.system-minion/boot";
-/// The binding the entry consumed, which the answering agent serves.
-const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
 /// Workspace agent ports count up from this far above the first port.
 const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
@@ -601,7 +601,7 @@ impl Owner {
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            boot::healthy(&http, port, boot::READY_WITHIN)
+            let served = boot::served(&http, port, boot::READY_WITHIN)
                 .await
                 .map_err(|error| {
                     if refused.get() {
@@ -610,7 +610,7 @@ impl Owner {
                         error
                     }
                 })?;
-            Ok(publication.run().await)
+            Ok(publication.run(served).await)
         });
         self.booting.insert(
             key.to_owned(),
@@ -691,50 +691,39 @@ impl Owner {
                 Readiness::Settled(Err(error))
             }
             readiness::Outcome::Rejected(error) => Readiness::Settled(Err(error)),
-            readiness::Outcome::CommandFailed(error) => match self.store.get(&key).cloned() {
-                Ok(record) => self.command_failed(&key, &record, generation, error).await,
-                Err(missing) => Readiness::Settled(Err(missing)),
-            },
             readiness::Outcome::StaleBinding(served) => {
-                let (sandbox, binding) = ready.booted();
-                let (record, authority) = match self
-                    .store
-                    .get(&key)
-                    .cloned()
-                    .and_then(|record| Ok((record, self.authority(&key)?)))
-                {
-                    Ok(found) => found,
-                    Err(error) => return Readiness::Settled(Err(error)),
-                };
-                if let Err(error) = self
-                    .placement
-                    .exec(
-                        &authority,
-                        &record.name,
-                        sandbox,
-                        vec!["/bin/rm".into(), "-rf".into(), BOOT.into()],
-                        Vec::new(),
-                    )
-                    .await
-                {
-                    return self
-                        .command_failed(
-                            &key,
-                            &record,
-                            generation,
-                            error.context("clearing the unconsumed boot"),
-                        )
-                        .await;
-                }
+                let (_, binding) = ready.booted();
                 let reason = format!(
                     "the agent serves binding {} of generation {}, not this boot's {binding}",
                     served.binding_id, served.generation
                 );
-                self.lose(&key, &record, generation, &reason, Loss::Uncounted)
-                    .await;
-                Readiness::Settled(Err(anyhow::anyhow!("generation {generation}: {reason}")))
+                // The sandbox's next start discards any boot it finds (see
+                // `apps/studio/server/examples/thread-minion/entry.sh`) and waits for its own.
+                self.lose_settled(&key, generation, &reason, Loss::Uncounted)
+                    .await
+            }
+            readiness::Outcome::Unreported => {
+                let reason = "the agent reports no binding: its thread image predates the minion health route";
+                self.lose_settled(&key, generation, reason, Loss::Counted)
+                    .await
             }
         }
+    }
+
+    /// Reports a booted generation lost and settles its readiness wait with `reason`.
+    async fn lose_settled(
+        &mut self,
+        key: &str,
+        generation: i64,
+        reason: &str,
+        loss: Loss,
+    ) -> Readiness {
+        let record = match self.store.get(key).cloned() {
+            Ok(record) => record,
+            Err(error) => return Readiness::Settled(Err(error)),
+        };
+        self.lose(key, &record, generation, reason, loss).await;
+        Readiness::Settled(Err(anyhow::anyhow!("generation {generation}: {reason}")))
     }
 
     /// Journals a published boot and retires replaced containers on the owner loop.
@@ -769,22 +758,6 @@ impl Owner {
             }
         }
         Ok(())
-    }
-
-    /// One of the owner's commands for a booted generation failed. Until `exec_failed`
-    /// reports the loss, the generation keeps waiting.
-    async fn command_failed(
-        &mut self,
-        key: &str,
-        record: &Record,
-        generation: i64,
-        error: anyhow::Error,
-    ) -> Readiness {
-        if self.exec_failed(key, record, generation, &error).await {
-            Readiness::Settled(Err(error))
-        } else {
-            Readiness::Again(error)
-        }
     }
 
     /// Moves one environment toward System's desired state (ADR 0010). A phase
@@ -1326,7 +1299,9 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
-        // The ready marker is uploaded last; the entry consumes this boot once.
+        // binding.json is uploaded first and the ready marker (its generation) last: the
+        // entry consumes a boot once they agree, and discards one that already agrees
+        // when it starts, an earlier generation's upload no entry consumed.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
             let remote = format!("{BOOT}/{file}");

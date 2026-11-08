@@ -60,8 +60,6 @@ struct Scripted {
     restore_definitions_fails: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
-    /// The `binding.json` the entry moved into `current/` and the agent serves.
-    serving: Mutex<Option<Value>>,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
@@ -120,17 +118,7 @@ impl Placement for Scripted {
         ensure!(!*self.transfer_fails.lock().unwrap(), "transfer failed");
         Ok(())
     }
-    async fn capture(
-        &self,
-        _: &Authority,
-        _: &str,
-        _: &str,
-        command: Vec<String>,
-    ) -> Result<Vec<u8>> {
-        if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
-            let serving = self.serving.lock().unwrap().clone();
-            return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
-        }
+    async fn capture(&self, _: &Authority, _: &str, _: &str, _: Vec<String>) -> Result<Vec<u8>> {
         Ok(b"openshell-kata-workspace/1\n".to_vec())
     }
     async fn sync_providers(
@@ -340,9 +328,6 @@ impl Placement for Scripted {
             !command.get(1).is_some_and(|value| value == "quiesce"),
             "quiescence and export must share one admitted execution"
         );
-        if command == ["/bin/rm", "-rf", BOOT] {
-            self.log(format!("clear boot {name}"));
-        }
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
             self.uploads
@@ -2050,11 +2035,19 @@ async fn uncertain_failed_workspace_records_cleanup_before_advancing_name() {
 const BINDING_4: &str = "00000000-0000-4000-8000-000000000004";
 const BINDING_3: &str = "00000000-0000-4000-8000-000000000003";
 
-/// The `binding.json` an agent serving `binding` loaded, as the owner wrote it.
-fn served(binding: &str, generation: u64) -> Value {
-    json!({"bindingId":binding,"kind":"thread","threadId":"00000000-0000-4000-8000-0000000000aa",
-        "workspaceId":"00000000-0000-4000-8000-0000000000bb","provider":"openshell",
-        "sandboxId":SANDBOX,"sandboxName":NAME,"generation":generation})
+/// An agent whose minion health reports `binding` of `generation`, after `delay`.
+async fn agent_serving(binding: &str, generation: u64, delay: Duration) -> MockServer {
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(crate::minion::HEALTH_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"bindingId": binding, "generation": generation}))
+                .set_delay(delay),
+        )
+        .mount(&agent)
+        .await;
+    agent
 }
 
 fn booted(thread: &str) -> Ready {
@@ -2107,12 +2100,7 @@ async fn a_changed_desired_state_ends_the_readiness_wait() {
 #[tokio::test]
 async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
-    let agent = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/eve/v1/health"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&agent)
-        .await;
+    let agent = agent_serving(BINDING_4, 4, Duration::ZERO).await;
     let principal: system_identity::Principal =
         serde_json::from_value(json!({"issuer":"https://system.example","subject":"studio"}))
             .unwrap();
@@ -2128,7 +2116,6 @@ async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
         .unwrap();
     h.owner
         .await_ready(THREAD, agent.address().port(), booted(THREAD));
-    *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !h.owner.booting[THREAD].probe.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2159,12 +2146,7 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
             subject.to_owned()
         };
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle(action, 200)]).await;
-        let agent = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/eve/v1/health"))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(25)))
-            .mount(&agent)
-            .await;
+        let agent = agent_serving(BINDING_4, 4, Duration::from_millis(25)).await;
         h.owner
             .store
             .update(THREAD, |record| Record {
@@ -2204,7 +2186,6 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
         } else {
             booted(THREAD)
         };
-        *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
         let slow = "workspace:slow-project";
         h.owner
             .store
@@ -2257,12 +2238,7 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
 #[tokio::test]
 async fn a_new_generation_cancels_the_previous_readiness_publication() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("ready", 200)]).await;
-    let agent = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/eve/v1/health"))
-        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(100)))
-        .mount(&agent)
-        .await;
+    let agent = agent_serving(BINDING_4, 4, Duration::from_millis(100)).await;
     h.owner
         .store
         .update(THREAD, |record| Record {
@@ -2278,7 +2254,6 @@ async fn a_new_generation_cancels_the_previous_readiness_publication() {
             ..record
         })
         .unwrap();
-    *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     h.owner
         .await_ready(THREAD, agent.address().port(), booted(THREAD));
     let probe = h.owner.booting[THREAD].probe.abort_handle();
@@ -2309,9 +2284,8 @@ async fn an_acknowledged_generation_keeps_its_pending_publication() {
 
 #[tokio::test]
 async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready() {
-    // The sandbox keeps `boot/` across restarts, and the entry consumes any ready boot
-    // it finds at start, before the owner uploads this generation's. An earlier
-    // unconsumed upload leaves the agent answering with a binding System has fenced.
+    // An agent that consumed an earlier generation's boot answers with a binding
+    // System has fenced. The owner reads the binding from the agent's health.
     for workspace in [false, true] {
         let (ready, lost, subject) = if workspace {
             ("workspace_ready", "workspace_lost", "project-1")
@@ -2323,12 +2297,7 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
             vec![lifecycle(ready, 200), lifecycle(lost, 200)],
         )
         .await;
-        let agent = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/eve/v1/health"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&agent)
-            .await;
+        let agent = agent_serving(BINDING_3, 3, Duration::ZERO).await;
         let key = if workspace {
             workspace_key(subject)
         } else {
@@ -2363,7 +2332,6 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
         } else {
             booted(THREAD)
         };
-        *h.placement.serving.lock().unwrap() = Some(served(BINDING_3, 3));
         h.owner
             .await_ready(&key, agent.address().port(), generation);
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2385,8 +2353,8 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
                 "the agent serves binding {BINDING_3} of generation 3, not this boot's {BINDING_4}"
             )
         );
-        // The unconsumed upload is cleared, so the next start waits for its own boot.
-        assert_eq!(h.placement.calls(), [format!("clear boot {NAME}")]);
+        // Nothing runs in the sandbox: its next start discards any earlier boot.
+        assert!(h.placement.calls().is_empty());
         assert!(!h.owner.backoff.ready(subject, Instant::now()));
         assert_eq!(
             h.owner.losses(&key),
@@ -2613,11 +2581,14 @@ async fn a_probe_the_gateway_declined_waits_again_without_counting() {
 }
 
 #[tokio::test]
-async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands() {
-    // `ensure_served`'s read keeps failing inside the sandbox. Each lost generation
-    // used to reboot without counting; now the read is one of the owner's commands,
-    // so it waits within the window and then counts like any failing command.
-    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+async fn an_agent_that_reports_no_binding_is_refused_not_ready() {
+    // An agent from a thread image older than the minion health route answers only
+    // Eve health. Its generation is lost and counted, never published.
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![lifecycle("ready", 200), lifecycle("lost", 200)],
+    )
+    .await;
     h.owner
         .store
         .update(THREAD, |record| Record {
@@ -2635,28 +2606,12 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
     h.owner
         .await_ready(THREAD, agent.address().port(), booted(THREAD));
     settle_when_probed(&mut h, THREAD).await;
-    assert!(h.sent("lost").await.is_empty(), "within the window");
-    assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
-    h.owner.exec_failing_since.insert(
-        THREAD.into(),
-        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
-    );
-    h.owner.booting.get_mut(THREAD).unwrap().probe.abort();
-    h.owner.booting.get_mut(THREAD).unwrap().probe = tokio::spawn(async {
-        Ok(readiness::Outcome::CommandFailed(anyhow::anyhow!(
-            "no current boot"
-        )))
-    });
-    settle_when_probed(&mut h, THREAD).await;
+    assert!(h.sent("ready").await.is_empty());
     let lost = h.sent("lost").await;
     assert_eq!(lost.len(), 1);
-    assert!(
-        lost[0]["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("sandbox commands failed beyond the startup window"),
-        "{}",
-        lost[0]["reason"]
+    assert_eq!(
+        lost[0]["reason"],
+        "the agent reports no binding: its thread image predates the minion health route"
     );
     assert_eq!(h.owner.losses(THREAD), 1);
     assert!(h.owner.booting.is_empty());

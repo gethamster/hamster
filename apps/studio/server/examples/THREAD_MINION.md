@@ -38,6 +38,16 @@ records `stopped`. Each wake activates the next System generation; System refuse
 stale or concurrent activations, and the owner holds an exclusive lock on its
 runtime so a second owner cannot start.
 
+After each provider start the owner uploads the generation's boot: `binding.json`
+first, the ready marker (the generation) last. The sandbox entry
+(`thread-minion/entry.sh`) consumes a boot once the two agree. A boot that already
+agrees when the entry starts is an earlier generation's upload that no entry
+consumed, so the entry discards it; an upload still in progress is kept. The
+agent's `/internal/minion/health` route reports the binding it loaded; the owner
+reports a generation ready only when that binding is the generation's own. An agent
+without the route, from an older thread image, is refused and its generation
+reported lost.
+
 ## Run it
 
 `cargo dev` (see `apps/cli/README.md`) builds the images and runs the whole stack,
