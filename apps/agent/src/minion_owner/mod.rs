@@ -20,6 +20,7 @@ mod preparation;
 mod presence;
 mod promotion;
 mod providers;
+mod readiness;
 #[cfg(test)]
 mod recovery_tests;
 mod relay;
@@ -108,21 +109,30 @@ struct Owner {
     booting: HashMap<String, Booting>,
 }
 
-/// The readiness probes only read the agent's health route; their outcome is applied
-/// on the owner's loop. Ending the owner ends them, and System still holds each such
-/// generation as starting, which the next owner observes and settles.
+/// Readiness publication runs independently; local accounting and cleanup stay on
+/// the owner loop. Ending the owner cancels its pending publications.
 impl Drop for Owner {
     fn drop(&mut self) {
         for booting in self.booting.values() {
-            booting.probe.abort();
+            booting.cancel();
         }
     }
 }
 
 /// A generation that is booted and activated, waiting for its agent to answer.
 struct Booting {
-    probe: JoinHandle<Result<()>>,
+    probe: JoinHandle<Result<readiness::Outcome>>,
     ready: Ready,
+    reservation: Option<route::Reservation>,
+}
+
+impl Booting {
+    fn cancel(&self) {
+        if let Some(reservation) = &self.reservation {
+            reservation.cancel();
+        }
+        self.probe.abort();
+    }
 }
 
 /// What reports a booted generation ready once its agent answers.
@@ -175,6 +185,12 @@ impl Ready {
     fn generation(&self) -> i64 {
         match self {
             Self::Thread { generation, .. } | Self::Workspace { generation, .. } => *generation,
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        match self {
+            Self::Thread { started, .. } | Self::Workspace { started, .. } => started.elapsed(),
         }
     }
 }
@@ -411,29 +427,13 @@ impl Owner {
     }
 
     async fn api(&self, body: Value) -> Result<Value> {
-        let url = format!(
-            "{}/internal/team/minions/lifecycle",
-            self.config.system_url.trim_end_matches('/')
-        );
-        let response = self
-            .http
-            .post(url)
-            .bearer_auth(self.config.identity.bearer().await?)
-            .json(&body)
-            .send()
-            .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let detail: String = response
-                .text()
-                .await
-                .unwrap_or_default()
-                .chars()
-                .take(200)
-                .collect();
-            bail!("lifecycle {} returned {status}: {detail}", body["action"]);
-        }
-        Ok(response.json().await?)
+        readiness::api(
+            &self.http,
+            &self.config.identity,
+            &self.config.system_url,
+            body,
+        )
+        .await
     }
 
     async fn run(mut self) -> Result<()> {
@@ -536,14 +536,17 @@ impl Owner {
         } else {
             subject.to_owned()
         };
-        if !self.booting.contains_key(&key) {
+        let Some(booting) = self.booting.get(&key) else {
             return false;
-        }
-        if env["want"] == "run" && env["phase"] == "starting" {
+        };
+        if env["want"] == "run"
+            && matches!(env["phase"].as_str(), Some("starting" | "active"))
+            && env["generation"].as_i64() == Some(booting.ready.generation())
+        {
             return true;
         }
         if let Some(booting) = self.booting.remove(&key) {
-            booting.probe.abort();
+            booting.cancel();
         }
         false
     }
@@ -557,6 +560,22 @@ impl Owner {
     /// fails while the gateway or Access declines the tunnel's connections is marked
     /// as that refusal, so it never counts against the sandbox.
     fn await_ready_after(&mut self, key: &str, port: u16, ready: Ready, delay: Duration) {
+        if let Some(previous) = self.booting.remove(key) {
+            previous.cancel();
+        }
+        let record = self.store.records.get(key).cloned();
+        let reservation = record
+            .as_ref()
+            .map(|record| self.routes.reserve(&record.name, ready.booted().1));
+        let publication = readiness::Publication {
+            record,
+            ready: ready.clone(),
+            placement: self.placement.clone(),
+            http: self.http.clone(),
+            identity: self.config.identity.clone(),
+            system_url: self.config.system_url.clone(),
+            reservation: reservation.clone(),
+        };
         let http = self.http.clone();
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
@@ -569,14 +588,17 @@ impl Owner {
                     } else {
                         error
                     }
-                })
+                })?;
+            Ok(publication.run().await)
         });
-        if let Some(previous) = self
-            .booting
-            .insert(key.to_owned(), Booting { probe, ready })
-        {
-            previous.probe.abort();
-        }
+        self.booting.insert(
+            key.to_owned(),
+            Booting {
+                probe,
+                ready,
+                reservation,
+            },
+        );
     }
 
     /// Reports each booted generation whose readiness wait has ended.
@@ -588,13 +610,13 @@ impl Owner {
             .map(|(key, _)| key.clone())
             .collect();
         for key in finished {
-            let Some(Booting { probe, ready }) = self.booting.remove(&key) else {
+            let Some(Booting { probe, ready, .. }) = self.booting.remove(&key) else {
                 continue;
             };
             let subject = ready.subject().to_owned();
             let generation = json!(ready.generation());
             let readiness = match probe.await {
-                Ok(Ok(())) => self.report_ready(&ready).await,
+                Ok(Ok(outcome)) => self.settle_publication(&ready, outcome).await,
                 Ok(Err(error)) if backoff::refused_by_caller(&error) => Readiness::Again(error),
                 Ok(Err(error)) => {
                     // A refused boot never arms a wait, so it never reaches this count.
@@ -630,123 +652,102 @@ impl Owner {
         }
     }
 
-    /// Publishes a generation whose agent answers with this boot's binding and
-    /// tells System it is ready.
-    async fn report_ready(&mut self, ready: &Ready) -> Readiness {
-        match self.ensure_served(ready).await {
-            Readiness::Settled(Ok(())) => Readiness::Settled(self.publish_ready(ready).await),
-            other => other,
+    /// Applies local accounting and recovery after the independent publication.
+    async fn settle_publication(
+        &mut self,
+        ready: &Ready,
+        outcome: readiness::Outcome,
+    ) -> Readiness {
+        let key = ready.key();
+        let generation = ready.generation();
+        match outcome {
+            readiness::Outcome::Published(elapsed) => {
+                self.exec_failing_since.remove(&key);
+                Readiness::Settled(self.finish_ready(ready, elapsed).await)
+            }
+            readiness::Outcome::PublishFailed(error) => {
+                self.exec_failing_since.remove(&key);
+                Readiness::Settled(Err(error))
+            }
+            readiness::Outcome::Rejected(error) => Readiness::Settled(Err(error)),
+            readiness::Outcome::CommandFailed(error) => match self.store.get(&key).cloned() {
+                Ok(record) => self.command_failed(&key, &record, generation, error).await,
+                Err(missing) => Readiness::Settled(Err(missing)),
+            },
+            readiness::Outcome::StaleBinding(served) => {
+                let (sandbox, binding) = ready.booted();
+                let (record, authority) = match self
+                    .store
+                    .get(&key)
+                    .cloned()
+                    .and_then(|record| Ok((record, self.authority(&key)?)))
+                {
+                    Ok(found) => found,
+                    Err(error) => return Readiness::Settled(Err(error)),
+                };
+                if let Err(error) = self
+                    .placement
+                    .exec(
+                        &authority,
+                        &record.name,
+                        sandbox,
+                        vec!["/bin/rm".into(), "-rf".into(), BOOT.into()],
+                        Vec::new(),
+                    )
+                    .await
+                {
+                    return self
+                        .command_failed(
+                            &key,
+                            &record,
+                            generation,
+                            error.context("clearing the unconsumed boot"),
+                        )
+                        .await;
+                }
+                let reason = format!(
+                    "the agent serves binding {} of generation {}, not this boot's {binding}",
+                    served.binding_id, served.generation
+                );
+                self.lose(&key, &record, generation, &reason, Loss::Uncounted)
+                    .await;
+                Readiness::Settled(Err(anyhow::anyhow!("generation {generation}: {reason}")))
+            }
         }
     }
 
-    async fn publish_ready(&mut self, ready: &Ready) -> Result<()> {
-        match ready.clone() {
+    /// Journals a published boot and retires replaced containers on the owner loop.
+    async fn finish_ready(&mut self, ready: &Ready, elapsed: Duration) -> Result<()> {
+        match ready {
             Ready::Thread {
                 thread,
                 sandbox,
                 generation,
                 binding,
-                started,
+                ..
             } => {
-                let name = self.store.get(&thread)?.name.clone();
-                self.publish_route(&thread)?;
-                let preparation = self.observe_preparation(&thread, &name, &sandbox).await;
-                self.api(
-                    json!({"action": "ready", "threadId": thread, "generation": generation,
-                    "dependencyPreparation": preparation}),
-                )
-                .await?;
-                self.store.record(
-                    json!({"event": "ready", "threadId": thread, "sandboxName": name,
-                    "sandboxId": sandbox, "generation": generation, "bindingId": binding,
-                    "seconds": started.elapsed().as_secs_f64()}),
-                );
+                let name = self.store.get(thread)?.name.clone();
+                self.store.record(json!({"event":"ready", "threadId":thread,
+                    "sandboxName":name, "sandboxId":sandbox, "generation":generation,
+                    "bindingId":binding, "seconds":elapsed.as_secs_f64()}));
             }
             Ready::Workspace {
                 project,
                 sandbox,
                 generation,
                 binding,
-                started,
+                ..
             } => {
-                let key = workspace_key(&project);
+                let key = workspace_key(project);
                 let name = self.store.get(&key)?.name.clone();
-                self.publish_route(&key)?;
-                self.api(json!({"action": "workspace_ready", "projectId": project,
-                    "generation": generation}))
-                    .await?;
                 self.store
-                    .record(json!({"event": "workspace_ready", "projectId": project,
-                    "sandboxName": name, "sandboxId": sandbox, "generation": generation,
-                    "bindingId": binding, "seconds": started.elapsed().as_secs_f64()}));
-                // On every serving boot, including an in-place retry after a failed one.
+                    .record(json!({"event":"workspace_ready", "projectId":project,
+                    "sandboxName":name, "sandboxId":sandbox, "generation":generation,
+                    "bindingId":binding, "seconds":elapsed.as_secs_f64()}));
                 self.delete_replaced(&key).await;
             }
         }
         Ok(())
-    }
-
-    /// The sandbox keeps `boot/` across restarts and the entry consumes any ready
-    /// boot it finds at start, before this generation's upload. An earlier boot left
-    /// unconsumed is therefore what an answering agent may serve, with a binding
-    /// System has fenced. Such a generation is reported lost, never ready, and its
-    /// own now-unconsumed upload is cleared so the next start waits for its boot.
-    /// The read and the clearing are the owner's own sandbox commands: a failure
-    /// keeps the generation waiting and counts only through `exec_failed`.
-    async fn ensure_served(&mut self, ready: &Ready) -> Readiness {
-        let key = ready.key();
-        let (sandbox, binding) = ready.booted();
-        let generation = ready.generation();
-        let (record, authority) = match self
-            .store
-            .get(&key)
-            .cloned()
-            .and_then(|record| Ok((record, self.authority(&key)?)))
-        {
-            Ok(found) => found,
-            Err(error) => return Readiness::Settled(Err(error)),
-        };
-        let served = self
-            .placement
-            .capture(
-                &authority,
-                &record.name,
-                sandbox,
-                vec!["/bin/cat".into(), SERVED_BINDING.into()],
-            )
-            .await
-            .and_then(|bytes| {
-                serde_json::from_slice::<crate::minion::Binding>(&bytes).context("served binding")
-            });
-        let served = match served {
-            Ok(served) => served,
-            Err(error) => return self.command_failed(&key, &record, generation, error).await,
-        };
-        if uuid::Uuid::parse_str(binding).is_ok_and(|binding| binding == served.binding_id) {
-            self.exec_failing_since.remove(&key);
-            return Readiness::Settled(Ok(()));
-        }
-        if let Err(error) = self
-            .placement
-            .exec(
-                &authority,
-                &record.name,
-                sandbox,
-                vec!["/bin/rm".into(), "-rf".into(), BOOT.into()],
-                Vec::new(),
-            )
-            .await
-        {
-            let error = error.context("clearing the unconsumed boot");
-            return self.command_failed(&key, &record, generation, error).await;
-        }
-        let reason = format!(
-            "the agent serves binding {} of generation {}, not this boot's {binding}",
-            served.binding_id, served.generation
-        );
-        self.lose(&key, &record, generation, &reason, Loss::Uncounted)
-            .await;
-        Readiness::Settled(Err(anyhow::anyhow!("generation {generation}: {reason}")))
     }
 
     /// One of the owner's commands for a booted generation failed. Until `exec_failed`
@@ -2216,7 +2217,7 @@ impl Owner {
 
     async fn unforward(&mut self, key: &str) {
         if let Some(booting) = self.booting.remove(key) {
-            booting.probe.abort();
+            booting.cancel();
         }
         if let Some(task) = self.relays.remove(key) {
             task.abort();
