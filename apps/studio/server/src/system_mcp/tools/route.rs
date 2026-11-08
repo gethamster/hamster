@@ -166,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 36] = [
+pub(super) static ROUTES: [Route; 39] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -386,6 +386,22 @@ pub(super) static ROUTES: [Route; 36] = [
                 },
             ],
             "knowledge.create",
+        )
+    },
+    // Whether the project can start delivery, and what a person still has to connect.
+    base(&[Seg::Lit("source")], "source.get"),
+    // The person picks the project's repositories and base branches; replacing a selection
+    // with the same body changes nothing more, so it needs no key.
+    base(
+        &[Seg::Lit("source"), Seg::Lit("repositories")],
+        crate::system_mcp::source::LIST_OPERATION,
+    ),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("repositories")],
+            crate::system_mcp::source::SELECT_OPERATION,
         )
     },
     // What this connection's client needs to receive System events.

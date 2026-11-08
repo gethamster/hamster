@@ -368,6 +368,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("source.get", object(json!({}), &[])),
+        (
+            crate::system_mcp::source::LIST_OPERATION,
+            object(json!({}), &[]),
+        ),
+        (
+            crate::system_mcp::source::SELECT_OPERATION,
+            object(json!({"body":text()}), &["body"]),
+        ),
         ("webhook.get", object(json!({}), &[])),
         (
             "webhook.save",
@@ -648,12 +657,14 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
+        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
+        ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
@@ -775,6 +786,22 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
+}
+
+/// `read /` on a project that can't start delivery yet: what to tell the person before
+/// they ask for code changes, so a client sees it on connecting, before any delivery ask.
+pub fn with_source(result: &mut Value, source: &Value) {
+    if source["ready"] != false {
+        return;
+    }
+    if let Some(next) = source["nextStep"].as_str()
+        && let Some(text) = result["content"][0]["text"].as_str()
+    {
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n## Before delivery\n\nThis project can't start delivery yet (read source has the details). Before the person asks for code changes: {next}\n"
+        ));
+    }
+    result["structuredContent"]["source"] = source.clone();
 }
 
 /// Fields an agent or a person wrote: content, not instructions. A result names those it

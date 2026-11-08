@@ -27,11 +27,13 @@ await page.route('**/callback?**', route => route.fulfill({ contentType: 'text/h
 await page.route('**/oauth/authorize?**', async route => {
   assert.equal(route.request().headers().accept, 'application/json');
   const body = mode === 'signed-out' ? { error: 'Sign in to continue.' }
-    : mode === 'forbidden' ? { error: 'Ask your administrator for project access before connecting an agent.' }
+    : mode === 'no-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
+        userName: 'Fixture admin', projects: [], createProjectIn: [{ id: 'org-a', name: 'Acme' }, { id: 'org-b', name: 'Beta' }], request, csrfToken: 'fixture-csrf' }
+    : mode === 'forbidden' ? { error: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }
       : { client: { name: 'Example <b>agent</b>', verified: false, redirectHost: 'client.example' },
           userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A' }, { id: 'project-b', name: 'Project B' }],
           request, csrfToken: 'fixture-csrf' };
-  await route.fulfill({ status: mode === 'active' ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
+  await route.fulfill({ status: mode === 'active' || mode === 'no-project' ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
 });
 await page.route('**/oauth/authorize', async route => {
   assert.equal(route.request().headers()['x-studio-csrf'], 'fixture-csrf');
@@ -43,6 +45,13 @@ await page.route('**/oauth/authorize', async route => {
     return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Your access changed. Reload this request.' }) });
   }
   await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ redirectUrl: `${origin}/callback?result=${decision.approve ? 'approved' : 'denied'}` }) });
+});
+
+const created = [];
+await page.route('**/api/v1/admin/organizations/org-b/projects', async route => {
+  assert.equal(route.request().headers()['x-studio-csrf'], 'fixture-csrf');
+  created.push(route.request().postDataJSON());
+  await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ id: 'project-new', executionConfigured: false }) });
 });
 
 try {
@@ -74,6 +83,21 @@ try {
   assert.equal(decisions.at(-1).approve, true);
   assert.equal(decisions.at(-1).projectId, 'project-b');
 
+  // An admin with no project creates one here, then connects the agent to it.
+  mode = 'no-project';
+  await page.goto(url);
+  await page.getByText('You don’t have a project yet.', { exact: false }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).count(), 0);
+  await page.getByRole('combobox', { name: 'Organization', exact: true }).click();
+  await page.getByRole('option', { name: 'Beta', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('Storefront');
+  if (process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT });
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await page.waitForURL('**/callback?result=approved');
+  assert.deepEqual(created, [{ name: 'Storefront' }]);
+  assert.equal(decisions.at(-1).projectId, 'project-new');
+
   mode = 'signed-out';
   await page.goto(url);
   const signIn = page.locator('a').filter({ hasText: /^Sign in$/ });
@@ -82,11 +106,11 @@ try {
   assert.equal(await page.getByRole('combobox').count(), 0);
   mode = 'forbidden';
   await page.reload();
-  await page.getByRole('alert').filter({ hasText: 'Ask your administrator for project access before connecting an agent.' }).waitFor();
+  await page.getByRole('alert').filter({ hasText: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }).waitFor();
   assert.equal(await page.getByRole('combobox').count(), 0);
   assert.equal(workspaceSessionReads, 0, 'Consent does not mount workspace session or storage flows.');
   assert.deepEqual(errors, []);
-  console.log('PASS shared consent picker, explicit approve/cancel, current-access error, safe client text and sign-in continuation (UI fixtures only)');
+  console.log('PASS shared consent picker, admin creates a first project, explicit approve/cancel, current-access error, safe client text and sign-in continuation (UI fixtures only)');
 } finally {
   await browser.close();
   await server.close();

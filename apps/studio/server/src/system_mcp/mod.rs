@@ -35,6 +35,7 @@ mod feedback;
 pub(crate) mod links;
 mod mcp_apps;
 mod server;
+mod source;
 mod tools;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
