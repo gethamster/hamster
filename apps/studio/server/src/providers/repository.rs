@@ -76,8 +76,8 @@ const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
 /// Which of these `(organization, actor)` thread sandboxes receive an active coding
 /// subscription, in one statement. Uses the same rule as [`selected`], so attention matches
 /// the sandbox.
-pub(crate) async fn coding_subscriptions(
-    pool: &sqlx::PgPool,
+pub(crate) async fn coding_subscriptions<'a>(
+    executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
     sandboxes: &[(Uuid, Uuid)],
 ) -> AppResult<std::collections::HashSet<(Uuid, Uuid)>> {
     let Ok(tenant) = tenant() else {
@@ -88,7 +88,7 @@ pub(crate) async fn coding_subscriptions(
     }
     let (orgs, actors): (Vec<Uuid>, Vec<Uuid>) = sandboxes.iter().copied().unzip();
     Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex'))"))
-        .bind(tenant).bind(orgs).bind(actors).fetch_all(pool).await?.into_iter().collect())
+        .bind(tenant).bind(orgs).bind(actors).fetch_all(executor).await?.into_iter().collect())
 }
 /// Personal credentials override the same slot only in that person's private thread.
 pub(crate) async fn selected(

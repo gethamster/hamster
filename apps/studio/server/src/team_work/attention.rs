@@ -47,12 +47,12 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  WHERE w.thread_id=ANY($1)";
 
 async fn signals(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
 ) -> AppResult<std::collections::HashMap<Uuid, Signals>> {
     let rows = sqlx::query(SIGNALS)
         .bind(threads)
-        .fetch_all(&state.pool)
+        .fetch_all(&mut *conn)
         .await?;
     // Settings → Providers connections count; the legacy columns stay a fallback. One
     // statement answers every starter the legacy columns don't.
@@ -63,7 +63,7 @@ async fn signals(
         .collect();
     starters.sort_unstable();
     starters.dedup();
-    let subscriptions = crate::providers::coding_subscriptions(&state.pool, &starters).await?;
+    let subscriptions = crate::providers::coding_subscriptions(&mut *conn, &starters).await?;
     let mut signals = std::collections::HashMap::with_capacity(rows.len());
     for r in rows {
         let question = match (
@@ -126,7 +126,16 @@ pub(crate) async fn attentions(
     threads: &[Uuid],
     viewer: Uuid,
 ) -> AppResult<std::collections::HashMap<Uuid, Value>> {
-    Ok(signals(state, threads)
+    let mut conn = state.pool.acquire().await?;
+    attentions_in_tx(&mut conn, threads, viewer).await
+}
+
+pub(crate) async fn attentions_in_tx(
+    conn: &mut sqlx::PgConnection,
+    threads: &[Uuid],
+    viewer: Uuid,
+) -> AppResult<std::collections::HashMap<Uuid, Value>> {
+    Ok(signals(conn, threads)
         .await?
         .into_iter()
         .map(|(thread, signals)| (thread, derive(&signals, viewer)))

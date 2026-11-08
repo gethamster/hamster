@@ -25,6 +25,20 @@ pub(super) async fn readable(
     actor: Uuid,
     resources: impl IntoIterator<Item = (Uuid, Uuid)>,
 ) -> AppResult<HashSet<Uuid>> {
+    let resources: Vec<_> = resources.into_iter().collect();
+    if resources.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut conn = state.pool.acquire().await?;
+    readable_in_tx(state, &mut conn, actor, resources).await
+}
+
+pub(super) async fn readable_in_tx(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    resources: impl IntoIterator<Item = (Uuid, Uuid)>,
+) -> AppResult<HashSet<Uuid>> {
     let mut by_org: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for (org, id) in resources {
         by_org.entry(org).or_default().push(id);
@@ -36,7 +50,7 @@ pub(super) async fn readable(
         for chunk in ids.chunks(500) {
             match state
                 .authz
-                .filter_visible(actor, org, chunk.to_vec(), "read")
+                .filter_visible_in_tx(conn, actor, org, chunk.to_vec(), "read")
                 .await
             {
                 Ok(visible) => readable.extend(visible),

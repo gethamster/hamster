@@ -9,6 +9,15 @@ pub use admin::{
 };
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);
+
+/// The immutable restrictions a read query must apply in addition to the resource's ACL.
+pub struct ReadQueryScope {
+    pub organization: Option<Uuid>,
+    pub project: Option<Uuid>,
+    pub resource: Option<Uuid>,
+    pub source_ids: Vec<Uuid>,
+    pub source_versions: Vec<i64>,
+}
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
@@ -164,6 +173,24 @@ impl Authorization {
             sources.iter().map(|(id, _)| *id).collect(),
             sources.iter().map(|(_, version)| *version).collect(),
         ))
+    }
+    /// Query restrictions for a list that may span organizations. Conflicting scopes admit
+    /// no organization, just as each organization's `filter_visible` check would deny it.
+    pub fn read_query_scope(&self) -> AppResult<ReadQueryScope> {
+        let organization = self
+            .project_scope
+            .map(|(org, _)| org)
+            .or(self.resource_scope.map(|(org, _)| org))
+            .or(self.approved_read_sources.as_ref().map(|(org, _)| *org));
+        let (project, resource, source_ids, source_versions) =
+            self.query_scopes(organization.unwrap_or_default(), "read")?;
+        Ok(ReadQueryScope {
+            organization,
+            project,
+            resource,
+            source_ids,
+            source_versions,
+        })
     }
     pub fn external_grant_id(&self) -> Option<Uuid> {
         self.external_grant
