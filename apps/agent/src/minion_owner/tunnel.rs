@@ -59,6 +59,9 @@ async fn bridge(
     socket: tokio::net::TcpStream,
     refused: &Refused,
 ) -> Result<()> {
+    // Forwarded headers and bodies can arrive as separate small chunks. Send
+    // each promptly instead of waiting for the peer's delayed acknowledgement.
+    socket.set_nodelay(true)?;
     let (mut reader, mut writer) = socket.into_split();
     let (sender, receiver) = tokio::sync::mpsc::channel::<bytes::Bytes>(16);
     let outbound = futures::stream::unfold(receiver, |mut receiver| async move {
@@ -179,6 +182,42 @@ mod tests {
                 },
             )))
         }
+    }
+
+    #[tokio::test]
+    async fn forwarded_socket_disables_nagle() {
+        let placement = Arc::new(Silent::default());
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        let inspect = socket.into_std().unwrap();
+        let socket = tokio::net::TcpStream::from_std(inspect.try_clone().unwrap()).unwrap();
+        let forwarding = placement.clone();
+        let task = tokio::spawn(async move {
+            bridge(
+                forwarding,
+                &Authority::default(),
+                "tw-test",
+                "id",
+                1,
+                socket,
+                &Refused::default(),
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while placement.open.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the socket reached the forwarder");
+        let nodelay = inspect.nodelay().unwrap();
+        drop(client);
+        task.await.unwrap().unwrap();
+        assert!(nodelay, "forwarded chunks must bypass Nagle buffering");
     }
 
     #[tokio::test]
