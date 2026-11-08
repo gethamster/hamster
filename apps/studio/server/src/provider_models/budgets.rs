@@ -68,6 +68,11 @@ pub(crate) async fn try_execute(
     }
     match capability {
         "budget.policy" => policy(&state, &context, &selection).await.map(Some),
+        "budget.reserve" if args["hostedBroker"] == true => {
+            crate::model_access::reserve_selected(&state, &config()?, args, &selection)
+                .await
+                .map(Some)
+        }
         "budget.reserve" => reserve(&state, &context, &selection, args).await.map(Some),
         _ => Err(AppError::Forbidden),
     }

@@ -9,7 +9,7 @@ use sqlx::{PgPool, Row};
 use std::sync::Arc;
 use tower::ServiceExt;
 const AUTH: &str = "isolated-broker-authority-not-a-production-secret";
-pub(super) fn config() -> config::Config {
+pub(crate) fn config() -> config::Config {
     config::Config::new(
         "tenant-fixture".into(),
         AUTH.into(),
@@ -123,7 +123,7 @@ pub(crate) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
     let session = body(get(&app, "/auth/session", &cookie).await).await;
     Ok((state, app, cookie, session))
 }
-pub(super) async fn conversation(
+pub(crate) async fn conversation(
     state: &AppState,
     actor: Uuid,
     org: Uuid,

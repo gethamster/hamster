@@ -33,7 +33,7 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
         .bind(tenant()?).bind(user.user_id).fetch_all(&state.pool).await?;
     let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Uuid,_>("connection_id"),"modelId":row.get::<String,_>("model_id")})).collect();
     Ok(response(
-        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":instance_admin(&state,&user).await?}),
+        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":instance_admin(&state,&user).await?,"installationDefault":selection::installation_default()?}),
     ))
 }
 #[derive(Deserialize)]

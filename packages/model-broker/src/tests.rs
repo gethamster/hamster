@@ -1206,3 +1206,155 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         eprintln!("billing qualification {label}: {}", f.call);
     }
 }
+
+#[test]
+fn selected_provider_uses_only_fixed_endpoints_and_one_usable_key() {
+    let value = json!({"tenant_id":"one","call_id":Uuid::new_v4(),"lease_id":Uuid::new_v4(),
+        "organization_id":Uuid::new_v4(),"actor_id":Uuid::new_v4(),"conversation_id":Uuid::new_v4(),
+        "session_id":"session","invocation_id":null,"provider":"openrouter.chat","model_id":"particle-ai/particle-1",
+        "connection_id":Uuid::new_v4(),"connection_revision":1,"budget_kind":"bounded_calls",
+        "deadline_unix_ms":proxy::now_ms()+60_000,"max_input_bytes":1024,"max_output_bytes":4096,"max_output_tokens":12,
+        "provider_credential":"private-fixture-key"});
+    let lease: contract::Lease = serde_json::from_value(value).unwrap();
+    let credential = lease.provider_credential.as_ref().unwrap();
+    let connection = proxy::selected_connection(&lease, "openrouter.chat", credential).unwrap();
+    assert_eq!(
+        connection.endpoint,
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+    assert_eq!(connection.id, lease.connection_id);
+    assert!(!connection.platform_funded);
+    assert!(proxy::selected_connection(&lease, "google.vertex.chat", credential).is_err());
+}
+
+#[test]
+fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
+    let body = json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"hello"}],
+        "stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12,
+        "tools":[{"type":"function","function":{"name":"test","parameters":{"type":"object"}}}]});
+    assert!(policy::inspect("openrouter.chat", &serde_json::to_vec(&body).unwrap()).is_ok());
+    let mut suffix = body.clone();
+    suffix["model"] = json!("openai/test-model:free");
+    assert!(policy::inspect("openrouter.chat", &serde_json::to_vec(&suffix).unwrap()).is_ok());
+    for patch in [
+        json!({"max_completion_tokens":0}),
+        json!({"stream_options":{}}),
+        json!({"tools":[{"type":"web_search"}]}),
+        json!({"messages":[{"role":"user","content":[{"type":"image_url","image_url":"https://private"}]}]}),
+        json!({"provider":{"order":["other-account"]}}),
+    ] {
+        let mut request = body.clone();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(
+            policy::inspect("openrouter.chat", &serde_json::to_vec(&request).unwrap()).is_err()
+        );
+    }
+    let mut usage = stream::Usage::default();
+    usage
+        .push(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+            "openrouter.chat",
+        )
+        .unwrap();
+    usage
+        .push(
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n",
+            "openrouter.chat",
+        )
+        .unwrap();
+    assert!(usage.receipt().is_none());
+    usage.push(b"data: [DONE]\n\n", "openrouter.chat").unwrap();
+    assert_eq!(usage.receipt(), Some((4, 2)));
+}
+
+#[tokio::test]
+async fn chat_route_forwards_the_host_credential_and_settles_usage() {
+    let mut fixture = Fixture::new().await;
+    let broker_tenant = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
+    let tenant = Arc::get_mut(&mut broker_tenant[0]).unwrap();
+    let connection = &mut tenant.connections[0];
+    connection.route = "openrouter.chat";
+    connection.models = vec!["particle-ai/particle-1".into()];
+    connection.source = Arc::new(config::CredentialSource::Selected(
+        contract::ProviderCredential("test-provider-token".into()),
+    ));
+    let mut lease = fixture.lease();
+    lease["provider"] = json!("openrouter.chat");
+    lease["model_id"] = json!("particle-ai/particle-1");
+    fixture.claim(lease).await;
+    fixture.completion().await;
+    fixture.upstream("data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n").await;
+    let request = Request::post("/openrouter/v1/chat/completions")
+        .header("authorization","Bearer opaque-permit")
+        .header("x-model-service-authorization",format!("Bearer {}","a".repeat(64)))
+        .header("content-type","application/json")
+        .body(Body::from(json!({"model":"particle-ai/particle-1","messages":[{"role":"user","content":"hello"}],"stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12}).to_string())).unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert!(!String::from_utf8_lossy(&body).contains("test-provider-token"));
+    let receipt = fixture.receipt().await;
+    assert_eq!(receipt["outcome"], "completed");
+    assert_eq!(receipt["input_tokens"], 4);
+    assert_eq!(receipt["output_tokens"], 2);
+}
+
+#[tokio::test]
+async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
+    let mut fixture = Fixture::new().await;
+    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
+    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
+    tenant.connections[0].platform_funded = true;
+    let tenant = fixture.broker.tenants[0].clone();
+    let mut lease: contract::Lease = serde_json::from_value(fixture.lease()).unwrap();
+    assert!(stream::platform_funded(&tenant, &lease));
+    lease.selected_provider = true;
+    assert!(!stream::platform_funded(&tenant, &lease));
+}
+
+#[tokio::test]
+async fn selected_anthropic_key_uses_api_key_header() {
+    let mut fixture = Fixture::new().await;
+    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
+    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
+    let connection = &mut tenant.connections[0];
+    connection.route = "anthropic.messages";
+    connection.models = vec!["claude-test".into()];
+    connection.source = Arc::new(config::CredentialSource::Selected(
+        contract::ProviderCredential("selected-key".into()),
+    ));
+    let mut lease = fixture.lease();
+    lease["provider"] = json!("anthropic.messages");
+    lease["model_id"] = json!("claude-test");
+    fixture.claim(lease).await;
+    fixture.completion().await;
+    Mock::given(path("/v1/responses"))
+        .and(header("x-api-key", "selected-key"))
+        .and(|request: &wiremock::Request| request.headers.get("authorization").is_none())
+        .respond_with(ResponseTemplate::new(200).set_body_raw("data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2}}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n", "text/event-stream"))
+        .expect(1).mount(&fixture.upstream).await;
+    let request = Request::post("/anthropic/v1/messages")
+        .header("authorization", "Bearer opaque-permit")
+        .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"claude-test","messages":[{"role":"user","content":"hello"}],"stream":true,"max_tokens":12}).to_string())).unwrap();
+    let response = fixture
+        .broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(fixture.receipt().await["outcome"], "completed");
+}

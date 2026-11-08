@@ -2,7 +2,7 @@
 
 Studio owns connection selection and call accounting; the central trusted broker
 owns provider identities, token exchange and provider HTTP. This layer stores no
-provider credentials. Normal System ingress and the existing signed native broker
+provider credentials durably. Normal System ingress and the existing signed native broker
 callback cannot call the new model claim, authorization or completion routes.
 
 ## Operator configuration
@@ -49,6 +49,23 @@ The user-facing connection manager is **Settings → Providers**, with personal
 and instance-wide access through the
 [Provider Library](../apps/studio/server/examples/THREAD_MINION.md#provider-connections).
 Those connections store credentials and refresh material in OpenShell.
+
+**Settings → Models** shows the effective provider, model ID, and source for each
+role. Personal role choices inherit the personal System default, then instance
+role and System defaults, then the installation model. Instance choices inherit
+only instance and installation defaults. The response includes the public
+`installationDefault` identity configured by the operator.
+
+A creator-owned personal Chief conversation can use its owner's personal model
+choice. Shared, isolated, and external conversations use instance defaults. A
+selected hosted provider uses the existing finite reservation and one-use permit.
+For those calls, `STUDIO_PROVIDER_CREDENTIALS_CONFIG` points Studio at the existing
+private credential-relay configuration. Studio exports only the authorized
+connection's required API key through the operator-authenticated relay. Export
+has a three-second bound and occurs before claiming the lease. Studio rechecks
+current selection and resource authority after export and under the claim lock.
+The key is returned only on the authenticated host claim response and is never
+included in a native reservation, stored in the permit ledger, or sent to a guest.
 
 The `/api/v1/organizations/{org}/model-connections` endpoints remain the retained
 hosted admission interface for operator-managed model bindings. They are not a
