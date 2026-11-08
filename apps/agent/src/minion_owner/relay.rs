@@ -192,14 +192,15 @@ impl Callbacks {
             }
             Err(_) => None,
         };
-        // Studio's own answers, a refusal included, pass through as they are, as does the
-        // vault callback's own 502 when System's authorize step fails. A forwarded callback
-        // that got no answer (no connection, a timeout, a broken reply) is a 503 even when
-        // Studio may have acted, unlike the model relay, which says whether the broker may
-        // have the call. A callback is a Studio operation, not a paid provider send, and
-        // this cannot tell a restarting Studio from a lost reply, so it lets the caller
-        // wait and retry. The known cost: a relayed reservation Studio took but did not
-        // answer leaves an unclaimed permit (see `model_broker::studio_unavailable`).
+        // Studio's own answers, a refusal included, pass through as they are, as do the
+        // vault callback's own 502 when System's authorize step fails and the ingress's
+        // 4xx for a callback it will not forward. A forwarded callback that got no answer
+        // (no connection, a timeout, a broken reply) is a 503 even when Studio may have
+        // acted, unlike the model relay, which says whether the broker may have the call.
+        // A callback is a Studio operation, not a paid provider send, and this cannot tell
+        // a restarting Studio from a lost reply, so it lets the caller wait and retry. The
+        // known cost: a relayed reservation Studio took but did not answer leaves an
+        // unclaimed permit (see `model_broker::studio_unavailable`).
         let response = match outcome {
             Some(response) => response,
             None => {
@@ -540,6 +541,89 @@ mod tests {
                     path: format!("/internal/agent/conversations/{CONVERSATION}/operations"),
                     assertion: None,
                     body: r#"{"capability":"budget.reserve","arguments":{}}"#.into(),
+                })
+                .await;
+            assert_eq!(reply.status, expected, "{case}");
+        }
+    }
+
+    /// The owner's own refusal of a callback it will not forward is final, so the caller
+    /// fails at once instead of waiting it out as an outage (`model_broker` waits out
+    /// 502-504). A reply it cannot carry keeps Studio's status, apart from a success,
+    /// which becomes a final 500. A Studio that gives no answer to a forwarded callback
+    /// is still a 503.
+    #[tokio::test]
+    async fn a_callback_the_owner_refuses_is_a_4xx_and_an_unanswered_one_is_503() {
+        async fn not_utf8(status: u16) -> MockServer {
+            let studio = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_bytes(vec![b'"', 0xff, b'"']))
+                .mount(&studio)
+                .await;
+            studio
+        }
+        let (succeeded, failing) = (not_utf8(200).await, not_utf8(503).await);
+        let down = format!("http://{}", crate::model_broker::stream_fixture::REFUSED);
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let vaults = tempfile::tempdir().unwrap();
+        let callback = r#"{"capability":"budget.reserve","arguments":{}}"#.to_owned();
+        let oversized = format!(r#"{{"padding":"{}"}}"#, "x".repeat(2 * 1024 * 1024));
+        for (system_url, body, assertion, expected, case) in [
+            (
+                succeeded.uri(),
+                oversized,
+                None,
+                413,
+                "the callback is oversized",
+            ),
+            (
+                succeeded.uri(),
+                callback.clone(),
+                Some("a".repeat(16385)),
+                400,
+                "the assertion is oversized",
+            ),
+            (
+                succeeded.uri(),
+                callback.clone(),
+                None,
+                500,
+                "Studio's success is not UTF-8",
+            ),
+            (
+                failing.uri(),
+                callback.clone(),
+                None,
+                503,
+                "Studio's 503 is not UTF-8",
+            ),
+            (down, callback, None, 503, "Studio refuses the connection"),
+        ] {
+            let callbacks = Callbacks {
+                http: reqwest::Client::new(),
+                base: String::new(),
+                ingress: Arc::new(
+                    Ingress::new(system_url.clone(), vaults.path().join("vault")).unwrap(),
+                ),
+                system_url,
+                identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+                binding: uuid::Uuid::new_v4(),
+                generation: 1,
+                cached: tokio::sync::Mutex::new(Some(Credential {
+                    access_token: "synthetic-callback-token".into(),
+                    expires_at: 4_000_000_000,
+                    principal: system_identity::Principal::new("synthetic-issuer", "synthetic")
+                        .unwrap(),
+                    binding_id: uuid::Uuid::nil(),
+                    generation: 1,
+                })),
+            };
+            let reply = callbacks
+                .dispatch(crate::system_relay::Request {
+                    id: uuid::Uuid::new_v4(),
+                    path: format!("/internal/agent/conversations/{CONVERSATION}/operations"),
+                    assertion,
+                    body,
                 })
                 .await;
             assert_eq!(reply.status, expected, "{case}");

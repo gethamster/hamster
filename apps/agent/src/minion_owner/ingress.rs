@@ -114,17 +114,30 @@ impl Ingress {
     }
 
     /// The host supplies authority after receiving a request over the gateway.
+    ///
+    /// A callback the host will not forward is answered here with a final 4xx, the guest
+    /// relay's own status for the same refusal. An error means no answer: the caller sees
+    /// a 503 and may wait (`relay::Callbacks::dispatch`).
     pub(super) async fn dispatch(
         &self,
         request: crate::system_relay::Request,
         binding: &str,
         token: &str,
     ) -> Result<crate::system_relay::Reply> {
+        let refused = |status: StatusCode, message: &str| crate::system_relay::Reply {
+            status: status.as_u16(),
+            body: serde_json::json!({ "error": message }).to_string(),
+        };
         anyhow::ensure!(
             crate::system_relay::allowed_path(&request.path),
             "unsupported callback"
         );
-        anyhow::ensure!(request.body.len() <= LIMIT, "callback too large");
+        if request.body.len() > LIMIT {
+            return Ok(refused(StatusCode::PAYLOAD_TOO_LARGE, "Callback too large"));
+        }
+        if request.assertion.as_ref().is_some_and(|a| a.len() > 16384) {
+            return Ok(refused(StatusCode::BAD_REQUEST, "Assertion too large"));
+        }
         let mut headers = hyper::HeaderMap::new();
         headers.insert(BINDING, binding.parse()?);
         headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse()?);
@@ -138,16 +151,28 @@ impl Ingress {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(request.body);
             if let Some(assertion) = request.assertion {
-                anyhow::ensure!(assertion.len() <= 16384, "assertion too large");
                 upstream = upstream.header("x-adam-tool-assertion", assertion);
             }
             self.relay(upstream).await?
         };
-        let status = response.status().as_u16();
+        let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
-        Ok(crate::system_relay::Reply {
-            status,
-            body: String::from_utf8(bytes.to_vec())?,
+        Ok(match String::from_utf8(bytes.to_vec()) {
+            Ok(body) => crate::system_relay::Reply {
+                status: status.as_u16(),
+                body,
+            },
+            // Studio answered, so its status stands: a refusal stays final and an outage is
+            // still waited out. A success the caller cannot read is a final failure, as it is
+            // on the direct transport, so the caller reconciles its operation ID.
+            Err(_) => refused(
+                if status.is_success() {
+                    StatusCode::INTERNAL_SERVER_ERROR
+                } else {
+                    status
+                },
+                "Studio's reply is not UTF-8",
+            ),
         })
     }
 
