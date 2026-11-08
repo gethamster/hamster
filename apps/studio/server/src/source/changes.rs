@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -153,27 +153,39 @@ async fn authorize(
     Ok(permissions)
 }
 
+#[derive(Default, Deserialize)]
+pub(super) struct ChangeListQuery {
+    #[serde(default)]
+    pub(super) recorded: bool,
+}
+
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ChangeListQuery>,
 ) -> AppResult<Json<Value>> {
     let permissions = authorize(&state, user.user_id, org, project).await?;
-    let (our, github) = tokio::join!(
+    let (our, github, accepted) = tokio::join!(
         async {
-            if permissions.read {
-                our_git::list(&state, org, project).await
-            } else {
+            if !permissions.read {
                 Ok((vec![], vec![]))
+            } else if query.recorded {
+                our_git::recorded(&state, org, project)
+                    .await
+                    .map(|changes| (changes, vec![]))
+            } else {
+                our_git::list(&state, org, project).await
             }
         },
         async {
-            if permissions.github {
+            if permissions.github && !query.recorded {
                 github::list(&state, org, project).await
             } else {
                 Ok((vec![], vec![]))
             }
-        }
+        },
+        accepted::list(&state, org, project),
     );
     let mut changes = Vec::new();
     let mut errors = Vec::new();
@@ -187,8 +199,7 @@ pub(super) async fn list(
         }
     }
     changes.extend(
-        accepted::list(&state, org, project)
-            .await?
+        accepted?
             .into_iter()
             .filter(|change| permissions.allows(&change.provider)),
     );
@@ -206,7 +217,7 @@ pub(super) async fn list(
         !change.id.starts_with("revision:")
             || !represented.contains(&(change.repository_id.clone(), change.head_sha.clone()))
     });
-    // An authorization change while providers are being read must not leak a result.
+    // An authorization change while the list is being read must not leak a result.
     let current = authorize(&state, user.user_id, org, project).await?;
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
