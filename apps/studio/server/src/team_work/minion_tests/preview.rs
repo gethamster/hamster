@@ -812,6 +812,50 @@ pub(super) async fn woken(
         wants("retire", "suspended"),
         "and the owner deletes its sandbox"
     );
+    // A failed thread's previews follow the same retention as a completed one's.
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        stopped,
+        "a failed thread idle 14 days opens no preview"
+    );
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3000).await,
+            Err(AppError::NotFound)
+        ),
+        "and its link no longer wakes it"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(used)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING,
+        "a failed thread used within 14 days keeps every preview's link"
+    );
+    assert_eq!(
+        resolve(state, runner, t.thread, 3000).await?["ready"],
+        false
+    );
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended"),
+        "and opening one wakes it"
+    );
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
     sqlx::query(
         "UPDATE team_delivery_environments SET phase='lost',last_preview_at=$2 WHERE thread_id=$1",
     )

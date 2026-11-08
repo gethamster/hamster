@@ -404,8 +404,8 @@ fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
 /// Environment `e` (with its work `w`) of a completed thread its backstop may suspend:
-/// neither a preview open nor its completion within a `backstop_period`, or a hold
-/// that reached `HOLD_CEILING`.
+/// neither preview use (`last_preview_at`) nor its completion within a
+/// `backstop_period`, or a hold that reached `HOLD_CEILING`.
 fn past_hold() -> String {
     format!(
         "(COALESCE({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
@@ -417,7 +417,7 @@ fn past_hold() -> String {
 /// Suspend one completed thread its runtime left running, as `workspace::idle_one`
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
 /// idle loop is otherwise its only suspender. It qualifies 70 minutes after both its
-/// completion and its last preview open, past any hold (10 minutes of use, held at most 60), or once its
+/// completion and its last preview use, past any hold (10 minutes of use, held at most 60), or once its
 /// hold reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its
 /// runtime has died; use with no hold started starts one here, as the runtime's
 /// suspension request would. The suspension names the draft checkpoint the thread

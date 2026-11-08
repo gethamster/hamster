@@ -9,7 +9,8 @@
 //! generation's owner restarts those apps, whose agent declares them again, and that
 //! declaration ends the earlier generation's previews. A completed thread keeps its
 //! stopped sandbox while it is retained (see `RETAINED`), so its link wakes it the
-//! same way; after that it retires and its previews stop.
+//! same way; after that it retires and its previews stop. A failed thread's previews
+//! open under the same retention, though its sandbox stays for a retry.
 //! Members who can run both the thread and its project open
 //! `/sandbox-previews/open/<thread>/<port>` on the preview runtime, which resolves the
 //! thread here and authorizes the port through sandbox access. Studio serves no
@@ -194,10 +195,13 @@ fn item(
     data
 }
 
-/// The later of thread environment `e`'s last preview open and its work `w`'s last
-/// completion (its newest delivery result). Only an open stamps `last_preview_at`, so a
-/// completion never reads as preview use; retention and the idle backstop still run
-/// from it.
+/// The later of thread environment `e`'s last preview use and its work `w`'s last
+/// completion (its newest delivery result), NULL when there is neither. Two paths
+/// stamp `last_preview_at`: sandbox access authorizing a preview port, the renewal
+/// signal while a tab stays open, and a member's open (`resolve`), which stamps while
+/// the member waits for the wake so the woken runtime's idle suspension does not beat
+/// the launch. A completion stamps nothing, so it never reads as preview use;
+/// retention and the idle backstop still run from it.
 macro_rules! retained_from {
     () => {
         concat!(
@@ -209,11 +213,14 @@ macro_rules! retained_from {
 }
 pub(super) const RETAINED_FROM: &str = retained_from!();
 
-/// A completed thread whose previews were used within 14 days keeps its stopped
-/// sandbox, so a link wakes it, as Hamster Studio keeps a delivered sandbox until it
-/// has been idle 14 days. The days run from the later of completion and the last open
-/// (`RETAINED_FROM`). Its sandbox cannot be created again, so a wake still
-/// pending after 15 minutes ends it too, and so does the end of its starter's grant.
+/// A completed or failed thread is retained for 14 days from the later of its last
+/// preview use and its completion (`RETAINED_FROM`), as Hamster Studio keeps a
+/// delivered sandbox until it has been idle 14 days. A completed thread never opened
+/// is kept 14 days from completion; one with neither, such as a failed thread never
+/// opened, is not retained. While retained its previews open and a link wakes it; a
+/// completed thread keeps its stopped sandbox for that. A completed thread's sandbox
+/// cannot be created again, so a wake still pending after 15 minutes ends retention,
+/// for a failed thread too; so does the end of its starter's grant.
 /// `e` is the thread's environment and `w` its work. The grant clause repeats the
 /// revocation, expiry, token and active-account checks of `agent_access::active_grant`
 /// in SQL, because the owner's desired state decides every environment in one query;
@@ -227,9 +234,9 @@ pub(super) const RETAINED: &str = concat!(
 
 /// Which of a thread's previews open: those of the latest generation that declared
 /// any, so a sleeping thread's link wakes it and its owner restarts them, until a newer
-/// generation declares. A completed thread's open while it is retained, or while its
-/// sandbox still runs the generation that declared them; a retired or stopped one, or
-/// one Studio asked to retire (`retire_reason`), opens none.
+/// generation declares. A completed or failed thread's open while it is retained, or
+/// while its sandbox still runs the generation that declared them; a retired or
+/// stopped one, or one Studio asked to retire (`retire_reason`), opens none.
 #[derive(Clone, Copy)]
 struct Openable {
     latest: Option<i64>,
@@ -239,7 +246,7 @@ impl Openable {
     /// `starter` is whether the thread's starter can still run it (`starter_can_run`).
     async fn of(db: impl sqlx::PgExecutor<'_>, thread: Uuid, starter: bool) -> AppResult<Self> {
         let latest: Option<Option<i64>> = sqlx::query_scalar(&format!(
-            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.retire_reason IS NULL AND e.sandbox_name IS NOT NULL AND w.state<>'stopped' AND (w.state<>'completed' OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
+            "SELECT l.generation FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id CROSS JOIN LATERAL (SELECT b.generation FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND cardinality(b.preview_ports)>0 ORDER BY b.generation DESC LIMIT 1) l WHERE e.thread_id=$1 AND e.phase<>'retired' AND e.retire_reason IS NULL AND e.sandbox_name IS NOT NULL AND w.state<>'stopped' AND (w.state NOT IN ('completed','failed') OR (e.phase='active' AND l.generation=e.generation) OR (e.phase<>'lost' AND {RETAINED}))",
         ))
         .bind(thread)
         .fetch_optional(db)
@@ -375,8 +382,9 @@ async fn can_run(
 
 /// Resolves `port` of `thread` for a member who can run both the thread and its
 /// project, asking for a wake when the sandbox sleeps and recording the use. A thread
-/// the member cannot run, a preview that does not open (see `Openable`), a thread its
-/// starter can no longer run, and an ended thread are all not found.
+/// the member cannot run, a preview that does not open (see `Openable`: a stopped
+/// thread's, or a completed or failed one's no longer retained), and a thread its
+/// starter can no longer run are all not found.
 pub(crate) async fn resolve(
     state: &AppState,
     actor: Uuid,
