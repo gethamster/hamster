@@ -112,31 +112,23 @@ impl Permissions {
     }
 }
 
-async fn allowed(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    resource: Uuid,
-    action: &str,
-) -> AppResult<bool> {
-    match state.authz.check(actor, org, resource, action).await {
-        Ok(()) => Ok(true),
-        Err(AppError::Forbidden) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 async fn authorize(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Permissions> {
+    let (git, organization) = tokio::try_join!(
+        state
+            .authz
+            .permissions(actor, org, project, &["git_read", "git_write", "git_merge"]),
+        state.authz.permissions(actor, org, org, &["manage_org"]),
+    )?;
     let permissions = Permissions {
-        read: allowed(state, actor, org, project, "git_read").await?,
-        write: allowed(state, actor, org, project, "git_write").await?,
-        merge: allowed(state, actor, org, project, "git_merge").await?,
-        github: allowed(state, actor, org, org, "manage_org").await?,
+        read: git.allows("git_read"),
+        write: git.allows("git_write"),
+        merge: git.allows("git_merge"),
+        github: organization.allows("manage_org"),
     };
     if !permissions.read && !permissions.github {
         return Err(AppError::Forbidden);
