@@ -281,11 +281,11 @@ async fn investigate(
                 &params,
             )
             .await?;
-            if let Some(spans) = data["spans"].as_array_mut() {
-                if spans.len() > 24 {
-                    spans.truncate(24);
-                    data["sample_truncated"] = json!(true);
-                }
+            if let Some(spans) = data["spans"].as_array_mut()
+                && spans.len() > 24
+            {
+                spans.truncate(24);
+                data["sample_truncated"] = json!(true);
             }
             data.as_object_mut()
                 .map(|object| object.remove("next_cursor"));
@@ -311,13 +311,12 @@ async fn investigate(
                 truncated = series.len() > 4;
                 series.truncate(4);
                 for item in series {
-                    if let Some(points) = item["points"].as_array_mut() {
-                        if points.len() > 48 {
-                            let stride = points.len().div_ceil(48);
-                            let sampled = points.iter().step_by(stride).cloned().collect();
-                            *points = sampled;
-                            truncated = true;
-                        }
+                    if let Some(points) = item["points"].as_array_mut()
+                        && points.len() > 48
+                    {
+                        let stride = points.len().div_ceil(48);
+                        *points = points.iter().step_by(stride).cloned().collect();
+                        truncated = true;
                     }
                 }
             }
