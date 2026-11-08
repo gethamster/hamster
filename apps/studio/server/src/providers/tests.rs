@@ -2,6 +2,19 @@ use super::*;
 use crate::model_access::smoke::{body, get, http, seed};
 use axum::http::StatusCode;
 
+#[test]
+fn exhausted_provider_admission_reports_installation_recovery() {
+    let error = mutations::connection_error(crate::sandbox_access::Error::Status(
+        tonic::Code::ResourceExhausted,
+    ));
+    let AppError::Unavailable(message) = error else {
+        panic!("provider exhaustion must be unavailable");
+    };
+    assert!(message.contains("operation limit"));
+    assert!(message.contains("recovery"));
+    assert!(!message.contains("credentials"));
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_provider_library_preserves_personal_and_instance_authority() -> anyhow::Result<()>
