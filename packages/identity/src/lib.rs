@@ -18,6 +18,13 @@ pub use service::{ServiceClient, read_private_secret};
 /// Directional Ed25519 session proofs, separate from Zitadel access tokens.
 pub mod proof;
 
+/// The Studio tool capabilities a thread minion's runtime calls outside any model turn:
+/// re-declaring the previews it restored after a wake, and the idle suspension with its
+/// code checkpoint. Studio admits these, and only these, on a generation's binding
+/// without a harness session; the agent limits its out-of-turn clients to them. Adding
+/// one widens what a binding key can call without a session.
+pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
+
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(try_from = "PrincipalFields")]

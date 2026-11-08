@@ -37,15 +37,15 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, {'studio_runtime', 'system_runtime', 'native_macos'})
 
     def test_agent_change_is_agent_only(self):
-        selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/README.md'])
+        selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/src/client.rs',
+                            'apps/agent/README.md'])
         self.assertEqual(selected, {'agent_runtime'})
 
     def test_agent_files_studio_pins_read_also_run_studio(self):
         # Studio's tests read these agent files to pin its copies (reserved preview
-        # ports, runtime capabilities, the delivery branch name).
+        # ports, the delivery branch name).
         for path in ('apps/agent/src/preview.rs', 'apps/agent/src/minion_owner/mod.rs',
-                     'apps/agent/src/system_relay.rs', 'apps/agent/src/client.rs',
-                     'apps/agent/delivery/instructions.md'):
+                     'apps/agent/src/system_relay.rs', 'apps/agent/delivery/instructions.md'):
             selected, _ = jobs([path])
             self.assertEqual(selected, {'agent_runtime', 'studio_runtime'}, path)
 
