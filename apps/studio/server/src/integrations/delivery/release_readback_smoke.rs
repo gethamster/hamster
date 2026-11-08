@@ -16,6 +16,7 @@ struct Owner {
     changes: Value,
     changes_unavailable: bool,
     unavailable: bool,
+    revoke_on_summary: Option<(sqlx::PgPool, Uuid, Uuid, Uuid, &'static str)>,
 }
 async fn release(
     State(owner): State<Arc<Mutex<Owner>>>,
@@ -56,6 +57,17 @@ async fn horde(
 ) -> Result<Json<Value>, StatusCode> {
     assert_eq!(project, "project");
     assert_eq!(body["task"], "original-run");
+    let revoke = if operation == "summary" {
+        owner.lock().unwrap().revoke_on_summary.take()
+    } else {
+        None
+    };
+    if let Some((pool, org, thread, actor, role)) = revoke {
+        let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name=$5")
+            .bind(Uuid::new_v4()).bind(org).bind(thread).bind(actor).bind(role)
+            .execute(&pool).await.expect("revoke permission while the owning service refreshes");
+        assert_eq!(inserted.rows_affected(), 1);
+    }
     let owner = owner.lock().unwrap();
     Ok(Json(match operation.as_str() {
         "summary" => owner.summary.clone(),
@@ -78,11 +90,7 @@ async fn horde(
 async fn postgres_released_readback_replaces_stale_acceptance_without_current_checkpoint()
 -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
-    let scratch = studio_db::test_util::TestSchema::create("readback", 5).await?;
-    let pool = scratch.pool();
-    let result = exercise(pool.clone(), url).await;
-    scratch.drop().await?;
-    result
+    studio_db::test_util::isolated("readback", |pool| exercise(pool, url)).await
 }
 
 async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
@@ -165,6 +173,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         changes: json!({"run_id":"original-run","project_id":"project","tenant_id":"readback","base_sha":payload["expected_main_head"],"head_sha":payload["commit_sha"],"files":[{"path":"src/example.rs","status":"modified"}]}),
         changes_unavailable: false,
         unavailable: false,
+        revoke_on_summary: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -304,6 +313,25 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         assert_eq!(unavailable["backend"]["status"], "unavailable");
         assert!(unavailable["backend"]["acceptance"].is_null());
         current_projection_branches(&state, actor, thread, &record).await?;
+        // A remote refresh can outlive revocation after the initial read gate.
+        // The returned permissions and content must require fresh authorization.
+        state.authz.check(actor, org, thread, "edit").await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Refresh edit denial',ARRAY['edit'])")
+            .bind(Uuid::new_v4()).bind(org).execute(&pool).await?;
+        record.lock().unwrap().revoke_on_summary =
+            Some((pool.clone(), org, thread, actor, "Refresh edit denial"));
+        let revoked = crate::workspace::project_thread(&state, actor, thread).await?;
+        assert_eq!(revoked["permissions"]["read"], true);
+        assert_eq!(revoked["permissions"]["edit"], false);
+        assert!(record.lock().unwrap().revoke_on_summary.is_none());
+
+        record.lock().unwrap().revoke_on_summary =
+            Some((pool.clone(), org, thread, actor, "Viewer"));
+        assert!(matches!(
+            crate::workspace::project_thread(&state, actor, thread).await,
+            Err(AppError::Forbidden)
+        ));
+        assert!(record.lock().unwrap().revoke_on_summary.is_none());
         Ok::<_, anyhow::Error>(())
     }
     .await;

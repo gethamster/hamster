@@ -141,26 +141,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             discussions.push(json!({"id":context,"ownerId":id,"parentId":r.get::<Option<Uuid>,_>("parent_id"),"title":r.get::<String,_>("title"),"handoff":r.get::<String,_>("handoff"),"object":null,"recordIds":[],"messages":context_messages.remove(&context).unwrap_or_default(),"conversationId":conversation,"pinned":pins.contains(&context)}));
         }
     }
-    let permissions = state
-        .authz
-        .permissions(
-            actor,
-            org,
-            id,
-            &[
-                "read",
-                "edit",
-                "comment",
-                "manage_access",
-                "review",
-                "approve",
-                "execute",
-                "release",
-            ],
-        )
-        .await?;
     let policy: String = row.get("release_policy");
-    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"permissions":permissions,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
+    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);
@@ -193,8 +175,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         }
     } else {
         result["backend"] = json!({"status":"restricted","error":"Source artifacts for this execution are restricted."});
-        result["permissions"]["execute"] = json!(false);
-        result["permissions"]["release"] = json!(false);
         result["lifecycle"]["questions"] = json!([]);
     }
     if let Some(context) = result["backend"]["contextAgent"]["resourceId"]
@@ -209,10 +189,37 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     {
         backend.remove("contextAgent");
     }
+    // The live refresh may outlast a grant change. Use one fresh evaluation for both
+    // the read gate and the action permissions displayed to the viewer.
+    let permissions = state
+        .authz
+        .permissions(
+            actor,
+            org,
+            id,
+            &[
+                "read",
+                "edit",
+                "comment",
+                "manage_access",
+                "review",
+                "approve",
+                "execute",
+                "release",
+            ],
+        )
+        .await?;
+    if !permissions.allows("read") {
+        return Err(AppError::Forbidden);
+    }
+    result["permissions"] = json!(permissions);
+    if !source_access {
+        result["permissions"]["execute"] = json!(false);
+        result["permissions"]["release"] = json!(false);
+    }
     if source_access {
         // Owning projection discovers and persists new Horde questions above.
         // Read them after that refresh so the first response can act on them.
-        state.authz.check(actor, org, id, "read").await?;
         result["lifecycle"]["questions"] = project_questions(state, id).await?;
         project_delivery(state, actor, org, id, &mut result).await?;
     }

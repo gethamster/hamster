@@ -395,9 +395,12 @@ async fn fastest_checks(
 }
 
 #[tokio::test]
-#[ignore = "requires migrated0007 PostgreSQL candidate; all fixtures roll back"]
+#[ignore = "isolated TEST_DATABASE_URL; canonical policy and request scopes"]
 async fn postgres_policy_boundaries() -> anyhow::Result<()> {
-    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    studio_db::test_util::isolated("policy_boundaries", policy_boundaries).await
+}
+
+async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
     let org = Uuid::new_v4();
@@ -729,6 +732,31 @@ async fn postgres_policy_boundaries() -> anyhow::Result<()> {
                         .await?,
                     expected,
                     "{action} for {actor}, batch filter of view {index}"
+                );
+            }
+        }
+    }
+    // Respondent batches transpose the resource filter without widening request scopes.
+    // Preserve input order and duplicates, including read-only approved source exceptions.
+    let actors = vec![guest, recipient, owner, editor, issuer, guest];
+    for (index, view) in views.iter().enumerate() {
+        for resource in resources {
+            for action in ["read", "comment"] {
+                let mut expected = Vec::new();
+                for actor in &actors {
+                    if view
+                        .evaluate(&mut tx, *actor, org, resource, action, false)
+                        .await
+                        .is_ok()
+                    {
+                        expected.push(*actor);
+                    }
+                }
+                assert_eq!(
+                    view.filter_actors_in_tx(&mut tx, org, resource, actors.clone(), action)
+                        .await?,
+                    expected,
+                    "{action} audience on {resource}, view {index}"
                 );
             }
         }

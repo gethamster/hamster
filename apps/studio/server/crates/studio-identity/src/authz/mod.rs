@@ -470,6 +470,70 @@ impl Authorization {
         let visible: std::collections::HashSet<Uuid> = visible.into_iter().collect();
         Ok(ids.into_iter().filter(|id| visible.contains(id)).collect())
     }
+    /// Filters an audience using the same policy and request scopes as individual checks.
+    pub async fn filter_actors(
+        &self,
+        org: Uuid,
+        resource: Uuid,
+        actors: Vec<Uuid>,
+        action: &str,
+    ) -> AppResult<Vec<Uuid>> {
+        let mut conn = self.pool.acquire().await?;
+        self.filter_actors_in_tx(&mut conn, org, resource, actors, action)
+            .await
+    }
+
+    pub async fn filter_actors_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        actors: Vec<Uuid>,
+        action: &str,
+    ) -> AppResult<Vec<Uuid>> {
+        if actors.len() > 500 {
+            return Err(AppError::Invalid(
+                "Authorization batches are limited to 500 actors.".into(),
+            ));
+        }
+        if !ACTIONS.contains(&action) {
+            return Err(AppError::Forbidden);
+        }
+        let (project, scope, sources, versions) = self.query_scopes(org, action)?;
+        let allowed: Vec<Uuid> = sqlx::query_scalar(
+            "WITH requested AS MATERIALIZED (
+                SELECT r.id FROM resources r
+                WHERE r.org_id=$1 AND r.id=$2 AND r.kind=ANY($5)
+                  AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project'))
+                  AND ($7::uuid IS NULL
+                    OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version)
+                    OR EXISTS(WITH RECURSIVE a AS (
+                        SELECT r.id,r.parent_id,ARRAY[r.id] seen
+                        UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id
+                        WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128
+                    ) SELECT 1 FROM a WHERE a.id=$7))
+            )
+            SELECT actor FROM requested r CROSS JOIN unnest($3::uuid[]) actor
+            WHERE authz_permission_valid($1,actor,r.id,$4,false,ARRAY[]::uuid[])",
+        )
+        .bind(org)
+        .bind(resource)
+        .bind(&actors)
+        .bind(action)
+        .bind(RESOURCE_KINDS)
+        .bind(project)
+        .bind(scope)
+        .bind(sources)
+        .bind(versions)
+        .fetch_all(&mut *conn)
+        .await?;
+        let allowed: std::collections::HashSet<Uuid> = allowed.into_iter().collect();
+        Ok(actors
+            .into_iter()
+            .filter(|actor| allowed.contains(actor))
+            .collect())
+    }
+
     pub async fn ensure_audience_subset_in_tx(
         &self,
         conn: &mut PgConnection,
