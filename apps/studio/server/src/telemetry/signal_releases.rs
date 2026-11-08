@@ -157,8 +157,9 @@ pub(super) async fn for_thread(
     if let Some(revision) = approved_github(state, org, project, thread).await? {
         revisions.push(revision);
     }
-    let batches: Vec<Vec<ReleaseEvidence>> = stream::iter(revisions.iter())
-        .map(|revision| for_revision(&client, revision, environment))
+    let client = &client;
+    let batches: Vec<Vec<ReleaseEvidence>> = stream::iter(revisions)
+        .map(|revision| async move { for_revision(client, &revision, environment).await })
         .buffered(4)
         .try_collect()
         .await?;

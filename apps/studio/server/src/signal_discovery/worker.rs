@@ -550,7 +550,9 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
         "metric" => {
             let series: Vec<_> = evidence["series"].as_array().into_iter().flatten().take(6)
                 .map(|series| {
-                    let points: Vec<_> = series["points"].as_array().into_iter().flatten().rev().take(24).rev().cloned().collect();
+                    let points = series["points"].as_array().map_or(&[][..], |points| {
+                        &points[points.len().saturating_sub(24)..]
+                    });
                     json!({"label":clipped(series["label"].as_str().unwrap_or(""),100),"points":points})
                 }).collect();
             if evidence["series"].is_array() {
