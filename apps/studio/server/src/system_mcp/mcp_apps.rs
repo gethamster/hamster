@@ -314,8 +314,8 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
 /// the change for approval, approving it, or asking the thread for changes. Each is app-only,
 /// on every host that decides on cards, and runs on the member's own policy, as Studio does,
 /// audited as an agent operation. Like `decide_proposal`, none is a `Card` and no `openai/*`
-/// key names it. Submitting and approving also spend the card's one-time approval
-/// (`approvals`), which only the card sees.
+/// key names it. Each also spends the card's one-time approval (`approvals`), which only
+/// the card sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeAction {
     Submit,
