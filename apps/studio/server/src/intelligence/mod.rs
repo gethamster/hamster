@@ -661,13 +661,14 @@ async fn native_operation(
     };
     let runtime = minion.is_some()
         && crate::team_work::minion::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
-    let context = native_context(
+    let mut context = native_context(
         &state,
         &claims,
         input.capability == "specialist.register",
         runtime,
     )
     .await?;
+    crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
     if input.capability == "model.selection" {
         return Ok(Json(
             crate::provider_models::native(

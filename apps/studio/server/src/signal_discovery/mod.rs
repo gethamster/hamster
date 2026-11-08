@@ -1,0 +1,414 @@
+//! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
+mod worker;
+
+use crate::{
+    AppState, agent_access,
+    auth::CurrentUser,
+    error::{AppError, AppResult},
+    workspace,
+};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::header,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+pub use worker::start;
+
+pub(crate) const CONVERSATION_PREFIX: &str = "signals-discovery:";
+const INPUT_LIMIT: usize = 14_000;
+const REFERENCE_LIMIT: usize = 2_048;
+
+pub(crate) fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions",
+            get(suggestions),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions/{id}/start",
+            post(start_suggestion),
+        )
+}
+
+async fn suggestions(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    state
+        .authz
+        .check(user.user_id, org, project, "read")
+        .await?;
+    let jobs = sqlx::query_as::<_, Job>(
+        "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
+         ORDER BY created_at DESC,id DESC LIMIT 100",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut items = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        items.push(projection_for(&state, user.user_id, &job).await?);
+    }
+    Ok(private(json!({"items":items})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Start {
+    operation_id: Uuid,
+}
+
+async fn start_suggestion(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<Start>,
+) -> AppResult<Response> {
+    if input.operation_id.is_nil() {
+        return Err(AppError::Invalid("Provide a Thread operation ID.".into()));
+    }
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, project, "create")
+        .await?;
+    let job = sqlx::query_as::<_, Job>(
+        "SELECT * FROM signals_discovery_jobs WHERE id=$1 AND org_id=$2 AND project_id=$3
+         AND kind<>'incident' FOR UPDATE",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if job.state == "started" {
+        tx.commit().await?;
+        return Ok(private(projection_for(&state, user.user_id, &job).await?));
+    }
+    if job.state != "suggested" {
+        return Err(AppError::Conflict(
+            "Discovery has not suggested a Thread for this evidence.".into(),
+        ));
+    }
+
+    // Reserve the actor before asking workspace creation to perform its own durable transaction.
+    // A lost response is reconciled under the same actor and operation even on another replica.
+    let starter = job.start_actor_id.unwrap_or(user.user_id);
+    sqlx::query("UPDATE signals_discovery_jobs SET start_actor_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(starter)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if starter != user.user_id {
+        return Err(AppError::Conflict(
+            "A project member already started this Thread operation.".into(),
+        ));
+    }
+    start_thread(&state, &job, starter).await?;
+    let completed = load_job(&state, id).await?;
+    Ok(private(
+        projection_for(&state, user.user_id, &completed).await?,
+    ))
+}
+
+fn private(value: Value) -> Response {
+    ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn investigate(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    operation: Uuid,
+    kind: &str,
+    reference: Value,
+    evidence: Value,
+) -> AppResult<Value> {
+    if !matches!(kind, "trace" | "metric") || operation.is_nil() {
+        return Err(AppError::Invalid(
+            "Choose trace or metric evidence to investigate.".into(),
+        ));
+    }
+    state.authz.check(actor, org, project, "execute").await?;
+    let grant_id = worker::grants()
+        .map_err(AppError::Internal)?
+        .get(&project)
+        .copied()
+        .ok_or_else(|| {
+            AppError::Conflict("Signals Discovery is not enabled for this project.".into())
+        })?;
+    let grant = agent_access::active_grant(state, grant_id).await?;
+    if grant.org_id != org || grant.project_id != project {
+        return Err(AppError::Forbidden);
+    }
+    let title = if kind == "trace" {
+        "Investigate trace".to_owned()
+    } else {
+        format!(
+            "Investigate {}",
+            clipped(reference["name"].as_str().unwrap_or("metric"), 70)
+        )
+    };
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, project, "execute")
+        .await?;
+    let request = NewJob {
+        org,
+        project,
+        source_key: format!("manual:{actor}:{operation}"),
+        kind,
+        incident_id: None,
+        title,
+        summary: String::new(),
+        reference,
+        analysis_input: Some(worker::analysis_input(kind, evidence)),
+    };
+    let job = insert_job(&mut tx, &request).await?;
+    if job.kind != kind || job.reference != request.reference {
+        return Err(AppError::Conflict(
+            "This investigation operation already identifies different evidence.".into(),
+        ));
+    }
+    tx.commit().await?;
+    projection_for(state, actor, &job).await
+}
+
+pub(crate) async fn incident_thread(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    incident: Uuid,
+) -> AppResult<Option<Uuid>> {
+    state.authz.check(actor, org, project, "read").await?;
+    let id = sqlx::query_scalar(
+        "SELECT thread_id FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND incident_id=$3",
+    )
+    .bind(org)
+    .bind(project)
+    .bind(incident)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    visible_thread(state, actor, org, id).await
+}
+
+pub(crate) async fn incident_for_thread(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT incident_id FROM signals_discovery_jobs
+         WHERE org_id=$1 AND project_id=$2 AND thread_id=$3 AND kind='incident'",
+    )
+    .bind(org)
+    .bind(project)
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten())
+}
+
+#[derive(sqlx::FromRow)]
+struct Job {
+    id: Uuid,
+    org_id: Uuid,
+    project_id: Uuid,
+    kind: String,
+    incident_id: Option<Uuid>,
+    title: String,
+    summary: String,
+    reference: Value,
+    analysis_input: Option<Value>,
+    state: String,
+    grant_id: Option<Uuid>,
+    conversation_id: Option<Uuid>,
+    dispatched_at: Option<chrono::DateTime<chrono::Utc>>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    start_actor_id: Option<Uuid>,
+    thread_id: Option<Uuid>,
+}
+
+struct NewJob<'a> {
+    org: Uuid,
+    project: Uuid,
+    source_key: String,
+    kind: &'a str,
+    incident_id: Option<Uuid>,
+    title: String,
+    summary: String,
+    reference: Value,
+    analysis_input: Option<Value>,
+}
+
+async fn insert_job(conn: &mut PgConnection, request: &NewJob<'_>) -> AppResult<Job> {
+    if serde_json::to_vec(&request.reference).map_or(true, |data| data.len() > REFERENCE_LIMIT) {
+        return Err(AppError::Invalid(
+            "The Signals evidence reference is too large.".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,incident_id,title,summary,reference,analysis_input)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (project_id,source_key) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(request.org)
+    .bind(request.project)
+    .bind(&request.source_key)
+    .bind(request.kind)
+    .bind(request.incident_id)
+    .bind(&request.title)
+    .bind(&request.summary)
+    .bind(&request.reference)
+    .bind(&request.analysis_input)
+    .execute(&mut *conn)
+    .await?;
+    Ok(sqlx::query_as(
+        "SELECT * FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND source_key=$3",
+    )
+    .bind(request.org)
+    .bind(request.project)
+    .bind(&request.source_key)
+    .fetch_one(conn)
+    .await?)
+}
+
+async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
+    Ok(
+        sqlx::query_as("SELECT * FROM signals_discovery_jobs WHERE id=$1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await?,
+    )
+}
+
+async fn visible_thread(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Option<Uuid>,
+) -> AppResult<Option<Uuid>> {
+    let Some(thread) = thread else {
+        return Ok(None);
+    };
+    match state.authz.check(actor, org, thread, "read").await {
+        Ok(()) => Ok(Some(thread)),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn projection_for(state: &AppState, actor: Uuid, job: &Job) -> AppResult<Value> {
+    Ok(json!({
+        "id": job.id,
+        "kind": job.kind,
+        "title": job.title,
+        "summary": job.summary,
+        "status": job.state,
+        "thread_id": visible_thread(state, actor, job.org_id, job.thread_id).await?,
+        "evidence": job.reference,
+    }))
+}
+
+async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()> {
+    let reference = if let Some(incident) = job.incident_id {
+        format!("Signals incident {incident}")
+    } else {
+        format!("Signals suggestion {}", job.id)
+    };
+    let idea = format!("{}\n\n{}\n\n{}", job.title, job.summary, reference);
+    let thread = workspace::create_thread_in_context(
+        state,
+        actor,
+        workspace::CreateThread {
+            org_id: job.org_id,
+            project_id: Some(job.project_id),
+            idea,
+            thread_kind: "work".to_owned(),
+            parent_thread_ids: vec![],
+            operation_id: format!("signals-thread:{}", job.id),
+            attachment_ids: vec![],
+        },
+        Some(job.project_id),
+    )
+    .await?;
+    let thread = workspace::payload_id(&thread, "id")?;
+    sqlx::query(
+        "UPDATE signals_discovery_jobs SET state='started',thread_id=$2 WHERE id=$1 AND
+         (thread_id IS NULL OR thread_id=$2)",
+    )
+    .bind(job.id)
+    .bind(thread)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+fn clipped(text: &str, max: usize) -> String {
+    text.trim()
+        .chars()
+        .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .take(max)
+        .collect()
+}
+
+/// The database names an isolated Signals conversation and its one authorized grant.
+pub(crate) async fn confine(
+    state: &AppState,
+    context: &mut crate::intelligence::ExecutionContext,
+    capability: &str,
+) -> AppResult<()> {
+    let Some(id) = context.conversation_id else {
+        return Ok(());
+    };
+    let row = sqlx::query(
+        "SELECT j.grant_id,j.state,j.dispatched_at FROM agent_conversations c
+         LEFT JOIN signals_discovery_jobs j ON j.conversation_id=c.id
+         WHERE c.id=$1 AND c.isolated AND starts_with(c.creation_operation,$2)",
+    )
+    .bind(id)
+    .bind(CONVERSATION_PREFIX)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    context.capabilities.retain(|cap| cap == "context");
+    let grant: Option<Uuid> = row.get("grant_id");
+    if grant.is_none()
+        || context.external_grant_id != grant
+        || row.get::<Option<String>, _>("state").as_deref() != Some("pending")
+        || row
+            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("dispatched_at")
+            .is_some_and(|started| started + worker::JOB_DEADLINE <= chrono::Utc::now())
+        || !matches!(
+            capability,
+            "context"
+                | "model.selection"
+                | "telemetry.inference"
+                | "budget.policy"
+                | "budget.reserve"
+                | "budget.settle"
+        )
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}

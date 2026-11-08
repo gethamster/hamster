@@ -16,6 +16,7 @@ pub mod model_access;
 pub mod provider_models;
 pub mod providers;
 mod release_health;
+pub mod signal_discovery;
 pub mod source;
 pub mod system_mcp;
 pub mod system_updates;

@@ -379,7 +379,9 @@ pub(crate) async fn execute(
 }
 
 mod chief;
-pub(crate) use chief::{ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER};
+pub(crate) use chief::{
+    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
+};
 #[cfg(test)]
 mod held_ask_smoke;
 #[cfg(test)]

@@ -19,7 +19,7 @@ struct Claims {
     external_grant_id: Option<String>,
     #[serde(default)]
     native_external_session: Option<String>,
-    /// The dreaming run this isolated conversation exists for (`memory`, `vocabulary`).
+    /// The background run this isolated conversation exists for.
     #[serde(default)]
     dream_run: Option<String>,
 }
@@ -85,7 +85,7 @@ fn verify_key(
     if claims
         .dream_run
         .as_deref()
-        .is_some_and(|run| !matches!(run, "memory" | "vocabulary"))
+        .is_some_and(|run| !matches!(run, "memory" | "vocabulary" | "signals"))
     {
         return Err(denied());
     }
@@ -331,7 +331,7 @@ mod tests {
         )
         .unwrap();
         assert!(!plain.attributes.contains_key("studio_dream_run"));
-        for run in ["memory", "vocabulary"] {
+        for run in ["memory", "vocabulary", "signals"] {
             claims["dream_run"] = json!(run);
             let auth = verify(
                 &token(&claims, &secret),

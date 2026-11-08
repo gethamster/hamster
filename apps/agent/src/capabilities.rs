@@ -330,6 +330,9 @@ pub async fn native_tools(
         None
     };
     let mut out = BTreeMap::new();
+    if crate::budgets::signals_discovery(auth) {
+        return Ok(DynamicToolResult::Map(out));
+    }
     // Public time is a read-only native aid after root admission, independent
     // of Studio's business capability catalog.
     if groups.allows_effect(ToolGroup::Orientation, Effect::Read) {

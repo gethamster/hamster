@@ -230,6 +230,8 @@ pub(crate) fn dream_run(isolated: bool, operation: Option<&str>) -> Option<&'sta
         Some("memory")
     } else if operation.starts_with(crate::vocabulary::dreaming::RUN_PREFIX) {
         Some("vocabulary")
+    } else if operation.starts_with(crate::signal_discovery::CONVERSATION_PREFIX) {
+        Some("signals")
     } else {
         None
     }
@@ -662,6 +664,9 @@ async fn send_scoped(
         MessageOrigin::Team => "external_agent",
     };
     let conversation = load(state, actor, id, "comment").await?;
+    if conversation.dream_run == Some("signals") && source_kind != "system" {
+        return Err(AppError::Forbidden);
+    }
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
         payload["provenance"] = provenance.clone();
@@ -1380,6 +1385,11 @@ mod dream_run_tests {
             dream_run(true, Some("vocabulary-dream:p:r")),
             Some("vocabulary")
         );
+        assert_eq!(
+            dream_run(true, Some("signals-discovery:r")),
+            Some("signals")
+        );
+        assert_eq!(dream_run(false, Some("signals-discovery:r")), None);
         assert_eq!(dream_run(false, Some("memory-dream:p:r")), None);
         assert_eq!(dream_run(true, Some("wl-chat")), None);
         assert_eq!(dream_run(true, None), None);
