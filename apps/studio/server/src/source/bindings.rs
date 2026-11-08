@@ -231,10 +231,13 @@ pub(crate) async fn thread_source(
                 .await?;
         }
     }
+    // A follow-up can start before the previous turn requests suspension.
+    // The owner keeps serving and reconciling providers until the turn quiesces.
     let environment = sqlx::query(
         "SELECT e.provider_revision,e.applied_provider_revision FROM team_delivery_environments e
          JOIN team_work w ON w.thread_id=e.thread_id
-         WHERE e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND w.project_id=$3
+         WHERE e.thread_id=$1 AND e.generation=$2
+           AND e.phase IN ('active','suspend_requested') AND w.project_id=$3
            AND w.state NOT IN ('failed','completed','stopped') FOR UPDATE OF e",
     )
     .bind(thread)
