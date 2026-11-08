@@ -154,6 +154,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
         ..state.clone()
     };
+    // The conversation predates the execution grant used by its replacement workspace.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"next-revision"}}).to_string());
+    }
+    *harness.required_revision.lock().unwrap() = Some("next-revision".into());
     let binding = Uuid::new_v4();
     sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
         .bind(project)
@@ -258,6 +263,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(lost_acceptance["state"], "complete");
     assert_eq!(lost_acceptance["deliveryId"], replay["deliveryId"]);
     assert!(lost_acceptance["result"]["agentSessionId"].is_string());
+    let prior_session = loaded.session.clone().unwrap();
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"third-revision"}}).to_string());
+    }
+    *harness.required_revision.lock().unwrap() = Some("third-revision".into());
+    sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_workspaces SET generation=2 WHERE project_id=$1")
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,2,'replacement','test',$3)").bind(Uuid::new_v4()).bind(project).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    enqueue(
+        &restarted,
+        user,
+        chief,
+        "replacement",
+        "Continue after replacement",
+    )
+    .await?;
+    assert!(admission::dispatch_one(&restarted).await?);
+    let refreshed = load(&restarted, actor, chief, "read").await?;
+    assert_eq!(refreshed.id, chief);
+    assert_ne!(refreshed.session, Some(prior_session));
+    assert_eq!(
+        refreshed.application_revision.as_deref(),
+        Some("third-revision")
+    );
+    assert_eq!(
+        harness.messages.lock().unwrap().last().unwrap()["deliveryId"],
+        format!("{actor}:replacement")
+    );
     // Unnegotiated browser requests retain the synchronous receipt contract.
     let sync = message(
         State(restarted.clone()),
@@ -384,7 +423,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(!admission::dispatch_one(&restarted).await?);
     let row: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='revoked'").bind(org).bind(actor).fetch_one(&pool).await?;
     assert_eq!(row, "rejected");
-    assert_eq!(harness.messages.lock().unwrap().len(), 5);
+    assert_eq!(harness.messages.lock().unwrap().len(), 6);
     assert!(matches!(
         admission::observe(
             State(restarted),

@@ -34,6 +34,8 @@ pub(crate) struct Harness {
     pub scripted: Arc<AtomicBool>,
     /// Lose one accepted message response while retaining its delivery receipt.
     pub lose_next_response: Arc<AtomicBool>,
+    /// The active workspace accepts only its configured execution revision.
+    pub required_revision: Arc<Mutex<Option<String>>>,
     /// Live (unbounded) reads opened, to observe reconnects across lease ends.
     pub live_reads: Arc<AtomicUsize>,
     /// Bounded (catch-up) reads served.
@@ -89,7 +91,14 @@ impl Harness {
     }
 }
 
-async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Json<Value> {
+async fn prewarm(
+    State(harness): State<Harness>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !revision_matches(&harness, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let mut created = harness.created.lock().unwrap();
     let session = format!("session-{}", created.len() + 1);
     created.push(body);
@@ -98,7 +107,7 @@ async fn prewarm(State(harness): State<Harness>, Json(body): Json<Value>) -> Jso
         .lock()
         .unwrap()
         .insert(session.clone(), vec![]);
-    Json(json!({"sessionId":session}))
+    Json(json!({"sessionId":session})).into_response()
 }
 
 async fn message(
@@ -107,6 +116,9 @@ async fn message(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if !revision_matches(&harness, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if harness.ended.lock().unwrap().contains(&session) {
         return (
             StatusCode::CONFLICT,
@@ -148,12 +160,22 @@ async fn message(
     Json(json!({"sessionId":session,"accepted":true})).into_response()
 }
 
+fn claims(headers: &HeaderMap) -> Option<Value> {
+    let token = headers.get("x-studio-assertion")?.to_str().ok()?;
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()
+}
+
+fn revision_matches(harness: &Harness, headers: &HeaderMap) -> bool {
+    let expected = harness.required_revision.lock().unwrap();
+    expected.as_ref().is_none_or(|revision| {
+        claims(headers).is_some_and(|claims| claims["context"]["application_revision"] == *revision)
+    })
+}
+
 // The real Eve route namespaces the retry key by the signed service context.
 // This mock reads that context only to reproduce its event identity.
 fn event_delivery(headers: &HeaderMap, body: &Value) -> Option<Value> {
-    let token = headers.get("x-studio-assertion")?.to_str().ok()?;
-    let claims: Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()?;
+    let claims = claims(headers)?;
     let context = &claims["context"];
     let principal = crate::agent_access::local_principal().ok()?;
     let delivery = crate::intelligence::presentation::eve_delivery(

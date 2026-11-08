@@ -867,6 +867,11 @@ async fn send_upstream_once(
             .bind(conversation.id)
             .fetch_one(&mut *tx)
             .await?;
+    let mut current = conversation.clone();
+    if existing.is_none() && !legacy_reservation && dispatch == operations::Dispatch::Queued {
+        super::current_owner::refresh_unstarted_workspace(state, &mut current).await?;
+    }
+    let conversation = &current;
     let mut seed = None;
     let route = conversation.minion.as_ref().map(|r| r.binding);
     let session = match existing {
