@@ -5,7 +5,7 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
 
 pub use studio_core::operation_ids::validate_operation;
@@ -17,6 +17,12 @@ pub enum Reservation {
     Complete(Value),
     Held(Lease),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Dispatch {
+    Direct,
+    Queued,
+}
+
 pub async fn begin(
     state: &AppState,
     org: Uuid,
@@ -26,24 +32,63 @@ pub async fn begin(
     action: &str,
     payload: &Value,
 ) -> AppResult<Reservation> {
+    begin_for(
+        state,
+        org,
+        resource,
+        actor,
+        operation,
+        action,
+        payload,
+        Dispatch::Direct,
+    )
+    .await
+}
+
+pub(super) async fn begin_admission(
+    state: &AppState,
+    org: Uuid,
+    resource: Uuid,
+    actor: Uuid,
+    operation: &str,
+    payload: &Value,
+) -> AppResult<Reservation> {
+    begin_for(
+        state,
+        org,
+        resource,
+        actor,
+        operation,
+        "agent_message",
+        payload,
+        Dispatch::Queued,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn begin_for(
+    state: &AppState,
+    org: Uuid,
+    resource: Uuid,
+    actor: Uuid,
+    operation: &str,
+    action: &str,
+    payload: &Value,
+    dispatch: Dispatch,
+) -> AppResult<Reservation> {
     validate_operation(operation)?;
-    let hash = hex::encode(Sha256::digest(
-        serde_json::to_vec(&(resource, action, payload))
-            .map_err(|e| AppError::Internal(e.into()))?,
-    ));
     let mut tx = state.pool.begin().await?;
-    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$4,$5,$6,$7,'pending') ON CONFLICT DO NOTHING")
-  .bind(org).bind(resource).bind(actor).bind(operation).bind(action).bind(&hash).bind(payload).execute(&mut *tx).await?;
-    let row=sqlx::query("SELECT request_hash,state,result,lease_until>now() AS leased FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 FOR UPDATE").bind(org).bind(actor).bind(operation).fetch_one(&mut *tx).await?;
-    if row.get::<String, _>("request_hash") != hash {
-        return Err(AppError::Conflict(
-            "This operation ID already names a different request.".into(),
-        ));
-    }
+    let row = reserve_in_tx(&mut tx, org, resource, actor, operation, action, payload).await?;
     if row.get::<String, _>("state") == "complete" {
         let result = row.get("result");
         tx.commit().await?;
         return Ok(Reservation::Complete(result));
+    }
+    if dispatch == Dispatch::Direct && row.get::<Value, _>("request")["browserAdmission"] == true {
+        return Err(AppError::Unavailable(
+            "This message is queued for delivery. Retry with the same operation ID.".into(),
+        ));
     }
     if row.get::<Option<bool>, _>("leased") == Some(true) {
         return Err(AppError::Unavailable(
@@ -54,6 +99,33 @@ pub async fn begin(
     tx.commit().await?;
     Ok(Reservation::Held(Lease(lease)))
 }
+/// Reserves immutable input without claiming dispatch. The caller commits its admission.
+pub(super) async fn reserve_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    resource: Uuid,
+    actor: Uuid,
+    operation: &str,
+    action: &str,
+    payload: &Value,
+) -> AppResult<PgRow> {
+    validate_operation(operation)?;
+    let hash = hex::encode(Sha256::digest(
+        serde_json::to_vec(&(resource, action, payload))
+            .map_err(|e| AppError::Internal(e.into()))?,
+    ));
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$4,$5,$6,$7,'pending') ON CONFLICT DO NOTHING")
+        .bind(org).bind(resource).bind(actor).bind(operation).bind(action).bind(&hash).bind(payload).execute(&mut **tx).await?;
+    let row = sqlx::query("SELECT request_hash,request,state,result,lease_until>now() AS leased FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 FOR UPDATE")
+        .bind(org).bind(actor).bind(operation).fetch_one(&mut **tx).await?;
+    if row.get::<String, _>("request_hash") != hash {
+        return Err(AppError::Conflict(
+            "This operation ID already names a different request.".into(),
+        ));
+    }
+    Ok(row)
+}
+
 fn outcome(result: &AppResult<Value>) -> (&'static str, Option<&Value>) {
     match result {
         Ok(value) => ("complete", Some(value)),
@@ -71,6 +143,19 @@ pub async fn finish(
     result: &AppResult<Value>,
 ) -> AppResult<()> {
     let (status, data) = outcome(result);
+    finish_as(state, org, actor, operation, lease, status, data).await
+}
+
+/// Publishes a queued dispatch outcome only while this worker owns its lease.
+pub(super) async fn finish_as(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+    lease: &Lease,
+    status: &str,
+    data: Option<&Value>,
+) -> AppResult<()> {
     let updated=sqlx::query("UPDATE backend_operations SET state=$4,result=$5,lease_until=NULL,updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$6").bind(org).bind(actor).bind(operation).bind(status).bind(data).bind(lease.0).execute(&state.pool).await?;
     if updated.rows_affected() == 0 {
         tracing::warn!(
@@ -81,6 +166,25 @@ pub async fn finish(
     }
     Ok(())
 }
+/// Binds a queued message to the runtime event identity before its delivery begins.
+pub(super) async fn record_event_delivery(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+    lease: &Lease,
+    delivery: &str,
+) -> AppResult<()> {
+    let updated = sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{eventDeliveryId}',to_jsonb($5::text)) WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND state='dispatching' AND lease_until=$4")
+        .bind(org).bind(actor).bind(operation).bind(lease.0).bind(delivery).execute(&state.pool).await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "The message dispatch lease changed.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Records a committed receipt without holding a reservation; never overwrites `complete`.
 pub async fn finish_observed(
     state: &AppState,

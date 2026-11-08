@@ -83,3 +83,12 @@ test('stream cursors resume loaded history and reset for a replaced session', as
   assert.equal(agentStreamStart(null, 'new'), 0);
   assert.equal(agentStreamStart(null), 0);
 });
+
+// Runtime delivery identity disambiguates repeated text after a browser reload.
+test("queued messages match only their own runtime delivery identity", () => {
+  const pending={text:"Same words",seen:[],deliveryId:"actor:second"};
+  const first={type:"message.received",meta:{id:"first",deliveryIds:["actor:first"]},data:{message:"Same words"}};
+  const second={type:"message.received",meta:{id:"second",deliveryIds:["actor:second"]},data:{message:"Same words"}};
+  assert.equal(receivedPendingMessage([first],pending),false);
+  assert.equal(receivedPendingMessage([first,second],pending),true);
+});
