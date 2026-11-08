@@ -6,7 +6,10 @@
 //! Agent, seeded with the conversation's recent turns from Studio's transcript
 //! (ADR 0008). Retained owners therefore drain, and the installation can retire them.
 use super::clients::OrganizationExecution;
-use crate::{AppState, error::AppResult};
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+};
 use sqlx::Row;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -33,6 +36,45 @@ fn current(raw: &str) -> AppResult<Vec<(Uuid, OrganizationExecution)>> {
         .into_iter()
         .filter(|(_, route)| route.application_id == "system-agent" && !route.revision.is_empty())
         .collect())
+}
+
+/// Advances an unstarted Chief to the grant its shared workspace currently accepts.
+/// The caller holds the conversation send lock and organization policy guard. Use a
+/// separate connection because session creation commits its binding outside that guard.
+pub(crate) async fn refresh_unstarted_workspace(
+    state: &AppState,
+    conversation: &mut super::conversations::Conversation,
+) -> AppResult<()> {
+    if conversation.thread.is_some()
+        || conversation.project.is_none()
+        || conversation.minion.is_none()
+        || conversation.application_id != "system-agent"
+    {
+        return Ok(());
+    }
+    let current = super::clients::organization_execution(conversation.org)?;
+    if current.tenant_id != conversation.tenant
+        || current.project_id != conversation.backend_project
+    {
+        return Err(AppError::Conflict(
+            "The workspace execution scope changed.".into(),
+        ));
+    }
+    if conversation.runtime_url == current.runtime_url
+        && conversation.application_revision.as_deref() == Some(current.revision.as_str())
+    {
+        return Ok(());
+    }
+    let updated = sqlx::query("UPDATE agent_conversations SET runtime_url=$3,application_revision=$4 WHERE id=$1 AND org_id=$2 AND harness_session_id IS NULL AND application_id='system-agent' AND thread_id IS NULL AND NOT isolated")
+        .bind(conversation.id).bind(conversation.org).bind(&current.runtime_url).bind(&current.revision).execute(&state.pool).await?;
+    if updated.rows_affected() != 1 {
+        return Err(AppError::Conflict(
+            "The conversation session changed before dispatch.".into(),
+        ));
+    }
+    conversation.runtime_url = current.runtime_url;
+    conversation.application_revision = Some(current.revision);
+    Ok(())
 }
 
 /// Moves every idle conversation still stamped with another owner. Returns how many moved.
