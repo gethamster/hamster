@@ -564,6 +564,41 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         );
         tx.rollback().await?;
     }
+    // A hold that lapsed without a suspension (a delivery ran a turn instead) does not
+    // carry into the next idle period: once the thread runs again, a member using its
+    // preview holds the next request for a fresh 60 minutes.
+    let mut tx = pool.begin().await?;
+    used(1, 61).execute(&mut *tx).await?;
+    assert!(admission_ready(&mut tx, t.thread).await?);
+    assert!(
+        request_suspension(&mut tx, &gen1, &request).await?,
+        "a delivered turn ends the earlier hold"
+    );
+    tx.rollback().await?;
+    // A request racing that admission is held without starting a hold: waiting on the
+    // admission would start one as the turn starts, which a long turn then outlasts.
+    used(1, 61).execute(pool).await?;
+    let mut admitting = pool.begin().await?;
+    assert!(admission_ready(&mut admitting, t.thread).await?);
+    let mut tx = pool.begin().await?;
+    let racing = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        request_suspension(&mut tx, &gen1, &request),
+    )
+    .await;
+    assert!(
+        matches!(racing, Ok(Ok(true))),
+        "a request racing an admission is held: {racing:?}"
+    );
+    tx.commit().await?;
+    admitting.commit().await?;
+    let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(hold, None, "the turn starts with no hold");
     // While held, the runtime has reported suspending, but the workspace reads as
     // held for the preview, not as pausing.
     let observed: Option<Value> =

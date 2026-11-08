@@ -122,7 +122,10 @@ pub(crate) async fn place_in_tx(
 }
 
 /// Before admission: a sleeping or unprovisioned environment records one durable
-/// wake request and the delivery waits without spending its retry budget.
+/// wake request and the delivery waits without spending its retry budget. Admitting
+/// one to an active environment ends any preview hold, as the thread is about to run
+/// again: the next idle period's held requests start their own, so an earlier one
+/// cannot cut it short.
 pub(crate) async fn admission_ready(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -134,7 +137,14 @@ pub(crate) async fn admission_ready(
     .fetch_optional(&mut **tx)
     .await?;
     match phase.as_deref() {
-        None | Some("active") => Ok(true),
+        None => Ok(true),
+        Some("active") => {
+            sqlx::query("UPDATE team_delivery_environments SET preview_hold_started_at=NULL WHERE thread_id=$1 AND preview_hold_started_at IS NOT NULL")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(true)
+        }
         Some("suspended") => {
             sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1")
                 .bind(thread)
@@ -150,8 +160,10 @@ pub(crate) async fn admission_ready(
 /// `team.suspend`: the minion has checkpointed and asks its owner to stop it.
 ///
 /// Returns `true` when the request is held instead: a member used a preview of
-/// this thread in the last 10 minutes, and the hold has lasted under 60 minutes.
-/// The agent asks again; nothing is recorded until a request is not held. A runtime
+/// this thread in the last 10 minutes, and the hold has lasted under 60 minutes; or
+/// another transaction, such as a delivery's admission, holds the thread's environment.
+/// The agent asks again. A held request records only
+/// when its hold started; no suspension is recorded until a request is not held. A runtime
 /// that saved no draft (a woken generation runs no turn) names no checkpoint, and the
 /// suspension records the one its thread holds (`RECORDED_CHECKPOINT`); with none,
 /// it is refused.
@@ -199,6 +211,19 @@ pub(crate) async fn request_suspension(
             ));
         }
         return Ok(false);
+    }
+    // A delivery being admitted locks this row until it is sent, and admitting it ends
+    // any hold (`admission_ready`). Waiting would start a hold as that turn starts, which
+    // a long turn then outlasts. So any lock answers held: asked again once idle, this
+    // idle period starts its own.
+    let unlocked = sqlx::query(
+        "SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(binding.thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if unlocked.is_none() {
+        return Ok(true);
     }
     let held = sqlx::query(&format!("UPDATE team_delivery_environments SET preview_hold_started_at=COALESCE(preview_hold_started_at,now()) WHERE thread_id=$1 AND generation=$2 AND phase='active' AND last_preview_at>now()-interval '{USE_WINDOW}' AND (preview_hold_started_at IS NULL OR preview_hold_started_at>now()-interval '{HOLD_CEILING}')"))
         .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;

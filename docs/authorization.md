@@ -117,7 +117,8 @@ the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay w
 the starter's own checks. Without the method or the port, that member is refused.
 While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
-again until it is accepted. A runtime that saved no draft (a woken generation runs
+again until it is accepted. Admitting a message to the thread ends the hold, so the
+next idle period starts its own. A runtime that saved no draft (a woken generation runs
 no turn) names no draft checkpoint, and Studio records the one this generation
 observed, else the one the thread last stopped with, refusing when there is
 neither. Every declaration names
