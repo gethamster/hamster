@@ -179,9 +179,7 @@ async fn png(path: &Path) -> anyhow::Result<Vec<u8>> {
 /// `thread_screenshot`: captures one page of the app and sends it to Studio for the thread.
 pub async fn take(client: StudioClient, input: Take) -> anyhow::Result<Value> {
     input.validate()?;
-    let browser = Browser(Box::new(|| {
-        crate::preview_runtime::sandbox_command("agent-browser")
-    }));
+    let browser = Browser(Box::new(|| crate::sandbox_env::command("agent-browser")));
     let bytes = capture(&browser, Path::new(SANDBOX), Path::new(SHOTS), &input).await?;
     let mut args = json!({"operationId":input.operation_id,"index":input.index,"kind":input.kind,
         "caption":input.caption,"data":base64::engine::general_purpose::STANDARD.encode(bytes)});

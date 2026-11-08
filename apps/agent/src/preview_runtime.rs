@@ -177,7 +177,7 @@ pub(crate) fn launch(
     cwd: &Path,
     log: std::fs::File,
 ) -> anyhow::Result<tokio::process::Child> {
-    Ok(sandbox_command("sh")
+    Ok(crate::sandbox_env::command("sh")
         .arg("-c")
         .arg(start)
         .current_dir(cwd)
@@ -186,23 +186,6 @@ pub(crate) fn launch(
         .stderr(log)
         .process_group(0)
         .spawn()?)
-}
-
-/// `program` with the environment validation commands get.
-pub(crate) fn sandbox_command(program: &str) -> tokio::process::Command {
-    let (root, _) = crate::coding::sandbox_dirs();
-    let mut command = tokio::process::Command::new(program);
-    command
-        .env_clear()
-        .envs(
-            crate::sandbox_env::environment()
-                .iter()
-                .map(|(k, v)| (k, v)),
-        )
-        .env("PATH", crate::validation::SANDBOX_PATH)
-        .env("HOME", root.join("home"))
-        .envs(crate::sandbox_env::egress_trust(std::env::vars()));
-    command
 }
 
 /// Whether one of `paths` of the app on `port` answers within [`READY_WITHIN`], probed every

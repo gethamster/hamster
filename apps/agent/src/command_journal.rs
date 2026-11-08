@@ -235,12 +235,10 @@ pub fn bash() -> adam::Export {
     adam::Export::Tool(Arc::new(crate::redaction::model_output(definition)))
 }
 
-/// A thread minion's shell gets the sandbox defaults, the coding `HOME`, and the egress
-/// proxy and CA from `agent` (normally `std::env::vars()`), the same additions validation
-/// and preview make, but not their `PATH=SANDBOX_PATH` pin or `CI=1`. The sandbox backend
-/// keeps only PATH, LANG, LC_ALL, TERM and TMPDIR, and uid 10001 has no passwd entry, so
-/// without these pnpm aborts with no home directory and no download gets past the proxy.
-/// The team workspace image has none of the toolchains the defaults name.
+/// A thread minion's shell gets [`crate::sandbox_env::command_env`] with the coding `HOME`
+/// and the egress trust of `agent` (normally `std::env::vars()`), the same additions
+/// validation and preview make, but not their `PATH=SANDBOX_PATH` pin or `CI=1`. The team
+/// workspace image has none of the toolchains the defaults name.
 fn shell(
     command: String,
     thread: bool,
@@ -249,11 +247,8 @@ fn shell(
     let mut options = adam::SandboxRunOptions::shell(command);
     if thread {
         let (root, _) = crate::coding::sandbox_dirs();
-        options.env = crate::sandbox_env::environment()
-            .iter()
-            .cloned()
-            .chain([("HOME".into(), root.join("home").display().to_string())])
-            .chain(crate::sandbox_env::egress_trust(agent))
+        options.env = crate::sandbox_env::command_env(Some(&root.join("home")), agent)
+            .into_iter()
             .collect();
     }
     options

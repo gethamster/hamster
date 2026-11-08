@@ -155,13 +155,8 @@ async fn version(program: &Path) -> Option<String> {
     let run = tokio::process::Command::new(program)
         .arg("--version")
         .env_clear()
-        .envs(
-            crate::sandbox_env::environment()
-                .iter()
-                .map(|(k, v)| (k, v)),
-        )
+        .envs(crate::sandbox_env::command_env(None, std::env::vars()))
         .env("PATH", SANDBOX_PATH)
-        .envs(crate::sandbox_env::egress_trust(std::env::vars()))
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -263,15 +258,12 @@ pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyh
                 .args(&input.command[1..])
                 .current_dir(workspace)
                 .env_clear()
-                .envs(
-                    crate::sandbox_env::environment()
-                        .iter()
-                        .map(|(k, v)| (k, v)),
-                )
+                .envs(crate::sandbox_env::command_env(
+                    Some(&root.join("home")),
+                    std::env::vars(),
+                ))
                 .env("PATH", path)
-                .env("HOME", root.join("home"))
                 .env("CI", "1")
-                .envs(crate::sandbox_env::egress_trust(std::env::vars()))
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output();
