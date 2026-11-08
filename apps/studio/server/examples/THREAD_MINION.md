@@ -195,9 +195,10 @@ commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 
 A continuation names the recovery it reports (`team_deliveries.recovery_generation`,
 a foreign key to `team_delivery_recoveries`); no other delivery has one. Deliveries
-inserted before migration 0117 carry none until Studio links them after it starts
-(`team_work::link_continuations`); until then an unsent one is not superseded or
-folded. The order for retiring the old key is in `apps/studio/AGENTS.md` (Database).
+inserted before migration 0117 carry none until Studio links them, which it does
+automatically on every start (`team_work::link_continuations`); until then an unsent
+one is not superseded or folded. Why the linking stays is in `apps/studio/AGENTS.md`
+(Database).
 
 A thread has at most one pending replacement continuation, besides one a
 dispatch is already sending: that one keeps its row lock (`SKIP LOCKED`) and,
