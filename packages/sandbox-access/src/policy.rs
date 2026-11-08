@@ -342,6 +342,7 @@ impl Policy {
                     "legacy process-scoped provider must be reconnected for this backend"
                 );
                 if member_provider(&provider)
+                    || github_provider(&provider)
                     || model_provider(&provider)
                     || system_provider_library::connection_id(&provider).is_some()
                 {
@@ -890,6 +891,34 @@ mod tests {
     }
     fn owner(method: &str) -> anyhow::Result<Policy> {
         Policy::for_caller(method, "mine", Caller::Owner, None, owner_rules())
+    }
+    #[test]
+    fn owner_forwards_github_provider_changes_to_studio_authorization() {
+        use crate::proto::openshell::v1::{
+            AttachSandboxProviderRequest, DetachSandboxProviderRequest,
+        };
+
+        for provider in ["github-user-0123456789ab", "github-repo-0123456789ab"] {
+            let attach = AttachSandboxProviderRequest {
+                workspace_scope: scope("mine"),
+                sandbox: "tm-0123456789ab".into(),
+                provider: provider.into(),
+                ..Default::default()
+            };
+            let detach = DetachSandboxProviderRequest {
+                workspace_scope: scope("mine"),
+                sandbox: "tm-0123456789ab".into(),
+                provider: provider.into(),
+                ..Default::default()
+            };
+            for (method, bytes) in [
+                ("AttachSandboxProvider", attach.encode_to_vec()),
+                ("DetachSandboxProvider", detach.encode_to_vec()),
+            ] {
+                let operation = owner(method).unwrap().accept(&bytes).unwrap();
+                assert_eq!(operation.providers, [provider]);
+            }
+        }
     }
     #[test]
     fn owner_places_only_pinned_images_and_policies() {
