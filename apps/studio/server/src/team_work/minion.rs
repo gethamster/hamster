@@ -782,13 +782,18 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             );
             activation["codexRevision"] = json!(revision.unwrap_or(0));
             activation["codexAuth"] = Value::Null;
-            let (repositories, author) =
-                crate::source::thread_repositories(&mut tx, thread, env.get::<Uuid, _>("actor_id"))
-                    .await?;
+            let actor = env.get::<Uuid, _>("actor_id");
             activation["codeCheckpoint"] =
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
-            activation["repositories"] = repositories;
-            activation["gitAuthor"] = author;
+            activation["restoreRepositories"] = crate::source::restore_sources(
+                &mut tx,
+                thread,
+                env.get("project_id"),
+                env.get("org_id"),
+                actor,
+            )
+            .await?;
+            activation["gitAuthor"] = crate::source::git_author(&mut tx, actor).await?;
             activation["codexAccountId"] = json!(
                 crate::providers::selected_codex_account(
                     &state.pool,

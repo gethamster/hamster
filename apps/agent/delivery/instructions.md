@@ -34,6 +34,8 @@ install the repository's dependencies (`npm ci`, `pnpm install`, `uv sync`,
 `go mod download`, `cargo fetch`) before it builds or tests. Other registries are
 unreachable: if a dependency comes from one, report it; do not try to reach it.
 
+For source work, call repositories_list and repository_checkout for the repositories you need. Checkouts are siblings in /sandbox/repos. Use the returned paths in your coding task.
+
 Use coding_session: start one primary
 session (harness claude unless the request names codex) with a stable
 operation_id and a precise task that names the accepted scope and decisions by

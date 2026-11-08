@@ -23,7 +23,11 @@ pub(crate) use changes::{approve_as_member, github_thread_merge, submit_as_membe
 pub(crate) use project_source::{ProjectSource, project_sources};
 mod status;
 mod submissions;
-pub(crate) use bindings::thread_repositories;
+pub(crate) use bindings::{
+    git_author, require_our_git_access, require_our_git_access_in, require_repository_access,
+    require_repository_access_in, restore_sources, thread_repositories, thread_source,
+};
+pub(crate) use git::hardened;
 pub(crate) use providers::providers_in;
 
 use crate::AppState;

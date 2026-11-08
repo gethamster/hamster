@@ -1,0 +1,321 @@
+//! Check out one Studio-authorized repository without replacing an existing working tree.
+use crate::{client::StudioClient, minion, provider_environment};
+use anyhow::{Context, Result, bail, ensure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio::process::Command;
+use uuid::Uuid;
+
+const ROOT: &str = "/sandbox/repos";
+const HELPER: &str = "/usr/local/bin/system-agent";
+const GITHUB_TOKEN: &str = "GITHUB_INSTALLATION_TOKEN";
+const GITHUB_USER: &str = "GITHUB_USER_TOKEN";
+const OUR_GIT_PREFIX: &str = "OUR_GIT_TOKEN_";
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Input {
+    repository_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Checkout {
+    repository: Repository,
+    directory: String,
+    #[serde(default)]
+    git_author: Option<Author>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Repository {
+    provider: Provider,
+    repository_id: String,
+    full_name: String,
+    default_branch: String,
+    remote: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Provider {
+    Github,
+    OurGit,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    name: String,
+    email: String,
+}
+
+impl Repository {
+    fn transport(&self) -> Result<(String, String)> {
+        let (owner, name) = self
+            .full_name
+            .split_once('/')
+            .context("Invalid repository name")?;
+        ensure!(
+            safe_component(owner) && safe_component(name),
+            "Invalid repository name"
+        );
+        match self.provider {
+            Provider::Github => {
+                self.repository_id
+                    .parse::<u64>()
+                    .context("Invalid GitHub repository ID")?;
+                ensure!(self.remote.is_none(), "Unexpected GitHub remote");
+                Ok((
+                    format!("https://github.com/{}.git", self.full_name),
+                    GITHUB_TOKEN.into(),
+                ))
+            }
+            Provider::OurGit => {
+                let id = Uuid::parse_str(&self.repository_id)
+                    .context("Invalid Our Git repository ID")?;
+                let remote = self.remote.as_ref().context("Missing Our Git remote")?;
+                let url = url::Url::parse(remote)?;
+                ensure!(
+                    matches!(url.scheme(), "https" | "http")
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.path() == format!("/{}.git", self.full_name)
+                        && !remote.chars().any(char::is_whitespace),
+                    "Invalid Our Git remote"
+                );
+                Ok((remote.clone(), format!("{OUR_GIT_PREFIX}{}", id.simple())))
+            }
+        }
+    }
+}
+
+fn safe_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && !value.starts_with(['.', '-'])
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
+fn valid_branch(branch: &str) -> bool {
+    branch.len() <= 255
+        && !branch.contains("..")
+        && branch
+            .split('/')
+            .all(|part| safe_component(part) && !part.ends_with(".lock"))
+        && !branch.ends_with('.')
+}
+
+async fn git(command: &mut Command) -> Result<String> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(120),
+        command
+            .kill_on_drop(true)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output(),
+    )
+    .await
+    .context("Git operation timed out")??;
+    if !output.status.success() {
+        bail!(
+            "Git operation failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+fn local_git(directory: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(directory);
+    command
+}
+
+async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) -> Result<PathBuf> {
+    let (remote, key) = input.repository.transport()?;
+    ensure!(
+        safe_component(&input.directory),
+        "Invalid checkout directory"
+    );
+    ensure!(
+        valid_branch(&input.repository.default_branch),
+        "Invalid base branch"
+    );
+    tokio::fs::create_dir_all(root).await?;
+    ensure!(
+        tokio::fs::symlink_metadata(root).await?.is_dir(),
+        "Invalid checkout root"
+    );
+    let target = root.join(&input.directory);
+    if let Ok(metadata) = tokio::fs::symlink_metadata(&target).await {
+        ensure!(metadata.is_dir(), "Checkout path is already occupied");
+        let existing = git(local_git(&target).args(["remote", "get-url", "origin"])).await?;
+        ensure!(
+            existing == remote,
+            "Checkout path belongs to another repository"
+        );
+        configure_credential(&target, &remote, &key).await?;
+        return Ok(target);
+    }
+    // Clone off to the side so an interrupted fetch never leaves a partial checkout.
+    let temporary = tempfile::Builder::new()
+        .prefix(".checkout-")
+        .tempdir_in(root)?;
+    let directory = temporary.path().join("repository");
+    let helper = format!("!{HELPER} source-credential {key}");
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "credential.useHttpPath=true",
+            "-c",
+            "credential.helper=",
+            "-c",
+            &format!("credential.{remote}.helper={helper}"),
+            "clone",
+            "--quiet",
+            "--branch",
+            &input.repository.default_branch,
+            "--",
+            &remote,
+        ])
+        .arg(&directory);
+    git(&mut command).await?;
+    configure_credential(&directory, &remote, &key).await?;
+    if let Some(author) = &input.git_author {
+        ensure!(
+            !author.name.chars().any(char::is_control)
+                && !author.email.chars().any(char::is_control),
+            "Invalid Git author"
+        );
+        git(local_git(&directory).args(["config", "user.name", &author.name])).await?;
+        git(local_git(&directory).args(["config", "user.email", &author.email])).await?;
+    }
+    if !restore {
+        let branch = format!("threads/{thread}");
+        let tracking = format!("refs/remotes/origin/{branch}");
+        let existing =
+            git(local_git(&directory).args(["rev-parse", "--verify", "--quiet", &tracking])).await;
+        if existing.is_ok() {
+            git(local_git(&directory).args([
+                "switch",
+                "--quiet",
+                "--track",
+                &format!("origin/{branch}"),
+            ]))
+            .await?;
+        } else {
+            git(local_git(&directory).args(["switch", "--quiet", "--create", &branch])).await?;
+        }
+    }
+    match tokio::fs::rename(&directory, &target).await {
+        Ok(()) => Ok(target),
+        Err(_) if target.is_dir() => {
+            let existing = git(local_git(&target).args(["remote", "get-url", "origin"])).await?;
+            ensure!(
+                existing == remote,
+                "Checkout path belongs to another repository"
+            );
+            Ok(target)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn configure_credential(directory: &Path, remote: &str, key: &str) -> Result<()> {
+    let config_key = format!("credential.{remote}.helper");
+    let helper = format!("!{HELPER} source-credential {key}");
+    git(local_git(directory).args(["config", "--replace-all", &config_key, ""])).await?;
+    git(local_git(directory).args(["config", "--add", &config_key, &helper])).await?;
+    for (key, value) in [
+        ("http.followRedirects", "false"),
+        ("credential.useHttpPath", "true"),
+    ] {
+        git(local_git(directory).args(["config", "--replace-all", key, value])).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
+    let binding = minion::binding()?.context("This tool requires a Thread sandbox")?;
+    let thread = binding.thread_id.context("Missing Thread ID")?;
+    let args = serde_json::to_value(input)?;
+    // The existing owner reconciles provider attachment and publishes its receipt.
+    for _ in 0..30 {
+        let result = client.execute("team.source.checkout", args.clone()).await?;
+        if result["pending"] == true {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        let input: Checkout = serde_json::from_value(result)?;
+        let path = checkout(&input, thread, Path::new(ROOT), false).await?;
+        return Ok(json!({"path":path,"repository":input.repository.full_name}));
+    }
+    bail!("Repository access is still being prepared. Retry this checkout.")
+}
+
+/// Git receives an OpenShell placeholder. The gateway resolves it for the configured endpoint.
+pub fn credential(args: &[String]) -> Result<()> {
+    let [key, operation] = args else {
+        bail!("Invalid Git credential request")
+    };
+    if operation != "get" {
+        return Ok(());
+    }
+    let our_git = key.strip_prefix(OUR_GIT_PREFIX).is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    ensure!(our_git || key == GITHUB_TOKEN, "Invalid Git credential key");
+    let token = if our_git {
+        provider_environment::var(key)?
+    } else {
+        provider_environment::var(GITHUB_USER)?.or(provider_environment::var(GITHUB_TOKEN)?)
+    };
+    if let Some(token) = token.filter(|value| {
+        value
+            .strip_prefix("openshell:resolve:env:")
+            .is_some_and(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            })
+    }) {
+        println!("username=x-access-token\npassword={token}");
+    }
+    Ok(())
+}
+
+pub fn restore(args: &[String]) -> Result<()> {
+    let [path] = args else {
+        bail!("Missing repository restore manifest")
+    };
+    let entries: Vec<Checkout> = serde_json::from_slice(&std::fs::read(path)?)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            for entry in entries {
+                // Checkpoint restoration creates the recovered branch from the pristine clone.
+                checkout(&entry, Uuid::nil(), Path::new(ROOT), true).await?;
+            }
+            Ok(())
+        })
+}

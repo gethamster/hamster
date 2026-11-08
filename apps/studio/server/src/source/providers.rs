@@ -1,5 +1,5 @@
-//! Resolve credentials from the immutable thread source, with live authorization.
-use super::{Provider, RepositoryBinding};
+//! Source providers for checked-out repositories that the Thread can still access.
+use super::{Provider, bindings, project_source::project_sources_in};
 use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
@@ -9,39 +9,43 @@ pub(crate) async fn providers_in(
     actor: Uuid,
 ) -> AppResult<Vec<String>> {
     let mut tx = pool.begin().await?;
-    let (repositories, _) = match super::thread_repositories(&mut tx, thread, actor).await {
-        Ok(binding) => binding,
-        // Source availability cannot block cleanup or unrelated environments.
-        // Activation still validates the binding before booting this thread.
-        Err(AppError::Unavailable(_)) => {
-            tx.rollback().await?;
-            return Ok(Vec::new());
-        }
+    let (recorded, _) = bindings::recorded(&mut tx, thread).await?;
+    if recorded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let project: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT project_id,org_id FROM resources WHERE id=$1 AND project_id IS NOT NULL AND kind='thread'",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((project, org)) = project else {
+        return Ok(Vec::new());
+    };
+    let live = match project_sources_in(&mut tx, project, org).await {
+        Ok(sources) => sources,
+        Err(AppError::Unavailable(_)) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    tx.commit().await?;
-    let bindings: Vec<RepositoryBinding> = serde_json::from_value(repositories)
-        .map_err(|_| AppError::Unavailable("The thread source is invalid.".into()))?;
     let mut providers = Vec::new();
-    if bindings
-        .iter()
-        .any(|binding| binding.provider == Provider::Github)
-    {
-        providers.extend(super::github::github_providers_in(pool, thread, actor).await?);
-    }
-    for binding in bindings
-        .iter()
-        .filter(|binding| binding.provider == Provider::OurGit)
-    {
-        let id = Uuid::parse_str(&binding.repository_id)
-            .map_err(|_| AppError::Unavailable("The thread source identity is invalid.".into()))?;
-        let tenant = studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT")
-            .map_err(|_| AppError::Unavailable("Our Git needs sandbox access.".into()))?;
-        let provider:Option<String>=sqlx::query_scalar("SELECT p.provider_name FROM provider_connections p JOIN our_git_repositories s ON s.id=p.id JOIN resources r ON r.project_id=s.project_id JOIN projects project ON project.id=s.project_id AND project.org_id=p.org_id WHERE r.id=$1 AND s.id=$2 AND p.tenant_id=$3 AND p.library_id='our-git' AND p.state='active' AND s.full_name=$4 AND p.public_config->>'remote'=$5")
-            .bind(thread).bind(id).bind(tenant).bind(&binding.full_name).bind(&binding.remote).fetch_optional(pool).await?;
-        if let Some(provider) = provider {
-            providers.push(provider);
+    let mut github = false;
+    for source in live {
+        if !recorded
+            .iter()
+            .any(|r| bindings::same_repository(r, &source.binding))
+            || !bindings::allowed_to_attach(&mut tx, thread, project, org, actor, &source.binding)
+                .await?
+        {
+            continue;
         }
+        match source.binding.provider {
+            Provider::Github => github = true,
+            Provider::OurGit => providers.extend(source.provider_name),
+        }
+    }
+    tx.commit().await?;
+    if github {
+        providers.extend(super::github::github_providers_in(pool, thread, actor).await?);
     }
     Ok(providers)
 }

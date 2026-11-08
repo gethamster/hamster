@@ -17,6 +17,18 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     // Host-side provider lifecycle for thread minions and team workspaces.
     match arguments.first().map(String::as_str) {
+        Some("source-credential" | "source-restore") => {
+            let result = if arguments[0] == "source-credential" {
+                system_agent::source_checkout::credential(&arguments[1..])
+            } else {
+                system_agent::source_checkout::restore(&arguments[1..])
+            };
+            if let Err(error) = result {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some("provider-environment") => {
             if let Err(error) = system_agent::provider_environment::main(&arguments[1..]) {
                 eprintln!("{error:#}");

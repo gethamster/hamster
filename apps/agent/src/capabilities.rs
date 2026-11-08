@@ -145,6 +145,8 @@ where
                     );
                     if name == "coding_session" {
                         crate::coding::execute(client, serde_json::from_value(args)?).await
+                    } else if name == "repository_checkout" {
+                        crate::source_checkout::run(client, serde_json::from_value(args)?).await
                     } else if name == "validation_run" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::validation::execute(
@@ -355,6 +357,22 @@ pub async fn native_tools(
                 );
             }
         };
+    }
+    if crate::minion::thread_minion() {
+        tool!(
+            Empty,
+            "repositories_list",
+            "team.source.list",
+            Delivery,
+            "List the connected repositories this Thread can access."
+        );
+        tool!(
+            crate::source_checkout::Input,
+            "repository_checkout",
+            "team.source.checkout",
+            Delivery,
+            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. Call for each repository you need."
+        );
     }
     tool!(
         crate::knowledge_files::Status,

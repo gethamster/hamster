@@ -1411,7 +1411,14 @@ impl Owner {
                 .await?,
             );
         }
-        boot::write_code_checkpoint(files, checkpoint, &parts)?;
+        let directories = activation["restoreRepositories"].as_array().map(|repos| {
+            repos
+                .iter()
+                .filter_map(|entry| entry["directory"].as_str())
+                .map(|name| format!("repos/{name}"))
+                .collect::<Vec<_>>()
+        });
+        boot::write_code_checkpoint(files, checkpoint, &parts, directories.as_deref())?;
         self.placement
             .upload_tree(
                 authority,

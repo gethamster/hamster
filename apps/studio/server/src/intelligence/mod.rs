@@ -537,6 +537,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.coding",
         "team.validation",
         "team.code_checkpoint",
+        "team.source.list",
+        "team.source.checkout",
         "team.screenshot",
         "terminology.check",
         "knowledge.draft",
