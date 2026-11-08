@@ -149,7 +149,7 @@ async fn restore(
         let _ = app.wait().await;
     });
     ensure!(
-        ready(preview.port).await,
+        ready(preview.port, &["/"]).await,
         "Nothing answered on port {} within {}s; see {LOGS}/{}.log",
         preview.port,
         READY_WITHIN.as_secs(),
@@ -205,12 +205,15 @@ pub(crate) fn sandbox_command(program: &str) -> tokio::process::Command {
     command
 }
 
-/// Whether the app on `port` answers within [`READY_WITHIN`], probed every [`READY_PAUSE`].
-pub(crate) async fn ready(port: u16) -> bool {
+/// Whether one of `paths` of the app on `port` answers within [`READY_WITHIN`], probed every
+/// [`READY_PAUSE`].
+pub(crate) async fn ready(port: u16, paths: &[&str]) -> bool {
     let deadline = tokio::time::Instant::now() + READY_WITHIN;
     loop {
-        if answers(port).await {
-            return true;
+        for path in paths {
+            if answers(port, path).await {
+                return true;
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             return false;

@@ -100,8 +100,8 @@ pub(crate) fn validate_start(start: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `GET http://127.0.0.1:<port>/` answers 200-399, without a proxy or redirects.
-pub async fn answers(port: u16) -> bool {
+/// Whether `GET http://127.0.0.1:<port><path>` answers 200-399, without a proxy or redirects.
+pub async fn answers(port: u16, path: &str) -> bool {
     let Ok(http) = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -110,7 +110,7 @@ pub async fn answers(port: u16) -> bool {
     else {
         return false;
     };
-    http.get(format!("http://127.0.0.1:{port}/"))
+    http.get(format!("http://127.0.0.1:{port}{path}"))
         .send()
         .await
         .is_ok_and(|response| (200..400).contains(&response.status().as_u16()))
@@ -120,7 +120,7 @@ pub async fn answers(port: u16) -> bool {
 pub async fn open(client: StudioClient, input: Open) -> anyhow::Result<Value> {
     input.validate()?;
     ensure!(
-        answers(input.port).await,
+        answers(input.port, "/").await,
         "Nothing answered GET http://127.0.0.1:{port}/ with a 2xx or 3xx status in this \
          sandbox. Nothing was recorded. Start the app in the background on port {port} (bound \
          to 127.0.0.1 or 0.0.0.0), wait until it answers, then call preview_open again.",
@@ -231,10 +231,10 @@ mod tests {
     #[tokio::test]
     async fn the_probe_passes_only_on_a_success_or_redirect_answer() {
         for status in [200, 204, 302, 399] {
-            assert!(answers(serving(status).await).await, "{status}");
+            assert!(answers(serving(status).await, "/").await, "{status}");
         }
         for status in [404, 500, 503] {
-            assert!(!answers(serving(status).await).await, "{status}");
+            assert!(!answers(serving(status).await, "/").await, "{status}");
         }
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -242,6 +242,6 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        assert!(!answers(closed).await);
+        assert!(!answers(closed, "/").await);
     }
 }

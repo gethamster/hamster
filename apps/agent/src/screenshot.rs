@@ -4,12 +4,14 @@
 //! `thread_screenshot` owns each capture from start to stop. It refuses a port something
 //! already listens on, because an orphaned server would be photographed instead. It starts
 //! the app from its start command in a process group of its own, as a preview restore does
-//! ([`crate::preview_runtime::launch`]), and waits until it answers. It opens the page in
-//! the sandbox's browser, waits for the load, runs the agent's steps, and refuses the image
-//! when the page, its own stylesheets or the fonts and images they request, or its images
-//! failed to load. After the capture, refused or not, it closes the browser and stops the
-//! app's whole process group, so nothing it started outlives the call. Only then does it
-//! send the PNG once, base64, like a code checkpoint part.
+//! ([`crate::preview_runtime::launch`]), and waits until the page or `/` answers. It opens
+//! the page in the sandbox's browser, waits for the load, refuses the image when the app
+//! redirected away from the page, runs the agent's steps, and refuses the image when the
+//! page, its own stylesheets or the fonts and images they request, or its images failed to
+//! load. After the capture, refused or not, it closes the browser and stops the app's whole
+//! process group. Only then does it send the PNG once, base64, like a code checkpoint part.
+//! A cancelled capture still kills the app's group, but its browser session (the
+//! agent-browser daemon and Chrome) stays until the next capture on the same port closes it.
 //!
 //! Wire contract (capability `team.screenshot`):
 //! ```json
@@ -288,12 +290,16 @@ async fn capture(
     )?;
     let dir = tempfile::tempdir_in(shots)?;
     let image = dir.path().join("shot.png");
+    // Either answer means the app is up: an app may fail `/` and serve its pages, and a page
+    // that answers an error is refused by the load check, not waited on.
+    let probed = [input.page.as_str(), "/"];
     let shot = async {
         tokio::select! {
-            up = crate::preview_runtime::ready(port) => ensure!(
+            up = crate::preview_runtime::ready(port, &probed) => ensure!(
                 up,
-                "Nothing answered GET http://127.0.0.1:{port}/ with a 2xx or 3xx status within \
-                 {}s. No image was sent and the app was stopped; its output is in {}.",
+                "Nothing answered GET http://127.0.0.1:{port}{} or / with a 2xx or 3xx status \
+                 within {}s. No image was sent and the app was stopped; its output is in {}.",
+                input.page,
                 crate::preview_runtime::READY_WITHIN.as_secs(),
                 log.display()
             ),
@@ -305,7 +311,7 @@ async fn capture(
                 log.display()
             ),
         }
-        browser.shoot(&session, input, &image).await
+        browser.shoot(&session, input, &image, &log).await
     }
     .await;
     if let Err(error) = browser.run(&session, &["close"]).await {
@@ -426,9 +432,15 @@ impl Browser {
         Ok(reply["data"].clone())
     }
 
-    /// Opens the page, waits for it, runs the steps, refuses a page that did not load, and
-    /// writes the PNG to `image`.
-    async fn shoot(&self, session: &str, input: &Take, image: &Path) -> anyhow::Result<()> {
+    /// Opens the page, waits for it, refuses a redirect away from it, runs the steps, refuses
+    /// a page that did not load, and writes the PNG to `image`. `log` is the app's output.
+    async fn shoot(
+        &self,
+        session: &str,
+        input: &Take,
+        image: &Path,
+        log: &Path,
+    ) -> anyhow::Result<()> {
         let opened = format!("http://127.0.0.1:{}{}", input.port, input.page);
         let image = image.to_str().context("The capture path is not UTF-8")?;
         self.run(session, &["open", &opened]).await?;
@@ -437,6 +449,8 @@ impl Browser {
         self.run(session, &["set", "media", "light", "reduced-motion"])
             .await?;
         self.run(session, &["wait", "--load", "load"]).await?;
+        // Steps could move on from a sign-in page, so a redirect is judged before them.
+        self.reached(session, &opened, true).await?;
         for step in &input.steps {
             let step: Vec<&str> = step.iter().map(String::as_str).collect();
             self.run(session, &step).await?;
@@ -447,12 +461,8 @@ impl Browser {
         )
         .await?;
         self.run(session, &["wait", "500"]).await?;
-        let current = self.run(session, &["get", "url"]).await?;
-        on_page(
-            &opened,
-            current["url"].as_str().unwrap_or_default(),
-            input.steps.is_empty(),
-        )?;
+        self.reached(session, &opened, input.steps.is_empty())
+            .await?;
         let errors = self.run(session, &["errors"]).await?;
         let errors = errors["errors"].as_array().cloned().unwrap_or_default();
         ensure!(
@@ -477,9 +487,9 @@ impl Browser {
             failed.is_empty(),
             "The app's own files did not load: {}. A page without its styles or images is not a \
              walkthrough image. No image was sent and the app was stopped; serve the built app \
-             with its assets (see the log in {SHOTS}/{}.log) and call thread_screenshot again.",
+             with its assets (see the log in {}) and call thread_screenshot again.",
             failed.join(", "),
-            input.port
+            log.display()
         );
         match input.selector.as_deref() {
             Some(selector) => {
@@ -492,10 +502,16 @@ impl Browser {
         }
         Ok(())
     }
+
+    /// Refuses the capture unless the browser is on `opened`: see [`on_page`].
+    async fn reached(&self, session: &str, opened: &str, exact: bool) -> anyhow::Result<()> {
+        let current = self.run(session, &["get", "url"]).await?;
+        on_page(opened, current["url"].as_str().unwrap_or_default(), exact)
+    }
 }
 
-/// Refuses a capture the app redirected elsewhere, such as to a sign-in page. After steps,
-/// any page of the app is accepted.
+/// Refuses a capture the app redirected elsewhere, such as to a sign-in page. Unless `exact`
+/// (after steps, which may navigate), any page of the app is accepted.
 fn on_page(opened: &str, current: &str, exact: bool) -> anyhow::Result<()> {
     let expected = reqwest::Url::parse(opened)?;
     let reached = reqwest::Url::parse(current)
@@ -740,18 +756,34 @@ mod tests {
 
     /// A start command that serves `site` on `port` only after `delay`, and first leaves
     /// `sleep 300` running in the background with its pid in `site/background.pid`, the
-    /// way an npm wrapper leaves its server.
+    /// way an npm wrapper leaves its server. The server is the fixture's [`APP`].
     fn serve(site: &Path, port: u16, delay: &str) -> String {
         format!(
             "cd {} && touch started && (sleep 300 & echo $! > background.pid) && sleep {delay} \
-             && exec python3 -m http.server {port} --bind 127.0.0.1",
+             && exec python3 app.py {port}",
             site.display()
         )
     }
 
-    /// A stand-in for agent-browser that records its commands in `calls`. `open` fails
-    /// unless the page answers, `eval` returns the JSON in `assets`, and `screenshot`
-    /// writes a PNG signature to its last argument.
+    /// Serves the fixture's files, redirects `/settings` to `/login` the way an app sends a
+    /// signed-out visitor to sign in, and answers `/` with 404 while a `no-root` file exists.
+    const APP: &str = r#"import http.server, os, sys
+class App(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == '/' and os.path.exists('no-root'):
+            self.send_error(404)
+        elif self.path == '/settings':
+            self.send_response(302)
+            self.send_header('Location', '/login')
+            self.end_headers()
+        else:
+            super().do_GET()
+http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), App).serve_forever()
+"#;
+
+    /// A stand-in for agent-browser that records its commands in `calls`. `open` follows
+    /// redirects like a browser and fails unless the page it ends on answers, `eval` returns
+    /// the JSON in `assets`, and `screenshot` writes a PNG signature to its last argument.
     fn fake_browser(dir: &Path, failed_assets: &[String]) -> Browser {
         let script = dir.join("agent-browser");
         std::fs::write(
@@ -762,7 +794,7 @@ shift 3
 echo "$*" >> "$dir/calls"
 case "$1" in
   open)
-    if curl -fsS -o /dev/null "$2"; then echo "$2" > "$dir/url"; echo '{"success":true,"data":{}}'
+    if url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "$2"); then echo "$url" > "$dir/url"; echo '{"success":true,"data":{}}'
     else echo '{"success":false,"data":null,"error":"net::ERR_CONNECTION_REFUSED"}'; exit 1; fi;;
   get) printf '{"success":true,"data":{"url":"%s"}}\n' "$(cat "$dir/url")";;
   errors) echo '{"success":true,"data":{"errors":[]}}';;
@@ -828,6 +860,8 @@ esac
             std::fs::create_dir(path).unwrap();
         }
         std::fs::write(site.join("index.html"), "<h1>Settings</h1>").unwrap();
+        std::fs::write(site.join("login"), "<h1>Sign in</h1>").unwrap();
+        std::fs::write(site.join("app.py"), APP).unwrap();
         Fixture {
             _dir: dir,
             site,
@@ -922,6 +956,100 @@ esac
         assert!(started.elapsed() < Duration::from_secs(10));
         let log = std::fs::read_to_string(fixture.shots.join(format!("{port}.log"))).unwrap();
         assert_eq!(log, "backgrounded\n");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_sign_in_is_refused_even_when_steps_follow() {
+        // The exact-page check ran only without steps, and captures almost always send
+        // steps, so a signed-out app's sign-in page became the Before or After image.
+        let fixture = fixture();
+        let port = free_port();
+        let browser = fake_browser(&fixture.browser_dir, &[]);
+        let mut input = take(port, &serve(&fixture.site, port, "0"), "/settings");
+        input.steps = vec![vec![
+            "set".into(),
+            "viewport".into(),
+            "390".into(),
+            "844".into(),
+        ]];
+        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/login") && error.contains("redirected"),
+            "{error}"
+        );
+        let calls = calls(&fixture.browser_dir);
+        assert!(
+            !calls
+                .iter()
+                .any(|call| call.starts_with("set viewport 390") || call.starts_with("screenshot")),
+            "refused before the steps ran: {calls:?}"
+        );
+        assert!(nothing_left(port, &fixture.site).await);
+    }
+
+    #[tokio::test]
+    async fn an_app_whose_root_fails_is_ready_once_the_captured_page_answers() {
+        // Readiness probed `/`, so an app that answers only its own pages was waited on for
+        // the whole readiness limit and then refused.
+        let fixture = fixture();
+        std::fs::write(fixture.site.join("no-root"), "").unwrap();
+        let port = free_port();
+        let browser = fake_browser(&fixture.browser_dir, &[]);
+        let input = take(port, &serve(&fixture.site, port, "0"), "/index.html");
+        let image = tokio::time::timeout(
+            Duration::from_secs(30),
+            capture(&browser, &fixture.site, &fixture.shots, &input),
+        )
+        .await
+        .expect("readiness takes the captured page's answer, not only /")
+        .unwrap();
+        assert!(image.starts_with(PNG));
+        assert!(nothing_left(port, &fixture.site).await);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_answers_an_error_is_refused_without_the_readiness_wait() {
+        // The app is up; the page itself fails. That is the load check's refusal to make,
+        // not a start that never answered.
+        let fixture = fixture();
+        let port = free_port();
+        let browser = fake_browser(&fixture.browser_dir, &[]);
+        let input = take(port, &serve(&fixture.site, port, "0"), "/missing.html");
+        let error = tokio::time::timeout(
+            Duration::from_secs(30),
+            capture(&browser, &fixture.site, &fixture.shots, &input),
+        )
+        .await
+        .expect("an app whose / answers is ready")
+        .unwrap_err()
+        .to_string();
+        assert!(!error.contains("Nothing answered"), "{error}");
+        assert!(
+            calls(&fixture.browser_dir)
+                .iter()
+                .any(|call| call.starts_with("open")),
+            "the browser opened the page"
+        );
+        assert!(nothing_left(port, &fixture.site).await);
+    }
+
+    #[tokio::test]
+    async fn the_failed_assets_refusal_names_the_log_of_this_capture() {
+        let fixture = fixture();
+        let port = free_port();
+        let missing = format!("http://127.0.0.1:{port}/app.css");
+        let browser = fake_browser(&fixture.browser_dir, std::slice::from_ref(&missing));
+        let input = take(port, &serve(&fixture.site, port, "0"), "/");
+        let error = capture(&browser, &fixture.site, &fixture.shots, &input)
+            .await
+            .unwrap_err()
+            .to_string();
+        let log = fixture.shots.join(format!("{port}.log"));
+        assert!(error.contains(&log.display().to_string()), "{error}");
+        assert!(nothing_left(port, &fixture.site).await);
     }
 
     /// Drives the real agent-browser (on PATH) and Chrome: a missing same-origin stylesheet
