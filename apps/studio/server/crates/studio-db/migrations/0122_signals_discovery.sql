@@ -31,10 +31,10 @@ CREATE TABLE signals_discovery_jobs (
     UNIQUE (thread_id)
 );
 
--- squawk-ignore require-concurrent-index-creation (The table is empty at creation.)
+-- This table is empty at creation.
 CREATE INDEX signals_discovery_jobs_due ON signals_discovery_jobs (project_id, next_attempt_at, id)
     WHERE state IN ('pending', 'thread_pending');
 
--- squawk-ignore require-concurrent-index-creation (The table is empty at creation.)
+-- This table is empty at creation.
 CREATE INDEX signals_discovery_jobs_suggestions ON signals_discovery_jobs (project_id, created_at DESC, id)
     WHERE kind <> 'incident';
