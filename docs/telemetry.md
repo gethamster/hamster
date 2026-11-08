@@ -42,10 +42,28 @@ Thread for investigations, then provisions the restricted reader and ClickStack
 sources before it issues a credential. An unavailable dependency leaves the
 credential unissued and reports an error. Existing producers remain usable.
 
-The Signals workspace view shows project, scope, and environment filters, issue
-history, incident periods, and inference timings. Operator closure records a
-reason independently of measured recovery. A release-verified fix remains a
-separate canonical Releases receipt.
+Signals has Traces, Metrics, and Incidents tabs. Traces searches retained spans
+and opens the waterfall, including inference timing attributes. Metrics charts
+OpenTelemetry series and distributions from the project's registered sources.
+Incidents links to evidence, the Discovery Thread, and any verified publication
+or deployment of its approved source revision in the affected environment.
+Operator closure records a reason independently of measured recovery.
+
+Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,
+an array of exact `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}`
+bindings. Use a live project grant whose member can create project Threads.
+Studio begins at the project's committed Signals event cursor. It starts one
+Thread per subsequent incident and queues suggestions for project feedback,
+opt-in metric rules, and trace or metric selections sent through **Investigate**.
+Members with project create permission can start a suggested Thread. Revoking
+the connection pauses its jobs. A replacement grant consumes new events under
+its own identity.
+
+The System MCP `create` path `feedback?key=...` records feedback for the caller's
+project. An optional `traceId` links to evidence verified in that project.
+Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an exact restricted Studio project
+UUID to send new reports from `submit_feedback` to that project's Discovery queue.
+See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
 
 ## Built-in producers
 
@@ -86,14 +104,10 @@ The investigator can claim its assigned job, query its fixed sources/time window
 and record bounded evidence and conclusions. It has no shell, repair, or release
 authority. Queries are limited to 12 per investigation.
 
-Scheduled diagnosis has been removed; it may return later as a background agent
-run triggered the way dreaming is.
-
-Adam uses the `signals-investigator` specialist and the existing model/budget
-path. The original investigation identity and operation ID remain stable across
-retries. A failed query is not recovery evidence. Incident recovery still
-requires successful observations after the latest failure in the same affected
-scope, regardless of an investigation's conclusion.
+Native Discovery uses bounded evidence and the existing model budget under the
+configured project grant. Its background job can record a diagnosis or suggest
+work. Incident recovery requires successful observations after the latest
+failure in the same affected scope, regardless of the diagnosis.
 
 ## Qualification status
 
