@@ -64,7 +64,13 @@ pub(super) async fn page(
         }
         Err(error) => return Err(error),
     };
-    let projects = state.authz.accessible_projects(user.user_id).await?;
+    let projects: Vec<_> = state
+        .authz
+        .accessible_projects(user.user_id)
+        .await?
+        .into_iter()
+        .filter(|project| project["archived"] != true)
+        .collect();
     if projects.is_empty() {
         if metadata {
             return Ok((StatusCode::FORBIDDEN, Json(json!({"error":"Ask your administrator for project access before connecting an agent."}))).into_response());

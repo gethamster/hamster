@@ -130,8 +130,13 @@ function WorkspaceApp() {
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
-  const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId), [session.projects, orgId]);
+  const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
+    releasesRoute(window.location.hash)?.projectId || "");
+  const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
+    ? archiveReleaseProject : projectId;
+
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
@@ -152,6 +157,7 @@ function WorkspaceApp() {
   useEffect(() => {
     const select = () => {
       const route = releasesRoute(window.location.hash);
+      setArchiveReleaseProject(route?.projectId || "");
       if (!route) return;
       if (route.projectId && availableProjects.some(project => project.id === route.projectId)) setProjectId(route.projectId);
       if (window.location.hash.startsWith('#settings')) {
@@ -302,7 +308,9 @@ function WorkspaceApp() {
     ...item.records.artifacts.filter(record=>record.pinned).map(record=>record.id).flatMap(id=>{const node=conversations.find(node=>node.ownerId===item.id&&node.object?.recordId===id);return node?[{section:"Threads" as const,threadId:item.id,id:node.id,title:node.title}]:[]})
     ,...item.discussions.filter(discussion=>discussion.pinned).map(discussion=>({section:"Threads" as const,threadId:item.id,id:discussion.id,title:discussion.title}))
   ]);
-  const availablePins=pins.filter(target=>target.section==="Threads"&&conversations.some(node=>node.id===target.id));
+  const inProject = (item: ThreadSummary) => (item.projectId || "") === projectId;
+  const projectThreadIds = new Set(items.filter(inProject).map(item => item.id));
+  const availablePins=pins.filter(target=>target.section==="Threads"&&projectThreadIds.has(target.threadId)&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
   function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
@@ -336,7 +344,7 @@ function WorkspaceApp() {
       throw error;
     }
   }
-  const listItems=conversationRows(conversations,items,session.user.id).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
+  const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
   const matchingIds=new Set<string>(filterThreads(listItems,filter,query).map(row=>row.id));
   const visible:ListItem[]=projectThreadList(listItems,listPreference.type,matchingIds).map((entry:{row:ListItem})=>entry.row);
@@ -366,7 +374,7 @@ function WorkspaceApp() {
         orgId={orgId}
         projects={availableProjects}
         projectId={projectId}
-        onProjectChange={id => { setProjectId(id); if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
+        onProjectChange={id => { setProjectId(id); if (section === "Threads") backToThreads(); if (section === "Signals") window.location.hash = signalsHash(signalsRoute(window.location.hash).view, "", { project: id }); if (section === "Knowledge") window.location.hash = `knowledge&project=${encodeURIComponent(id)}`; if (section === "Releases") navigateReleases(id, { change: null, file: null }); }}
         onOrganizationChange={id => {
           if (!session.organizations.some(org => org.id === id) || id === orgId) return;
           organizationGeneration.current += 1;
@@ -440,9 +448,9 @@ function WorkspaceApp() {
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
-        <RetainedPage key={`releases:${session.user.id}:${orgId}:${projectId}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={projectId} active={section === "Releases"} /></PageContent></RetainedPage>
+        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items.filter(inProject)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel

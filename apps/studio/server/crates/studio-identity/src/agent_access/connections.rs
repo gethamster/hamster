@@ -126,6 +126,16 @@ pub(super) async fn insert(
     label: &str,
     token: Option<&str>,
 ) -> AppResult<()> {
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
+    )
+    .bind(grant.project_id)
+    .bind(grant.org_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !active {
+        return Err(AppError::Forbidden);
+    }
     // Actor row serializes admission across different organization/project scopes.
     sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
         .bind(grant.actor_id)

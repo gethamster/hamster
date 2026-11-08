@@ -4,7 +4,7 @@ use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
 use tracing_subscriber::EnvFilter;
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--apply <confirmation>]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,8 +38,24 @@ async fn main() -> anyhow::Result<()> {
         }
         ["transcripts", "backfill"] => backfill().await,
         ["memory", "reindex"] => reindex_memory().await,
+        ["foundry", "cutover", org, actor] => foundry_cutover(org, actor, None).await,
+        ["foundry", "cutover", org, actor, "--apply", confirmation] => {
+            foundry_cutover(org, actor, Some(confirmation)).await
+        }
         _ => anyhow::bail!(USAGE),
     }
+}
+
+async fn foundry_cutover(org: &str, actor: &str, confirmation: Option<&str>) -> anyhow::Result<()> {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var("DATABASE_URL")?)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let result =
+        studio::project_cutover::run(&pool, org.parse()?, actor.parse()?, confirmation).await?;
+    println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
 }
 
 /// Rebuilds the derived private-memory recall projection from each owner's head manifest

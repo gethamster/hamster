@@ -5,7 +5,7 @@ export type Session = {
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string; canManageOrganization: boolean }[];
-  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean }[];
+  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; archived?: boolean }[];
   canManageInstance: boolean;
   /** A member of an organization the installation lists in STUDIO_DESIGN_INDEX_ORGANIZATIONS: sees `#dev/components`. */
   designIndex: boolean;

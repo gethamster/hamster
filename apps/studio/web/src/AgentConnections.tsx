@@ -46,7 +46,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const webhooks = useRef(new Map<string, Promise<AgentWebhookData | null>>());
   const mutating = useRef(false);
   const loadGeneration = useRef(0);
-  const projects = session.projects.filter(project => project.orgId === orgId);
+  const projects = session.projects.filter(project => project.orgId === orgId && !project.archived);
   const project = projectId === null ? projects[0] : projects.find(item => item.id === projectId);
   const selected = providers.find(item => item.value === provider)!;
   const clients = providers.filter(item => item.value === 'other' || data?.oauthClients.some(client => client.provider === item.value));
