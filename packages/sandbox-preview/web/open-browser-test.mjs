@@ -87,5 +87,21 @@ try{
   assert.deepEqual(failures,[]);
   await page.reload();
   await page.getByText('Preview access is unavailable.',{exact:false}).waitFor();
-  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,app_css_js_image:true,app_live_reload_connected:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_denied:true})+'\n');
+
+  // The open page branches on the error code, not its text: the service's own
+  // session-cap body without its code keeps waking; with the code it stops.
+  const capped=await context.newPage();
+  const {code:_,...uncoded}=fixture.sessions_full;
+  assert.equal(fixture.sessions_full.code,'sessions_full');
+  let launches=0;
+  await capped.route(`${tenant}/sandbox-previews/launch`,route=>{
+    launches+=1;
+    return route.fulfill({status:429,contentType:'application/json',body:JSON.stringify(launches>1?fixture.sessions_full:uncoded)});
+  });
+  await capped.goto(open);
+  await capped.getByRole('heading',{name:'The preview could not open'}).waitFor({timeout:20000});
+  assert.equal(launches,2);
+  assert.equal(await capped.getByRole('alert').innerText(),fixture.sessions_full.error);
+  await capture(capped,'4-sessions-full');
+  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,app_css_js_image:true,app_live_reload_connected:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_denied:true,sessions_full_by_code:true})+'\n');
 }finally{await browser.close();}

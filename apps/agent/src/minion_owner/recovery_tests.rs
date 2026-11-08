@@ -638,7 +638,7 @@ async fn a_running_sandbox_is_rebooted_so_its_entry_boots_the_next_generation() 
     for losses in [0, 1] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
         h.owner
-            .unanswered
+            .counted_losses
             .insert(THREAD.to_owned(), (SANDBOX.into(), losses));
         let _ = h.owner.converge(&desired("run", "lost")).await;
         assert_eq!(
@@ -667,9 +667,26 @@ async fn the_next_generation_creates_a_sandbox_when_it_is_gone() {
 
 #[tokio::test]
 async fn a_stuck_sandbox_is_restarted_by_the_provider_first() {
-    let (calls, activate) = next_generation("lost", Some(Phase::Failed), Held::Record).await;
-    assert_eq!(calls, [format!("stop {NAME}"), format!("start {NAME}")]);
+    let mut h = Harness::thread(Some(Phase::Failed), vec![lifecycle("activate", 409)]).await;
+    let _ = h.owner.converge(&desired("run", "lost")).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("stop {NAME}"), format!("start {NAME}")]
+    );
+    let activate = h
+        .sent("activate")
+        .await
+        .first()
+        .cloned()
+        .unwrap_or_default();
     assert_eq!(activate["sandboxId"], SANDBOX);
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    let restarted: Value = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "restarted")
+        .unwrap();
+    assert_eq!(restarted["reboot"], true, "stopped, then started");
 }
 
 #[tokio::test]
@@ -717,7 +734,7 @@ async fn a_sandbox_that_keeps_not_answering_is_rebooted_then_replaced() {
     ] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
         h.owner
-            .unanswered
+            .counted_losses
             .insert(THREAD.to_owned(), (SANDBOX.into(), losses));
         let _ = h.owner.converge(&desired("run", "lost")).await;
         assert_eq!(h.placement.calls(), expected, "after {losses} losses");
@@ -1251,7 +1268,9 @@ async fn a_workspace_whose_commands_stay_unauthenticated_is_replaced() {
         lost[0]["reason"]
     );
     // Recovery then replaces it; the stale entry moves out of the owner record.
-    h.owner.unanswered.insert(key.clone(), (SANDBOX.into(), 3));
+    h.owner
+        .counted_losses
+        .insert(key.clone(), (SANDBOX.into(), 3));
     assert!(
         h.owner
             .provision_workspace(&json!({"projectId":"project-1",
@@ -2666,7 +2685,7 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
 async fn losses_counted_against_a_replaced_sandbox_do_not_replace_its_successor() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
     h.owner
-        .unanswered
+        .counted_losses
         .insert(THREAD.to_owned(), ("predecessor-id".into(), 3));
     let _ = h.owner.converge(&desired("run", "lost")).await;
     assert_eq!(

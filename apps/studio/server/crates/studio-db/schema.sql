@@ -2635,6 +2635,7 @@ CREATE TABLE public.team_delivery_environments (
     applied_provider_revision bigint DEFAULT 0 NOT NULL,
     last_preview_at timestamp with time zone,
     preview_hold_started_at timestamp with time zone,
+    retire_reason text,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );

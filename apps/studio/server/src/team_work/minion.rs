@@ -11,14 +11,6 @@ use hmac::{Hmac, Mac};
 
 pub(crate) const BINDING_HEADER: &str = "x-system-minion-binding";
 const KEY_CONTEXT: &[u8] = b"system-thread-minion:v1:";
-/// What a generation's runtime calls outside any model turn: declaring the previews it
-/// restored after a wake, and the idle suspension with its code checkpoint. The agent's
-/// `StudioClient` limits its out-of-turn clients to its own copy, `RUNTIME_CAPABILITIES`
-/// in `apps/agent/src/client.rs`; a test keeps the two the same, since one added here
-/// alone admits it without a session.
-pub(crate) const RUNTIME_CAPABILITIES: [&str; 3] =
-    ["team.preview", "team.suspend", "team.code_checkpoint"];
-
 /// A verified per-generation binding; carried server-side, never model input.
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
@@ -130,7 +122,10 @@ pub(crate) async fn place_in_tx(
 }
 
 /// Before admission: a sleeping or unprovisioned environment records one durable
-/// wake request and the delivery waits without spending its retry budget.
+/// wake request and the delivery waits without spending its retry budget. Admitting
+/// one to an active environment ends any preview hold, as the thread is about to run
+/// again: the next idle period's held requests start their own, so an earlier one
+/// cannot cut it short.
 pub(crate) async fn admission_ready(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -142,7 +137,14 @@ pub(crate) async fn admission_ready(
     .fetch_optional(&mut **tx)
     .await?;
     match phase.as_deref() {
-        None | Some("active") => Ok(true),
+        None => Ok(true),
+        Some("active") => {
+            sqlx::query("UPDATE team_delivery_environments SET preview_hold_started_at=NULL WHERE thread_id=$1 AND preview_hold_started_at IS NOT NULL")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(true)
+        }
         Some("suspended") => {
             sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1")
                 .bind(thread)
@@ -158,8 +160,10 @@ pub(crate) async fn admission_ready(
 /// `team.suspend`: the minion has checkpointed and asks its owner to stop it.
 ///
 /// Returns `true` when the request is held instead: a member used a preview of
-/// this thread in the last 10 minutes, and the hold has lasted under 60 minutes.
-/// The agent asks again; nothing is recorded until a request is not held. A runtime
+/// this thread in the last 10 minutes, and the hold has lasted under 60 minutes; or
+/// another transaction, such as a delivery's admission, holds the thread's environment.
+/// The agent asks again. A held request records only
+/// when its hold started; no suspension is recorded until a request is not held. A runtime
 /// that saved no draft (a woken generation runs no turn) names no checkpoint, and the
 /// suspension records the one its thread holds (`RECORDED_CHECKPOINT`); with none,
 /// it is refused.
@@ -207,6 +211,19 @@ pub(crate) async fn request_suspension(
             ));
         }
         return Ok(false);
+    }
+    // A delivery being admitted locks this row until it is sent, and admitting it ends
+    // any hold (`admission_ready`). Waiting would start a hold as that turn starts, which
+    // a long turn then outlasts. So any lock answers held: asked again once idle, this
+    // idle period starts its own.
+    let unlocked = sqlx::query(
+        "SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(binding.thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if unlocked.is_none() {
+        return Ok(true);
     }
     let held = sqlx::query(&format!("UPDATE team_delivery_environments SET preview_hold_started_at=COALESCE(preview_hold_started_at,now()) WHERE thread_id=$1 AND generation=$2 AND phase='active' AND last_preview_at>now()-interval '{USE_WINDOW}' AND (preview_hold_started_at IS NULL OR preview_hold_started_at>now()-interval '{HOLD_CEILING}')"))
         .bind(binding.thread).bind(binding.generation).execute(&mut **tx).await?;
@@ -387,8 +404,8 @@ fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
 /// Environment `e` (with its work `w`) of a completed thread its backstop may suspend:
-/// neither a preview open nor its completion within a `backstop_period`, or a hold
-/// that reached `HOLD_CEILING`.
+/// neither preview use (`last_preview_at`) nor its completion within a
+/// `backstop_period`, or a hold that reached `HOLD_CEILING`.
 fn past_hold() -> String {
     format!(
         "(COALESCE({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
@@ -400,18 +417,19 @@ fn past_hold() -> String {
 /// Suspend one completed thread its runtime left running, as `workspace::idle_one`
 /// stops a quiet workspace. A woken completed thread runs no turn, so its runtime's
 /// idle loop is otherwise its only suspender. It qualifies 70 minutes after both its
-/// completion and its last preview open, past any hold (10 minutes of use, held at most 60), or once its
+/// completion and its last preview use, past any hold (10 minutes of use, held at most 60), or once its
 /// hold reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its
 /// runtime has died; use with no hold started starts one here, as the runtime's
 /// suspension request would. The suspension names the draft checkpoint the thread
 /// holds (`RECORDED_CHECKPOINT`). With none, Studio invents none: it records the
 /// skip and looks again after another hold period, in case the runtime reports one.
-/// A thread still running then is recorded lost, so its desired state retires it as
-/// any lost completed thread: its code is on its pull request branch, and leaving it
-/// up would keep a sandbox running with no bound. Quiescence still waits for any turn
-/// to end before the owner stops a suspended one.
+/// A thread still running then gets a `retire_reason`, so its desired state retires
+/// it: its code is on its pull request branch, and leaving it up would keep a sandbox
+/// running with no bound. Its phase stays the owner's observation; the sandbox is not
+/// lost. Quiescence still waits for any turn to end before the owner stops a
+/// suspended one.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
+    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND w.state='completed' AND e.phase='active' AND e.retire_reason IS NULL AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
         .execute(&state.pool)
         .await?;
     let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND w.state='completed' AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-{}) ORDER BY e.updated_at LIMIT 1", past_hold(), backstop_period()))
@@ -448,9 +466,9 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
             .bind(thread)
             .execute(&mut *tx)
             .await?;
-        let lost = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='lost',lost_reason='no draft checkpoint to suspend with',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {} AND {RECORDED_CHECKPOINT} IS NULL", past_hold()))
+        let retiring = sqlx::query(&format!("UPDATE team_delivery_environments e SET retire_reason='no_checkpoint',wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND e.phase='active' AND {} AND {RECORDED_CHECKPOINT} IS NULL", past_hold()))
             .bind(thread).bind(generation).execute(&mut *tx).await?;
-        if lost.rows_affected() == 1 {
+        if retiring.rows_affected() == 1 {
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='no_checkpoint' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;
         }
@@ -1052,11 +1070,12 @@ async fn replacement_continuation(
 /// The desired state of every live thread environment (ADR 0010). The owner
 /// converges each one: `run` serves the current or next generation, `stop`
 /// keeps it stopped (a planned suspension), `retire` deletes a finished one. A
-/// stopped thread's environment is retired in any phase: nothing will run there.
+/// stopped thread's environment is retired in any phase: nothing will run there; so is
+/// one Studio asked to retire (`retire_reason`, set by `idle_one`).
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
@@ -1142,27 +1161,5 @@ mod tests {
         assert_eq!(requested_binding(&headers).unwrap(), Some(id));
         headers.append(BINDING_HEADER, id.to_string().parse().unwrap());
         assert!(requested_binding(&headers).is_err());
-    }
-    /// The agent's copy (`apps/agent/src/client.rs`) names the same capabilities, in any
-    /// order. The two apps share no crate, so this reads its source. client.rs is in
-    /// STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs this test when it
-    /// changes: keep the two in step.
-    #[test]
-    fn the_agent_limits_its_runtime_to_the_same_capabilities() {
-        let source = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../agent/src/client.rs"
-        ))
-        .unwrap();
-        // The definition up to its `;`, however rustfmt wraps it.
-        let (_, definition) = source
-            .split_once("pub const RUNTIME_CAPABILITIES")
-            .expect("the agent defines RUNTIME_CAPABILITIES");
-        let (definition, _) = definition.split_once(';').unwrap();
-        let mut agent: Vec<&str> = definition.split('"').skip(1).step_by(2).collect();
-        let mut studio = RUNTIME_CAPABILITIES.to_vec();
-        agent.sort_unstable();
-        studio.sort_unstable();
-        assert_eq!(agent, studio);
     }
 }

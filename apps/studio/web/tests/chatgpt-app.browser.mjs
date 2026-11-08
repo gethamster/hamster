@@ -59,6 +59,12 @@ const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
 const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
 /** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
 const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
+/** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
+ * the tool itself as an action instead. */
+const CARD_TITLES = {
+  open_decisions: 'Decisions', find_decisions: 'Find decisions', show_decision: 'Decision',
+  capture: 'Capture', show_thread: 'Delivery thread', get_guidance: 'Guidance',
+};
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
 const APP_ONLY_TOOLS = [DECIDE_TOOL, 'submit_change', 'approve_change', 'ask_for_changes'];
@@ -372,7 +378,7 @@ async function startHost(tokens, project) {
 
 // ---------- Surface checks ----------
 
-/** Checks the ChatGPT surface and returns each card tool's title, by name. */
+/** Checks the ChatGPT surface and returns the card tools' names. */
 async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
@@ -403,7 +409,7 @@ async function checkSurface(token) {
     assert.equal(response.headers.get('access-control-allow-origin'), '*', `${asset} CORS`);
     assert.equal(response.headers.get('cache-control'), 'no-cache', `${asset} cache`);
   }
-  return Object.fromEntries(cards.map(tool => [tool.name, tool.title ?? tool.annotations?.title]));
+  return cards.map(tool => tool.name);
 }
 
 /**
@@ -730,7 +736,6 @@ async function runCell(browser, cell) {
     check(facts.dark === (cell.theme === 'dark'), `theme ${cell.theme} not applied`);
     check(facts.text.trim().length > 0, 'empty card');
     if (cell.expectText) check(cell.expectText.test(facts.text), `missing ${cell.expectText}`);
-    if (cell.noImage) check(await frame.locator('img').count() === 0, 'the card drew an image the result carries no widget-only walkthrough for');
     if (cell.images) check(await frame.locator('img').count() === cell.images, `${await frame.locator('img').count()} images, not the walkthrough's ${cell.images}`);
     for (const name of cell.actions ?? []) {
       check(await frame.locator('[data-actions]').getByRole('button', { name, exact: true }).count() === 1, `no ${name} in the action row`);
@@ -751,7 +756,7 @@ async function runCell(browser, cell) {
       check(!facts.stretchedRows.length, `rows stretched into free space: ${facts.stretchedRows.join(', ')}`);
       if (facts.footerBackground) check(facts.footerBackground === facts.viewBackground, `footer paints ${facts.footerBackground} over a ${facts.viewBackground} view`);
     }
-    // A live successful result names its card kind and its tool's title for the view.
+    // A live successful result names its card kind and the card's own title for the view.
     if (!cell.result && cell.state !== 'error') {
       const card = JSON.parse(await page.locator('#tool-meta').textContent() || 'null');
       check(card?.kind === cell.kind && card?.title === cell.title,
@@ -858,10 +863,10 @@ function cells({ threadId, haveWorking, live }) {
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i, expand: 'Expand' },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Frankfurt cutover/i },
-      // A delivered thread without a Source change (its work is a GitHub pull request) and no widget-only walkthrough:
-      // its pull request, then its open preview, and its title opens Studio.
-      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, noImage: true, titleLink: true, actions: ['Open pull request', 'Open preview'] },
-      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, noImage: true, actions: ['Open pull request', 'Open preview'] },
+      // A delivered thread without a Source change (its work is a GitHub pull request): its pull request, then its open
+      // preview, and its title opens Studio; inline, three thumbnails, fullscreen, the walkthrough at full size.
+      { state: 'delivered', result: 'thread-delivered.shaped', expectText: /Green Get started button/, images: 3, titleLink: true, actions: ['Open pull request', 'Open preview'] },
+      { state: 'delivered-fullscreen', mode: 'fullscreen', result: 'thread-delivered.shaped', expectText: /Progress/, images: 3, actions: ['Open pull request', 'Open preview'] },
       // Its Our Git change, from delivered to merged: each state's next step and the preview inline, with three thumbnails;
       // fullscreen, the walkthrough at full size (a Before / After pair and one more), the change and the composer.
       ...[
@@ -1466,8 +1471,8 @@ try {
     const emptyToken = await connectAs(context, emptyProject);
     const claudeToken = await connectAs(context, project, { name: 'Claude', callback: CLAUDE_CALLBACK });
     console.log(JSON.stringify({ step: 'claude surface', ...await checkClaudeSurface(claudeToken) }));
-    const titles = await checkSurface(token);
-    console.log(JSON.stringify({ step: 'surface', cards: Object.keys(titles) }));
+    const cardTools = await checkSurface(token);
+    console.log(JSON.stringify({ step: 'surface', cards: cardTools }));
     const capture = liveCapture && (!only || only.includes('capture')) ? await recordCapture(token) : { haveWorking: false };
     console.log(JSON.stringify({ step: 'capture', recordedWorking: capture.haveWorking }));
     // Flows that create or decide documents run in their own project, seeded the same way.
@@ -1486,7 +1491,7 @@ try {
     } else {
       const grid = cells({ threadId: seeded.threadId, haveWorking: capture.haveWorking, live: liveCapture })
         .filter(cell => (!only || only.includes(cell.variant)) && hosts.includes(cell.host))
-        .map(cell => ({ ...cell, title: titles[cell.tool] }))
+        .map(cell => ({ ...cell, title: CARD_TITLES[cell.tool] }))
         .map(cell => (cell.variant === 'capture' && cell.state !== 'error' ? { ...cell, args: capture.args } : cell));
       const results = [];
       for (const cell of grid) {

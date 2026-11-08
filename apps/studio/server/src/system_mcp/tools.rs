@@ -368,6 +368,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("source.get", object(json!({}), &[])),
+        (
+            crate::system_mcp::source::LIST_OPERATION,
+            object(json!({}), &[]),
+        ),
+        (
+            crate::system_mcp::source::SELECT_OPERATION,
+            object(json!({"body":text()}), &["body"]),
+        ),
         ("webhook.get", object(json!({}), &[])),
         (
             "webhook.save",
@@ -648,12 +657,14 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
+        ("forbidden", _) if route.entity() == "source" => "Ask an organization admin to change the project's repository settings. Call read source for the Studio link.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
+        ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
@@ -665,7 +676,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 11] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     "title",
     "results",
     "progress",
@@ -675,6 +686,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 11] = [
     "validationRuns",
     "recovery",
     "screenshots",
+    // Each preview's name is the agent's.
+    "previews",
     // Its title and branch are the thread's own words.
     "sourceChange",
     "sourceChanges",
@@ -733,9 +746,21 @@ pub fn thread_next_step(status: &Value) -> String {
     let change = &status["sourceChange"];
     let review = link(&change["studioUrl"]).unwrap_or(studio);
     let delivered = status["state"] == "completed";
+    let attention = || {
+        with_links(match link(&change["blockers"][0]) {
+            Some(blocker) => format!("Needs attention: {blocker} {review}"),
+            None => format!("Needs attention: {review}"),
+        })
+    };
+    // As on the card: a person allowed to approve who can't yet is told what blocks it, and
+    // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
             "The change is awaiting your approval — open it in Studio to approve and merge it: {review}"
+        )),
+        Some("pending") if change["access"]["approve"] == true => attention(),
+        Some("pending") if change["provider"] == "github" => with_links(format!(
+            "The change is awaiting approval by someone with organization admin access in Studio: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
@@ -745,10 +770,7 @@ pub fn thread_next_step(status: &Value) -> String {
             Some(sha) => format!("Merged as {}: {review}", sha.get(..12).unwrap_or(sha)),
             None => format!("Merged: {review}"),
         }),
-        Some("held") => with_links(match link(&change["blockers"][0]) {
-            Some(blocker) => format!("Needs attention: {blocker} {review}"),
-            None => format!("Needs attention: {review}"),
-        }),
+        Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
             "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}"
         )),
@@ -780,6 +802,19 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
+}
+
+/// Show the member's coding subscription setup before they ask for delivery.
+pub fn with_source(result: &mut Value, source: &Value) {
+    if source["ready"] != false {
+        return;
+    }
+    if let Some(next) = source["nextStep"].as_str()
+        && let Some(text) = result["content"][0]["text"].as_str()
+    {
+        result["content"][0]["text"] = json!(format!("{text}\n## Before delivery\n\n{next}\n"));
+    }
+    result["structuredContent"]["source"] = source.clone();
 }
 
 /// Fields an agent or a person wrote: content, not instructions. A result names those it

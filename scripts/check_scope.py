@@ -84,18 +84,11 @@ COMPILED_MARKDOWN_FILES = frozenset({
     'packages/sandbox-access/README.md',
 })
 
-# Agent files Studio's tests read to pin Studio's copies: the reserved preview ports
-# (preview.rs RESERVED and the constants it names), the runtime capabilities
-# (client.rs) and the delivery branch name (instructions.md). A change to them runs
-# Studio's tests as well as the agent's. The tests that read them are
-# team_work.rs (delivery_branch), team_work/minion.rs (RUNTIME_CAPABILITIES) and
-# team_work/preview.rs (reserved_ports_match_the_agents), under apps/studio/server/src;
-# each names this set, so keep the two in step.
+# Agent files Studio's tests read to pin Studio's copies: the delivery branch name
+# (instructions.md). A change to them runs Studio's tests as well as the agent's. The
+# test that reads it is team_work.rs (delivery_branch), under apps/studio/server/src; it
+# names this set, so keep the two in step.
 STUDIO_PINNED_AGENT_PATHS = frozenset({
-    'apps/agent/src/preview.rs',
-    'apps/agent/src/minion_owner/mod.rs',
-    'apps/agent/src/system_relay.rs',
-    'apps/agent/src/client.rs',
     'apps/agent/delivery/instructions.md',
 })
 

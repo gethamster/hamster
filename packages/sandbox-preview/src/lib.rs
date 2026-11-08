@@ -12,53 +12,69 @@ use axum::{http::StatusCode, response::IntoResponse};
 use std::{path::PathBuf, sync::Arc};
 
 /// A terse boundary error that never exposes an upstream URL, header, body or credential.
+/// The optional stable code marks an error that a client branches on.
 #[derive(Debug)]
-pub struct Error(StatusCode, &'static str);
+pub struct Error(StatusCode, &'static str, Option<&'static str>);
 type Result<T> = std::result::Result<T, Error>;
 impl Error {
     fn denied() -> Self {
-        Self(StatusCode::FORBIDDEN, "Preview access is unavailable.")
+        Self(
+            StatusCode::FORBIDDEN,
+            "Preview access is unavailable.",
+            None,
+        )
     }
     fn not_found() -> Self {
-        Self(StatusCode::NOT_FOUND, "Preview access is unavailable.")
+        Self(
+            StatusCode::NOT_FOUND,
+            "Preview access is unavailable.",
+            None,
+        )
     }
     fn unavailable() -> Self {
         Self(
             StatusCode::SERVICE_UNAVAILABLE,
             "Preview access is unavailable.",
+            None,
         )
     }
     fn bad_request() -> Self {
-        Self(StatusCode::BAD_REQUEST, "Invalid preview request.")
+        Self(StatusCode::BAD_REQUEST, "Invalid preview request.", None)
     }
     fn conflict() -> Self {
-        Self(StatusCode::CONFLICT, "Create a new preview request.")
+        Self(StatusCode::CONFLICT, "Create a new preview request.", None)
     }
     fn limited() -> Self {
         Self(
             StatusCode::TOO_MANY_REQUESTS,
             "Preview limit reached. Try again later.",
+            None,
         )
     }
     /// The cap on open preview sessions, which waiting out a sandbox's wake does not lift.
-    /// The open page matches this message (`sessionsFull` in web/main.tsx).
+    /// The open page stops waiting on its `sessions_full` code.
     fn sessions_full() -> Self {
         Self(
             StatusCode::TOO_MANY_REQUESTS,
             "Too many previews are open. Try again later.",
+            Some("sessions_full"),
         )
     }
     fn threads_unavailable() -> Self {
         Self(
             StatusCode::FORBIDDEN,
             "Thread previews are not set up for this team.",
+            None,
         )
     }
 }
 impl IntoResponse for Error {
     fn into_response(self) -> axum::response::Response {
-        let mut response =
-            (self.0, axum::Json(serde_json::json!({"error":self.1}))).into_response();
+        let mut body = serde_json::json!({"error":self.1});
+        if let Some(code) = self.2 {
+            body["code"] = code.into();
+        }
+        let mut response = (self.0, axum::Json(body)).into_response();
         response
             .headers_mut()
             .insert("cache-control", "no-store".parse().expect("fixed header"));

@@ -16,10 +16,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
+use system_identity::RESERVED_PREVIEW_PORTS;
 
 pub const CAPABILITY: &str = "team.preview";
-/// Ports this agent itself serves inside the sandbox (agent and System relay).
-const RESERVED: [u16; 2] = [crate::minion_owner::AGENT_PORT, crate::system_relay::PORT];
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Show the app this thread runs as a Preview link in the thread.
@@ -71,10 +70,7 @@ impl Restorable {
 }
 
 fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
-    ensure!(
-        port >= 1024 && !RESERVED.contains(&port),
-        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED:?}"
-    );
+    validate_port(port)?;
     ensure!(
         !name.is_empty()
             && name.len() <= 32
@@ -83,6 +79,20 @@ fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
         "name must be 1-32 lowercase letters, digits or hyphens"
     );
+    validate_start(start)
+}
+
+/// A port an app of this thread may serve on: not privileged, not one of System's own.
+pub(crate) fn validate_port(port: u16) -> anyhow::Result<()> {
+    ensure!(
+        port >= 1024 && !RESERVED_PREVIEW_PORTS.contains(&port),
+        "port must be between 1024 and 65535 and not one of System's own ports {RESERVED_PREVIEW_PORTS:?}"
+    );
+    Ok(())
+}
+
+/// A start command: one line that `sh -c` runs.
+pub(crate) fn validate_start(start: &str) -> anyhow::Result<()> {
     ensure!(
         !start.trim().is_empty() && start.len() <= 1024 && !start.contains(['\0', '\n', '\r']),
         "start must be one line of 1-1024 bytes"
@@ -90,8 +100,8 @@ fn validate_preview(port: u16, name: &str, start: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Whether `GET http://127.0.0.1:<port>/` answers 200-399, without a proxy or redirects.
-pub async fn answers(port: u16) -> bool {
+/// Whether `GET http://127.0.0.1:<port><path>` answers 200-399, without a proxy or redirects.
+pub async fn answers(port: u16, path: &str) -> bool {
     let Ok(http) = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -100,7 +110,7 @@ pub async fn answers(port: u16) -> bool {
     else {
         return false;
     };
-    http.get(format!("http://127.0.0.1:{port}/"))
+    http.get(format!("http://127.0.0.1:{port}{path}"))
         .send()
         .await
         .is_ok_and(|response| (200..400).contains(&response.status().as_u16()))
@@ -110,7 +120,7 @@ pub async fn answers(port: u16) -> bool {
 pub async fn open(client: StudioClient, input: Open) -> anyhow::Result<Value> {
     input.validate()?;
     ensure!(
-        answers(input.port).await,
+        answers(input.port, "/").await,
         "Nothing answered GET http://127.0.0.1:{port}/ with a 2xx or 3xx status in this \
          sandbox. Nothing was recorded. Start the app in the background on port {port} (bound \
          to 127.0.0.1 or 0.0.0.0), wait until it answers, then call preview_open again.",
@@ -221,10 +231,10 @@ mod tests {
     #[tokio::test]
     async fn the_probe_passes_only_on_a_success_or_redirect_answer() {
         for status in [200, 204, 302, 399] {
-            assert!(answers(serving(status).await).await, "{status}");
+            assert!(answers(serving(status).await, "/").await, "{status}");
         }
         for status in [404, 500, 503] {
-            assert!(!answers(serving(status).await).await, "{status}");
+            assert!(!answers(serving(status).await, "/").await, "{status}");
         }
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -232,6 +242,6 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        assert!(!answers(closed).await);
+        assert!(!answers(closed, "/").await);
     }
 }

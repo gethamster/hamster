@@ -92,7 +92,7 @@ fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     git_env(dir, args, &[])
 }
 
@@ -118,7 +118,7 @@ fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> anyhow::Result<St
 }
 
 /// `None` when the command fails (a missing ref, an unborn HEAD).
-fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> Option<String> {
     git(dir, args).ok().filter(|out| !out.is_empty())
 }
 

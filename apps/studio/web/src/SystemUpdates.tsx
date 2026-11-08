@@ -7,6 +7,7 @@ import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
+import { singleFlight } from './single-flight.mjs';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -52,11 +53,8 @@ export function SystemUpdates() {
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
   const revision = useRef(0);
   useEffect(() => {
-    let alive = true, pending = false;
-    // A status slower than the poll interval is not requested again until it answers.
-    async function load() {
-      if (pending) return;
-      pending = true;
+    let alive = true;
+    const load = singleFlight(async () => {
       const started = revision.current;
       try {
         const value = await request<Report>('/api/v1/system/updates');
@@ -69,8 +67,8 @@ export function SystemUpdates() {
           setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
         }
       } catch (e) { if (alive) setLoadError(e instanceof Error ? e.message : 'Update status is unavailable.'); }
-      finally { pending = false; if (alive) setLoading(false); }
-    }
+      finally { if (alive) setLoading(false); }
+    });
     void load();
     const timer = window.setInterval(() => void load(), 3000);
     return () => { alive = false; window.clearInterval(timer); };

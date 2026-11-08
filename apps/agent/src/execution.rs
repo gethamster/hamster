@@ -235,10 +235,30 @@ fn read_env(name: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
-pub fn definition(description: &str, specialist: bool) -> AgentDefinition {
+/// A delivery runs unattended, so nobody is there to approve another window at Adam's
+/// per-session token gate: its budget is ten of the windows [`ExecutionConfig::definition`]
+/// gives an attended conversation. Studio does not answer that gate, so a delivery stops there.
+const DELIVERY_MAX_INPUT_TOKENS_PER_SESSION: u64 = 10_000_000;
+const DELIVERY_MAX_OUTPUT_TOKENS_PER_SESSION: u64 = 1_000_000;
+
+/// The delivery agent: [`ExecutionConfig::definition`] with its own per-session token budget.
+pub fn delivery_definition(description: &str) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
-    crate::model_selection::definition(config, description, specialist, None)
+    with_delivery_limits(crate::model_selection::definition(
+        config,
+        description,
+        false,
+        None,
+    ))
+}
+
+fn with_delivery_limits(mut definition: AgentDefinition) -> AgentDefinition {
+    let limits = definition.limits.get_or_insert_default();
+    limits.max_input_tokens_per_session = Some(Limit::Value(DELIVERY_MAX_INPUT_TOKENS_PER_SESSION));
+    limits.max_output_tokens_per_session =
+        Some(Limit::Value(DELIVERY_MAX_OUTPUT_TOKENS_PER_SESSION));
+    definition
 }
 
 /// Chief's turns are a person's messages, usually minutes apart: past the provider's default
@@ -250,7 +270,7 @@ pub fn chief_model_options() -> ModelOptions {
     }
 }
 
-/// The conversation agent: [`definition`] with a one-hour prompt cache.
+/// The conversation agent: [`ExecutionConfig::definition`] with a one-hour prompt cache.
 pub fn chief_definition(description: &str) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
@@ -433,6 +453,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_delivery_agent_carries_its_own_unattended_session_budget() {
+        let config = ExecutionConfig::parse("studio", "chatgpt", None).unwrap();
+        let delivery = with_delivery_limits(crate::model_selection::definition(
+            config, "delivery", false, None,
+        ));
+        assert!(delivery.validate().is_ok());
+        let limits = delivery.limits.unwrap();
+        assert_eq!(
+            limits.max_input_tokens_per_session,
+            Some(Limit::Value(10_000_000))
+        );
+        assert_eq!(
+            limits.max_output_tokens_per_session,
+            Some(Limit::Value(1_000_000))
+        );
+        assert_eq!(
+            serde_json::to_value(limits.session_timeout_ms).unwrap(),
+            serde_json::json!(false)
+        );
     }
 
     #[test]

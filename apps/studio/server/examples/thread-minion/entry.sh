@@ -1,19 +1,32 @@
 #!/bin/sh
 # Boot exactly one owner-prepared generation of the thread minion.
-# The external lifecycle owner uploads boot/ after each provider start, and this
-# entry consumes whichever ready boot it finds, which can be an earlier upload that
-# boot/ kept across a restart. The owner refuses such a generation: before reporting
-# ready it checks the consumed binding (`ensure_served` in apps/agent/src/minion_owner).
+# The external lifecycle owner uploads boot/ after it starts this sandbox:
+# binding.json first, the ready marker (the generation) last. boot/ persists across
+# restarts, so a whole boot already here at start is an earlier generation's upload
+# that no entry consumed: it is discarded, and this start waits for the binding
+# uploaded for it. (Files an aborted upload left are overwritten, not removed.) The
+# agent reports the binding it loaded on its minion health route; the owner reports
+# a generation ready only when the binding moved into current/binding.json is its own.
+# Both exist while older thread images lack the route; the owner moves to it later.
 set -eu
 umask 077
 agent=${1:-/usr/local/bin/system-agent}
 state=/sandbox/.system-minion
 mkdir -p "$state"
 chmod 700 "$state"
-while [ ! -f "$state/boot/ready" ]; do sleep 1; done
+# boot:begin
+# One whole upload: a ready marker naming the generation of the binding beside it.
+# While an upload overwrites an earlier one, its binding is new and its marker old.
+whole() {
+  [ -f "$state/boot/ready" ] && [ -f "$state/boot/binding.json" ] &&
+    grep -q "\"generation\":$(cat "$state/boot/ready")[,}]" "$state/boot/binding.json"
+}
+if whole; then rm -rf "$state/boot"; fi
+until whole; do sleep 1; done
 rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"
+# boot:end
 # Knowledge the delegation bound, at its exact revision, read-only for this generation.
 if [ -d "$state/current/knowledge" ]; then
   if [ -d /sandbox/knowledge ]; then

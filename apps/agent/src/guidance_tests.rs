@@ -144,18 +144,64 @@ fn delivery_frames_each_image_on_what_changed() {
 }
 
 #[test]
-fn delivery_captures_before_and_after_from_separate_servers_with_their_assets_loaded() {
-    // A live After shot captured the orphaned Before server: its `kill` hit the
-    // npm wrapper, the After server lost the port, and the page had no styles.
+fn delivery_leaves_each_captures_server_and_load_check_to_thread_screenshot() {
+    // A live After shot captured the orphaned Before server: its `kill` hit the npm
+    // wrapper, the After server lost the port, and the page had no styles. The tool now
+    // starts and stops each server and refuses a page whose assets failed, so the
+    // instructions carry no process or browser steps of their own for that.
     let instructions = source("delivery/instructions.md");
     for needle in [
-        "a different free loopback port",
-        "setsid",
-        "kill -- -<pid>",
-        "until `curl` on its port fails",
-        "a same-origin stylesheet or script the page references",
-        "naturalWidth",
+        "a different port for each side",
+        "serves the built app in the foreground",
+        "stops the app afterwards",
+        "images did not load",
     ] {
         assert!(instructions.contains(needle), "{needle}");
     }
+    for gone in [
+        "setsid",
+        "kill --",
+        "naturalWidth",
+        "agent-browser --session",
+        "/sandbox/.shots",
+        "absolute path of its PNG",
+    ] {
+        assert!(!instructions.contains(gone), "{gone}");
+    }
+}
+
+#[test]
+fn delivery_checks_out_the_before_base_through_walkthrough_base() {
+    // `git merge-base HEAD origin/<default branch>` never resolved in /sandbox/app, which
+    // has no remote, so those projects got no Before image.
+    let instructions = source("delivery/instructions.md");
+    assert!(instructions.contains("call walkthrough_base with the repository's path"));
+    for gone in [
+        "git merge-base",
+        "origin/<default branch>",
+        "git worktree add",
+    ] {
+        assert!(!instructions.contains(gone), "{gone}");
+    }
+}
+
+#[test]
+fn delivery_works_from_and_targets_the_base_branch_the_thread_cloned() {
+    // The thread clones Studio's base branch and points origin/HEAD at it. The remote's
+    // default branch is a different branch when the project sets one, and `gh pr create`
+    // without --base targets that default.
+    let instructions = source("delivery/instructions.md");
+    assert!(instructions.contains("gh pr create --base"));
+    assert!(!instructions.contains("from the default branch"));
+    let walkthrough_base = source("src/capabilities.rs");
+    let walkthrough_base = walkthrough_base
+        .split_once("\"walkthrough_base\",")
+        .expect("the walkthrough_base tool description")
+        .1;
+    let walkthrough_base = walkthrough_base.split("tool!(").next().unwrap();
+    assert!(
+        !walkthrough_base.contains("default branch"),
+        "{walkthrough_base}"
+    );
+    assert!(walkthrough_base.contains("the branch the thread cloned"));
 }

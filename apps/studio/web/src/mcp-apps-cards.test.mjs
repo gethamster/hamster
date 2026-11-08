@@ -375,6 +375,17 @@ test("without a change, a delivered thread keeps its pull request and preview; a
   assert.equal(delivered(change("pending", { studioUrl: "https://evil.example/#releases" })).change.studioUrl, "");
 });
 
+test("without a change, a thread still at work offers Studio first, then its pull request or preview", () => {
+  assert.deepEqual(plan(delivered(null, { state: "running" })), ["*Open in Studio", "Open preview"]);
+  assert.deepEqual(plan(delivered(null, { state: "running", previews: [] })), ["*Open in Studio"]);
+  assert.deepEqual(plan(delivered(null)), ["*Open preview"]);
+  const pullRequest = "https://github.com/acme/app/pull/92";
+  for (const state of ["stopped", "failed", "blocked"]) {
+    assert.deepEqual(plan(delivered(null, { state, pullRequest })), ["*Open in Studio", "Open pull request"], state);
+    assert.deepEqual(plan(delivered(null, { state, pullRequest, previews: [] })), ["*Open in Studio", "Open pull request"], state);
+  }
+});
+
 test("the change's one-time approval comes only from widget-only data, for the tool it names", () => {
   const withApproval = approval => cardModel("thread", { structuredContent: { threadId: DOC, sourceChange: change("pending"), approval: "model-visible" }, _meta: { "supabuild/approval": approval }, isError: false });
   assert.deepEqual(withApproval({ approve_change: "card-only", ask_for_changes: "ask-only" }).approvals, { submit: "", approve: "card-only", ask: "ask-only" });

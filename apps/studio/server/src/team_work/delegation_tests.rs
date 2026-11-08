@@ -187,7 +187,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     assert!(message.contains("Settings > Agents"), "{message}");
 
-    // An approving member: the request becomes an accepted scope and the thread binds it.
+    // The request becomes an accepted scope and a thread without a repository or coding subscription.
     let started = delegate_as(&state, &approver, request.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
     assert_eq!(started["replayed"], json!(false), "{started}");

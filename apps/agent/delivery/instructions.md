@@ -45,13 +45,16 @@ own build or check command, named in the task.
 For each Our Git repository, ask the session to commit on its checked-out
 `threads/<thread-id>` branch and push that branch to origin. For each GitHub
 repository, ask it to create a `system/<first 8 characters of the thread id>-<short slug>`
-branch from the configured base, commit, push it to origin, and open a pull
-request with `gh pr create --base <base-branch>`. Name the accepted scope by its
-title in the pull request, and explain what changed, why, and how it was validated.
-Leave out internal identifiers and walkthrough details. If GitHub refuses a
-push because the member's account is unlinked, ask them to connect GitHub in
-Studio Settings. Include each pushed Our Git branch and each GitHub pull request
-URL in your progress and completion summary. System checkpoints the repositories after every coding session call, so a replacement sandbox continues from them; when told the environment was replaced, read /sandbox/.coding/restore.json and check git status before continuing. /sandbox/app is a local git repository
+branch from that checkout's `origin/HEAD`, commit, push to origin, and open a
+pull request with `gh pr create --base "$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')"`.
+Name the accepted scope by its title in the pull request, and explain what
+changed, why, and how it was validated. Leave out internal identifiers and
+walkthrough details. If GitHub refuses a push because the member's account is
+unlinked, ask them to connect GitHub in Studio Settings. Include each pushed
+Our Git branch and each GitHub pull request URL in your progress and completion
+summary. System checkpoints the repositories after every coding session call.
+After replacement, read /sandbox/.coding/restore.json and check git status
+before continuing. /sandbox/app is a local git repository
 with no remote: the session works on the same kind of branch and commits there,
 and your summary names the branch and the commits' changed files. While the state is running, inspect with wait_seconds 120 instead of sleeping or inspecting again at once; steer the same
 attempt with a new operation_id for follow-up work; cancel when asked or when
@@ -92,62 +95,51 @@ plain text that says what it shows. Choose by what changed:
   restyle, a removal, a layout fix): a Before / After pair, side before at one
   index and side after at the next;
 - a change one image can't show: several views, such as desktop and mobile
-  (`set viewport 390 844`), its states (empty, error, filled) or the steps of a
+  (a `set viewport 390 844` step), its states (empty, error, filled) or the steps of a
   flow.
 One to four images is typical, and the first is the one people see first; never
 pad.
 
-The browser CLI in this sandbox is `agent-browser` (see `agent-browser --help`).
-Before any screenshot work, run `command -v agent-browser`; if it prints nothing,
-take no screenshots, say in progress that the browser is missing, and continue.
-Pick each page from the diff: the route the changed code renders; for a
+thread_screenshot takes each image itself with the sandbox's browser,
+`agent-browser`. Pick each page from the diff: the route the changed code renders; for a
 shared component or partial, the nearest page that uses it; for global styles or
 layout, the home page. If no page shows the change, take none and say so in
 progress.
 
 After validation passes on the final commit, capture in this sandbox, a pair's
 two sides back to back, the same way:
-1. before (a pair only): `git worktree add /tmp/base $(git merge-base HEAD
-   origin/<default branch>)` and install its dependencies with the repository's
-   lockfile command; everything else: the repository at the final commit.
-2. Start the app the way the repository starts it, with the same command for
-   both, each on a different free loopback port `<port>` apart from any app
-   already running, using the repository's own host and port options; prefer its
-   production build and serve commands when it has them. Start it in its own
-   process group, `setsid sh -c '<command>' >/tmp/<name>.log 2>&1 & echo $!`;
-   each bash call is a new shell, so reuse the printed number as `<pid>`. Wait
-   until `curl -fsS http://127.0.0.1:<port><page>` answers and, when that HTML
-   references one, a same-origin stylesheet or script the page references also
-   answers 200 (at most 3 minutes).
-3. Open the page: `agent-browser --session shots open
-   http://127.0.0.1:<port><page>`. Run every later browser command as
-   `agent-browser --session shots <command>`: `set viewport 1280 800` (or the
-   view you chose), `set media light reduced-motion`, `wait --load load`, `wait
-   --text "<text the change shows>"` (or `wait @ref`), `wait --fn
-   "document.fonts.status==='loaded'"`, `wait 500`. Never wait for networkidle.
-   Scroll the changed element into view, `mkdir -p /sandbox/.shots` and capture
-   the element or region that changed, `screenshot <selector>
-   /sandbox/.shots/<name>.png`, on the element or the nearest container that
-   gives it context; for a whole-page change, narrow the viewport to the
-   content's width so the image has no wide empty gutters. Never a full-page
-   capture taller than about twice the viewport.
-4. Refuse the image if `get url` is not the page you opened, if `errors` lists
-   anything, if it shows an error overlay, or if `eval
-   "[...document.querySelectorAll('link[rel=stylesheet]')].some(l=>!l.disabled&&l.href.startsWith(location.origin)&&!l.sheet)||[...document.images].some(i=>i.currentSrc.startsWith(location.origin)&&i.complete&&!i.naturalWidth)"`
-   prints true (the app's own styles or images did not load); retry once, then
-   stop.
-5. Stop that app by its process group, `kill -- -<pid>` (a plain kill of a
-   wrapper such as npm leaves the server running), and wait
-   until `curl` on its port fails (at most 30 seconds, then `kill -9 -- -<pid>`);
-   then `agent-browser --session shots close`. After before, also
-   `git worktree remove /tmp/base`.
-Then call thread_screenshot once per image, in order from index 0 (at most 8),
-each with kind image, its caption, side before or after on a pair's two images,
-the absolute path of its PNG and a stable operationId. To retake an image, send
+1. before (a pair only): call walkthrough_base with the repository's path
+   (/sandbox/app, or /sandbox/repos/<repository>). It checks out the commit the work
+   started from, with or without a remote, at the path it returns (/tmp/base); install
+   its dependencies there with the repository's lockfile command. Everything else: the
+   repository at the final commit.
+2. Build the app the way the repository builds it, with the same command for both
+   sides; prefer its production build when it has one.
+3. Call thread_screenshot with `start`, one line that changes into that checkout
+   and serves the built app in the foreground the way the repository starts it (its
+   production serve command when it has one), on a free loopback `port` set through
+   the repository's own host and port options: a different port for each side, apart
+   from any app already running. Pass `page`, the path you picked, and `selector`,
+   the element or region that changed: the element, or the nearest container that
+   gives it context. Put what to do on the page first in `steps`, agent-browser
+   commands such as `["set","viewport","390","844"]` (or the view you chose),
+   `["wait","--text","<text the change shows>"]`, or the clicks and typing that reach
+   a state or a step of a flow. Never wait for networkidle. For a whole-page change,
+   set a viewport narrowed to the content's width so the image has no
+   wide empty gutters; never capture a region taller than about twice the viewport.
+   The tool starts the app, waits until it answers and the page has loaded, captures,
+   and stops the app afterwards. It sends nothing when the port is already taken, the
+   app redirected, the page reported errors, or the page or the app's own styles or
+   images did not load; read its error and the app log it names, fix the cause, and
+   retry once, then stop.
+4. After before, `git -C <repository> worktree remove /tmp/base`.
+Call thread_screenshot once per image, in order from index 0 (at most 8),
+each with kind image, its caption, side before or after on a pair's two images
+and a stable operationId. To retake an image, send
 its index again with a new operationId; it replaces the earlier one. If the base
 will not build, send the after without a side and say why in progress.
-Screenshots are not validation or delivery; if the browser fails, record that in
-progress and continue.
+Screenshots are not validation or delivery; if the browser is missing or fails,
+record that in progress and continue.
 
 System adds the walkthrough you sent to the pull request your completion summary
 links, in a Walkthrough section of its description; do not add it yourself.

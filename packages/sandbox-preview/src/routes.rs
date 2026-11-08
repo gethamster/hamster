@@ -145,7 +145,7 @@ async fn open(
     }
     match authenticated(&app, &headers, Window::Open).await {
         Ok(_) => static_file(&app, "index.html").await,
-        Err(Error(StatusCode::FORBIDDEN, _)) => {
+        Err(Error(StatusCode::FORBIDDEN, ..)) => {
             let mut response = StatusCode::SEE_OTHER.into_response();
             response.headers_mut().insert(
                 header::LOCATION,

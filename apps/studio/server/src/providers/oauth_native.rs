@@ -112,7 +112,13 @@ fn executable(setting: &str, fallback: &str) -> AppResult<PathBuf> {
             .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
     };
     let configured = std::env::var_os(setting).map(PathBuf::from);
-    let path = configured.or_else(|| {
+    // The pinned client ships beside Studio: `/usr/local/bin` in the image, `studio/bin` in
+    // the native payload.
+    let shipped = || {
+        let studio = std::env::current_exe().ok()?;
+        Some(studio.parent()?.join(fallback)).filter(|path| runnable(path))
+    };
+    let path = configured.or_else(shipped).or_else(|| {
         std::env::var_os("PATH").and_then(|paths| {
             std::env::split_paths(&paths)
                 .map(|directory| directory.join(fallback))

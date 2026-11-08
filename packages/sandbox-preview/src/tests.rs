@@ -358,7 +358,7 @@ fn control_request(f: &Fixture, path: &str, body: Value) -> Request<Body> {
         }))
         .expect("fixture request")
 }
-async fn value(response: Response<Body>) -> Value {
+pub(crate) async fn value(response: Response<Body>) -> Value {
     serde_json::from_slice(
         &to_bytes(response.into_body(), 1_048_576)
             .await
@@ -686,11 +686,8 @@ async fn explicit_revoke_and_limits_cannot_be_bypassed_with_new_operations() {
     let _second = issue(&f).await;
     let response=control_router(f.app.clone()).oneshot(control_request(&f,"/sandbox-previews/launch",json!({"conversation_id":f.conversation,"sandbox_name":"system-work","port":8080,"operation_id":Uuid::new_v4()}))).await.expect("HTTP");
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    // The open page stops waiting on exactly this text (`sessionsFull` in web/main.tsx).
-    assert_eq!(
-        value(response).await["error"],
-        "Too many previews are open. Try again later."
-    );
+    // The open page stops waiting on this code (`sessions_full` in web/main.tsx).
+    assert_eq!(value(response).await["code"], "sessions_full");
     let response = control_router(f.app.clone())
         .oneshot(control_request(
             &f,
@@ -1043,6 +1040,8 @@ async fn wake_polls_spend_their_own_window_and_leave_launches_room() {
     }
     let response = control(&f, "/sandbox-previews/resolve", poll).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    // A busy window carries no code, so the open page keeps waiting through it.
+    assert!(value(response).await.get("code").is_none());
     let launch = json!({"thread_id":f.thread,"port":8080,"operation_id":Uuid::new_v4()});
     let response = control(&f, "/sandbox-previews/launch", launch).await;
     assert_eq!(response.status(), StatusCode::OK);

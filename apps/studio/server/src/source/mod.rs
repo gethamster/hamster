@@ -12,12 +12,13 @@ mod imports;
 mod merge;
 pub use merge::run;
 mod changes;
-mod github;
+pub(crate) mod github;
 mod github_observer;
 mod our_git;
 pub(crate) use our_git::ensure_our_git_profile;
 mod project_source;
 mod providers;
+pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{

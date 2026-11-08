@@ -9,7 +9,8 @@ import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
 import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
-import type { ConversationNode, ThreadDetail, ThreadKind, ThreadSummary } from "./thread-shapes";
+import { singleFlight } from "./single-flight.mjs";
+import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -111,8 +112,6 @@ function WorkspaceApp() {
   useEffect(()=>{if(detail)detailCache.current.set(detail.id,detail);},[detail]);
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
-  const listPending = useRef(false), listGeneration = useRef(0);
-  const detailPending = useRef(false), detailGeneration = useRef(0);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
   const createdRef = useRef<string[]>([]);
   const [loading,setLoading] = useState(true);
@@ -169,15 +168,14 @@ function WorkspaceApp() {
     window.addEventListener('hashchange', select);
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
-  const [newParent,setNewParent] = useState<string|null>(null);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
-  const hierarchyFeedback = useActionFeedback();
+  const listPreferenceFeedback = useActionFeedback();
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
   function changeListPreference(patch:{type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
-    if(!saveThreadListPreference(()=>userStorage,next)) hierarchyFeedback("Display preferences could not be saved.");
+    if(!saveThreadListPreference(()=>userStorage,next)) listPreferenceFeedback("Display preferences could not be saved.");
   }
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
@@ -191,27 +189,24 @@ function WorkspaceApp() {
     // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
     if(!orgId||(!threadsActive&&loadedRef.current))return;
     const controller=new AbortController();
-    // A list slower than the poll interval is not requested again until it answers.
-    const refresh=async()=>{
-      if(listPending.current)return;listPending.current=true;const current=++listGeneration.current;
+    const refresh=singleFlight(async()=>{
       try {
         const issued=createdRef.current.length;
         // A poll refreshes every loaded thread, within the server's page limit.
         const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
         const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
         const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(current===listGeneration.current&&!controller.signal.aborted){
+        if(!controller.signal.aborted){
           const beyond=itemsRef.current.length>limit;
           setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
           if(!beyond)setNextCursor(cursor);
           loadedRef.current=true;setLoading(false);setLoaded(true);
         }
-      } catch(error){if(current===listGeneration.current&&!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
-      finally{if(current===listGeneration.current)listPending.current=false;}
-    };
+      } catch(error){if(!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
+    });
     void refresh();
     const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    return ()=>{listGeneration.current++;listPending.current=false;controller.abort();window.clearInterval(timer);};
+    return ()=>{controller.abort();window.clearInterval(timer);};
   },[orgId,threadsActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
@@ -270,18 +265,15 @@ function WorkspaceApp() {
   useEffect(()=>{
     if(!threadsActive||!openId)return;
     const controller=new AbortController();
-    // A detail slower than the poll interval is not requested again until it answers.
-    const refresh=async()=>{
-      if(detailPending.current)return;detailPending.current=true;const current=++detailGeneration.current;
+    const refresh=singleFlight(async()=>{
       try {
         const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(current===detailGeneration.current&&!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(current===detailGeneration.current&&!controller.signal.aborted)setNotice((error as Error).message);}
-      finally{if(current===detailGeneration.current)detailPending.current=false;}
-    };
+        if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
+      } catch(error){if(!controller.signal.aborted)setNotice((error as Error).message);}
+    });
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{detailGeneration.current++;detailPending.current=false;controller.abort();window.clearInterval(timer);};
+    return ()=>{controller.abort();window.clearInterval(timer);};
   },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
@@ -355,7 +347,7 @@ function WorkspaceApp() {
   if(recordGroup===recordStatusGroup)for(const record of visibleNativeRecords){const label=recordStatusGroup(record);statusRanking.set(label,[...(statusRanking.get(label)||[]),{state:recordAttentionState(record)}]);}
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
-  function startThread(kind:ThreadKind="work",parent:string|null=null){setNativeRecordId(null);setIdea(kind==="work"&&!parent?"":`/${kind==="work"?"brief":kind} `);setCreateError("");setNewParent(parent);history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  function startThread(){setNativeRecordId(null);setIdea("");setCreateError("");history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
   async function create(attachmentIds:string[]=[]){
     if(pending)return;
     const generation = organizationGeneration.current;
@@ -363,7 +355,7 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,parentThreadIds:newParent?[newParent]:[],operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
@@ -387,7 +379,6 @@ function WorkspaceApp() {
           setNativeRecordId(null);
           setCreating(false);
           setRecordTarget(null);
-          setNewParent(null);
           setIdea("");
           setNotice("");
           setQuery("");

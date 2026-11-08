@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, tools};
+use super::{Access, feedback, links, mcp_apps, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -276,6 +276,12 @@ impl SystemMcp {
                         tracing::warn!(?error, "System MCP read / could not read event help")
                     }
                 }
+                match source::readiness(&self.state, &access.grant).await {
+                    Ok(source) => tools::with_source(&mut result, &source),
+                    Err(error) => {
+                        tracing::warn!(?error, "System MCP read / could not read source readiness")
+                    }
+                }
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
@@ -283,6 +289,16 @@ impl SystemMcp {
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if [
+                    source::READINESS_OPERATION,
+                    source::LIST_OPERATION,
+                    source::SELECT_OPERATION,
+                ]
+                .contains(&call.operation()) =>
+            {
+                tools::outcome(&call, self.project_repositories(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call)) => {
                 let result =
@@ -474,6 +490,7 @@ impl SystemMcp {
             | mcp_apps::ChangeRequest::Ask { operation, .. } => *operation,
         };
         let key = format!("{}{operation}", mcp_apps::CARD_KEY_PREFIX);
+        let pull_request = matches!(&request, mcp_apps::ChangeRequest::Review { change_id, .. } if change_id.starts_with("github:"));
         let outcome = self.change_now(action, request, access, &key).await;
         let recorded = agent_access::audit_operation(
             &self.state,
@@ -487,7 +504,7 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         };
-        Ok(action.outcome(outcome))
+        Ok(action.outcome(pull_request, outcome))
     }
 
     async fn change_now(
@@ -578,6 +595,35 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    /// `read`/`update source/repositories`: under the member's own `manage_org`, for the
+    /// grant's project only, audited as an agent operation (`source.rs`).
+    async fn project_repositories(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = source::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
     }
 
     async fn project_feedback(

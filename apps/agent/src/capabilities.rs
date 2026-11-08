@@ -164,6 +164,8 @@ where
                         crate::preview::open(client, serde_json::from_value(args)?).await
                     } else if name == "thread_screenshot" {
                         crate::screenshot::take(client, serde_json::from_value(args)?).await
+                    } else if name == "walkthrough_base" {
+                        crate::screenshot::base(serde_json::from_value(args)?).await
                     } else if name == "terminology_check" {
                         crate::command_journal::native(ctx.as_ref(), &args, || async {
                             crate::vocabulary::check(client, serde_json::from_value(args.clone())?)
@@ -434,7 +436,7 @@ pub async fn native_tools(
             "create_thread",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. For a small, clear request, omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. For larger or ambiguous work, author a scope first and pass scopeId, its stable ID. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. Use a stable operationId; a retry returns the same thread and scope."
+            "Start a new thread of delivery work for the requesting member. For a small, clear request, omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. For larger or ambiguous work, author a scope first and pass scopeId, its stable ID. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and a thread minion delivers against that baseline. It also refuses until the project has a connected GitHub account and at least one repository with its base branch, which only an organization admin can set up: tell the member the steps and Studio link the refusal names, that an admin has to do it unless they are one, and delegate again once they say it is done. Use a stable operationId; a retry returns the same thread and scope."
         );
         tool!(
             crate::knowledge_files::ContextRequest,
@@ -472,7 +474,14 @@ pub async fn native_tools(
             "thread_screenshot",
             "team.screenshot",
             Collaboration,
-            "Add one image to the thread's walkthrough: the screenshots you choose to show what this change does, in order. Take the PNG yourself with the sandbox's browser CLI against the app on 127.0.0.1, then pass its absolute path; it must be a PNG of at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
+            "Capture one page of the app and add it to the thread's walkthrough: the screenshots you choose to show what this change does, in order. Build the app first; start is one line that changes into its code and serves it in the foreground on port, a free loopback port. The tool refuses a port something already listens on, runs start in a process group of its own, waits until the app answers, opens page in the sandbox's browser at 1280 x 800 and waits for the load, runs steps (agent-browser commands such as [\"set\",\"viewport\",\"390\",\"844\"] or [\"click\",\"#tab\"]), and captures selector (or the viewport). It refuses the image when the app redirected, the page reported errors, or the page or its own stylesheets or images did not load. Afterwards it stops the app's whole process group, whether or not the image was taken. The PNG must be at most 1 MiB. index (0 to 7) is its place; caption says in plain text what it shows; set side before and after on the two images of a Before / After pair. Sending an index again with a new operationId replaces that image (a retake); a retry with the same operationId returns the same item. Members who can read the thread see the walkthrough, and the pull request gets it. A screenshot is not validation or delivery."
+        );
+        tool!(
+            crate::screenshot::Base,
+            "walkthrough_base",
+            "team.screenshot",
+            Collaboration,
+            "Check out the commit this thread's work started from, for the Before image of a Before / After pair. repository is the absolute path of the repository at the final commit (/sandbox/app, or /sandbox/repos/<repository>). The base is the merge base of HEAD with the branch the thread cloned (origin/HEAD, the project's base branch), or with main when the repository has no remote, as /sandbox/app has none. It is checked out, detached, at the returned path (/tmp/base); the tool refuses when that path already exists, and when HEAD has no commits beyond the base. Install its dependencies and build it there, capture it with thread_screenshot, then remove it with `git -C <repository> worktree remove /tmp/base`."
         );
         tool!(
             crate::vocabulary::TerminologyCheck,

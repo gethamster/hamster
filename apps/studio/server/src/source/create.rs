@@ -61,15 +61,28 @@ fn credential(key: &str) -> AppResult<String> {
 }
 struct Host {
     http: reqwest::Client,
-    origin: String,
+    base: url::Url,
     token: String,
 }
 impl Host {
-    fn new(remote: &str) -> AppResult<Self> {
-        let origin = url::Url::parse(remote)
-            .map_err(|e| AppError::Internal(e.into()))?
-            .origin()
-            .ascii_serialization();
+    fn new() -> AppResult<Self> {
+        Self::at(our_git::installation_base()?)
+    }
+    /// The Our Git base a stored remote was enrolled under: the remote without
+    /// its `<owner>/<repository>.git` tail, so a path prefix such as `/git/` is kept.
+    fn for_remote(remote: &str, full_name: &str) -> AppResult<Self> {
+        let invalid = || AppError::Unavailable("Invalid stored Our Git remote.".into());
+        let mut base = url::Url::parse(remote).map_err(|_| invalid())?;
+        let path = base
+            .path()
+            .strip_suffix(&format!("{full_name}.git"))
+            .filter(|prefix| prefix.ends_with('/'))
+            .ok_or_else(invalid)?
+            .to_owned();
+        base.set_path(&path);
+        Self::at(base)
+    }
+    fn at(base: url::Url) -> AppResult<Self> {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -79,7 +92,7 @@ impl Host {
             .map_err(|e| AppError::Internal(e.into()))?;
         Ok(Self {
             http,
-            origin,
+            base,
             token: credential("STUDIO_OUR_GIT_MERGE_TOKEN")?,
         })
     }
@@ -95,9 +108,13 @@ impl Host {
                 AppError::Unavailable("Invalid Our Git installation credential.".into())
             })?;
         auth.set_sensitive(true);
+        let url = self
+            .base
+            .join(path.trim_start_matches('/'))
+            .map_err(|_| AppError::Invalid("Invalid repository name.".into()))?;
         let mut request = self
             .http
-            .request(method, format!("{}{path}", self.origin))
+            .request(method, url)
             .header(reqwest::header::AUTHORIZATION, auth);
         if let Some(body) = body {
             request = request.json(body);
@@ -139,7 +156,7 @@ impl Host {
             .map_err(|_| AppError::Unavailable("Invalid Our Git response.".into()))
     }
     async fn principal(&self, token: &str) -> AppResult<String> {
-        let value = self.json("/api/v1/me", token).await?;
+        let value = self.json("api/v1/me", token).await?;
         let name = value["principal"].as_str().unwrap_or("");
         if value["anonymous"] != false || value["write"] != true || !literal_principal(name) {
             return Err(AppError::Unavailable(
@@ -367,7 +384,7 @@ async fn converge_one(
     full_name: &str,
     branch: &str,
 ) -> AppResult<(String, Protection)> {
-    let host = Host::new(remote)?;
+    let host = Host::for_remote(remote, full_name)?;
     let principal = host.principal(&host.token).await?;
     let protection = protect(&host, &format!("/{full_name}/api"), branch, &principal).await?;
     Ok((principal, protection))
@@ -418,14 +435,14 @@ pub(super) async fn create(
         return our_git::activate(&state, user, org, project, enrollment, prepared).await;
     }
     let remote = prepared.public.get("remote").expect("validated remote");
-    let host = Host::new(remote)?;
+    let host = Host::new()?;
     let principal = host.principal(&host.token).await?;
     if principal.eq_ignore_ascii_case(&host.principal(&enrollment.token).await?) {
         return Err(AppError::Unavailable(
             "Delivery must use a different Our Git principal from Source.".into(),
         ));
     }
-    let path = format!("/{}/api", enrollment.full_name);
+    let path = format!("{}/api", enrollment.full_name);
     let response = host
         .request(
             Method::PUT,
@@ -577,7 +594,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let host = Host {
             http: reqwest::Client::builder().no_proxy().build().unwrap(),
-            origin,
+            base: url::Url::parse(&format!("{origin}/")).unwrap(),
             token: "source-token".into(),
         };
         (host, puts)
@@ -697,16 +714,16 @@ mod tests {
                 sqlx::query_scalar::<_, Uuid>(&format!("SELECT r.id FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id WHERE {UNCHECKED} ORDER BY r.id"))
                     .fetch_all(&pool).await
             };
-            repository("team/app", format!("{}/team/app.git", host.origin), true, false).await?;
+            repository("team/app", format!("{}team/app.git", host.base), true, false).await?;
             // Its legacy rule names a Source principal Studio has since rotated away from.
             let (rotated_host, rotated_puts) = policy_host(legacy_policy("trunk", "previous-owner")).await;
-            repository("team/app", format!("{}/team/app.git", rotated_host.origin), true, false).await?;
+            repository("team/app", format!("{}team/app.git", rotated_host.base), true, false).await?;
             // An operator changed its policy: it is kept, logged and checked.
             let mut changed = legacy_policy("trunk", "source-owner");
             changed["rules"][1]["name"] = json!("operator-no-force");
             let (changed_host, changed_puts) = policy_host(changed).await;
-            repository("team/app", format!("{}/team/app.git", changed_host.origin), true, false).await?;
-            repository("team/gone", format!("{}/team/gone.git", host.origin), true, false).await?;
+            repository("team/app", format!("{}team/app.git", changed_host.base), true, false).await?;
+            repository("team/gone", format!("{}team/gone.git", host.base), true, false).await?;
             // Created after migration 0121: creation protected it, and it is never read.
             repository("team/new", "http://127.0.0.1:9/team/new.git".into(), true, true).await?;
             // Enrolled, not created: its policy is not Studio's, and it is never read.
@@ -727,7 +744,7 @@ mod tests {
             assert_eq!(unchecked().await?, vec![unreachable], "an unreachable host is retried");
 
             sqlx::query("UPDATE provider_connections SET public_config=$2 WHERE id=$1")
-                .bind(unreachable).bind(json!({"remote":format!("{}/team/app.git", host.origin)}))
+                .bind(unreachable).bind(json!({"remote":format!("{}team/app.git", host.base)}))
                 .execute(&pool).await?;
             sqlx::query("UPDATE our_git_repositories SET full_name='team/app' WHERE id=$1")
                 .bind(unreachable).execute(&pool).await?;

@@ -223,5 +223,20 @@ class ManagedComponentTests(unittest.TestCase):
                 apply(receipt, 'changed-artifact')
 
 
+    def test_staging_under_a_setgid_directory_does_not_mark_the_payload_privileged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'payload'
+            (root / 'bin').mkdir(parents=True)
+            (root / 'bin/tool').write_bytes(b'tool')
+            for directory in (root, root / 'bin'):
+                directory.chmod(0o2750)
+            managed.clear_inherited_setgid(root)
+            for directory in (root, root / 'bin'):
+                self.assertFalse(directory.stat().st_mode & 0o7000, directory)
+            self.assertEqual([path.name for path in managed.producer.files(root)], ['tool'])
+            (root / 'bin/tool').chmod(0o4755)
+            with self.assertRaisesRegex(ValueError, 'privileged mode bits'):
+                managed.producer.files(root)
+
 if __name__ == '__main__':
     unittest.main()

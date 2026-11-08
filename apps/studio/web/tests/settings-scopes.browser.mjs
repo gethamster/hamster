@@ -40,7 +40,6 @@ try {
   const switcher = project.getByRole('combobox', { name: 'Project', exact: true });
   const choose = async (picker, name) => { await picker.click(); await page.getByRole('option', { name, exact: true }).click(); };
   await instance.getByRole('button', { name: 'Integrations', exact: true }).waitFor();
-  await instance.getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
   await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
   await organization.getByRole('button', { name: 'Projects', exact: true }).waitFor();
@@ -52,11 +51,17 @@ try {
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
-  for (const name of ['Source', 'Dependencies', 'Variables and secrets']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
+  for (const name of ['Source', 'Dependencies', 'Variables and secrets', 'Telemetry']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
+  assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Source', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'First project');
   // The project is chosen once, in the nav; no page repeats the choice.
+  assert.equal(await page.locator('.settings-content').getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
+  // Telemetry follows the switcher too, instead of asking for the project again.
+  await project.getByRole('button', { name: 'Telemetry', exact: true }).click();
+  await page.getByRole('heading', { name: 'Telemetry', exact: true }).waitFor();
+  await page.waitForURL(/#settings\/projects\/project-1\/telemetry$/);
   assert.equal(await page.locator('.settings-content').getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
   // Switching project keeps the page, and the link names the project.
   await project.getByRole('button', { name: 'Variables and secrets', exact: true }).click();
@@ -81,7 +86,7 @@ try {
   await pages.click();
   await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
   const options = await page.getByRole('option').allTextContents();
-  assert.equal(options.length, 4 + 4 + 3 + 8);
+  assert.equal(options.length, 4 + 3 + 4 + 8);
   assert.equal(new Set(options).size, options.length);
   assert.ok(options.includes('Source') && options.includes('Project · Source'));
   await page.getByRole('option', { name: 'Project · Variables and secrets', exact: true }).click();
@@ -105,14 +110,14 @@ try {
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await project.count(), 0);
-  // A member who cannot manage the organization keeps the project section with only Dependencies.
+  // A member who cannot manage the organization keeps the project section with only Dependencies and Telemetry.
   session = { ...session, projects, organizations: [{ ...session.organizations[0], canManageOrganization: false }] };
   await open();
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project']);
-  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Dependencies']);
+  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Dependencies', 'Telemetry']);
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
-  assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 1);
+  assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   await choose(switcher, 'Second project');
   await page.getByRole('heading', { name: 'Dependencies', exact: true }).waitFor();
   await page.waitForURL(/#settings\/projects\/project-2\/dependencies$/);

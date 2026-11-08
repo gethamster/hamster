@@ -88,7 +88,11 @@ impl Repository {
                         && url.password().is_none()
                         && url.query().is_none()
                         && url.fragment().is_none()
-                        && url.path() == format!("/{}.git", self.full_name)
+                        && url.path().ends_with(&format!("/{}.git", self.full_name))
+                        && url
+                            .path()
+                            .strip_prefix('/')
+                            .is_some_and(|path| path.split('/').all(safe_component))
                         && !remote.chars().any(char::is_whitespace),
                     "Invalid Our Git remote"
                 );
@@ -167,7 +171,7 @@ async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) ->
             existing == remote,
             "Checkout path belongs to another repository"
         );
-        configure_credential(&target, &remote, &key).await?;
+        configure_checkout(&target, &remote, &key, &input.repository.default_branch).await?;
         return Ok(target);
     }
     // Clone off to the side so an interrupted fetch never leaves a partial checkout.
@@ -196,7 +200,7 @@ async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) ->
         ])
         .arg(&directory);
     git(&mut command).await?;
-    configure_credential(&directory, &remote, &key).await?;
+    configure_checkout(&directory, &remote, &key, &input.repository.default_branch).await?;
     let our_git = matches!(input.repository.provider, Provider::OurGit);
     let author = input
         .git_author
@@ -242,7 +246,13 @@ async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) ->
     }
 }
 
-async fn configure_credential(directory: &Path, remote: &str, key: &str) -> Result<()> {
+async fn configure_checkout(directory: &Path, remote: &str, key: &str, base: &str) -> Result<()> {
+    git(local_git(directory).args([
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        &format!("refs/remotes/origin/{base}"),
+    ]))
+    .await?;
     let config_key = format!("credential.{remote}.helper");
     let helper = format!("!{HELPER} source-credential {key}");
     git(local_git(directory).args(["config", "--replace-all", &config_key, ""])).await?;
@@ -400,7 +410,8 @@ mod tests {
             "Seed",
         ]))
         .await?;
-        let repository = root.join(format!("team/{name}.git"));
+        git(local_git(work.path()).args(["branch", "release"])).await?;
+        let repository = root.join(format!("git/team/{name}.git"));
         std::fs::create_dir_all(repository.parent().context("test repository parent")?)?;
         git(Command::new("git")
             .args(["clone", "--bare"])
@@ -421,8 +432,8 @@ mod tests {
                 provider: Provider::OurGit,
                 repository_id: Uuid::new_v4().to_string(),
                 full_name: format!("team/{name}"),
-                default_branch: "main".into(),
-                remote: Some(format!("{origin}/team/{name}.git")),
+                default_branch: "release".into(),
+                remote: Some(format!("{origin}/git/team/{name}.git")),
             },
             directory: name.into(),
             git_author: None,
@@ -432,6 +443,10 @@ mod tests {
         let first = request("first");
         let path = checkout(&first, thread, workspace.path(), false).await?;
         assert_eq!(std::fs::read_to_string(path.join("source.txt"))?, "first");
+        assert_eq!(
+            git(local_git(&path).args(["symbolic-ref", "refs/remotes/origin/HEAD"])).await?,
+            "refs/remotes/origin/release"
+        );
         std::fs::write(path.join("source.txt"), "uncommitted edit")?;
         assert!(!workspace.path().join("second").exists());
         bare(host.path(), "second").await?;

@@ -489,6 +489,8 @@ async fn authorize_request(
                 action,
             )
             .await?;
+        // A preview port is use: while a tab stays open this is its renewal signal.
+        // `preview::resolve` stamps it too, on a member's open.
         if input.port.is_some() {
             sqlx::query(
                 "UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1",

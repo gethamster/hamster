@@ -42,13 +42,13 @@
       "screenshots"
     ]
   },
-  "content": [
-    {
-      "type": "image",
-      "data": "/9j/4AAQSkZJRg==",
-      "mimeType": "image/jpeg"
-    }
-  ],
+  "content": [],
   "isError": false,
-  "_meta": { "supabuild/card": { "kind": "thread", "title": "Delivery thread" } }
+  "_meta": {
+    "supabuild/card": {
+      "kind": "thread",
+      "title": "Delivery thread"
+    },
+    "supabuild/walkthrough": "{walkthrough}"
+  }
 }

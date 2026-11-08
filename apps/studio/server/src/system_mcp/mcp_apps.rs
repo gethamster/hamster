@@ -314,8 +314,8 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
 /// the change for approval, approving it, or asking the thread for changes. Each is app-only,
 /// on every host that decides on cards, and runs on the member's own policy, as Studio does,
 /// audited as an agent operation. Like `decide_proposal`, none is a `Card` and no `openai/*`
-/// key names it. Submitting and approving also spend the card's one-time approval
-/// (`approvals`), which only the card sees.
+/// key names it. Each also spends the card's one-time approval (`approvals`), which only
+/// the card sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeAction {
     Submit,
@@ -529,8 +529,9 @@ impl ChangeAction {
     }
 
     /// The action's receipt, or its refusal with the path tools' codes, statuses and masking.
-    /// Its `recovery` is the card's wording for the person.
-    pub fn outcome(self, outcome: crate::error::AppResult<Value>) -> Value {
+    /// Its `recovery` is the card's wording for the person; approving a `pull_request` takes
+    /// an organization admin rather than merge access.
+    pub fn outcome(self, pull_request: bool, outcome: crate::error::AppResult<Value>) -> Value {
         let error = match outcome {
             Ok(receipt) => return tools::result(receipt, false),
             Err(error) => error,
@@ -542,6 +543,9 @@ impl ChangeAction {
             _ if expired => "This card was open too long. Try again.",
             (ChangeAction::Submit, "forbidden") => {
                 "You need write access to Git on this project to submit it."
+            }
+            (ChangeAction::Approve, "forbidden") if pull_request => {
+                "Approving a pull request here needs organization admin access in Studio."
             }
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."

@@ -117,7 +117,8 @@ the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay w
 the starter's own checks. Without the method or the port, that member is refused.
 While a preview was used in the last 10 minutes, a
 `team.suspend` is held (`{"held":true}`) for at most 60 minutes; the runtime asks
-again until it is accepted. A runtime that saved no draft (a woken generation runs
+again until it is accepted. Admitting a message to the thread ends the hold, so the
+next idle period starts its own. A runtime that saved no draft (a woken generation runs
 no turn) names no draft checkpoint, and Studio records the one this generation
 observed, else the one the thread last stopped with, refusing when there is
 neither. Every declaration names
@@ -145,7 +146,9 @@ Studio also suspends a completed thread its runtime left running (`idle_one`): o
 70 minutes have passed since both its completion and its last preview use, or once a hold reaches 60 minutes, which Studio
 starts itself for a completed thread in use without one. It names the draft
 checkpoint the thread holds and never invents one: a thread with none is skipped
-once, and if it is still running a period later it is recorded lost and retired.
+once, and if it is still running a period later Studio asks the lifecycle owner to
+retire it (`retire_reason` `no_checkpoint`), revokes its binding and stops its
+previews; its phase stays the owner's.
 Studio serves no preview traffic.
 `thread_screenshot` (`team.screenshot`) sends one walkthrough item for the current
 generation: a PNG of at most 1 MiB at an index from 0 to 7, with a one-line

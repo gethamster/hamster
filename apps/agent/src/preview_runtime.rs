@@ -25,7 +25,7 @@ use std::{
 /// The boot file naming the previews to restore.
 pub const PREVIEWS: &str = "previews.json";
 const LOGS: &str = "/sandbox/.system-minion/previews";
-const READY_WITHIN: Duration = Duration::from_secs(150);
+pub(crate) const READY_WITHIN: Duration = Duration::from_secs(150);
 const READY_PAUSE: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_secs(20);
@@ -138,9 +138,18 @@ async fn restore(
     preview: &Restorable,
     studio: Option<&(StudioClient, &'static Binding)>,
 ) -> anyhow::Result<()> {
-    launch(preview)?;
+    std::fs::create_dir_all(LOGS)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{LOGS}/{}.log", preview.port))?;
+    let mut app = launch(&preview.start, Path::new("/sandbox"), log)
+        .with_context(|| format!("Starting the app for port {}", preview.port))?;
+    tokio::spawn(async move {
+        let _ = app.wait().await;
+    });
     ensure!(
-        ready(preview.port).await,
+        ready(preview.port, &["/"]).await,
         "Nothing answered on port {} within {}s; see {LOGS}/{}.log",
         preview.port,
         READY_WITHIN.as_secs(),
@@ -161,45 +170,33 @@ async fn restore(
     Ok(())
 }
 
-/// Runs the start command detached, in its own process group, with the environment
-/// validation commands get.
-fn launch(preview: &Restorable) -> anyhow::Result<()> {
-    std::fs::create_dir_all(LOGS)?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{LOGS}/{}.log", preview.port))?;
-    let (root, _) = crate::coding::sandbox_dirs();
-    let mut child = tokio::process::Command::new("sh")
+/// Runs the start command in its own process group from `cwd`, with its output in `log`.
+/// The group's id is the child's pid; the caller reaps the child and owns stopping the group.
+pub(crate) fn launch(
+    start: &str,
+    cwd: &Path,
+    log: std::fs::File,
+) -> anyhow::Result<tokio::process::Child> {
+    Ok(crate::sandbox_env::command("sh")
         .arg("-c")
-        .arg(&preview.start)
-        .current_dir("/sandbox")
-        .env_clear()
-        .envs(
-            crate::sandbox_env::environment()
-                .iter()
-                .map(|(k, v)| (k, v)),
-        )
-        .env("PATH", crate::validation::SANDBOX_PATH)
-        .env("HOME", root.join("home"))
-        .envs(crate::sandbox_env::egress_trust(std::env::vars()))
+        .arg(start)
+        .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log)
         .process_group(0)
-        .spawn()
-        .with_context(|| format!("Starting the app for port {}", preview.port))?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    Ok(())
+        .spawn()?)
 }
 
-async fn ready(port: u16) -> bool {
+/// Whether one of `paths` of the app on `port` answers within [`READY_WITHIN`], probed every
+/// [`READY_PAUSE`].
+pub(crate) async fn ready(port: u16, paths: &[&str]) -> bool {
     let deadline = tokio::time::Instant::now() + READY_WITHIN;
     loop {
-        if answers(port).await {
-            return true;
+        for path in paths {
+            if answers(port, path).await {
+                return true;
+            }
         }
         if tokio::time::Instant::now() >= deadline {
             return false;

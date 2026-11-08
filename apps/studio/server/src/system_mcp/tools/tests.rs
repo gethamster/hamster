@@ -161,6 +161,8 @@ fn effect(operation: &str) -> Effect {
         | "memory.recall"
         | "memory.search"
         | "help.get"
+        | "source.get"
+        | "source.repositories"
         | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
@@ -172,6 +174,7 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.decide"
         | "webhook.save"
         | "webhook.remove"
+        | "source.select"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -257,6 +260,7 @@ fn search_and_read_split_queries_from_lookups() {
             "team.answer",
             "chief.update",
             "knowledge.decide",
+            "source.select",
             "webhook.save",
             "memory.remember"
         ]
@@ -599,6 +603,21 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"request":"Add saved carts.","seeds":[D]}),
         ),
         (Verb::Read, "help".into(), None, "help.get", json!({})),
+        (Verb::Read, "source".into(), None, "source.get", json!({})),
+        (
+            Verb::Read,
+            "source/repositories".into(),
+            None,
+            "source.repositories",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "source/repositories".into(),
+            Some("acme/web@main"),
+            "source.select",
+            json!({"body":"acme/web@main"}),
+        ),
         (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
         (
             Verb::Update,
@@ -1169,9 +1188,10 @@ fn results_name_the_fields_agents_and_people_wrote() {
     assert_eq!(
         marked(
             &thread,
-            json!({"threadId":T,"state":"running","progress":"Writing tests","questions":[],"results":[],"validationRuns":null})
+            json!({"threadId":T,"state":"running","progress":"Writing tests","questions":[],"results":[],"validationRuns":null,"previews":[{"name":"web","url":"https://studio.example/sandbox-previews/open/t/3000"}]})
         ),
-        json!(["results", "progress", "questions"])
+        json!(["results", "progress", "questions", "previews"]),
+        "a preview's name is the agent's"
     );
     let ask = call(Verb::Read, &format!("discovery/{I}"), None);
     assert_eq!(
@@ -1436,6 +1456,25 @@ fn a_thread_reads_as_its_next_step_in_words() {
             status("completed", change("pending", false, false)),
             format!(
                 "The change is awaiting approval by someone with merge access: {review}{links}"
+            ),
+        ),
+        (
+            status(
+                "completed",
+                json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
+            ),
+            format!(
+                "The change is awaiting approval by someone with organization admin access in Studio: {review}{links}"
+            ),
+        ),
+        (
+            status(
+                "completed",
+                json!({"provider":"github","state":"pending","canApprove":false,"access":{"approve":true},
+                    "blockers":["Resolve the merge conflict before approving this change."],"studioUrl":review}),
+            ),
+            format!(
+                "Needs attention: Resolve the merge conflict before approving this change. {review}{links}"
             ),
         ),
         (

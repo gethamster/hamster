@@ -45,8 +45,6 @@ use std::{
 };
 use tokio::task::JoinHandle;
 
-/// Port the in-sandbox agent serves on.
-pub(crate) const AGENT_PORT: u16 = 18785;
 const ENTRY: &str = "/usr/local/bin/system-minion-entry";
 
 pub fn main(arguments: &[String]) -> i32 {
@@ -98,7 +96,7 @@ struct Owner {
     ///   generation.
     ///
     /// A healthy answer clears the count.
-    unanswered: HashMap<String, (String, u32)>,
+    counted_losses: HashMap<String, (String, u32)>,
     /// When commands in each environment's sandbox first failed (for example its
     /// supervisor's token went stale on a gateway restart); bounded by STARTUP_WINDOW.
     exec_failing_since: HashMap<String, Instant>,
@@ -210,7 +208,7 @@ enum Readiness {
     Again(anyhow::Error),
 }
 
-/// Whether a reported loss counts toward replacing the sandbox (see `Owner::unanswered`).
+/// Whether a reported loss counts toward replacing the sandbox (see `Owner::counted_losses`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Loss {
     Counted,
@@ -236,7 +234,7 @@ enum InPlace {
 }
 
 impl InPlace {
-    /// `losses` are those `Owner::unanswered` counted against this sandbox. A running
+    /// `losses` are those `Owner::counted_losses` counted against this sandbox. A running
     /// sandbox's entry already consumed a boot (see
     /// `apps/studio/server/examples/thread-minion/entry.sh`), so starting it changes
     /// nothing; it reboots instead.
@@ -409,7 +407,7 @@ impl Owner {
             routes,
             next_check: HashMap::new(),
             starting_since: HashMap::new(),
-            unanswered: HashMap::new(),
+            counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
@@ -909,9 +907,9 @@ impl Owner {
                     let authority = self.authority(thread)?;
                     let mode = self.in_place(thread, running);
                     if mode == InPlace::Replace {
-                        // Repeatedly unanswered while the provider reports it: replace.
+                        // Repeatedly lost while the provider reports it: replace.
                         self.store
-                            .record(json!({"event": "replacing_unanswered", "threadId": thread,
+                            .record(json!({"event": "replacing_lost", "threadId": thread,
                             "sandboxId": sandbox, "generation": generation}));
                         self.placement
                             .delete(&authority, &prior.name, &sandbox)
@@ -956,7 +954,8 @@ impl Owner {
                         Ok(()) => {
                             self.store
                                 .record(json!({"event": "restarted", "threadId": thread,
-                                "sandboxId": sandbox, "generation": generation}));
+                                "sandboxId": sandbox, "generation": generation,
+                                "reboot": true}));
                             return self.start_thread(thread, &sandbox, generation).await;
                         }
                         Err(error) => {
@@ -1330,7 +1329,9 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
-        // The ready marker is uploaded last; the entry consumes this boot once.
+        // binding.json is uploaded first and the ready marker (its generation) last: the
+        // entry consumes a boot once they agree, and discards one that already agrees
+        // when it starts, an earlier generation's upload no entry consumed.
         let (ready, rest) = files.names().split_last().context("boot files")?;
         for file in rest {
             let remote = format!("{BOOT}/{file}");
@@ -1624,7 +1625,7 @@ impl Owner {
             .records
             .get(key)
             .and_then(|record| record.sandbox_id.as_deref());
-        self.unanswered
+        self.counted_losses
             .get(key)
             .filter(|(counted, _)| Some(counted.as_str()) == sandbox)
             .map_or(0, |(_, losses)| *losses)
@@ -1991,7 +1992,7 @@ impl Owner {
                     .is_ok()
                 {
                     self.starting_since.remove(key);
-                    self.unanswered.remove(key);
+                    self.counted_losses.remove(key);
                     return true;
                 }
                 // A probe the gateway or Access declined learned nothing: keep the window.
@@ -2070,7 +2071,7 @@ impl Owner {
     }
 
     /// Reports that an environment System wants serving cannot serve, counting the
-    /// loss against its sandbox when `loss` says so (see `Owner::unanswered`). System
+    /// loss against its sandbox when `loss` says so (see `Owner::counted_losses`). System
     /// fences the generation, revokes its key and asks for the next one, which
     /// recovery brings up. A refusal means System no longer wants it serving.
     async fn lose(
@@ -2085,11 +2086,11 @@ impl Owner {
             && let Some(sandbox) = &record.sandbox_id
         {
             let losses = self
-                .unanswered
+                .counted_losses
                 .get(key)
                 .filter(|(counted, _)| counted == sandbox)
                 .map_or(0, |(_, losses)| *losses);
-            self.unanswered
+            self.counted_losses
                 .insert(key.to_owned(), (sandbox.clone(), losses + 1));
         }
         self.unforward(key).await;
@@ -2150,7 +2151,7 @@ impl Owner {
             authority.clone(),
             record.name.clone(),
             id.clone(),
-            AGENT_PORT,
+            system_identity::AGENT_PORT,
             record.port,
             refused.clone(),
         )
@@ -2160,7 +2161,7 @@ impl Owner {
             authority,
             record.name.clone(),
             id,
-            crate::system_relay::PORT,
+            system_identity::SYSTEM_RELAY_PORT,
             relay_port,
             tunnel::Refused::default(),
         )

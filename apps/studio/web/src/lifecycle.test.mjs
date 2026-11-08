@@ -46,12 +46,6 @@ test('preview findings block release; scope changes route a question',()=>{
  const q=t.lifecycle.questions[0]; t=act(t,'question/answer',{id:q.id,actorId:q.assigneeId,answer:'Proceed with fix'});
  assert.equal(t.lifecycle.release.status,'deploying');
 });
-test('calculator fixture preserves failure and fix while current version is ready',()=>{
- const l=lifecycleFor({...thread,id:'DEMO-CALCULATOR',revision:2});
- assert.equal(l.versions.length,2); assert.equal(l.versions[0].preview.status,'failed');
- assert.equal(l.versions[1].preview.status,'ready'); assert.equal(l.findings[0].status,'resolved');
-});
-
 test('scoped remediation creates a new reviewable version; scope changes cannot auto fix',()=>{
  let t=act(thread,'finding/add',{id:'f',title:'Decimals',stage:'preview'});
  t=act(t,'finding/fix',{id:'f'}); assert.equal(t.lifecycle.currentVersionId,'v2');
@@ -83,11 +77,10 @@ test('new versions inherit unresolved gates without rewriting original attributi
  assert.equal(t.lifecycle.release.status,'deploying');
 });
 
-test('legacy non-calculator prototypes remain viewable without invented calculator checks',()=>{
+test('legacy prototypes remain viewable with a local preview check',()=>{
  const l=lifecycleFor({...thread,phase:'prototype',previewKind:'notes'});
  assert.equal(l.versions[0].preview.status,'ready');
  assert.equal(l.versions[0].preview.checks[0].label,'Local preview available');
- assert.equal(l.versions[0].preview.checks[0].evidence.includes('Calculator'),false);
 });
 
 test('receipts require exact version and answer events retain original question version',()=>{
@@ -102,13 +95,13 @@ test('receipts require exact version and answer events retain original question 
 
 test('verified lifecycle observations stay attached across another revision', async () => {
  const {addReleaseSignal}=await import('./release-signals.mjs');
- let t={...thread,id:'DEMO-CALCULATOR',phase:'prototype',members:thread.members.slice(0,1),records:{releases:[]}};
+ let t={...thread,phase:'prototype',members:thread.members.slice(0,1),records:{releases:[]}};
  t=updateLifecycle(t,{type:'review/record',actorId:'owner',decision:'approved'});
  t=act(t,'release/deployed'); t=act(t,'release/verify',{passed:true});
  assert.equal(t.lifecycle.release.status,'verified');
  t=addReleaseSignal(t,'Keyboard input worked.');
  const original=t.records.signals[0];
- assert.equal(original.versionId,'v2');
+ assert.equal(original.versionId,'v1');
  t=updateLifecycle(t,{type:'version/create',description:'A new request'});
- assert.equal(t.records.signals[0].versionId,'v2');
+ assert.equal(t.records.signals[0].versionId,'v1');
 });

@@ -82,7 +82,15 @@ try {
   await invite.getByLabel('Identity user ID', { exact: true }).fill('existing-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Revoke invitation', exact: true }).click();
+  const revokeInvitation = page.getByRole('button', { name: 'Revoke invitation', exact: true });
+  await revokeInvitation.click();
+  const confirmRevoke = page.getByRole('region', { name: 'Revoke invitation for invited@example.test', exact: true });
+  await confirmRevoke.waitFor();
+  assert.equal(writes.filter(write => write.method === 'DELETE').length, 0, 'The first click on Revoke invitation only asks for confirmation');
+  await page.keyboard.press('Escape');
+  await confirmRevoke.waitFor({ state: 'detached' });
+  await revokeInvitation.click();
+  await confirmRevoke.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByText('No pending invitations', { exact: true }).waitFor();
   await capture('people-invitations');
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
@@ -131,7 +139,7 @@ try {
   assert.equal(await navigation.getByRole('button', { name: 'People', exact: true }).count(), 0);
   assert.equal(await navigation.getByRole('button', { name: 'Sign-in', exact: true }).count(), 0);
   assert.equal(await navigation.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
-  await page.getByRole('region', { name: 'Instance settings', exact: true }).getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
+  await page.getByRole('dialog').getByRole('region', { name: 'Project', exact: true }).getByRole('button', { name: 'Telemetry', exact: true }).waitFor();
   await page.getByRole('region', { name: 'Instance settings', exact: true }).getByRole('button', { name: 'Updates', exact: true }).waitFor();
   assert.equal(writes.filter(write => write.path.includes('/users/') && write.path.endsWith('/active')).length, 0, 'Only one membership mutation path is used');
   assert.deepEqual(writes.filter(write => write.path.endsWith('/members/member')).map(write => write.body), [{ active: false }, { active: true }]);

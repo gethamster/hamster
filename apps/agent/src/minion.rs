@@ -92,6 +92,30 @@ pub fn binding() -> anyhow::Result<Option<&'static Binding>> {
     Ok(loaded()?.map(|loaded| &loaded.binding))
 }
 
+/// The bound agent's health route: it answers the [`Health`] (binding id and
+/// generation) of the binding this process loaded, and 404 without one. The lifecycle
+/// owner still reads the consumed `current/binding.json` today; it moves to this route
+/// once every thread image serves it.
+pub const HEALTH_PATH: &str = "/internal/minion/health";
+
+/// What [`HEALTH_PATH`] answers. The owner and the thread image deploy separately,
+/// so a field an image adds later must never fail an owner that reads it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    pub binding_id: uuid::Uuid,
+    pub generation: u64,
+}
+
+impl From<&Binding> for Health {
+    fn from(binding: &Binding) -> Self {
+        Self {
+            binding_id: binding.binding_id,
+            generation: binding.generation,
+        }
+    }
+}
+
 pub fn active() -> bool {
     std::env::var_os(CONFIG_ENV).is_some()
 }
@@ -158,9 +182,13 @@ pub fn validate_startup() -> anyhow::Result<()> {
         std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref() == Ok("process"),
         "Thread minions use their own prepared environment as the working copy"
     );
-    let tools = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
+    gateway_relay(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)
+}
+
+/// Sandbox callbacks reach Studio only through the gateway relay on guest loopback.
+fn gateway_relay(tools: &str) -> anyhow::Result<()> {
     ensure!(
-        tools.as_str() == "http://127.0.0.1:18786/",
+        url::Url::parse(tools)?.as_str() == crate::system_relay::url(),
         "Sandbox callbacks must use the OpenShell gateway relay"
     );
     Ok(())
@@ -206,6 +234,16 @@ pub fn operation_lease() -> anyhow::Result<Box<dyn adam::sandbox::SandboxOperati
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn startup_admits_only_the_gateway_relay() {
+        gateway_relay(&crate::system_relay::url()).unwrap();
+        let other = format!(
+            "http://127.0.0.1:{}/",
+            system_identity::SYSTEM_RELAY_PORT + 1
+        );
+        assert!(gateway_relay(&other).is_err());
+    }
 
     fn write(dir: &std::path::Path, generation: u64) -> PathBuf {
         let path = dir.join("binding.json");

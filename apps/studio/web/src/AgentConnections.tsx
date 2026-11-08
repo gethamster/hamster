@@ -7,6 +7,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { LoadingPulse } from './components/LoadingPulse';
@@ -16,6 +17,7 @@ import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess,
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
+import { singleFlight } from './single-flight.mjs';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -56,17 +58,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    // A list slower than the poll interval is not requested again until it answers.
-    let pending = false;
-    const load = async () => {
-      if (pending) return;
-      pending = true;
+    const load = singleFlight(async () => {
       try {
         await refresh(controller.signal);
       } catch (failure) {
         if (!controller.signal.aborted) setError((failure as Error).message);
-      } finally { pending = false; }
-    };
+      }
+    });
     void load();
     const timer = window.setInterval(() => { if (!document.hidden && !mutating.current) void load(); }, 10000);
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
@@ -135,21 +133,18 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       <h3 className="font-medium">Webhook</h3>
       <AgentWebhook connectionId={connection.id} initial={webhook} onClose={close} />
     </section>;
-    const revoke = mode === 'revoke';
-    return <section aria-label={revoke ? 'Revoke access' : 'Replace token'} data-tone={revoke ? 'destructive' : undefined} className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
-      <h3 className="font-medium">{revoke ? 'Revoke access' : 'Replace token'}</h3>
-      <p className="text-muted-foreground">{revoke
-        ? `${connection.label} loses access to ${connection.projectName}. The token stops working and Studio stops sending events. You cannot undo this.`
-        : 'Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.'}</p>
+    if (mode === 'revoke') return <ConfirmInline label={`Revoke ${connection.label}`}
+      message={`Revoke ${connection.label}? It loses access to ${connection.projectName}. The token stops working and Studio stops sending events. You cannot undo this.`}
+      confirmLabel="Revoke access" busy={busy} onCancel={close} onConfirm={() => void act(async () => {
+        try { await revokeAgentAccess(connection.id); }
+        catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${(failure as Error).message}`); }
+        if (mounted.current) close(); await refresh();
+      })} />;
+    return <section aria-label="Replace token" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
+      <h3 className="font-medium">Replace token</h3>
+      <p className="text-muted-foreground">Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.</p>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant={revoke ? 'destructive' : 'default'} disabled={busy} onClick={() => void act(async () => {
-          if (revoke) {
-            try { await revokeAgentAccess(connection.id); }
-            catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${(failure as Error).message}`); }
-            if (mounted.current) close(); await refresh();
-          }
-          else { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }
-        })}>{revoke ? 'Revoke access' : 'Replace token'}</Button>
+        <Button size="sm" disabled={busy} onClick={() => void act(async () => { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); })}>Replace token</Button>
         <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={close}>Cancel</Button>
       </div>
     </section>;

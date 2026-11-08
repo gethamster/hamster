@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { post, request } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
+import { LoadingPulse } from "./components/LoadingPulse";
 
 type Preparation = {
   repositoryId: string;
@@ -47,7 +48,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
     <p className="text-sm text-muted-foreground">Dependencies are prepared automatically for new threads. Threads can install normally while preparation runs.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
-    {!listing && !error && <p role="status">Loading…</p>}
+    {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
     {listing && !listing.available && <p>Preparation is unavailable. Threads install dependencies normally.</p>}
     {listing?.available && listing.preparations.length === 0 && <p>Waiting for a linked repository with supported dependency files.</p>}
     {listing?.preparations.map(item => {

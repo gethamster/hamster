@@ -564,6 +564,41 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         );
         tx.rollback().await?;
     }
+    // A hold that lapsed without a suspension (a delivery ran a turn instead) does not
+    // carry into the next idle period: once the thread runs again, a member using its
+    // preview holds the next request for a fresh 60 minutes.
+    let mut tx = pool.begin().await?;
+    used(1, 61).execute(&mut *tx).await?;
+    assert!(admission_ready(&mut tx, t.thread).await?);
+    assert!(
+        request_suspension(&mut tx, &gen1, &request).await?,
+        "a delivered turn ends the earlier hold"
+    );
+    tx.rollback().await?;
+    // A request racing that admission is held without starting a hold: waiting on the
+    // admission would start one as the turn starts, which a long turn then outlasts.
+    used(1, 61).execute(pool).await?;
+    let mut admitting = pool.begin().await?;
+    assert!(admission_ready(&mut admitting, t.thread).await?);
+    let mut tx = pool.begin().await?;
+    let racing = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        request_suspension(&mut tx, &gen1, &request),
+    )
+    .await;
+    assert!(
+        matches!(racing, Ok(Ok(true))),
+        "a request racing an admission is held: {racing:?}"
+    );
+    tx.commit().await?;
+    admitting.commit().await?;
+    let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(t.thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(hold, None, "the turn starts with no hold");
     // While held, the runtime has reported suspending, but the workspace reads as
     // held for the preview, not as pausing.
     let observed: Option<Value> =
@@ -777,6 +812,50 @@ pub(super) async fn woken(
         wants("retire", "suspended"),
         "and the owner deletes its sandbox"
     );
+    // A failed thread's previews follow the same retention as a completed one's.
+    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        stopped,
+        "a failed thread idle 14 days opens no preview"
+    );
+    assert!(
+        matches!(
+            resolve(state, runner, t.thread, 3000).await,
+            Err(AppError::NotFound)
+        ),
+        "and its link no longer wakes it"
+    );
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(used)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        cards(state, t, runner).await?,
+        SLEEPING,
+        "a failed thread used within 14 days keeps every preview's link"
+    );
+    assert_eq!(
+        resolve(state, runner, t.thread, 3000).await?["ready"],
+        false
+    );
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended"),
+        "and opening one wakes it"
+    );
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
     sqlx::query(
         "UPDATE team_delivery_environments SET phase='lost',last_preview_at=$2 WHERE thread_id=$1",
     )
@@ -893,13 +972,6 @@ pub(super) async fn runtime_after_wake(
         .bind(t.conversation)
         .execute(pool)
         .await?;
-    // SAFETY: this ignored contract test runs alone in its own process invocation.
-    unsafe {
-        std::env::set_var(
-            "STUDIO_SANDBOX_PREVIEW_URL",
-            "http://sandbox-preview.contract",
-        )
-    };
     let declared = declare(3000, "p-wake");
     // A generation that does not match is refused by the handler, after authority.
     let suspend = json!({"operationId":"runtime-suspend","generation":winner["generation"].as_i64().unwrap() + 1,
@@ -930,7 +1002,6 @@ pub(super) async fn runtime_after_wake(
             );
         }
     }
-    unsafe { std::env::remove_var("STUDIO_SANDBOX_PREVIEW_URL") };
     sqlx::query("UPDATE agent_conversations SET harness_session_id='minion-session' WHERE id=$1")
         .bind(t.conversation)
         .execute(pool)

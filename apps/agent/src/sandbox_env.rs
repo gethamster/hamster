@@ -1,5 +1,6 @@
-//! Writable toolchain and dependency cache locations for every thread.
-use std::sync::OnceLock;
+//! Writable toolchain and dependency cache locations for every thread, and the environment
+//! the commands the agent runs in the sandbox start with.
+use std::{path::Path, sync::OnceLock};
 
 /// Variables naming the sandbox's egress proxy and the CA its TLS inspection uses.
 /// Commands that start with a cleared environment keep these from the agent's own,
@@ -95,6 +96,35 @@ pub fn environment() -> &'static [(String, String)] {
     })
 }
 
+/// The environment of a command started with a cleared one: the [`DEFAULTS`], `HOME` when
+/// given, and the egress proxy and CA from `agent` (normally `std::env::vars()`). Callers add
+/// what only they set, such as a pinned `PATH` or `CI=1`. The sandbox backend keeps only
+/// PATH, LANG, LC_ALL, TERM and TMPDIR, and uid 10001 has no passwd entry, so without these
+/// pnpm aborts with no home directory and no download gets past the proxy.
+pub fn command_env(
+    home: Option<&Path>,
+    agent: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    environment()
+        .iter()
+        .cloned()
+        .chain(home.map(|home| ("HOME".to_owned(), home.display().to_string())))
+        .chain(egress_trust(agent))
+        .collect()
+}
+
+/// `program` with the environment validation commands get: [`command_env`] with the coding
+/// `HOME`, and `PATH` pinned to [`crate::validation::SANDBOX_PATH`].
+pub(crate) fn command(program: &str) -> tokio::process::Command {
+    let (root, _) = crate::coding::sandbox_dirs();
+    let mut command = tokio::process::Command::new(program);
+    command
+        .env_clear()
+        .envs(command_env(Some(&root.join("home")), std::env::vars()))
+        .env("PATH", crate::validation::SANDBOX_PATH);
+    command
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +158,34 @@ mod tests {
                 ("YARN_HTTPS_PROXY", "http://p"),
             ])
         );
+    }
+
+    #[test]
+    fn a_sandbox_command_gets_the_defaults_its_home_and_only_the_egress_trust() {
+        let pairs = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(k, val)| (k.to_string(), val.to_string()))
+                .collect::<Vec<_>>()
+        };
+        let agent = pairs(&[
+            ("HOME", "/agent"),
+            ("PATH", "/agent/bin"),
+            ("HTTPS_PROXY", "http://egress:3128"),
+            ("GITHUB_INSTALLATION_TOKEN", "secret"),
+        ]);
+        let expected = |home: &[(&str, &str)]| {
+            let mut expected = environment().to_vec();
+            expected.extend(pairs(home));
+            expected.extend(pairs(&[
+                ("HTTPS_PROXY", "http://egress:3128"),
+                ("YARN_HTTPS_PROXY", "http://egress:3128"),
+            ]));
+            expected
+        };
+        assert_eq!(
+            command_env(Some(Path::new("/sandbox/.coding/home")), agent.clone()),
+            expected(&[("HOME", "/sandbox/.coding/home")])
+        );
+        assert_eq!(command_env(None, agent), expected(&[]));
     }
 }

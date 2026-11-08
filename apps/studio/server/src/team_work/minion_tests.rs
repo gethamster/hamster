@@ -48,6 +48,11 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
         std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
+        // The installation offers previews, so a minion may declare one (`team.preview`).
+        std::env::set_var(
+            "STUDIO_SANDBOX_PREVIEW_URL",
+            "http://sandbox-preview.contract",
+        );
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();
@@ -1734,7 +1739,7 @@ async fn superseded_chain(
             && last.contains("restored from the code checkpoint")
             && last.contains("restarted in place")
             && last.contains("Capture window: unknown"),
-        "every unsent recovery since the last notice sent: {last}"
+        "the notice covers every earlier loss in the fold: {last}"
     );
     let progress: String = sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")
         .bind(thread)
@@ -2313,30 +2318,73 @@ async fn backstopped(
         .is_err(),
         "nothing observed or recorded: refused, never invented"
     );
+    tx.rollback().await?;
     // Still running a backstop period after its skip, the unobserved thread is retired,
     // not left up: a completed thread's code is on its pull request branch, and
-    // suspending needs a checkpoint Studio will not invent.
+    // suspending needs a checkpoint Studio will not invent. Its sandbox is healthy, so
+    // the backstop requests the retire by name and leaves the phase alone: `lost`
+    // stays the owner's observation that a sandbox stopped serving.
+    let opens = |thread: Uuid| async move {
+        Ok::<_, anyhow::Error>(
+            crate::team_work::preview::list(state, actor, org, thread)
+                .await?
+                .iter()
+                .any(|p| p["active"] == true),
+        )
+    };
+    let mut tx = pool.begin().await?;
+    crate::team_work::preview::record(
+        &mut tx,
+        &live,
+        &json!({"operationId":"p-1","port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"}),
+    )
+    .await?;
+    tx.commit().await?;
+    assert!(opens(unobserved).await?, "its running preview opens");
     sqlx::query("UPDATE audit_events SET created_at=created_at-interval '71 minutes' WHERE resource_id=$1 AND action='thread.idle_backstop_skipped'")
         .bind(unobserved)
         .execute(pool)
         .await?;
     assert!(idle_one(state).await?);
     assert!(!idle_one(state).await?);
-    let revoked: String = sqlx::query_scalar(
-        "SELECT state FROM team_delivery_bindings WHERE thread_id=$1 AND generation=1",
+    let retiring: (String, Option<String>, Option<String>, String) = sqlx::query_as(
+        "SELECT e.phase,e.retire_reason,e.lost_reason,b.state FROM team_delivery_environments e JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=1 WHERE e.thread_id=$1",
     )
     .bind(unobserved)
     .fetch_one(pool)
     .await?;
     assert_eq!(
-        (phase(unobserved).await?, revoked),
-        ("lost".into(), "revoked".into())
+        retiring,
+        (
+            "active".into(),
+            Some("no_checkpoint".into()),
+            None,
+            "revoked".into()
+        ),
+        "retire requested with its reason, never recorded lost"
     );
     assert_eq!(
         desired_of(state, unobserved).await?,
-        wants("retire", "lost"),
+        wants("retire", "active"),
         "a thread Studio cannot suspend is retired"
     );
+    assert!(
+        !opens(unobserved).await?,
+        "a retiring thread's previews stop"
+    );
+    // Recent use starts no hold on it: nothing is pausing, it is being deleted.
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1")
+        .bind(unobserved)
+        .execute(pool)
+        .await?;
+    assert!(!idle_one(state).await?);
+    let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(unobserved)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(hold, None, "a retiring thread holds no suspension");
     Ok(())
 }
 

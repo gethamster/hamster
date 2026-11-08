@@ -33,7 +33,7 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
 /// Whether the gateway or Access declined the call for its own reasons (an admission
 /// or rate limit, or an overloaded or unreachable service) rather than anything about
 /// the sandbox. Such a failure is retried under backoff and is never evidence that the
-/// sandbox cannot serve (see `Owner::unanswered`).
+/// sandbox cannot serve (see `Owner::counted_losses`).
 pub(super) fn refused_by_caller(error: &anyhow::Error) -> bool {
     // Every OpenShell refusal carries the marker (`openshell::rpc::status_error`), and
     // `downcast_ref` also finds it attached as context.

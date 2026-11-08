@@ -299,7 +299,7 @@ fn native_assertion(
     Ok(claims)
 }
 
-/// `runtime`: the call is for one of [`crate::team_work::minion::RUNTIME_CAPABILITIES`]
+/// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
 /// and was verified against the binding key of its thread's current generation, so it
 /// is admitted without the conversation's current harness session. The runtime makes
 /// these calls outside any turn, after a wake has ended that session. Its boot client
@@ -666,7 +666,7 @@ async fn native_operation(
         state
     };
     let runtime = minion.is_some()
-        && crate::team_work::minion::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
+        && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
     let mut context = native_context(
         &state,
         &claims,

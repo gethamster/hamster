@@ -40,8 +40,8 @@ pub(super) fn resolve(
         || remote.password().is_some()
         || remote.query().is_some()
         || remote.fragment().is_some()
-        || parts.len() != 2
-        || !parts[1].ends_with(".git")
+        || parts.len() < 2
+        || !parts.last().is_some_and(|part| part.ends_with(".git"))
         || parts.iter().any(|part| {
             part.is_empty()
                 || [".", "..", ".git"].contains(part)

@@ -3,6 +3,7 @@ use crate::contracts::ExecutionContext;
 use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use system_identity::RUNTIME_CAPABILITIES;
 
 /// A definitive capability response, distinguished from an uncertain transport failure.
 #[derive(Debug)]
@@ -274,11 +275,6 @@ pub struct StudioClient {
     /// `Some` for the runtime's own calls outside a model turn: only these capabilities.
     allowed: Option<&'static [&'static str]>,
 }
-
-/// What the runtime calls outside a model turn: re-declaring restored previews, and the
-/// idle suspension with its code checkpoint. Studio admits the same ones without a session
-/// (its `team_work::minion::RUNTIME_CAPABILITIES`, whose test reads this line).
-pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
 #[derive(Serialize)]
 struct Assertion<'a> {
@@ -732,7 +728,7 @@ mod capability_result_tests {
 
 #[cfg(test)]
 mod runtime_scope_tests {
-    use super::{RUNTIME_CAPABILITIES, StudioClient};
+    use super::StudioClient;
     use serde_json::json;
 
     #[tokio::test]
@@ -745,10 +741,6 @@ mod runtime_scope_tests {
                 "{capability} must be refused locally, got: {error:#}"
             );
         }
-        assert_eq!(
-            RUNTIME_CAPABILITIES,
-            ["team.preview", "team.code_checkpoint", "team.suspend"]
-        );
     }
 }
 

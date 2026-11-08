@@ -715,12 +715,20 @@ impl ZitadelClient {
                 "Token exchange is unavailable.",
             )
         })?;
-        if value["token_type"] != "Bearer"
-            || value["issued_token_type"] != "urn:ietf:params:oauth:token-type:jwt"
-        {
+        // A missing field is an unusable reply, waited out like an undecodable one. A token of
+        // another type is the issuer's answer, final as in `system_identity` `exchange`.
+        let (Some(token), Some(token_type), Some(issued_token_type)) = (
+            value["access_token"].as_str(),
+            value["token_type"].as_str(),
+            value["issued_token_type"].as_str(),
+        ) else {
             return Err(unusable());
+        };
+        if !token_type.eq_ignore_ascii_case("bearer")
+            || issued_token_type != "urn:ietf:params:oauth:token-type:jwt"
+        {
+            return Err(AppError::Forbidden);
         }
-        let token = value["access_token"].as_str().ok_or_else(unusable)?;
         let now = chrono::Utc::now().timestamp().max(0) as u64;
         let verified = system_identity::verify(
             token,
@@ -2178,15 +2186,29 @@ mod token_request_tests {
         assert!(matches!(error, AppError::Unavailable(_)), "{error:?}");
     }
 
-    /// A 200 whose JSON lacks the token, or names another token type, is a reply the agent
-    /// cannot use, as an undecodable one is: unavailable, which the owner waits out.
+    /// A 200 whose JSON lacks the token is a reply the agent cannot use, as an undecodable
+    /// one is: unavailable, which the owner waits out. A token of another type is the
+    /// issuer's answer: forbidden, as `system_identity` treats it.
     #[tokio::test]
-    async fn a_token_exchange_reply_of_the_wrong_shape_is_unavailable() {
+    async fn a_token_exchange_reply_missing_the_token_is_unavailable_and_another_type_forbidden() {
         let principal = system_identity::Principal::new("http://identity.test", "agent").unwrap();
-        for body in [
-            r#"{"token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
-            r#"{"access_token":"token","token_type":"N_A","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
-            r#"{"access_token":"token","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}"#,
+        for (body, unavailable) in [
+            (
+                r#"{"token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
+                true,
+            ),
+            (
+                r#"{"access_token":"token","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
+                true,
+            ),
+            (
+                r#"{"access_token":"token","token_type":"N_A","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}"#,
+                false,
+            ),
+            (
+                r#"{"access_token":"token","token_type":"Bearer","issued_token_type":"urn:ietf:params:oauth:token-type:access_token"}"#,
+                false,
+            ),
         ] {
             let error = replying(200, body)
                 .await
@@ -2199,10 +2221,14 @@ mod token_request_tests {
                 )
                 .await
                 .unwrap_err();
-            assert!(
-                matches!(error, AppError::Unavailable(_)),
-                "{body}: {error:?}"
-            );
+            if unavailable {
+                assert!(
+                    matches!(error, AppError::Unavailable(_)),
+                    "{body}: {error:?}"
+                );
+            } else {
+                assert!(matches!(error, AppError::Forbidden), "{body}: {error:?}");
+            }
         }
     }
 

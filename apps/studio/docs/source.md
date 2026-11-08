@@ -5,8 +5,8 @@ Managed Releases remains optional and does not authorize source access.
 
 In Settings, **Instance → Integrations** manages shared GitHub App connections.
 The **Project** section follows Instance: its switcher picks one project, and
-Source, Sandbox snapshot, and Variables and secrets apply to that project.
-Members who cannot administer the organization see only Sandbox snapshot.
+Source, Dependencies, Variables and secrets, and Telemetry apply to that project.
+Members who cannot administer the organization see only Dependencies and Telemetry.
 Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 

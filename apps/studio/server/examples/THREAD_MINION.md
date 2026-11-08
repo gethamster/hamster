@@ -38,6 +38,18 @@ records `stopped`. Each wake activates the next System generation; System refuse
 stale or concurrent activations, and the owner holds an exclusive lock on its
 runtime so a second owner cannot start.
 
+After each provider start the owner uploads the generation's boot: `binding.json`
+first, the ready marker (the generation) last. The sandbox entry
+(`thread-minion/entry.sh`) consumes a boot once the two agree. A boot that already
+agrees when the entry starts is an earlier generation's upload that no entry
+consumed, so the entry discards it; an upload still in progress is kept. The
+agent's `/internal/minion/health` route reports the binding it loaded. The owner
+reports a generation ready only when the binding the entry moved into
+`current/binding.json` is the generation's own; otherwise it clears the unconsumed
+`boot/` and reports the generation lost. Both checks exist for now: thread images
+older than the route cannot answer it, so the owner moves to the route only once
+every thread image serves it.
+
 ## Run it
 
 `cargo dev` (see `apps/cli/README.md`) builds the images and runs the whole stack,
@@ -195,9 +207,10 @@ commit. The eval is `apps/agent/evals/thread_code_recovery.rs`.
 
 A continuation names the recovery it reports (`team_deliveries.recovery_generation`,
 a foreign key to `team_delivery_recoveries`); no other delivery has one. Deliveries
-inserted before migration 0117 carry none until Studio links them after it starts
-(`team_work::link_continuations`); until then an unsent one is not superseded or
-folded. The order for retiring the old key is in `apps/studio/AGENTS.md` (Database).
+inserted before migration 0117 carry none until Studio links them, which it does
+automatically on every start (`team_work::link_continuations`); until then an unsent
+one is not superseded or folded. Why the linking stays is in `apps/studio/AGENTS.md`
+(Database).
 
 A thread has at most one pending replacement continuation, besides one a
 dispatch is already sending: that one keeps its row lock (`SKIP LOCKED`) and,

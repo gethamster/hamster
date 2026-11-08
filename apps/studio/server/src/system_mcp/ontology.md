@@ -48,6 +48,9 @@ person asks to share feedback with this project.
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
+- **Start delivery in the project.** A thread can start with an empty workspace and check
+  out any project repository it is authorized to use when it needs one. Use `read source`
+  for repository and coding subscription setup when the work needs them.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -117,7 +120,21 @@ doing the work.
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
 | delete | `threads/<threadId>?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, its sandbox is deleted (work not pushed is lost), and it takes no more messages, answers or retries. Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
-Threads can't be created here. To start one, `create discovery`.
+To start a thread, `create discovery` with the delivery request in the body.
+
+## source
+
+The project's connected repositories and their base branches. Chief can research them
+with the conversation's permissions, and threads can check them out as needed. An
+organization admin connects source in Studio at `studioUrl` and can also choose GitHub
+repositories here. Each member connects their own coding subscription (Claude Code or
+Codex) to run coding sessions.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `source` | none | Shows that a thread can start (`ready`) and reports setup options in `nextStep`. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured`, `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
+| read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories Studio's GitHub App can access, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. `notGranted` lists selected repositories GitHub no longer grants and `unreachableAccounts` lists accounts that didn't answer. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's selected GitHub repositories with this list, from one account, at most 10, each branch checked to exist. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
 ## knowledge
 

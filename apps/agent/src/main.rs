@@ -188,6 +188,13 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_workspace_minion_serves_its_binding_health() {
+        assert!(super::serves_minion_health(
+            ADAM_MANIFEST.nodes[0].modules.iter().map(|m| (m.export)())
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -247,4 +254,26 @@ mod delivery_tests {
             );
         }
     }
+
+    #[test]
+    fn a_thread_minion_serves_its_binding_health() {
+        assert!(super::serves_minion_health(
+            ADAM_MANIFEST.nodes[0].modules.iter().map(|m| (m.export)())
+        ));
+    }
+}
+
+/// Whether a manifest's exports serve `GET` on the minion health route
+/// (`system_agent::minion::HEALTH_PATH`), which answers the loaded binding.
+#[cfg(test)]
+fn serves_minion_health(mut exports: impl Iterator<Item = adam::Export>) -> bool {
+    exports.any(|export| {
+        let adam::Export::Channel(channel) = export else {
+            return false;
+        };
+        channel.describe().routes.iter().any(|route| {
+            route.path == system_agent::minion::HEALTH_PATH
+                && route.method == adam::channel::ChannelRouteMethod::Get
+        })
+    })
 }
