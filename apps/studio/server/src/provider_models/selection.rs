@@ -27,12 +27,25 @@ async fn private_thread(state: &AppState, context: &ExecutionContext) -> AppResu
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
         .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&state.pool).await?)
 }
+async fn personal_chief(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?)
+}
+
+/// The public installation fallback, from the same validated native configuration.
+pub(super) fn installation_default() -> AppResult<Option<Value>> {
+    Ok(crate::model_access::vertex::from_env()?.map(|config| {
+        json!({"provider":"vertex","modelId":config.binding.model_id,"source":"installation"})
+    }))
+}
+
 pub(crate) async fn selected(
     state: &AppState,
     context: &ExecutionContext,
     specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
-    let private = private_thread(state, context).await?;
+    let delivery = private_thread(state, context).await?;
+    let private = delivery || personal_chief(state, context).await?;
     let role = if let Some(specialist) = specialist {
         match specialist {
             "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
@@ -41,7 +54,7 @@ pub(crate) async fn selected(
             "delivery-steward" => "delivery",
             _ => return Err(AppError::Forbidden),
         }
-    } else if private {
+    } else if delivery {
         "delivery"
     } else {
         "system"
@@ -88,16 +101,20 @@ pub(super) async fn for_scope(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
         ));
     }
-    if crate::model_access::vertex::from_env()?.is_some_and(|cfg| cfg.brokered)
+    if (crate::model_access::vertex::from_env()?.is_some_and(|cfg| cfg.brokered)
         || (crate::model_access::vertex::from_env()?.is_none()
-            && crate::model_access::config::from_env()?.is_some())
+            && crate::model_access::config::from_env()?.is_some()))
+        && (!matches!(
+            library.as_str(),
+            "openrouter" | "tuara" | "openai" | "anthropic"
+        ) || studio_core::env::var_os("STUDIO_PROVIDER_CREDENTIALS_CONFIG").is_none())
     {
         return Err(AppError::Unavailable("This installation's hosted model transport does not support the selected provider yet.".into()));
     }
     let provider = compatible(&library).ok_or(AppError::Forbidden)?;
     Ok(Some(Selection {
         provider: provider.into(),
-        context_window_tokens: super::catalog::advertised_window(provider, &model).await,
+        context_window_tokens: None,
         model_id: model,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
@@ -115,7 +132,11 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    let selection = selected(state, context, specialist).await?;
+    let mut selection = selected(state, context, specialist).await?;
+    if let Some(selected) = &mut selection {
+        selected.context_window_tokens =
+            super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
+    }
     // An agent names its packaged model so the window follows what that model advertises
     // when no Settings choice applies.
     let packaged = &args["model"];
@@ -146,4 +167,65 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
                 && !model.contains(':')
                 && (library != "gcp" || model == "gemini-4-argon")
         }
+}
+
+/// Recheck the same selection and lock its credential record through admission.
+pub(crate) async fn authorize_selected(
+    state: &AppState,
+    context: &ExecutionContext,
+    conn: &mut sqlx::PgConnection,
+    expected: &Selection,
+    specialist: Option<&str>,
+) -> AppResult<()> {
+    let current = selected(state, context, specialist)
+        .await
+        .map_err(authorization_error)?;
+    if current.as_ref().is_none_or(|c| {
+        c.connection_id != expected.connection_id
+            || c.connection_revision != expected.connection_revision
+            || c.model_id != expected.model_id
+            || c.provider != expected.provider
+    }) {
+        return Err(AppError::Forbidden);
+    }
+    let live: bool = sqlx::query_scalar("SELECT state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
+        .bind(expected.connection_id).bind(expected.connection_revision).fetch_one(conn).await?;
+    if !live {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+pub(crate) async fn authorize_call(
+    state: &AppState,
+    context: &ExecutionContext,
+    conn: &mut sqlx::PgConnection,
+    row: &PgRow,
+) -> AppResult<()> {
+    let scope: Value = row.get("scope");
+    let current = selected(state, context, scope["specialist"].as_str())
+        .await
+        .map_err(authorization_error)?
+        .ok_or(AppError::Forbidden)?;
+    if row.get::<String, _>("tenant_id") != tenant()?
+        || Some(current.connection_id) != row.get::<Option<Uuid>, _>("provider_connection_id")
+        || current.connection_revision != row.get::<i64, _>("connection_revision")
+        || current.wire_provider() != row.get::<String, _>("provider")
+        || current.model_id != row.get::<String, _>("model_id")
+    {
+        return Err(AppError::Forbidden);
+    }
+    let live: bool = sqlx::query_scalar("SELECT state='active' AND selected AND revision=$2 FROM provider_connections WHERE id=$1 FOR SHARE")
+        .bind(current.connection_id).bind(current.connection_revision).fetch_one(conn).await?;
+    if !live {
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+fn authorization_error(error: AppError) -> AppError {
+    match error {
+        AppError::Unavailable(_) => AppError::Forbidden,
+        other => other,
+    }
 }

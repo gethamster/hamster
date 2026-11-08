@@ -35,8 +35,13 @@ struct Queue {
 
 /// Accept only the broker's fixed inference routes, never a caller-selected upstream.
 pub(crate) fn allowed_path(path: &str) -> bool {
-    matches!(path, "/openai/v1/responses" | "/anthropic/v1/messages")
-        || path == "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+    matches!(
+        path,
+        "/openai/v1/responses"
+            | "/anthropic/v1/messages"
+            | "/openrouter/v1/chat/completions"
+            | "/tuara/v1/chat/completions"
+    ) || path == "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
 }
 
 pub(crate) fn router() -> Router {
@@ -52,6 +57,8 @@ pub(crate) fn router() -> Router {
         .route("/_model/pending/{id}", get(pending))
         .route("/_model/reply/{id}", post(reply))
         .route("/openai/v1/responses", post(request))
+        .route("/openrouter/v1/chat/completions", post(request))
+        .route("/tuara/v1/chat/completions", post(request))
         .route("/anthropic/v1/messages", post(request))
         .route("/google/v1/models/{operation}", post(request))
         .layer(axum::extract::DefaultBodyLimit::max(INPUT_LIMIT))

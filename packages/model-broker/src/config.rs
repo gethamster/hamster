@@ -50,6 +50,7 @@ pub(crate) struct Tenant {
     pub capacity: Arc<tokio::sync::Semaphore>,
     pub rate: tokio::sync::Mutex<Vec<tokio::time::Instant>>,
 }
+#[derive(Clone)]
 pub(crate) struct Connection {
     pub platform_funded: bool,
     pub id: Uuid,
@@ -263,6 +264,7 @@ pub(crate) fn private_file(path: &Path, max: u64) -> anyhow::Result<Zeroizing<St
 pub(crate) enum CredentialSource {
     Federated(Arc<Federation>),
     Google(Arc<crate::google::Source>),
+    Selected(crate::contract::ProviderCredential),
     #[cfg(test)]
     Fixed,
 }
@@ -273,6 +275,10 @@ impl CredentialSource {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> anyhow::Result<Zeroizing<String>> {
         match self {
+            Self::Selected(value) => {
+                ensure!(rejected.is_none(), "selected provider rejected credential");
+                Ok(Zeroizing::new(value.0.clone()))
+            }
             Self::Google(source) => source.resolve(cancel).await,
             Self::Federated(source) => Ok(Zeroizing::new(
                 source.resolve(rejected, cancel).await?.bearer().to_owned(),

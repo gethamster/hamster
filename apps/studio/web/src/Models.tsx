@@ -7,7 +7,7 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 type Choice = { connectionId: string; modelId: string };
@@ -31,15 +31,6 @@ function unusableNotice(items:UnusableConnection[],tab:ProviderScope) {
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
-
-function inherited(settings:ModelSettings,scope:ProviderScope,role:ModelRole) {
-  const candidate = (scope==='personal'&&role!=='system'?settings.defaults.find(item=>item.scope==='personal'&&item.role==='system'):undefined)
-    ?? (scope==='personal'?settings.defaults.find(item=>item.scope==='instance'&&item.role===role):undefined)
-    ?? settings.defaults.find(item=>item.scope==='instance'&&item.role==='system');
-  if(!candidate)return 'Installation default';
-  const provider = settings.connections.find(item=>item.id===candidate.connectionId);
-  return `${provider?.name??'Unavailable provider'} · ${candidate.modelId}`;
-}
 
 export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   const [settings,setSettings] = useState<ModelSettings>();
@@ -95,8 +86,9 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
           const connections=settings.connections.filter(item=>visibleIn(scope,item.scope));
+          const inheritedSettings={...settings,defaults:settings.defaults.filter(item=>item.scope!==scope||item.role!==role.id)};
           return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
-            connections={connections} inherited={inherited(settings,scope,role.id)} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
+            connections={connections} effective={effectiveModel(settings,scope,role.id)} inherited={effectiveModel(inheritedSettings,scope,role.id)} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
             onApply={value=>void apply(role.id,value)}/>;
         })}
@@ -106,8 +98,8 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   </section>;
 }
 
-function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving,onChange,onApply}: {
-  role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ProviderConnection[];inherited:string;
+function ModelChoice({role,name,scope,selected,connections,effective,inherited,busy,saving,onChange,onApply}: {
+  role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ProviderConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;
   busy:boolean;saving:boolean;onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const [models,setModels] = useState<AvailableModel[]>([]);
@@ -129,19 +121,22 @@ function ModelChoice({role,name,scope,selected,connections,inherited,busy,saving
   const options=models.map(model=>({value:model.id,label:`${model.name} · ${model.id}`}));
   if(selected.modelId&&!options.some(item=>item.value===selected.modelId))options.unshift({value:selected.modelId,label:selected.modelId});
   const defaultLabel=role!=='system'?'Use default':scope==='personal'?'Use instance default':'Use installation default';
-  const providerOptions=[{value:'',label:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.name,disabled:item.state!=='active'||!item.selected}))];
+  const fallbackProvider=inherited?.provider==='vertex'?'Vertex AI':inherited?.provider;
+  const providerOptions=[{value:'',label:fallbackProvider?`${defaultLabel} · ${fallbackProvider}`:defaultLabel},...connections.map(item=>({value:item.id,label:item.state!=='active'?`${item.name} — Reconnect required`:!item.selected?`${item.name} — Select in Providers`:item.name,disabled:item.state!=='active'||!item.selected}))];
+  const sourceLabel=effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider'});
   return <section className="grid gap-2" aria-label={`${name} model`}>
     <SettingsSection label={name} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
         <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>
-        {!selected.connectionId?<SettingsRow label="Model" description={inherited}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
+        {!selected.connectionId?<SettingsRow label="Model" description={effective?.modelId??'Installation default unavailable'}/>:<SettingsRow label="Model" control={<div className="w-72 max-w-full">{loading?<p role="status" className="text-sm text-muted-foreground">Loading models…</p>:models.length>0?
           <PillPicker variant="field" searchable value={selected.modelId} options={options} ariaLabel={`${name} model`} placeholder="Choose model" disabled={disabled}
             onChange={modelId=>{const next={...selected,modelId};onChange(next);onApply(next);}}/>
           :<Input value={selected.modelId} aria-label={`${name} model ID`} placeholder="Model ID" required maxLength={256} disabled={disabled}
             onChange={event=>onChange({...selected,modelId:event.target.value})} onBlur={()=>onApply(selected)}
             onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();onApply(selected);}}}/>}</div>}/>}
+        <SettingsRow label="Source" description={sourceLabel}/>
       </DividedList>
     </SettingsSection>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}

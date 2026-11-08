@@ -37,6 +37,21 @@ pub(crate) struct Lease {
     pub max_input_bytes: u64,
     pub max_output_bytes: u64,
     pub max_output_tokens: u64,
+    #[serde(default)]
+    pub provider_credential: Option<ProviderCredential>,
+    /// Local marker retained after the usable key is removed from the stream lease.
+    #[serde(skip)]
+    pub selected_provider: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ProviderCredential(pub String);
+impl Drop for ProviderCredential {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.0.zeroize();
+    }
 }
 
 #[derive(Serialize)]

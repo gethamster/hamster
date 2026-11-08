@@ -1,6 +1,7 @@
 //! Scoped model choices reuse the connected OpenShell provider registry.
 pub(crate) mod budgets;
 mod catalog;
+pub(crate) mod credentials;
 mod selection;
 mod settings;
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
 };
-pub(crate) use selection::{native, selected};
+pub(crate) use selection::{Selection, authorize_call, authorize_selected, native, selected};
 use serde_json::{Value, json};
 pub use settings::router;
 use sqlx::{Row, postgres::PgRow};
@@ -72,5 +73,7 @@ async fn connection(state: &AppState, user: Uuid, id: Uuid) -> AppResult<PgRow> 
     Ok(row)
 }
 
+#[cfg(test)]
+mod hosted_tests;
 #[cfg(test)]
 mod tests;

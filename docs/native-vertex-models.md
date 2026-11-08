@@ -6,9 +6,14 @@ and the [Provider Library](../apps/studio/server/examples/THREAD_MINION.md#provi
 which stores credential and refresh material in OpenShell. Adding a GCP provider
 does not by itself configure or attest this separate VM model binding.
 
-Studio's native Agent uses the VM metadata credential source for the operator's
+When the installation default is selected, Studio's native Agent uses the VM metadata credential source for the operator's
 configured attached service account. It calls `gemini-4-argon` through Vertex AI
 in the configured project, location `global`.
+Settings → Models displays this model with the source **Installation configuration**.
+An eligible personal Chief conversation uses its owner's explicit personal model
+choice ahead of this fallback. Shared conversations use instance choices. See
+[Studio model admission](model-studio-admission.md#connections) for that selection
+and its host-only credential transport.
 The Agent checks the returned principal and credential expiry before inference.
 Google web sign-in supplies only the human's Studio identity; it never supplies
 or refreshes model credentials. OpenShell sandboxing is independent of model

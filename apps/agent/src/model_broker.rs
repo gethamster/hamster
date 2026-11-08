@@ -8,7 +8,7 @@ use adam::model::{
         protocol::{CredentialKind, DevelopmentModelCredential},
         transport::{ModelAuth, ModelCredentialSource},
     },
-    providers::{AnthropicModel, GoogleModel, OpenAiResponsesModel},
+    providers::{AnthropicModel, GoogleModel, OpenAiChatModel, OpenAiResponsesModel},
 };
 use adam::{BoxFuture, CancelToken};
 use adam_harness::{
@@ -332,6 +332,10 @@ fn read_service(path: &Path) -> Result<String, String> {
         .map_err(|_| "Model broker credential unavailable.")?;
     Ok(value.trim().to_owned())
 }
+pub(crate) fn descriptor_auth() -> ModelAuth {
+    ModelAuth::Source(Arc::new(NoDirectProvider))
+}
+
 pub(crate) fn enabled() -> bool {
     CONFIG.get().is_some_and(Option::is_some)
 }
@@ -581,7 +585,11 @@ pub(crate) async fn stream(
 ) -> ModelResult<ModelStream> {
     if !matches!(
         model.provider(),
-        "openai.responses" | "anthropic.messages" | "google.vertex.chat"
+        "openai.responses"
+            | "anthropic.messages"
+            | "google.vertex.chat"
+            | "openrouter.chat"
+            | "tuara.chat"
     ) || !request.headers.is_empty()
     {
         return Err(budgets::error(
@@ -629,6 +637,20 @@ async fn reserve_and_send(
     request.abort = Some(abort.clone());
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let remote: SharedModel = match model.provider() {
+        "openrouter.chat" | "tuara.chat" => {
+            let provider = model.provider().trim_end_matches(".chat");
+            let mut remote = OpenAiChatModel::new(model.model_id(), auth)
+                .with_provider(model.provider(), provider)
+                .with_base_url(format!("{}/{provider}/v1", config.url))
+                .with_http_client(client);
+            if !config.service.is_empty() {
+                remote = remote.with_header(
+                    "x-model-service-authorization",
+                    format!("Bearer {}", config.service),
+                );
+            }
+            Arc::new(remote)
+        }
         "openai.responses" => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
@@ -1490,6 +1512,23 @@ mod tls_tests {
                 config.service.is_empty(),
                 "no service credential in a sandbox"
             );
+            let selected = crate::execution::ExecutionConfig::parse(
+                "studio",
+                "openrouter",
+                Some("particle-ai/particle-1"),
+            )
+            .unwrap();
+            let adam::AgentModel::Static(adam::StaticModel::Instance(mut instance)) =
+                selected.definition("Selected", false).model
+            else {
+                panic!("expected selected provider descriptor");
+            };
+            instance.api_key_env = Some("OPENROUTER_API_KEY".into());
+            let model = crate::model_selection::attached_model(&instance).unwrap();
+            assert_eq!(model.provider(), "openrouter.chat");
+            assert_eq!(model.model_id(), "particle-ai/particle-1");
+            instance.base_url = Some("https://untrusted.example".into());
+            assert!(crate::model_selection::attached_model(&instance).is_err());
         }
     }
 }

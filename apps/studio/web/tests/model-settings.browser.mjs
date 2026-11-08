@@ -11,10 +11,26 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
-const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false };
+const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
+const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
 let settings = complete;
+const writes = [];
 await page.route('**/api/**', route => reply(route, []));
-await page.route('**/api/v1/models/settings', route => reply(route, settings));
+await page.route('**/api/v1/models/settings', route => {
+  if (route.request().method() === 'POST') {
+    const input = route.request().postDataJSON();
+    writes.push(input);
+    settings = { ...settings, defaults: [
+      ...settings.defaults.filter(item => item.scope !== input.scope || item.role !== input.role),
+      ...(input.connectionId ? [input] : []),
+    ] };
+    return reply(route, { saved: true });
+  }
+  return reply(route, settings);
+});
+await page.route('**/api/v1/models/catalog?*', route => reply(route, {
+  models: [{ id: 'particle-ai/particle-1', name: 'Particle' }],
+}));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
@@ -22,8 +38,11 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 
 try {
-  const open = () => page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
-  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance']) {
+  const open = async () => {
+    await page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
+    await page.reload();
+  };
+  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault']) {
     settings = Object.fromEntries(Object.entries(complete).filter(([key]) => key !== field));
     await open();
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -36,10 +55,49 @@ try {
   settings = complete;
   await open();
   const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
-  await dialog.getByRole('combobox', { name: 'Default provider', exact: true }).waitFor();
+  const defaultModel = dialog.getByRole('region', { name: 'Default model', exact: true });
+  const provider = defaultModel.getByRole('combobox', { name: 'Default provider', exact: true });
+  await provider.filter({ hasText: 'Use instance default · Vertex AI' }).waitFor();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  await defaultModel.getByText('Installation configuration', { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('alert').count(), 0);
+
+  settings = { ...complete, installationDefault: null };
+  await open();
+  await defaultModel.getByText('Installation default unavailable', { exact: true }).waitFor();
+
+  const personalDefault = { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' };
+  const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true };
+  settings = { ...complete, connections: [connection], defaults: [personalDefault] };
+  await open();
+  await provider.filter({ hasText: 'OpenRouter' }).waitFor();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'particle-ai/particle-1' }).waitFor();
+  await defaultModel.getByText('Personal', { exact: true }).waitFor();
+  const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
+  await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();
+  await discovery.getByText('Personal', { exact: true }).waitFor();
+
+  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await provider.filter({ hasText: 'Use installation default · Vertex AI' }).waitFor();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  assert.equal(await defaultModel.getByText('particle-ai/particle-1', { exact: true }).count(), 0);
+
+  await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+  await provider.click();
+  await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  await defaultModel.getByText('Installation configuration', { exact: true }).waitFor();
+  assert.deepEqual(writes, [{ scope: 'personal', role: 'system', connectionId: null, modelId: null }]);
+
+  settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
+    defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
+  await open();
+  await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
+  await defaultModel.getByText('Instance', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth), 'Model settings should fit the narrow dialog');
   assert.deepEqual(errors, []);
-  console.log('model settings response and dialog recovery checks passed');
+  console.log('model settings fallback, source, personal precedence, and dialog recovery checks passed');
 } finally {
   await browser.close();
   await server.close();
