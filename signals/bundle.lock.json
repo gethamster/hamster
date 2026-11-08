@@ -23,17 +23,12 @@
     "containers/host-docker/Dockerfile": "80c24e2edcfd7ac9309038dbceaddbdb7aa0255bead5dbfe863e67814397f85e",
     "containers/host-docker/entrypoint.sh": "29569ab559eb4f8a85c3a9c66f8eaad25b5192a6d052ebda263ac52d3de70594",
     "native/hyperdx-loopback.cjs": "3b2017d16fbbade99a439ffaaaff17f53b2615539cd67cda8e8933a4e3152652",
-    "probes/clickstack-sdk-canary/README.md": "72fcca21640820c9533510dc92213a8032cdaf8f1bdd453cd8dc48d0c8159aa9",
-    "probes/clickstack-sdk-canary/go.mod": "0308dc8f08466b75918c293b6574c94aa39d74e4c1624250c173321aebc52482",
-    "probes/clickstack-sdk-canary/go.sum": "fcdc6f1a66032498e2a43743e10d7d385272d8c95b30cc70dc2a3c3122c66d33",
-    "probes/clickstack-sdk-canary/main.go": "2f747b0efa36fb22f8550630d51809caa88a5506259ebb3c4de055503a31164b",
-    "probes/clickstack-sdk-canary/main_test.go": "6e65435d662ae94405c25b2e0e7e27ad0490c9720a3dc32e6f1368873e142a02",
     "runtime/bootstrap-clickstack.py": "1c7be67043ac66d119a06d76bd694de4800c23eddc089f56913edc9e67473b4c",
     "runtime/configure-telemetry.py": "4bc79a48794037322775ca825c6e898b76b6f756d24b181bb0fac0b1c4e80733",
     "runtime/observe-openshell.py": "087bb28e81dd951a1845535915f506375ce679167d874cb693cac10440f358ca"
   },
   "repository": "https://github.com/gethamster/oss-signals",
-  "image_ref": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/signals@sha256:d97c93b5e3091b737844462a3f136e8416f710cafc5c849ea01ff27c5453b659",
-  "revision": "070281e1f4e5467ed51aed1b8ea41415178a16b6",
-  "version": "0.2.0"
+  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:6e32066271aaec44b0dcf7c3ed5694981d6d477a074a583021cc3827950d2cf4",
+  "revision": "69c0d58b7ab6cde4fa16538ba25d9c7787ffdc96",
+  "version": "0.3.0"
 }

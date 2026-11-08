@@ -18,8 +18,8 @@
       "source_revision": "4377ce8eb3a881f2fbb4767668952c2279daf961"
     },
     "signals": {
-      "image": "us-central1-docker.pkg.dev/horde-fleet/hamster-system/signals@sha256:d97c93b5e3091b737844462a3f136e8416f710cafc5c849ea01ff27c5453b659",
-      "source_revision": "070281e1f4e5467ed51aed1b8ea41415178a16b6"
+      "image": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:6e32066271aaec44b0dcf7c3ed5694981d6d477a074a583021cc3827950d2cf4",
+      "source_revision": "69c0d58b7ab6cde4fa16538ba25d9c7787ffdc96"
     }
   },
   "ax": {
