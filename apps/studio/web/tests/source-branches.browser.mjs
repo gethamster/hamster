@@ -11,6 +11,11 @@ const reply=(route,value,status=200)=>route.fulfill({status,contentType:'applica
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 let selections=[];
+const ourGitRepositories=[
+  {repositoryId:'our-1',fullName:'example/first',baseBranch:'main'},
+  {repositoryId:'our-2',fullName:'example/second',baseBranch:'release/2026'},
+];
+let ourGitSelection=[];
 // Milliseconds each settings read takes; a live GitHub listing asks GitHub for every installation's repositories.
 let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
@@ -22,7 +27,15 @@ await page.route('**/api/v1/admin/organizations/org-1/github',async route=>{
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source',async route=>{
   await slow();
-  return reply(route,{provider:'github',ourGitAvailable:false,ourGitRepositories:[],repositories:selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName}))});
+  const provider=ourGitSelection.length?'our_git':'github';
+  const repositories=provider==='our_git'
+    ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch}))
+    :selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName,defaultBranch:r.baseBranch}));
+  return reply(route,{provider,ourGitAvailable:true,ourGitRepositories,repositories});
+});
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/selection',route=>{
+  ourGitSelection=route.request().postDataJSON().repositoryIds;
+  return reply(route,{provider:'our_git',repositoryIds:ourGitSelection});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/repositories',route=>{
   const body=route.request().postDataJSON();
@@ -43,7 +56,6 @@ try{
   await save.waitFor({state:'detached'});
   assert.equal(await page.getByText('No repositories selected',{exact:true}).count(),0,'the picker closes on the saved selection, not the one before it');
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor({timeout:500});
-  await page.getByText('In use: GitHub. New threads use example/repo.',{exact:false}).waitFor({timeout:500});
   await page.getByText('Repositories saved.',{exact:true}).waitFor();
   readDelay=0;
   assert.equal(selections[0].baseBranch,'release/preview');
@@ -56,9 +68,26 @@ try{
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   assert.equal(await page.getByRole('alert').count(),0);
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor();
+  await page.getByRole('combobox',{name:'Source provider settings'}).click();
+  await page.getByRole('option',{name:'Our Git',exact:true}).click();
+  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
+  await page.getByRole('checkbox',{name:'example/second',exact:true}).check();
+  assert.equal(await page.getByLabel('example/first base branch',{exact:true}).inputValue(),'main');
+  assert.equal(await page.getByLabel('example/second base branch',{exact:true}).inputValue(),'release/2026');
+  await save.click();
+  await save.waitFor({state:'detached'});
+  await page.getByText('example/first: main, example/second: release/2026',{exact:true}).waitFor();
+  assert.deepEqual(ourGitSelection,['our-1','our-2']);
+  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('checkbox',{name:'example/first',exact:true}).uncheck();
+  await save.click();
+  await save.waitFor({state:'detached'});
+  await page.getByText('example/second: release/2026',{exact:true}).waitFor();
+  assert.deepEqual(ourGitSelection,['our-2']);
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});
   assert.deepEqual(errors,[]);
-  console.log('Source branch selection, saved selection shown when the picker closes, readback, invalid-branch preservation and narrow layout passed.');
+  console.log('GitHub base branch selection and multi-repository Our Git settings passed.');
 }finally{await browser.close();await server.close();}

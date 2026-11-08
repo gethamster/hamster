@@ -140,7 +140,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: stri
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
             actions={editing !== project.id && !data.repositoriesUnavailable && data.repositories.length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable || data.repositories.length === 0} onClick={() => edit(project.id)}>Choose</Button>}>
-            {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} multiple busy={busy}
+            {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={data.repositories.map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
               compatible={(chosen, next) => owner(chosen) === owner(next)}
