@@ -1169,9 +1169,10 @@ fn results_name_the_fields_agents_and_people_wrote() {
     assert_eq!(
         marked(
             &thread,
-            json!({"threadId":T,"state":"running","progress":"Writing tests","questions":[],"results":[],"validationRuns":null})
+            json!({"threadId":T,"state":"running","progress":"Writing tests","questions":[],"results":[],"validationRuns":null,"previews":[{"name":"web","url":"https://studio.example/sandbox-previews/open/t/3000"}]})
         ),
-        json!(["results", "progress", "questions"])
+        json!(["results", "progress", "questions", "previews"]),
+        "a preview's name is the agent's"
     );
     let ask = call(Verb::Read, &format!("discovery/{I}"), None);
     assert_eq!(
@@ -1436,6 +1437,25 @@ fn a_thread_reads_as_its_next_step_in_words() {
             status("completed", change("pending", false, false)),
             format!(
                 "The change is awaiting approval by someone with merge access: {review}{links}"
+            ),
+        ),
+        (
+            status(
+                "completed",
+                json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
+            ),
+            format!(
+                "The change is awaiting approval by someone with organization admin access in Studio: {review}{links}"
+            ),
+        ),
+        (
+            status(
+                "completed",
+                json!({"provider":"github","state":"pending","canApprove":false,"access":{"approve":true},
+                    "blockers":["Resolve the merge conflict before approving this change."],"studioUrl":review}),
+            ),
+            format!(
+                "Needs attention: Resolve the merge conflict before approving this change. {review}{links}"
             ),
         ),
         (

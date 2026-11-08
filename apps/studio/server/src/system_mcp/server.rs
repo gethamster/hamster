@@ -474,6 +474,7 @@ impl SystemMcp {
             | mcp_apps::ChangeRequest::Ask { operation, .. } => *operation,
         };
         let key = format!("{}{operation}", mcp_apps::CARD_KEY_PREFIX);
+        let pull_request = matches!(&request, mcp_apps::ChangeRequest::Review { change_id, .. } if change_id.starts_with("github:"));
         let outcome = self.change_now(action, request, access, &key).await;
         let recorded = agent_access::audit_operation(
             &self.state,
@@ -487,7 +488,7 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         };
-        Ok(action.outcome(outcome))
+        Ok(action.outcome(pull_request, outcome))
     }
 
     async fn change_now(

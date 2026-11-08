@@ -665,7 +665,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 10] = [
     "title",
     "results",
     "progress",
@@ -674,6 +674,8 @@ pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
     "validationRuns",
     "recovery",
     "screenshots",
+    // Each preview's name is the agent's.
+    "previews",
     // Its title and branch are the thread's own words.
     "sourceChange",
 ];
@@ -717,9 +719,21 @@ pub fn thread_next_step(status: &Value) -> String {
     let change = &status["sourceChange"];
     let review = link(&change["studioUrl"]).unwrap_or(studio);
     let delivered = status["state"] == "completed";
+    let attention = || {
+        with_links(match link(&change["blockers"][0]) {
+            Some(blocker) => format!("Needs attention: {blocker} {review}"),
+            None => format!("Needs attention: {review}"),
+        })
+    };
+    // As on the card: a person allowed to approve who can't yet is told what blocks it, and
+    // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
             "The change is awaiting your approval — open it in Studio to approve and merge it: {review}"
+        )),
+        Some("pending") if change["access"]["approve"] == true => attention(),
+        Some("pending") if change["provider"] == "github" => with_links(format!(
+            "The change is awaiting approval by someone with organization admin access in Studio: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
@@ -729,10 +743,7 @@ pub fn thread_next_step(status: &Value) -> String {
             Some(sha) => format!("Merged as {}: {review}", sha.get(..12).unwrap_or(sha)),
             None => format!("Merged: {review}"),
         }),
-        Some("held") => with_links(match link(&change["blockers"][0]) {
-            Some(blocker) => format!("Needs attention: {blocker} {review}"),
-            None => format!("Needs attention: {review}"),
-        }),
+        Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
             "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}"
         )),

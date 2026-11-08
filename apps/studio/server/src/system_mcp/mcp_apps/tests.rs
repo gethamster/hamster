@@ -737,11 +737,11 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
                 json!({"changeId": format!("submission:{id}"), "state": "pending", "headSha": head, "mergeSha": null, "studioUrl": "https://studio.example/#releases"})
             }
         };
-        let done = action.outcome(Ok(receipt));
+        let done = action.outcome(false, Ok(receipt));
         assert_eq!(done["isError"], false, "{done}");
         fits(&done);
         let recovery = |error: AppError| {
-            let refused = action.outcome(Err(error));
+            let refused = action.outcome(false, Err(error));
             fits(&refused);
             (
                 refused["isError"].clone(),
@@ -760,6 +760,20 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
         assert_eq!(
             recovery(AppError::Forbidden),
             (json!(false), json!(forbidden))
+        );
+        // A pull request's approval needs an organization admin, as the card says.
+        let pull_request = action.outcome(true, Err(AppError::Forbidden));
+        fits(&pull_request);
+        assert_eq!(
+            pull_request["structuredContent"]["error"]["recovery"],
+            match action {
+                ChangeAction::Approve => {
+                    json!(
+                        "Approving a pull request here needs organization admin access in Studio."
+                    )
+                }
+                _ => json!(forbidden),
+            }
         );
         assert_eq!(
             recovery(AppError::Conflict("Moved.".into())),

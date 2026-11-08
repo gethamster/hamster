@@ -529,8 +529,9 @@ impl ChangeAction {
     }
 
     /// The action's receipt, or its refusal with the path tools' codes, statuses and masking.
-    /// Its `recovery` is the card's wording for the person.
-    pub fn outcome(self, outcome: crate::error::AppResult<Value>) -> Value {
+    /// Its `recovery` is the card's wording for the person; approving a `pull_request` takes
+    /// an organization admin rather than merge access.
+    pub fn outcome(self, pull_request: bool, outcome: crate::error::AppResult<Value>) -> Value {
         let error = match outcome {
             Ok(receipt) => return tools::result(receipt, false),
             Err(error) => error,
@@ -542,6 +543,9 @@ impl ChangeAction {
             _ if expired => "This card was open too long. Try again.",
             (ChangeAction::Submit, "forbidden") => {
                 "You need write access to Git on this project to submit it."
+            }
+            (ChangeAction::Approve, "forbidden") if pull_request => {
+                "Approving a pull request here needs organization admin access in Studio."
             }
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."
