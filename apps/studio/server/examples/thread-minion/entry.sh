@@ -47,6 +47,7 @@ set +a
 # the first boot, fetched on later ones. git only ever sees credential
 # placeholders; the gateway substitutes the member's token (to push as them) or
 # the project's installation token (clone and fetch only).
+# github:begin
 if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
   GIT_CONFIG_GLOBAL=/sandbox/.coding/gitconfig
   export GIT_CONFIG_GLOBAL
@@ -68,8 +69,14 @@ if [ -n "${SYSTEM_REPOSITORIES:-}" ]; then
       git clone --quiet --branch "$branch" "https://github.com/$name.git" "$dir" \
         || echo "cloning $name failed" >&2
     fi
+    # origin/HEAD names the branch cloned, not the remote's default: the Before
+    # base (walkthrough_base) and code checkpoints read it as the base branch.
+    if [ -d "$dir/.git" ]; then
+      git -C "$dir" remote set-head origin "$branch" || echo "setting $name's base branch failed" >&2
+    fi
   done
 fi
+# github:end
 # Our Git uses the repository-scoped bearer placeholder supplied by OpenShell.
 # Neither a merge credential nor a real token is part of this boot document.
 # The placeholder never enters git config: `git config --list` output reaches the
@@ -105,6 +112,8 @@ if [ -n "${SYSTEM_OUR_GIT_REPOSITORIES:-}" ]; then
     else
       git -c http.followRedirects=false clone --quiet --branch "$branch" "$remote" "$dir"
     fi
+    # As for GitHub: origin/HEAD names the branch cloned, not the remote's default.
+    git -C "$dir" remote set-head origin "$branch"
     git -C "$dir" config http.followRedirects false
     git -C "$dir" config user.name "${SYSTEM_GIT_AUTHOR_NAME:-System delivery}"
     git -C "$dir" config user.email "${SYSTEM_GIT_AUTHOR_EMAIL:-delivery@localhost}"
