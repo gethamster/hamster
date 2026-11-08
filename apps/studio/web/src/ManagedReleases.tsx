@@ -41,7 +41,7 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
         changes: project && (allowed || project.canReadGit)
           ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} active={active && location.view === 'changes'} />
           : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />,
-        builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
+        builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} repository={location.repository} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
         tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={active && location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
       }} />
   </section>;
@@ -186,7 +186,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           <div className="flex flex-wrap items-center gap-3">
             {detail.threadId && <Button variant="outline" size="sm" render={<a href={`#thread=${encodeURIComponent(detail.threadId)}`} />} nativeButton={false}>Open thread</Button>}
             {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
-            {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null })}>View builds</Button>}
+            {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null, repository: detail.repositoryId })}>View builds</Button>}
           </div>
         </div>}
         <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />

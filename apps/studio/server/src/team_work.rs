@@ -184,16 +184,28 @@ pub(crate) async fn status_with(
         view.asked,
     );
     let progress = work.as_ref().map(|r| r.get::<String, _>("progress"));
-    let pull_request = match &progress {
-        Some(summary) if summary.contains("/pull/") => {
-            let repositories: Vec<String> = sqlx::query_scalar("SELECT p.full_name FROM project_repositories p JOIN resources t ON t.project_id=p.project_id AND t.org_id=p.org_id WHERE t.id=$1")
-                .bind(thread).fetch_all(&state.pool).await?;
-            completion::pull_request(summary, &repositories)
+    let result_summaries = results
+        .iter()
+        .filter_map(|result| result["summary"].as_str())
+        .chain(progress.as_deref());
+    let mut pull_requests = Vec::new();
+    let summaries = result_summaries
+        .filter(|summary| summary.contains("/pull/"))
+        .collect::<Vec<_>>();
+    if !summaries.is_empty() {
+        let repositories: Vec<String> = sqlx::query_scalar("SELECT p.full_name FROM project_repositories p JOIN resources t ON t.project_id=p.project_id AND t.org_id=p.org_id WHERE t.id=$1")
+            .bind(thread).fetch_all(&state.pool).await?;
+        for summary in summaries {
+            for link in completion::pull_requests(summary, &repositories) {
+                if !pull_requests.contains(&link) {
+                    pull_requests.push(link);
+                }
+            }
         }
-        _ => None,
-    };
+    }
+    let pull_request = (pull_requests.len() == 1).then(|| &pull_requests[0]);
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
@@ -220,6 +232,47 @@ pub(crate) async fn touch_linking(state: &AppState, project: Uuid, url: &str) ->
         .await?;
     Ok(())
 }
+pub(crate) async fn add_source_changes(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    status: &mut Value,
+) {
+    let pull_requests = status["pullRequests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let read = tokio::time::timeout(
+        CHANGE_READ,
+        crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
+    )
+    .await;
+    let changes = match read {
+        Ok(Ok(changes)) => changes,
+        Ok(Err(error)) => {
+            tracing::warn!(%thread, %error, "Thread Source changes could not be read");
+            status[CHANGE_UNAVAILABLE] = json!(true);
+            Vec::new()
+        }
+        Err(_) => {
+            tracing::warn!(%thread, "Reading Thread Source changes timed out");
+            status[CHANGE_UNAVAILABLE] = json!(true);
+            Vec::new()
+        }
+    };
+    status["sourceChange"] = if changes.len() == 1 {
+        changes[0].clone()
+    } else {
+        Value::Null
+    };
+    status["sourceChanges"] = json!(changes);
+}
+
 pub(crate) async fn external(
     state: &AppState,
     grant: &Grant,
@@ -240,37 +293,15 @@ pub(crate) async fn external(
     .await?;
     if operation == "team.get" {
         let mut status = status(state, grant.actor_id, grant.org_id, thread).await?;
-        // The thread's source change (its Our Git branch, or the pull request it opened), on
-        // the member's own Git access. Only this agent read carries it, not `status`, which
-        // Studio's web reads too. A failed or slow read leaves it out and says so
-        // (`CHANGE_UNAVAILABLE`), so the events sweep never takes it for no change; the status
-        // still stands.
-        let read = tokio::time::timeout(
-            CHANGE_READ,
-            crate::source::thread_change(
-                state,
-                grant.actor_id,
-                grant.org_id,
-                grant.project_id,
-                thread,
-                status["pullRequest"].as_str(),
-            ),
+        add_source_changes(
+            state,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+            &mut status,
         )
         .await;
-        let change = match read {
-            Ok(Ok(change)) => change,
-            Ok(Err(error)) => {
-                tracing::warn!(%thread, %error, "A thread's source change could not be read");
-                status[CHANGE_UNAVAILABLE] = json!(true);
-                None
-            }
-            Err(_) => {
-                tracing::warn!(%thread, "A thread's source change took too long to read");
-                status[CHANGE_UNAVAILABLE] = json!(true);
-                None
-            }
-        };
-        status["sourceChange"] = json!(change);
         return Ok(status);
     }
     let op = text(args, "operationId", 128)?;

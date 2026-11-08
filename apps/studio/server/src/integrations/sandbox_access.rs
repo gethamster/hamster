@@ -159,10 +159,10 @@ async fn authorize_placement(
         return Err(AppError::Forbidden);
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tm-") {
-        let thread: Option<(Uuid, String)> = sqlx::query_as("SELECT thread_id,state FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
+        let thread: Option<(Uuid, String, Uuid)> = sqlx::query_as("SELECT thread_id,state,project_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
             .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id)
             .fetch_optional(pool).await?;
-        let Some((thread, state)) = thread else {
+        let Some((thread, state, project)) = thread else {
             return Err(AppError::Forbidden);
         };
         // A member's subscription is attached only to threads that member started.
@@ -181,6 +181,8 @@ async fn authorize_placement(
         {
             return Err(AppError::Forbidden);
         }
+        let github_repository = crate::github::tokens::repo_provider(project);
+        let github_member = crate::github::tokens::user_provider(input.actor_id);
         if input.action == "detach_provider"
             && !crate::providers::can_detach(
                 pool,
@@ -189,7 +191,11 @@ async fn authorize_placement(
                 &input
                     .providers
                     .iter()
-                    .filter(|provider| !github.contains(provider))
+                    .filter(|provider| {
+                        !github.contains(provider)
+                            && **provider != github_repository
+                            && **provider != github_member
+                    })
                     .cloned()
                     .collect::<Vec<_>>(),
             )

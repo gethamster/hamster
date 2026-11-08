@@ -76,7 +76,7 @@ struct Owner {
     routes: route::Routes,
     model_broker: bool,
     /// Provider references verified by this owner process, per sandbox generation.
-    checked_provider_bindings: HashMap<String, (i64, i64)>,
+    checked_provider_bindings: HashMap<String, (i64, i64, Vec<String>)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// When each environment was first seen not serving (starting, or its agent
@@ -835,12 +835,16 @@ impl Owner {
                 {
                     return Ok(());
                 }
-                let revision = env["providerRevision"]
-                    .as_i64()
-                    .map(|revision| (generation, revision));
+                let revision = env["providerRevision"].as_i64().map(|revision| {
+                    (
+                        generation,
+                        revision,
+                        thread_providers(None, vec![], None, env),
+                    )
+                });
                 let providers_changed = providers::bindings_changed(env)
-                    || revision.is_some_and(|revision| {
-                        self.checked_provider_bindings.get(&key) != Some(&revision)
+                    || revision.as_ref().is_some_and(|revision| {
+                        self.checked_provider_bindings.get(&key) != Some(revision)
                     });
                 if self.check(&key, generation).await && providers_changed {
                     self.refresh_provider_bindings(env).await?;

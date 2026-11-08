@@ -40,6 +40,14 @@ pub(crate) fn change(origin: &str, project: Uuid, id: &str) -> String {
 fn thread_change(value: &Value) -> Option<String> {
     let (kind, id) = value.as_str()?.split_once(':')?;
     match kind {
+        "thread" if id.contains(':') => {
+            let (thread, repository) = id.split_once(':')?;
+            Some(format!(
+                "thread:{}:{}",
+                Uuid::parse_str(thread).ok()?,
+                Uuid::parse_str(repository).ok()?
+            ))
+        }
         "thread" | "submission" => Some(format!("{kind}:{}", Uuid::parse_str(id).ok()?)),
         "github" => {
             let (repository, number) = id.split_once(':')?;
@@ -96,6 +104,13 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             result["studioUrl"] = json!(thread(origin, &id));
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
                 result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
+            }
+            if let Some(changes) = result["sourceChanges"].as_array_mut() {
+                for item in changes {
+                    if let Some(change_id) = thread_change(&item["id"]) {
+                        item["studioUrl"] = json!(change(origin, project, &change_id));
+                    }
+                }
             }
             // A walkthrough image is never a link the model could render: ChatGPT gates an
             // image URL OpenAI hasn't seen in public, and the image needs a Studio session. The

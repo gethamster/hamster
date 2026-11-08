@@ -243,7 +243,10 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         phase,
         execution: result["backend"]["summary"]["status"].as_str(),
     };
-    let team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
+    let mut team_work = crate::team_work::status_with(state, actor, org, id, Some(view)).await?;
+    if let Some(project) = row.get::<Option<Uuid>, _>("project_id") {
+        crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work).await;
+    }
     result["stage"] = team_work["attention"]["stage"].clone();
     result["state"] = team_work["attention"]["state"].clone();
     result["knowledgeProposals"] =

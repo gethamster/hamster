@@ -183,6 +183,8 @@ export interface TeamWorkStatus {
   attention: TeamWorkAttention;
   state: string | null;
   progress: string | null;
+  sourceChanges?: { id: string; repository: string; state: string }[];
+
   workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];
   questions: { id: string; question: string; respondentId: string; answer: string | null; answeredBy: string | null; answeredAt: string | null }[];

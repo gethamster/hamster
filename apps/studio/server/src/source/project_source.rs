@@ -49,7 +49,7 @@ struct SourceRow {
 /// Project membership and provider activity are read from one database snapshot.
 /// Callers check the actor's authority before exposing or using the results.
 pub(crate) async fn project_sources_in(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut sqlx::PgConnection,
     project: Uuid,
     org: Uuid,
 ) -> AppResult<Vec<ProjectSource>> {
@@ -77,7 +77,7 @@ pub(crate) async fn project_sources_in(
     .bind(project)
     .bind(org)
     .bind(tenant)
-    .fetch_all(&mut **tx)
+    .fetch_all(&mut *tx)
     .await?;
     rows.into_iter()
         .map(|row| {

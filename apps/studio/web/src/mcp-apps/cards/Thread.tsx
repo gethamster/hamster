@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { MessageCircleQuestion, Network, Truck } from "lucide-react";
+import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
@@ -135,6 +135,14 @@ function Gallery({ card }: { card: ThreadCard }) {
   </Section>;
 }
 
+function SourceChangeLinks({ card }: { card: ThreadCard }) {
+  if (card.changes.length < 2) return null;
+  return <Section label={THREAD_WORDS.changes}>
+    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={change.repository}
+      trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
+  </Section>;
+}
+
 /** Fullscreen's change: its branch into its base, what stops this person from acting (in plain words), where it
  * merged, and its files with their added and removed lines. */
 function Changes({ card }: { card: ThreadCard }) {
@@ -226,6 +234,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
       {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
       <Gallery card={card} />
       <Changes card={card} />
+      <SourceChangeLinks card={card} />
       {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
       {card.questions.length > 0 && <Section label="Questions">
         <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
@@ -259,6 +268,7 @@ function Compact({ card }: { card: ThreadCard }) {
     {first && first.question !== card.waiting && <p className="mcp-apps-prose" dir="auto">{first.question}</p>}
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />
+    <SourceChangeLinks card={card} />
     {note && <p className="mcp-apps-muted">{note}</p>}
     {notice}
     <Actions actions={actions} />

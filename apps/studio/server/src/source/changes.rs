@@ -621,6 +621,7 @@ pub(crate) async fn thread_changes(
     Ok(visible)
 }
 
+#[cfg(test)]
 pub(crate) async fn thread_change(
     state: &AppState,
     actor: Uuid,

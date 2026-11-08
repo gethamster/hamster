@@ -665,17 +665,19 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
 pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
-pub(super) const THREAD_UNTRUSTED: [&str; 9] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 11] = [
     "title",
     "results",
     "progress",
     "pullRequest",
+    "pullRequests",
     "questions",
     "validationRuns",
     "recovery",
     "screenshots",
     // Its title and branch are the thread's own words.
     "sourceChange",
+    "sourceChanges",
 ];
 
 /// Fields of a listed thread's summary (`workspace/list.rs`) that an agent or a person wrote:
@@ -714,6 +716,20 @@ pub fn thread_next_step(status: &Value) -> String {
         }
         line
     };
+    if let Some(changes) = status["sourceChanges"]
+        .as_array()
+        .filter(|items| items.len() > 1)
+    {
+        let links = changes
+            .iter()
+            .filter_map(|item| link(&item["studioUrl"]))
+            .collect::<Vec<_>>();
+        return with_links(format!(
+            "Review the Thread’s {} repository changes in Studio. {}",
+            changes.len(),
+            links.join(" ")
+        ));
+    }
     let change = &status["sourceChange"];
     let review = link(&change["studioUrl"]).unwrap_or(studio);
     let delivered = status["state"] == "completed";

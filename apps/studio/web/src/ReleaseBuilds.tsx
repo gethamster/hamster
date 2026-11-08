@@ -22,7 +22,7 @@ function editable(config: ReleaseConfiguration | null, canCreate = false): Build
   } : null;
 }
 
-export function ReleaseBuilds({ orgId, projectId, selected = null, active = true }: { orgId: string; projectId: string; selected?: string | null; active?: boolean }) {
+export function ReleaseBuilds({ orgId, projectId, selected = null, repository = null, active = true }: { orgId: string; projectId: string; selected?: string | null; repository?: string | null; active?: boolean }) {
   const [data, setData] = useState<ReleaseOverview | null>(null);
   const [form, setForm] = useState<BuildSettings | null>(null);
   const [checks, setChecks] = useState('');
@@ -53,15 +53,15 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
     const current = generation.current;
     try {
       if (selected) {
-        const detail = await loadBuildDetails(orgId, projectId, selected, signal);
+        const detail = await loadBuildDetails(orgId, projectId, selected, signal, repository);
         if (signal?.aborted || !alive.current || current !== generation.current) return;
         setDetails({ [selected]: detail });
       } else {
-        const value = await loadReleases(orgId, projectId, signal);
+        const value = await loadReleases(orgId, projectId, signal, repository);
         if (signal?.aborted || !alive.current || current !== generation.current) return;
         accept(value, !dirtyState.current);
       }
-      refreshed.current = { key: selected ?? '', at: Date.now() };
+      refreshed.current = { key: `${repository ?? ''}:${selected ?? ''}`, at: Date.now() };
       setError('');
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
@@ -79,7 +79,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
     if (!active) return;
     const controller = new AbortController();
     const poll = () => { if (!document.hidden) void refresh(controller.signal); };
-    if (refreshed.current.key !== (selected ?? '') || Date.now() - refreshed.current.at >= 5000) poll();
+    if (refreshed.current.key !== `${repository ?? ''}:${selected ?? ''}` || Date.now() - refreshed.current.at >= 5000) poll();
     const timer = window.setInterval(poll, 5000);
     document.addEventListener('visibilitychange', poll);
     return () => {
@@ -89,7 +89,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
       clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [orgId, projectId, active, selected]);
+  }, [orgId, projectId, active, selected, repository]);
   async function save() {
     if (!form || busy || !dirty) return;
     generation.current++;
@@ -97,7 +97,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
     saving.current = true;
     setBusy(true); setError(''); setNotice('');
     try {
-      const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) });
+      const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
       if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
@@ -128,13 +128,17 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
     </form>}
     </> : selected ? <>
       <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? stateLabel[detail.build.state] : 'Build details'}</h2><div className="release-metadata"><code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
-      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} /> : !error && <LoadingPulse label="Loading build…" />}
+      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !error && <LoadingPulse label="Loading build…" />}
     </> : <>
+      {(data?.repositories?.length ?? 0) > 1 && <PillPicker ariaLabel="Repository" value={repository ?? ''} onChange={id => {
+        setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
+        navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
+      }} options={[{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))]} />}
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
       ]} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
       {!data && !error && <LoadingPulse label="Loading builds…" />}
-      {data && !data.available && <EmptyList message="Releases aren’t configured for this project." />}
+      {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
       {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
@@ -149,13 +153,13 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, active = true
   </section>;
 }
 
-function BuildResult({ detail, orgId, projectId }: { detail: BuildDetails; orgId: string; projectId: string }) {
+function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDetails; orgId: string; projectId: string; repository: string | null }) {
   const result = detail.result?.outcome;
   return <div className="release-build-result">
     <section aria-label="Build source" className="grid gap-2"><h3 className="text-sm font-medium">Source</h3><code className="text-xs break-all">{detail.build.source.commit_sha}</code></section>
     {!!result?.checks?.length && <section aria-label="Build checks" className="grid gap-2"><h3 className="text-sm font-medium">Checks</h3>{result.checks.map(check => <p className="text-sm" key={check.name}>{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}</section>}
     {result?.code && <p role="status" className="text-sm text-destructive">Failure: {result.code}</p>}
-    {!!result?.artifacts?.length && <section aria-label="Build artifacts" className="grid gap-2"><h3 className="text-sm font-medium">Artifacts</h3>{result.artifacts.map(artifact => <p className="text-sm" key={artifact.name}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, detail.build.id, artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} bytes</span></p>)}</section>}
+    {!!result?.artifacts?.length && <section aria-label="Build artifacts" className="grid gap-2"><h3 className="text-sm font-medium">Artifacts</h3>{result.artifacts.map(artifact => <p className="text-sm" key={artifact.name}><a className="underline underline-offset-4" href={artifactDownload(orgId, projectId, detail.build.id, artifact.sha256, repository)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} bytes</span></p>)}</section>}
     {!!(detail.actions?.length || detail.publications.length) && <section aria-label="Publication and deployment" className="grid gap-2"><h3 className="text-sm font-medium">Publication and deployment</h3>
       {detail.actions?.map(action => <p className="text-sm" key={action.id}>{action.phase === 'publication' ? 'Publication' : 'Deployment'} {action.state} · attempt {action.attempt}{action.failure_code ? ` · ${action.failure_code.replaceAll('_', ' ')}` : ''}</p>)}
       {detail.publications.map(publication => <p className="text-sm" key={publication.id}>Publication {publication.state}{publication.failure_code ? ` · ${publication.failure_code.replaceAll('_', ' ')}` : ''}</p>)}

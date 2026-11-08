@@ -785,14 +785,33 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             let actor = env.get::<Uuid, _>("actor_id");
             activation["codeCheckpoint"] =
                 super::code_checkpoint::for_sandbox(&mut tx, thread, sandbox).await?;
-            activation["restoreRepositories"] = crate::source::restore_sources(
-                &mut tx,
-                thread,
-                env.get("project_id"),
-                env.get("org_id"),
-                actor,
-            )
-            .await?;
+            let mut restore = if activation["codeCheckpoint"].is_object() {
+                crate::source::restore_sources(
+                    &mut tx,
+                    thread,
+                    env.get("project_id"),
+                    env.get("org_id"),
+                    actor,
+                )
+                .await?
+            } else {
+                json!([])
+            };
+            if let (Some(entries), Some(saved)) = (
+                restore.as_array_mut(),
+                activation["codeCheckpoint"]["repositories"].as_array(),
+            ) {
+                entries.retain(|entry| {
+                    entry["directory"].as_str().is_some_and(|directory| {
+                        let path = format!("repos/{directory}");
+                        saved.iter().any(|repository| repository["dir"] == path)
+                    })
+                });
+            }
+            if let Some(receipt) = activation["codeCheckpoint"].as_object_mut() {
+                receipt.remove("repositories");
+            }
+            activation["restoreRepositories"] = restore;
             activation["gitAuthor"] = crate::source::git_author(&mut tx, actor).await?;
             activation["codexAccountId"] = json!(
                 crate::providers::selected_codex_account(

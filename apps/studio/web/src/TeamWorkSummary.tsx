@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import type { ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { navigateReleases } from "./release-changes";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -16,7 +17,8 @@ const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 
 /** A stored projection only: rendering this panel never asks Chief to reason. */
-export function TeamWorkSummary({ work, decisions = [], proposals = [], members = [], command }: {
+export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [], members = [], command }: {
+  projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
   command: ThreadCommand;
@@ -51,6 +53,9 @@ export function TeamWorkSummary({ work, decisions = [], proposals = [], members 
     <div className="detail-row-body">
       {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
       {workspace && <p>{workspace}</p>}
+      {projectId && work?.sourceChanges?.length ? <EvidenceDisclosure label="Source changes">
+        {work.sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
+      </EvidenceDisclosure> : null}
       {/* The server words the state as attention.stage ("Execution complete"); the raw enum is never shown. */}
       {work?.state && summary.headline && <MarkdownView compact content={summary.headline} />}
       {work?.state && summary.detail && <MarkdownView compact content={summary.detail} />}

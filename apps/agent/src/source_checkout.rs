@@ -101,7 +101,7 @@ impl Repository {
 fn safe_component(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
-        && !value.starts_with(['.', '-'])
+        && !value.starts_with('.')
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
@@ -109,6 +109,7 @@ fn safe_component(value: &str) -> bool {
 
 fn valid_branch(branch: &str) -> bool {
     branch.len() <= 255
+        && !branch.starts_with('-')
         && !branch.contains("..")
         && branch
             .split('/')
@@ -312,10 +313,141 @@ pub fn restore(args: &[String]) -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
+            let mut failures = 0;
             for entry in entries {
                 // Checkpoint restoration creates the recovered branch from the pristine clone.
-                checkout(&entry, Uuid::nil(), Path::new(ROOT), true).await?;
+                if let Err(error) = checkout(&entry, Uuid::nil(), Path::new(ROOT), true).await {
+                    failures += 1;
+                    eprintln!(
+                        "Could not prepare {} for recovery: {error:#}",
+                        entry.repository.full_name
+                    );
+                }
             }
+            ensure!(
+                failures == 0,
+                "{failures} repositories could not be prepared for recovery"
+            );
             Ok(())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// Dumb HTTP over real bare repositories exercises git clone without a gateway fixture.
+    async fn serve(root: PathBuf) -> Result<(String, tokio::task::JoinHandle<()>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let root = root.clone();
+                tokio::spawn(async move {
+                    let mut request = [0; 8192];
+                    let Ok(size) = stream.read(&mut request).await else {
+                        return;
+                    };
+                    let raw = String::from_utf8_lossy(&request[..size]);
+                    let path = raw
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .split('?')
+                        .next()
+                        .unwrap_or_default()
+                        .trim_start_matches('/');
+                    let body = if path.split('/').all(safe_component) {
+                        tokio::fs::read(root.join(path)).await.ok()
+                    } else {
+                        None
+                    };
+                    let (status, body) =
+                        body.map_or(("404 Not Found", Vec::new()), |body| ("200 OK", body));
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    if stream.write_all(header.as_bytes()).await.is_ok() {
+                        let _ = stream.write_all(&body).await;
+                    }
+                });
+            }
+        });
+        Ok((origin, task))
+    }
+
+    async fn bare(root: &Path, name: &str) -> Result<()> {
+        let work = tempfile::tempdir()?;
+        git(local_git(work.path()).args(["init", "-q", "-b", "main"])).await?;
+        std::fs::write(work.path().join("source.txt"), name)?;
+        git(local_git(work.path()).args(["add", "source.txt"])).await?;
+        git(local_git(work.path()).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "Seed",
+        ]))
+        .await?;
+        let repository = root.join(format!("team/{name}.git"));
+        std::fs::create_dir_all(repository.parent().context("test repository parent")?)?;
+        git(Command::new("git")
+            .args(["clone", "--bare"])
+            .arg(work.path())
+            .arg(&repository))
+        .await?;
+        git(local_git(&repository).arg("update-server-info")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checks_out_siblings_on_demand_and_reuses_local_work() -> Result<()> {
+        let host = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let (origin, server) = serve(host.path().to_owned()).await?;
+        let request = |name: &str| Checkout {
+            repository: Repository {
+                provider: Provider::OurGit,
+                repository_id: Uuid::new_v4().to_string(),
+                full_name: format!("team/{name}"),
+                default_branch: "main".into(),
+                remote: Some(format!("{origin}/team/{name}.git")),
+            },
+            directory: name.into(),
+            git_author: None,
+        };
+        let thread = Uuid::new_v4();
+        bare(host.path(), "first").await?;
+        let first = request("first");
+        let path = checkout(&first, thread, workspace.path(), false).await?;
+        assert_eq!(std::fs::read_to_string(path.join("source.txt"))?, "first");
+        std::fs::write(path.join("source.txt"), "uncommitted edit")?;
+        assert!(!workspace.path().join("second").exists());
+        bare(host.path(), "second").await?;
+        let second = checkout(&request("second"), thread, workspace.path(), false).await?;
+        assert_eq!(path.parent(), second.parent());
+        assert_eq!(
+            std::fs::read_to_string(second.join("source.txt"))?,
+            "second"
+        );
+        assert_eq!(
+            checkout(&first, thread, workspace.path(), false).await?,
+            path
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.join("source.txt"))?,
+            "uncommitted edit"
+        );
+        assert_eq!(
+            git(local_git(&path).args(["branch", "--show-current"])).await?,
+            format!("threads/{thread}")
+        );
+        server.abort();
+        Ok(())
+    }
 }

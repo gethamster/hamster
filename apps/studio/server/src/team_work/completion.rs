@@ -43,6 +43,10 @@ pub(super) async fn results(
 /// project's GitHub repositories (`full_name`s): the agent includes its URL, and only a
 /// linked repository's pull request becomes the thread's `pullRequest`.
 pub(crate) fn pull_request(summary: &str, repositories: &[String]) -> Option<String> {
+    pull_requests(summary, repositories).pop()
+}
+
+pub(super) fn pull_requests(summary: &str, repositories: &[String]) -> Vec<String> {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",
@@ -56,7 +60,7 @@ pub(crate) fn pull_request(summary: &str, repositories: &[String]) -> Option<Str
                 .find(|name| name.eq_ignore_ascii_case(&link[1]))?;
             Some(format!("https://github.com/{repository}/pull/{}", &link[2]))
         })
-        .last()
+        .collect()
 }
 
 pub(super) async fn complete(
