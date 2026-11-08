@@ -314,6 +314,22 @@ impl Clients {
         tenant: &str,
         segments: &[&str],
     ) -> AppResult<Value> {
+        self.signals_read_query(project, tenant, segments, &[])
+            .await
+    }
+
+    pub(crate) async fn signals_read_query(
+        &self,
+        project: &str,
+        tenant: &str,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> AppResult<Value> {
+        if query.iter().any(|(name, _)| *name == "project_id") {
+            return Err(AppError::Invalid(
+                "Signals project scope comes from Studio.".into(),
+            ));
+        }
         let base = self
             .signals
             .as_ref()
@@ -329,6 +345,7 @@ impl Clients {
                 .bearer_auth(token)
                 .header("X-Tenant-ID", tenant)
                 .query(&[("project_id", project)])
+                .query(query)
                 .send()
                 .await,
         )

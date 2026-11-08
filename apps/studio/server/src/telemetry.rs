@@ -19,9 +19,14 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod browse;
+mod signal_releases;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .merge(crate::telemetry_grpc::router())
+        .merge(crate::signal_discovery::router())
+        .merge(browse::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry",
             get(list).post(create),
@@ -40,7 +45,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/otlp/v1/{signal}", post(ingest))
 }
-async fn scope(
+pub(crate) async fn scope(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
