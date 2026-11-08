@@ -801,6 +801,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.code_checkpoint"
                     | "team.source.list"
                     | "team.source.checkout"
+                    | "team.source.authorize_remote"
                     | "team.screenshot"
                     | "terminology.check"
                     | "team.progress"
@@ -843,6 +844,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.code_checkpoint"
                 | "team.source.list"
                 | "team.source.checkout"
+                | "team.source.authorize_remote"
                 | "team.screenshot"
                 | "terminology.check"
         )
@@ -878,6 +880,17 @@ pub(crate) async fn native(
     let binding = minion_binding(state, &args, thread).await?;
     if operation == "team.get" {
         return status(state, context.actor_id, context.organization_id, thread).await;
+    }
+    if operation == "team.source.authorize_remote" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return crate::source::authorize_github_remote(
+            state,
+            &current,
+            binding.generation,
+            thread,
+            &args,
+        )
+        .await;
     }
     if matches!(operation, "team.source.list" | "team.source.checkout") {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;

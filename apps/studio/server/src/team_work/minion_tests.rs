@@ -214,6 +214,62 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO project_variables(project_id,name,kind,value,consumers) VALUES($1,'DELIVERY_REGION','variable','first',ARRAY['delivery'])")
         .bind(project).execute(pool).await?;
     let first = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
+    let source_binding: Uuid = serde_json::from_value(first["bindingId"].clone())?;
+    crate::identity_fixture::bind_token(pool, &delivery_bearer, source_binding).await?;
+    let source_key = first["key"].as_str().unwrap();
+    let authorize_remote = |path: &str| {
+        use tower::ServiceExt;
+        let app = crate::intelligence::router().with_state(state.clone());
+        let token = signed(
+            source_key,
+            org,
+            conversation,
+            actor,
+            grant,
+            &source_binding.to_string(),
+        );
+        let request = axum::http::Request::post(format!(
+            "/internal/agent/conversations/{conversation}/operations"
+        ))
+        .header("content-type", "application/json")
+        .header("x-adam-tool-assertion", token)
+        .header("authorization", format!("Bearer {delivery_bearer}"))
+        .header(BINDING_HEADER, source_binding.to_string())
+        .body(axum::body::Body::from(
+            json!({"capability":"team.source.authorize_remote","arguments":{"path":path}})
+                .to_string(),
+        ))
+        .unwrap();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')")
+        .bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,1,2,'fixture/repo','main')")
+        .bind(project).bind(org).execute(pool).await?;
+    assert_eq!(
+        authorize_remote("fixture/repo.git").await,
+        axum::http::StatusCode::FORBIDDEN
+    );
+    sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories,checkout_paths) VALUES($1,$2,$3,$4)")
+        .bind(thread).bind(project)
+        .bind(json!([{"provider":"github","repositoryId":"2","fullName":"fixture/repo","baseBranch":"main"}]))
+        .bind(json!({"2":"repo"})).execute(pool).await?;
+    assert_eq!(
+        authorize_remote("Fixture/Repo.git").await,
+        axum::http::StatusCode::OK
+    );
+    sqlx::query("DELETE FROM github_installations WHERE org_id=$1 AND installation_id=1")
+        .bind(org)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        authorize_remote("fixture/repo.git").await,
+        axum::http::StatusCode::FORBIDDEN
+    );
+    sqlx::query("DELETE FROM thread_source_bindings WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     assert_eq!(
         first["projectVariables"]["values"]["DELIVERY_REGION"],
         "first"
@@ -279,8 +335,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         lifecycle_action(&state, &activate(1, "sandbox-b", 18811)).await,
         Err(AppError::Conflict(_))
     ));
-    let b1: Uuid = serde_json::from_value(first["bindingId"].clone())?;
-    crate::identity_fixture::bind_token(pool, &delivery_bearer, b1).await?;
+    let b1 = source_binding;
     let k1 = first["key"].as_str().unwrap().to_owned();
     assert_eq!(k1, binding_key(SECRET, b1)?);
     let mut tx = pool.begin().await?;

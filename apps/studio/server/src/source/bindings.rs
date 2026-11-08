@@ -138,6 +138,71 @@ fn path<'a>(binding: &'a RepositoryBinding, paths: &'a Map<String, Value>) -> &'
         .unwrap_or_else(|| basename(binding))
 }
 
+/// Git can use a member credential broader than Project Source. Recheck the
+/// current checkout and its readers before the helper releases that credential.
+pub(crate) async fn authorize_github_remote(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let actor = context.actor_id;
+    let org = context.organization_id;
+    let name = args["path"]
+        .as_str()
+        .filter(|path| path.len() <= 256)
+        .and_then(|path| path.strip_suffix(".git"))
+        .ok_or(AppError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "execute")
+        .await?;
+    let live_generation: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
+         JOIN team_work w ON w.thread_id=e.thread_id
+         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
+           AND e.phase IN ('starting','active','suspend_requested')
+           AND w.state NOT IN ('failed','completed','stopped'))",
+    )
+    .bind(thread)
+    .bind(generation)
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !live_generation {
+        return Err(AppError::Forbidden);
+    }
+    let (recorded, _) = recorded(&mut tx, thread).await?;
+    let binding = recorded
+        .iter()
+        .find(|binding| {
+            binding.provider == Provider::Github && binding.full_name.eq_ignore_ascii_case(name)
+        })
+        .ok_or(AppError::Forbidden)?;
+    let selected = project_selection(&mut tx, project, org).await?;
+    if !selected
+        .iter()
+        .any(|current| same_repository(binding, current))
+        || !allowed_to_attach(&mut tx, thread, project, org, actor, binding).await?
+    {
+        return Err(AppError::Forbidden);
+    }
+    let can_write = match state
+        .authz
+        .check_in_tx(&mut tx, actor, org, project, "git_write")
+        .await
+    {
+        Ok(()) => true,
+        Err(AppError::Forbidden | AppError::NotFound) => false,
+        Err(error) => return Err(error),
+    };
+    tx.commit().await?;
+    Ok(json!({"canWrite":can_write}))
+}
+
 pub(super) fn same_repository(left: &RepositoryBinding, right: &RepositoryBinding) -> bool {
     left.provider == right.provider
         && left.repository_id == right.repository_id
