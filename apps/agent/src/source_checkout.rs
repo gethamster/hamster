@@ -197,16 +197,21 @@ async fn checkout(input: &Checkout, thread: Uuid, root: &Path, restore: bool) ->
         .arg(&directory);
     git(&mut command).await?;
     configure_credential(&directory, &remote, &key).await?;
-    if let Some(author) = &input.git_author {
+    let our_git = matches!(input.repository.provider, Provider::OurGit);
+    let author = input
+        .git_author
+        .as_ref()
+        .map(|author| (author.name.as_str(), author.email.as_str()))
+        .or(our_git.then_some(("System delivery", "delivery@localhost")));
+    if let Some((name, email)) = author {
         ensure!(
-            !author.name.chars().any(char::is_control)
-                && !author.email.chars().any(char::is_control),
+            !name.chars().any(char::is_control) && !email.chars().any(char::is_control),
             "Invalid Git author"
         );
-        git(local_git(&directory).args(["config", "user.name", &author.name])).await?;
-        git(local_git(&directory).args(["config", "user.email", &author.email])).await?;
+        git(local_git(&directory).args(["config", "user.name", name])).await?;
+        git(local_git(&directory).args(["config", "user.email", email])).await?;
     }
-    if !restore {
+    if our_git && !restore {
         let branch = format!("threads/{thread}");
         let tracking = format!("refs/remotes/origin/{branch}");
         let existing =
@@ -299,7 +304,8 @@ pub fn credential(args: &[String]) -> Result<()> {
                         .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
             })
     }) {
-        println!("username=x-access-token\npassword={token}");
+        let username = if our_git { "x" } else { "x-access-token" };
+        println!("username={username}\npassword={token}");
     }
     Ok(())
 }

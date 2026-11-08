@@ -221,6 +221,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.coding"
             | "team.validation"
             | "team.code_checkpoint"
+            | "team.source.list"
+            | "team.source.checkout"
             | "team.screenshot"
             | "terminology.check"
     )
@@ -238,6 +240,8 @@ fn minion_authority_excludes_chief_operations() {
         "knowledge.accepted",
         "team.get",
         "team.suspend",
+        "team.source.list",
+        "team.source.checkout",
         "team.screenshot",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
