@@ -110,6 +110,9 @@ pub struct Promotion {
     pub target_id: Option<String>,
     pub generation: i64,
     pub requests: Vec<String>,
+    /// An image refresh keeps the source runtime. Older intents request Docker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_image_revision: Option<String>,
 }
 
 pub fn workspace_key(project: &str) -> String {
