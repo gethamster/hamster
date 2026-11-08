@@ -102,8 +102,10 @@ The request contains `operationId` (UUID), `fullName` (`owner/repository`),
 `baseBranch`, and `token`. Keep the operation ID and public configuration fixed
 when retrying. A completed retry returns the existing repository identity.
 
-The installation supplies `STUDIO_OUR_GIT_URL`, the Our Git server origin with
-no path, credentials, query, or fragment. `STUDIO_OUR_GIT_ALLOWED_IPS` optionally
+The installation supplies `STUDIO_OUR_GIT_URL`, the Our Git server's base URL
+with no credentials, query, or fragment. It may include the path Our Git is
+served under, such as `https://example.com/git/`; Studio resolves every
+repository and API path beneath it. `STUDIO_OUR_GIT_ALLOWED_IPS` optionally
 supplies a JSON list of exact service IP addresses. Plain HTTP requires explicit
 private addresses. Loopback, link-local, wildcard, and multicast addresses are
 not valid credential destinations. Existing sandbox-access configuration must
