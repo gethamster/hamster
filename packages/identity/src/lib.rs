@@ -27,7 +27,9 @@ pub mod proof;
 /// one widens what a binding key can call without a session.
 pub const RUNTIME_CAPABILITIES: &[&str] = &["team.preview", "team.code_checkpoint", "team.suspend"];
 
-/// Port the thread agent serves on inside its sandbox.
+/// Port the thread agent serves on inside its sandbox. The sandbox entry
+/// (`apps/studio/server/examples/thread-minion/entry.sh`) spells it again in shell, in
+/// the agent's `--bind`: change both together.
 pub const AGENT_PORT: u16 = 18785;
 /// The agent's System relay: a reserved guest-loopback endpoint inside the sandbox, never
 /// exposed directly by the guest network.

@@ -181,9 +181,13 @@ pub fn validate_startup() -> anyhow::Result<()> {
         std::env::var("SYSTEM_AGENT_SANDBOX_BACKEND").as_deref() == Ok("process"),
         "Thread minions use their own prepared environment as the working copy"
     );
-    let tools = url::Url::parse(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)?;
+    gateway_relay(&crate::integration_config::var("ADAM_STUDIO_TOOLS_URL")?)
+}
+
+/// Sandbox callbacks reach Studio only through the gateway relay on guest loopback.
+fn gateway_relay(tools: &str) -> anyhow::Result<()> {
     ensure!(
-        tools.as_str() == "http://127.0.0.1:18786/",
+        url::Url::parse(tools)?.as_str() == crate::system_relay::url(),
         "Sandbox callbacks must use the OpenShell gateway relay"
     );
     Ok(())
@@ -229,6 +233,16 @@ pub fn operation_lease() -> anyhow::Result<Box<dyn adam::sandbox::SandboxOperati
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn startup_admits_only_the_gateway_relay() {
+        gateway_relay(&crate::system_relay::url()).unwrap();
+        let other = format!(
+            "http://127.0.0.1:{}/",
+            system_identity::SYSTEM_RELAY_PORT + 1
+        );
+        assert!(gateway_relay(&other).is_err());
+    }
 
     fn write(dir: &std::path::Path, generation: u64) -> PathBuf {
         let path = dir.join("binding.json");

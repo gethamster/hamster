@@ -21,8 +21,6 @@ pub struct Binding {
     generation: i64,
 }
 
-const RELAY_URL: &str = "http://127.0.0.1:18786/";
-
 fn field(activation: &Value, name: &str) -> Result<String> {
     activation[name]
         .as_str()
@@ -471,7 +469,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         ("SYSTEM_SESSION_PRINCIPAL", serde_json::to_string(&system)?),
         ("SYSTEM_CALLBACK_SIGNING_KEY", callback.encoded_seed()),
         ("SYSTEM_AGENT_PRINCIPAL", serde_json::to_string(&agent)?),
-        ("ADAM_STUDIO_TOOLS_URL", RELAY_URL.to_owned()),
+        ("ADAM_STUDIO_TOOLS_URL", crate::system_relay::url()),
         (
             "ADAM_PUBLIC_URL",
             format!("http://127.0.0.1:{}", system_identity::AGENT_PORT),
@@ -483,10 +481,7 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
         // The OAuth vault stays on the host (ADR 0008): no token, vault or secret in the sandbox.
         (
             "ADAM_OAUTH_VAULT_URL",
-            format!(
-                "{}/internal/agent/oauth/vault",
-                RELAY_URL.trim_end_matches('/')
-            ),
+            format!("{}internal/agent/oauth/vault", crate::system_relay::url()),
         ),
         ("ADAM_OAUTH_VAULT_TOKEN", "gateway-relay".to_owned()),
         (

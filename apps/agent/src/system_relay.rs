@@ -17,6 +17,11 @@ use uuid::Uuid;
 
 const LIMIT: usize = 2 * 1024 * 1024;
 
+/// Where the in-sandbox agent reaches Studio's tools: this relay on guest loopback.
+pub(crate) fn url() -> String {
+    format!("http://127.0.0.1:{}/", system_identity::SYSTEM_RELAY_PORT)
+}
+
 /// Bound a peer's response while reading, including chunked bodies.
 pub(crate) async fn read_body(
     mut response: reqwest::Response,
