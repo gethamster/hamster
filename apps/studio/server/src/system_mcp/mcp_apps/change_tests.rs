@@ -214,7 +214,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let delivered = read(&full).await?;
     assert_eq!(delivered["isError"], false, "{delivered}");
     let change = &delivered["structuredContent"]["sourceChange"];
-    let live = format!("thread:{thread}");
+    let live = format!("thread:{thread}:{repository}");
     assert_eq!(
         (&change["id"], &change["provider"], &change["state"]),
         (&json!(live), &json!("our_git"), &json!("available")),
