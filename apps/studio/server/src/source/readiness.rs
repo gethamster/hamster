@@ -103,7 +103,7 @@ fn subscription_step(origin: &str) -> String {
 const SUBSCRIPTION_STEP: &str = "To run a coding session, connect your own Claude Code or Codex subscription in Studio Settings → Providers";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
-pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected.";
+pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
 const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
@@ -149,6 +149,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(&subscription_step(origin));
+        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex if they already said they use Codex. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed.");
     }
     readiness["nextStep"] = json!(next);
 }
@@ -156,14 +157,16 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["appConfigured"] == false {
         format!(
-            "an organization admin can connect Our Git in Studio at {url}. GitHub requires an operator to configure Studio's GitHub App."
+            "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
         )
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Studio at {url}.")
     } else if admin {
         let mut how = Vec::new();
         if readiness["githubConnected"] == false {
-            how.push(format!("connect GitHub in Studio at {url}"));
+            how.push(
+                "call update github/installations. Send installUrl first, then redirectUrl in the same browser already signed in to this Studio. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
+            );
         }
         if readiness["repositories"]
             .as_array()
@@ -207,7 +210,12 @@ mod tests {
         let mut admin = without_source.clone();
         for_member(&mut admin, true);
         let next = admin["nextStep"].as_str().unwrap();
-        assert!(next.contains(READY_STEP) && next.contains("update source/repositories"));
+        assert!(
+            next.contains(READY_STEP)
+                && next.contains("update source/repositories")
+                && next.contains("installUrl")
+                && next.contains("not proof")
+        );
         let mut member = without_source;
         for_member(&mut member, false);
         assert_eq!(member["canConfigure"], false);
@@ -219,7 +227,13 @@ mod tests {
         );
         let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "studioUrl": "u", "sourceMissing": [APP_MISSING]});
         for_member(&mut no_app, true);
-        assert!(no_app["nextStep"].as_str().unwrap().contains("operator"));
+        let blocked = no_app["nextStep"].as_str().unwrap();
+        assert!(
+            blocked.contains("operator")
+                && blocked.contains("coding subscription")
+                && blocked.contains("Settings cannot create it."),
+            "{blocked}"
+        );
         let mut our_git = json!({"ready": true, "sourceReady": false, "provider": "our_git", "studioUrl": "u", "sourceMissing": [OUR_GIT_UNAVAILABLE]});
         for_member(&mut our_git, true);
         assert!(our_git["nextStep"].as_str().unwrap().contains("Our Git"));

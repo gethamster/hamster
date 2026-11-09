@@ -124,15 +124,7 @@ class SystemBuild:
     @function
     async def publish_environments(self, platform: str, artifacts: dagger.Directory, execution: str,
                                    registry_token: dagger.Secret, secret_versions: str, variables: str = '{}') -> str:
-        values = json.loads(variables)
-        if set(values) != {'REGISTRY_BASE'}:
-            raise ValueError('Environment publication requires its configured registry base')
-        result = {}
-        for name in environments.COMPONENTS:
-            binding = json.dumps({'COMPONENT': name, 'REGISTRY_IMAGE': values['REGISTRY_BASE'] + '/' + name})
-            result[name] = json.loads(await services.publish_tenant_image(
-                platform, artifacts, execution, registry_token, secret_versions, binding))
-        return json.dumps(result, sort_keys=True)
+        return await environments.publish(platform, artifacts, execution, registry_token, secret_versions, variables)
 
     @function
     async def test_studio(self, platform: str, source_inputs: dagger.Directory, source_identity: str,

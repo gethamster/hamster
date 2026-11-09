@@ -61,6 +61,7 @@ impl Sandbox {
         let input = Run {
             operation_id: id.into(),
             command: command.iter().map(|s| (*s).into()).collect(),
+            directory: None,
         };
         validation::run(&self.root(), &self.workspace(), &self.path(), &input).await
     }

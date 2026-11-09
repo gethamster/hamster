@@ -186,15 +186,21 @@ pub(super) async fn install(
     user: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Response> {
+    Ok(no_store(begin_install(&state, user.user_id, org).await?))
+}
+
+/// Starts connecting the GitHub App installations this member can access.
+/// `installUrl` is GitHub's install page, which does not call Studio back.
+/// `redirectUrl` is the connect flow, which does.
+pub(crate) async fn begin_install(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
     let app = GitHubApp::configured()?;
-    state
-        .authz
-        .check(user.user_id, org, org, "manage_org")
-        .await?;
-    let flow = start(&state, user.user_id, Some(org), None).await?;
-    Ok(no_store(
-        json!({"redirectUrl": app.authorize_url(&flow, &redirect_uri(&state))}),
-    ))
+    state.authz.check(member, org, org, "manage_org").await?;
+    let flow = start(state, member, Some(org), None).await?;
+    Ok(json!({
+        "installUrl": app.install_url(),
+        "redirectUrl": app.authorize_url(&flow, &redirect_uri(state)),
+        "expiresInMinutes": FLOW_MINUTES,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -227,6 +233,23 @@ pub(super) async fn callback(
             format!("/?githubConnectionError=failed{scope}")
         }
     };
+    if let Some(detail) = location
+        .split_once("githubConnectionError=")
+        .map(|(_, rest)| rest.split('&').next().unwrap_or("failed"))
+    {
+        let state = state.clone();
+        let member = user.user_id;
+        let detail = detail.to_owned();
+        tokio::spawn(async move {
+            crate::system_mcp::setup::notify(&state, member, "github", false, &detail).await;
+        });
+    } else if location.contains("githubConnected=1") {
+        let state = state.clone();
+        let member = user.user_id;
+        tokio::spawn(async move {
+            crate::system_mcp::setup::notify(&state, member, "github", true, "connected").await;
+        });
+    }
     Redirect::to(&location).into_response()
 }
 

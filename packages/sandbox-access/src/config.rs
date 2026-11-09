@@ -124,6 +124,13 @@ pub struct Config {
     pub network_profile: Option<crate::network_profile::Profile>,
     /// The thread-minion and team-workspace templates with their exact policies.
     pub owner_placements: Vec<OwnerPlacement>,
+    /// Hosted operator ceiling for tenant owner images: a registry repository
+    /// (`host/project/repository`). With it, the provisioner may give an enrolled
+    /// tenant its own digest-pinned owner images from that repository (its release
+    /// track's delivery thread images); templates, sizes and policies stay the
+    /// operator's. Absent, every tenant uses the configured owner images.
+    #[serde(default)]
+    pub owner_image_repository: Option<String>,
     /// Authentication for read-only export of the pinned thread image.
     #[serde(default)]
     pub image_read: Option<crate::image_registry::ReadAuth>,
@@ -255,6 +262,53 @@ impl Config {
         config.validate()?;
         Ok(config)
     }
+    /// This configuration with one tenant's own owner images in place of the
+    /// operator images, on every runtime. Refused unless the operator set a
+    /// repository ceiling, every image is digest-pinned inside it, and the images
+    /// name exactly the owner templates of each configured runtime.
+    pub fn with_owner_images(&self, images: &crate::store::OwnerImages) -> anyhow::Result<Self> {
+        let repository = self
+            .owner_image_repository
+            .as_deref()
+            .context("tenant owner images are not enabled")?;
+        let mut required = OWNER_TEMPLATES.map(str::to_owned).to_vec();
+        required.sort_unstable();
+        let check = |selected: &std::collections::BTreeMap<String, String>| -> anyhow::Result<()> {
+            ensure!(
+                selected.keys().cloned().collect::<Vec<_>>() == required,
+                "tenant owner images must name exactly the owner templates"
+            );
+            for image in selected.values() {
+                validate_image(image, false)?;
+                let name = image.split_once("@sha256:").map_or("", |(name, _)| name);
+                ensure!(
+                    name.strip_prefix(repository)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .is_some_and(|rest| !rest.is_empty()
+                            && !rest.contains('/')
+                            && !rest.contains(':')),
+                    "tenant owner image is outside the operator repository"
+                );
+            }
+            Ok(())
+        };
+        check(&images.docker)?;
+        let mut config = self.clone();
+        for placement in &mut config.owner_placements {
+            placement.image = images.docker[&placement.template].clone();
+        }
+        match (config.standard_runtime.as_mut(), images.standard.as_ref()) {
+            (None, None) => {}
+            (Some(runtime), Some(standard)) => {
+                check(standard)?;
+                for placement in &mut runtime.owner_placements {
+                    placement.image = standard[&placement.template].clone();
+                }
+            }
+            _ => anyhow::bail!("tenant owner images must match the configured runtimes"),
+        }
+        Ok(config)
+    }
     /// The installation-owned templates the lifecycle owner may place.
     pub fn placements(&self) -> impl Iterator<Item = Placement<'_>> {
         self.owner_placements.iter().map(|placement| Placement {
@@ -284,6 +338,20 @@ impl Config {
         }
         let local = self.deployment_profile == DeploymentProfile::Local;
         validate_image(&self.sandbox_image, local)?;
+        if let Some(repository) = &self.owner_image_repository {
+            ensure!(
+                self.deployment_profile == DeploymentProfile::Hosted
+                    && repository.split('/').count() == 3
+                    && repository.len() <= 256
+                    && repository.split('/').all(|part| {
+                        !part.is_empty()
+                            && part.bytes().all(|b| {
+                                b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                            })
+                    }),
+                "owner_image_repository must be one hosted host/project/repository"
+            );
+        }
         for (_, policy) in &self.owner_policies {
             crate::policy::validate_owner_policy(
                 policy,
@@ -935,6 +1003,7 @@ mod local_provisioner_tests {
             provisioner_emails: BTreeSet::new(),
             local_provisioner_token_file: Some("/var/lib/system/provisioner-token".into()),
             owner_installation_providers: BTreeSet::new(),
+            owner_image_repository: None,
             image_read: None,
             ..fixture.app.config.as_ref().clone()
         }

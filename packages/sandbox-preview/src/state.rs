@@ -277,6 +277,13 @@ impl Store {
         Ok(entry.grant.clone())
     }
 
+    /// Whether `host` still has a ticket or session. One that ended was reaped.
+    pub fn holds(&self, host: &str) -> Result<bool> {
+        self.reap()?;
+        let entries = self.entries.lock().map_err(|_| Error::unavailable())?;
+        Ok(entries.contains_key(host))
+    }
+
     pub fn revoke(&self, host: &str, tenant: &str, actor: Uuid, cookie: &str) -> Result<()> {
         self.reap()?;
         let mut entries = self.entries.lock().map_err(|_| Error::unavailable())?;

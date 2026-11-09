@@ -166,7 +166,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 39] = [
+pub(super) static ROUTES: [Route; 44] = [
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -402,6 +402,58 @@ pub(super) static ROUTES: [Route; 39] = [
         ..base(
             &[Seg::Lit("source"), Seg::Lit("repositories")],
             crate::system_mcp::source::SELECT_OPERATION,
+        )
+    },
+    // Install stays on GitHub. This starts the connect flow, which calls Studio back.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("github"), Seg::Lit("installations")],
+            crate::system_mcp::setup::GITHUB_CONNECT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("providers"), Seg::Lit("subscription")],
+            crate::system_mcp::setup::SUBSCRIPTION_START,
+        )
+    },
+    // A read takes no query, so the attempt is a path segment.
+    base(
+        &[
+            Seg::Lit("providers"),
+            Seg::Lit("subscription"),
+            Seg::Id {
+                name: "attemptId",
+                arg: "attemptId",
+            },
+        ],
+        crate::system_mcp::setup::SUBSCRIPTION_STATUS,
+    ),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("code"),
+        query: &[Query::Text("attempt", "attemptId")],
+        requires: Some("attempt"),
+        ..base(
+            &[
+                Seg::Lit("providers"),
+                Seg::Lit("subscription"),
+                Seg::Lit("code"),
+            ],
+            crate::system_mcp::setup::SUBSCRIPTION_CODE,
+        )
+    },
+    // Same name in the organization returns the existing project. Not `projects`:
+    // that word is not a path, so a read of it stays not found.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("project")],
+            crate::system_mcp::setup::PROJECT_CREATE,
         )
     },
     // What this connection's client needs to receive System events.

@@ -41,6 +41,9 @@ pub enum Phase {
 pub struct Sandbox {
     pub id: String,
     pub phase: Phase,
+    /// The provider has no node that can take it yet, as while its node pool
+    /// scales up.
+    pub unschedulable: bool,
 }
 
 /// The operator-pinned workload template (image and resources) for each environment.

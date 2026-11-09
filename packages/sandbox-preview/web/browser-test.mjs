@@ -50,7 +50,7 @@ try{
   await page.getByRole('button',{name:'Revoke preview',exact:true}).click();
   await page.getByRole('button',{name:'Revoke preview',exact:true}).waitFor({state:'detached'});
   await preview.reload();
-  await preview.getByText('Preview access is unavailable.',{exact:false}).waitFor();
+  await preview.getByText('This preview went to sleep. Reopen it from its thread.').waitFor();
   assert.deepEqual(failures,[]);
-  process.stdout.write(JSON.stringify({status:'PASS',real_form_post:true,host_only_cookie:true,cookie_tossing_rejected:true,guest_received_no_tenant_cookie:true,revoke_denied:true})+'\n');
+  process.stdout.write(JSON.stringify({status:'PASS',real_form_post:true,host_only_cookie:true,cookie_tossing_rejected:true,guest_received_no_tenant_cookie:true,revoke_reopen_page:true})+'\n');
 }finally{await browser.close();}

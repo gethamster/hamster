@@ -146,7 +146,20 @@ async fn inspect(
             == SYSTEM.len() + PLATFORM.len() + 1 + retained_project.as_slice().len(),
         "The active project count differs from the Foundry cutover plan"
     );
+    let mut bootstrap_projects = archived_projects
+        .iter()
+        .filter(|project| project.name == "Foundry");
+    let bootstrap = bootstrap_projects
+        .next()
+        .context("Expected one Foundry bootstrap project")?;
+    ensure!(
+        bootstrap_projects.next().is_none() && Some(bootstrap.id) != retained_project,
+        "Expected one Foundry bootstrap project to archive"
+    );
+    let bootstrap = bootstrap.id;
 
+    // Transfer the component bindings with their original credentials and Releases
+    // scope. Connections added to the bootstrap project stay with its history.
     let repositories: Vec<Repository> = sqlx::query_as(
         "SELECT r.id,r.full_name AS name,r.project_id,r.base_branch,
                 coalesce(p.backend_tenant_id,p.org_id::text) AS backend_tenant_id,
@@ -154,12 +167,13 @@ async fn inspect(
            FROM our_git_repositories r JOIN projects p ON p.id=r.project_id
            JOIN provider_connections c ON c.id=r.id
           WHERE p.org_id=$1 AND p.archived_at IS NULL AND r.selected
-            AND p.id IS DISTINCT FROM $2
+            AND p.id IS DISTINCT FROM $2 AND p.id<>$3
             AND r.access_project_id IS NULL AND c.org_id=$1 AND c.state='active'
             AND c.library_id='our-git' ORDER BY r.full_name FOR UPDATE OF r,c",
     )
     .bind(org)
     .bind(retained_project)
+    .bind(bootstrap)
     .fetch_all(&mut *tx)
     .await?;
     let names: BTreeSet<_> = repositories.iter().map(|row| row.name.as_str()).collect();
@@ -178,13 +192,11 @@ async fn inspect(
         source_projects.len() == repositories.len(),
         "Expected one project per existing Our Git binding"
     );
-    let (foundry, extra): (Vec<_>, Vec<_>) = archived_projects
+    let extra = archived_projects
         .iter()
-        .filter(|project| !source_projects.contains(&project.id))
-        .partition(|project| project.name == "Foundry");
-    ensure!(foundry.len() == 1, "Expected one Foundry bootstrap project");
+        .filter(|project| project.id != bootstrap && !source_projects.contains(&project.id));
     ensure!(
-        extra.iter().map(|project| project.id).eq(retained_project),
+        extra.map(|project| project.id).eq(retained_project),
         "The extra active project must match --keep-extra"
     );
     archived_projects.retain(|project| Some(project.id) != retained_project);
@@ -473,6 +485,14 @@ mod tests {
                         .bind(org).execute(&mut *tx).await?;
                     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,42,43,'example/bootstrap','main')")
                         .bind(project).bind(org).execute(&mut *tx).await?;
+                    for name in ["oss-system", "oss-adam", "oss-dashboard"] {
+                        let binding = Uuid::new_v4();
+                        let slot = format!("bootstrap-{name}");
+                        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$2,'organization',$3,$2,$2,$2,'active')")
+                            .bind(binding).bind(&slot).bind(org).execute(&mut *tx).await?;
+                        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'bootstrap',true)")
+                            .bind(binding).bind(project).bind(format!("gethamster/{name}")).execute(&mut *tx).await?;
+                    }
                     continue;
                 }
                 let repository = Uuid::new_v4();
@@ -548,6 +568,20 @@ mod tests {
             let bootstrap: i64 = sqlx::query_scalar("SELECT repository_id FROM project_repositories WHERE project_id=$1")
                 .bind(old_projects[0]).fetch_one(&pool).await?;
             assert_eq!(bootstrap, 43);
+            let shared: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT p.name,r.full_name,r.base_branch FROM our_git_repositories r
+                 JOIN projects p ON p.id=r.project_id WHERE r.full_name IN
+                 ('gethamster/oss-system','gethamster/oss-adam','gethamster/oss-dashboard')
+                 ORDER BY p.name,r.full_name",
+            ).fetch_all(&pool).await?;
+            assert_eq!(shared.iter().map(|(p, r, b)| (p.as_str(),r.as_str(),b.as_str())).collect::<Vec<_>>(), [
+                ("Foundry", "gethamster/oss-adam", "bootstrap"),
+                ("Foundry", "gethamster/oss-dashboard", "bootstrap"),
+                ("Foundry", "gethamster/oss-system", "bootstrap"),
+                ("Platform", "gethamster/oss-dashboard", "main"),
+                ("System", "gethamster/oss-adam", "main"),
+                ("System", "gethamster/oss-system", "main"),
+            ]);
             let new_work: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM resources WHERE project_id=$1 AND id<>$1)",
             ).bind(system).fetch_one(&pool).await?;

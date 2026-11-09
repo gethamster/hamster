@@ -17,6 +17,7 @@ pub async fn targets(State(app): State<App>, headers: HeaderMap) -> Result<Json<
     if caller != crate::store::Caller::Owner {
         return Err(ApiError(StatusCode::FORBIDDEN, "owner_required"));
     }
+    let app = app.for_tenant(&binding.tenant_id)?;
     let mut runtimes = Vec::new();
     for runtime in app.config.runtimes() {
         let config = app

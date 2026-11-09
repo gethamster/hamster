@@ -85,6 +85,28 @@ impl App {
         })?);
         Ok(app)
     }
+
+    /// This app with the tenant's own owner images (its release track's delivery
+    /// thread images) in place of the operator images. Without them it is unchanged.
+    pub(crate) fn for_tenant(&self, tenant: &str) -> Result<Self, ApiError> {
+        let images = self.store.owner_images(tenant).map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "store_unavailable",
+            )
+        })?;
+        let Some(images) = images else {
+            return Ok(self.clone());
+        };
+        let mut app = self.clone();
+        app.config = Arc::new(self.config.with_owner_images(&images).map_err(|_| {
+            ApiError(
+                axum::http::StatusCode::CONFLICT,
+                "owner_images_outside_operator_ceiling",
+            )
+        })?);
+        Ok(app)
+    }
 }
 
 /// Construct private provisioning, identity discovery, and bounded gRPC routes.
@@ -107,6 +129,10 @@ pub fn router(app: App) -> Router {
                 .get(snapshot::read),
         )
         .route("/v1/tenants/{tenant}/workspace/idle", get(provision::idle))
+        .route(
+            "/v1/tenants/{tenant}/workspace/owner-images",
+            put(owner_workloads::assign),
+        )
         .route(
             "/v1/tenants/{tenant}/workspace/suspend",
             post(power::suspend),

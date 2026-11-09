@@ -43,6 +43,11 @@ export function AgentConsent() {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Unable to load this connection request.');
         setView(data);
+        const org = data.createProjectIn?.[0];
+        if (!data.projects?.length && org) {
+          setCreateOrg(org.id);
+          setProjectName(org.name);
+        }
       } catch (failure) {
         if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Unable to load this connection request.');
       } finally { if (!controller.signal.aborted) setLoading(false); }

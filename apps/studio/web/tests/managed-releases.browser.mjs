@@ -22,7 +22,7 @@ const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
 let configurationEditable=true;
-const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'}}];
+const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
@@ -80,7 +80,10 @@ try{
  await page.getByText('Release settings saved.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Save settings',exact:true}).isDisabled(),true);
  await page.getByRole('button',{name:'Close build settings',exact:true}).click();
- await page.getByRole('button',{name:'Build aaaaaaaaaaaa',exact:true}).click();
+ await page.getByRole('button',{name:'Quote the decision',exact:true}).click();
+ await page.getByRole('heading',{name:'Quote the decision',exact:true}).waitFor();
+ await page.getByText('apps/studio/web/src/ReleaseBuilds.tsx',{exact:true}).waitFor();
+ await page.getByText('release.json · linux/amd64',{exact:true}).waitFor();
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.getByText('Publication failed · artifact upload failed',{exact:true}).waitFor();
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
@@ -107,7 +110,7 @@ try{
  await page.getByRole('button',{name:'Build settings',exact:true}).click();
  assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'ci/release.json','reload discards the local draft');
  await page.getByRole('button',{name:'Close build settings',exact:true}).click();
- await page.getByRole('button',{name:'Build aaaaaaaaaaaa',exact:true}).click();
+ await page.getByRole('button',{name:'Quote the decision',exact:true}).click();
  await page.getByText('test: Passed',{exact:true}).waitFor();
  await page.setViewportSize({width:390,height:844});
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();

@@ -35,6 +35,7 @@ mod feedback;
 pub(crate) mod links;
 mod mcp_apps;
 mod server;
+pub(crate) mod setup;
 mod source;
 mod tools;
 #[cfg(test)]

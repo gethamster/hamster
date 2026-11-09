@@ -141,3 +141,145 @@ async fn a_changed_owner_image_is_converged_and_reported_with_its_version() {
         ])
     );
 }
+
+const REPOSITORY: &str = "registry.example/team/dashboard";
+
+fn track_images(digit: char) -> serde_json::Value {
+    serde_json::json!({"docker": {
+        "thread-minion": format!("{REPOSITORY}/thread-minion-kata@sha256:{}", digit.to_string().repeat(64)),
+        "team-workspace": format!("{REPOSITORY}/team-workspace-kata@sha256:{}", digit.to_string().repeat(64)),
+    }})
+}
+
+async fn assign(
+    fixture: &Fixture,
+    tenant: &str,
+    token: &str,
+    images: &Value,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("PUT")
+        .uri(format!("/v1/tenants/{tenant}/workspace/owner-images"))
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(images).expect("images")))
+        .expect("request");
+    let response = crate::router(fixture.app.clone())
+        .oneshot(request)
+        .await
+        .expect("response");
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 65536).await.expect("body");
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+fn with_ceiling(fixture: &mut Fixture) {
+    let mut config = fixture.app.config.as_ref().clone();
+    config.owner_image_repository = Some(REPOSITORY.into());
+    fixture.app.config = std::sync::Arc::new(config);
+}
+
+#[tokio::test]
+async fn a_tenant_runs_the_owner_images_of_its_own_track() {
+    let mut fixture = with_owner().await;
+    with_ceiling(&mut fixture);
+    let provisioner = crate::provision::local_provisioner_tests::google_token(&fixture).await;
+    let images = track_images('d');
+    let (status, assigned) = assign(&fixture, "tenant-a", &provisioner, &images).await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["tenant_id"], "tenant-a");
+    for template in ["thread-minion", "team-workspace"] {
+        let (image, version) = template_version(&fixture, template).await;
+        assert_eq!(image, images["docker"][template]);
+        assert!(
+            assigned["owner_workloads"]
+                .as_array()
+                .expect("owners")
+                .contains(&serde_json::json!({
+                    "sandbox_image": image, "workload_template": template,
+                    "workload_template_version": version,
+                }))
+        );
+    }
+    // The owner's own refresh and every later placement keep the tenant's images,
+    // not the operator images.
+    let (status, refreshed) = refresh(&fixture, Some(&mint(&fixture.state, OWNER))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(refreshed["owner_workloads"], assigned["owner_workloads"]);
+    assert_eq!(
+        fixture.app.store.owner_images("tenant-a").expect("store"),
+        Some(serde_json::from_value(images).expect("stored images"))
+    );
+    // The next release of the tenant's track replaces them in place.
+    let next = track_images('e');
+    assert_eq!(
+        assign(&fixture, "tenant-a", &provisioner, &next).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        template_version(&fixture, "thread-minion").await.0,
+        next["docker"]["thread-minion"]
+    );
+}
+
+#[tokio::test]
+async fn tenant_owner_images_stay_inside_the_operator_ceiling() {
+    let mut fixture = with_owner().await;
+    let provisioner = crate::provision::local_provisioner_tests::google_token(&fixture).await;
+    // Without an operator repository ceiling no tenant may choose images.
+    assert_eq!(
+        assign(&fixture, "tenant-a", &provisioner, &track_images('d'))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    with_ceiling(&mut fixture);
+    let mut outside = track_images('d');
+    outside["docker"]["thread-minion"] = serde_json::json!(format!(
+        "registry.example/other/repo/thread-minion@sha256:{}",
+        "d".repeat(64)
+    ));
+    assert_eq!(
+        assign(&fixture, "tenant-a", &provisioner, &outside).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut tagged = track_images('d');
+    tagged["docker"]["team-workspace"] =
+        serde_json::json!(format!("{REPOSITORY}/team-workspace:latest"));
+    assert_eq!(
+        assign(&fixture, "tenant-a", &provisioner, &tagged).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let mut missing = track_images('d');
+    missing["docker"]
+        .as_object_mut()
+        .expect("docker")
+        .remove("team-workspace");
+    assert_eq!(
+        assign(&fixture, "tenant-a", &provisioner, &missing).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // Only the provisioner assigns them, and only to an enrolled tenant.
+    assert_eq!(
+        assign(
+            &fixture,
+            "tenant-a",
+            &mint(&fixture.state, OWNER),
+            &track_images('d')
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        assign(&fixture, "tenant-b", &provisioner, &track_images('d'))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(fixture.state.templates.lock().await.is_empty());
+    assert_eq!(
+        fixture.app.store.owner_images("tenant-a").expect("store"),
+        None
+    );
+}

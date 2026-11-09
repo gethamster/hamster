@@ -57,7 +57,8 @@ not every contributor edit.
 ## Relevant checks and local guidance
 
 Use the affected component’s existing check commands; `scripts/check.sh` is the
-aggregate local check. Foundry is the canonical Git upstream, and Dagger/Releases
+aggregate local check. Foundry is the canonical Git upstream
+([push setup](apps/cli/README.md#local-development)), and Dagger/Releases
 own build and release execution. GitHub remains a supported customer Source
 provider; GitHub Actions is not the contributor build path. Do not run all components locally for an unrelated bounded fix or
 guidance-only change. Preserve required CI and use its results without duplicate
@@ -81,6 +82,9 @@ opening or updating a pull request. A pull request adds at most one Studio migra
 apply it when a sandbox workload needs a credential.
 [live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live
 validation, driving a running `cargo dev` stack through the real System MCP before merging.
+[network-egress](.agents/skills/network-egress/SKILL.md) is repository-local: apply it
+whenever a change reaches a new host at runtime or while building images, so the
+matching oss-sre egress change ships for Standalone and hosted tenants.
 
 For contributor changes, fetch canonical `origin/main` and use the affected local
 checks and existing Dagger verification recipe. Submit changes through Foundry’s

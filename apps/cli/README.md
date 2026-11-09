@@ -23,6 +23,18 @@ run failed (exit 125)`. A new membership can take a few minutes to apply. If you
 set `GOOGLE_CLOUD_PROJECT` to another project, your account also needs Vertex AI
 access there.
 
+To push, point `origin` at Foundry and store that host's credential in
+`~/.git-credentials`:
+
+```sh
+git remote set-url origin https://foundry.tryhamster.dev/git/gethamster/oss-system.git
+git config --global credential.https://foundry.tryhamster.dev.helper 'store --file ~/.git-credentials'
+```
+
+Sign in at <https://foundry.tryhamster.dev/git> and create an access token.
+The next `git fetch` or `git push` prompts once; use your Foundry email and
+that token. Git writes `~/.git-credentials`.
+
 From this repository, run:
 
 ```sh

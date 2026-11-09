@@ -154,3 +154,21 @@ same implementation/base archive and hashes to the SRE dispatch runtime. Existin
 cohort service verification compares the observed tenant API image, its own
 Studio broker and secret, and Studio's runtime pins before recording readiness.
 Cache-reuse smoke evidence remains a separate required acceptance step.
+
+## Delivery thread environment images
+
+`environments.json` builds `thread-minion` and `team-workspace` from
+`sandboxes/environments/Dockerfile` with the verified `source` and `sdk` bundles.
+Its `kata` source input is oss-openshell-kata: the build also retains that
+revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
+the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
+(`kata-layer-<n>.file`, from the layer's `helper` and `compose` stages or its
+source). The `images` check applies the layer to both images. Publication
+pushes the two retained images and their Kata guests (`thread-minion-kata`,
+`team-workspace-kata`) under `REGISTRY_BASE`, tagged
+`<commit>-amd64-<build id>`, and returns each digest-pinned reference. Four image
+archives would exceed the 2 GiB managed transfer allowance, so the guests are
+layered at publication from the retained images. A layer instruction the plan
+does not recognize fails the build instead of being skipped. SRE resolves the
+four references by tag and pins them into Standalone releases and hosted Access
+through the release track.

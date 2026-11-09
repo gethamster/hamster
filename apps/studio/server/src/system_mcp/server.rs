@@ -2,7 +2,7 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, source, tools};
+use super::{Access, feedback, links, mcp_apps, setup, source, tools};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -300,6 +300,18 @@ impl SystemMcp {
             {
                 tools::outcome(&call, self.project_repositories(&call, access).await?)
             }
+            Ok(tools::Resolved::Call(call))
+                if [
+                    setup::GITHUB_CONNECT,
+                    setup::SUBSCRIPTION_START,
+                    setup::SUBSCRIPTION_CODE,
+                    setup::SUBSCRIPTION_STATUS,
+                    setup::PROJECT_CREATE,
+                ]
+                .contains(&call.operation()) =>
+            {
+                tools::outcome(&call, self.setup(&call, access).await?)
+            }
             Ok(tools::Resolved::Call(call)) => {
                 let result =
                     tools::outcome(&call, self.perform(&call, access, context, None).await?);
@@ -595,6 +607,35 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    /// GitHub connect, a Claude or Codex sign-in, and creating a project: the member's own
+    /// authority, audited as an agent operation (`setup.rs`).
+    async fn setup(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = setup::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
     }
 
     /// `read`/`update source/repositories`: under the member's own `manage_org`, for the

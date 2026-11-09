@@ -323,6 +323,7 @@ pub async fn download(
     if caller != crate::store::Caller::Owner {
         return Err(refused(StatusCode::FORBIDDEN, "owner_required"));
     }
+    let app = app.for_tenant(&binding.tenant_id)?;
     let auth = app
         .config
         .image_read

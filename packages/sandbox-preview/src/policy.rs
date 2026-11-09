@@ -109,6 +109,14 @@ pub(crate) fn cohort_suffix(prefix: &str) -> Option<&str> {
         .filter(|cohort| lower_hex(cohort, 12))
 }
 
+/// The tenant id a `pv-<tenant id>` prefix names. `pv` and release cohorts name none.
+pub(crate) fn prefix_tenant(prefix: &str) -> Option<&str> {
+    if cohort_suffix(prefix).is_some() {
+        return None;
+    }
+    prefix.strip_prefix("pv-")
+}
+
 /// `pv`, a release cohort's `pv-r<12 hex>`, or one tenant's `pv-<tenant id>`. The
 /// tenant id is at most 27 bytes so `pv-<id>-<32 hex>` fits one 63-byte DNS label.
 pub(crate) fn preview_prefix(value: &str) -> bool {
@@ -286,6 +294,12 @@ pub(crate) fn method_allowed(method: &Method) -> bool {
     .contains(method)
 }
 
+/// A top-level document navigation, as Fetch Metadata reports it.
+pub(crate) fn navigation(headers: &HeaderMap) -> bool {
+    single(headers, "sec-fetch-mode") == Ok("navigate")
+        && single(headers, "sec-fetch-dest") == Ok("document")
+}
+
 pub(crate) fn guest_origin(
     headers: &HeaderMap,
     method: &Method,
@@ -305,10 +319,7 @@ pub(crate) fn guest_origin(
     {
         // Top-level navigation from the owning tenant is allowed; embedded or
         // scripted same-site cross-preview requests must not borrow its cookie.
-        if !safe
-            || single(headers, "sec-fetch-mode")? != "navigate"
-            || single(headers, "sec-fetch-dest")? != "document"
-        {
+        if !safe || !navigation(headers) {
             return Err("authorization_denied");
         }
     }

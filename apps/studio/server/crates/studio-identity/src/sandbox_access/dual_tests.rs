@@ -201,11 +201,15 @@ async fn our_git_updates_both_profile_aliases_without_writing_credentials() {
             .iter()
             .map(|(_, method, _)| method.as_str())
             .collect::<Vec<_>>(),
+        // Each gateway's first pass updates its profile, then reads it back so Access
+        // rekeys the retained token (77251d39); the second pass only reads.
         [
             "GetProviderProfile",
             "UpdateProviderProfiles",
             "GetProviderProfile",
+            "GetProviderProfile",
             "UpdateProviderProfiles",
+            "GetProviderProfile",
             "GetProviderProfile",
             "GetProviderProfile",
         ]

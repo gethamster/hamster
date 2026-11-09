@@ -76,6 +76,7 @@ pub async fn forward(
         .caller(&principal)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "invalid_identity"))?;
+    let app = app.for_tenant(&binding.tenant_id)?;
     // Serialize starts with the durable stop gate, including in-flight admission.
     let compute_guard =
         if ["CreateSandbox", "StartSandbox", "ResumeSandbox"].contains(&method.as_str()) {

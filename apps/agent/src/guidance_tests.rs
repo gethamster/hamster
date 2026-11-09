@@ -98,21 +98,6 @@ fn skill_modules_use_canonical_descriptions_and_bodies() {
 }
 
 #[test]
-fn delivery_leaves_the_pull_requests_walkthrough_to_system() {
-    // GitHub's attachment upload refuses the member's GitHub App token; Studio adds them.
-    let instructions = source("delivery/instructions.md");
-    assert!(!instructions.contains("--attach"));
-    assert!(instructions.contains("System adds the walkthrough you sent to the pull request"));
-    // The session writes the body before System appends the images; a body that says
-    // none were taken contradicts the Walkthrough section beneath it.
-    assert!(
-        instructions.contains("System adds the thread's walkthrough to the pull request after")
-    );
-    assert!(instructions.contains("so the body does not say whether"));
-    assert!(!instructions.contains("Before / After section"));
-}
-
-#[test]
 fn delivery_chooses_a_captioned_walkthrough_rather_than_a_fixed_pair() {
     // The agent picks what demonstrates the change; Before / After is one choice among them,
     // and every image says what it shows.

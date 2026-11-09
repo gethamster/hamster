@@ -51,6 +51,7 @@ person asks to share feedback with this project.
 - **Start delivery in the project.** A thread can start with an empty workspace and check
   out any project repository it is authorized to use when it needs one. Use `read source`
   for repository and coding subscription setup when the work needs them.
+  When the work needs a repository, follow `nextStep` from `read source`. If `appConfigured` is false, say once that an operator configures Studio's GitHub App and Settings cannot create it.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -128,11 +129,12 @@ The project's connected repositories and their base branches. Chief can research
 with the conversation's permissions, and threads can check them out as needed. An
 organization admin connects source in Studio at `studioUrl` and can also choose GitHub
 repositories here. Each member connects their own coding subscription (Claude Code or
-Codex) to run coding sessions.
+Codex) to run coding sessions. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `source` | none | Shows that a thread can start (`ready`) and reports setup options in `nextStep`. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured`, `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
+| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories Studio's GitHub App can access, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. `notGranted` lists selected repositories GitHub no longer grants and `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's selected GitHub repositories with this list, from one account, at most 10, each branch checked to exist. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
@@ -210,6 +212,34 @@ Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the per
 to watch. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
+## github
+
+Connecting the GitHub App is an organization admin's step. When nothing is installed yet,
+send `installUrl` first. It does not call Studio back. Then open `redirectUrl` in the same
+browser already signed in to this Studio. Studio posts `setup.updated` (`step` `github`)
+to this connection's webhook when that finishes. The page itself opens Studio Settings,
+not the chat: without a webhook, the person returns to the chat and says what it showed.
+`yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a
+sign-in wall instead of Studio Settings, the browser was not signed in to this tenant.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10). The connect link is one use. |
+
+## providers
+
+A member connects their own Claude or Codex subscription here. Open `authorizationUrl`,
+then paste the short code back. Use `codex` when they say they use Codex or have no
+Claude. A reply of done is not proof: read the attempt. A URL or a sentence is not a
+code. When the sign-in finishes, Studio posts `setup.updated`
+(`step` `codingSubscription`) to this connection's webhook. An API key does not count.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| update | `providers/subscription` | `claude` or `codex` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
+| read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
+| update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
 ## webhook
 
 This connection's own event webhook: the same one Settings > Agents shows. You can change
@@ -218,7 +248,7 @@ only your own connection's webhook.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
-| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated` and `decision.requested` (all three by default). |
+| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested` and `setup.updated` (the first three by default). A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
 | delete | `webhook` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example
@@ -236,3 +266,6 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |
+
+
+[You have received this identical output 3 times. Re-reading '/Users/edwin/orca/workspaces/oss-system/manta/apps/studio/server/src/system_mcp/ontology.md:raw' will not change it — use a narrower selector (path:A-B), or proceed with the edit.]

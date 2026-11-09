@@ -27,6 +27,8 @@ struct Scripted {
     calls: Mutex<Vec<String>>,
     /// Lookups fail as if access were unreachable or rate-limited.
     unreachable: Mutex<bool>,
+    /// The provider has no node for the sandbox yet, as during a node scale-up.
+    unschedulable: Mutex<bool>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -171,6 +173,7 @@ impl Placement for Scripted {
             .map(|(id, phase)| Sandbox {
                 id: id.clone(),
                 phase: *phase,
+                unschedulable: *self.unschedulable.lock().unwrap(),
             }))
     }
     async fn create(&self, _: &Authority, spec: &Create<'_>) -> Result<Sandbox> {
@@ -221,6 +224,7 @@ impl Placement for Scripted {
         Ok(Sandbox {
             id,
             phase: Phase::Ready,
+            unschedulable: false,
         })
     }
     async fn create_with_start_image(
@@ -268,6 +272,7 @@ impl Placement for Scripted {
         Ok(Sandbox {
             id: id.to_owned(),
             phase: Phase::Stopped,
+            unschedulable: false,
         })
     }
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
@@ -590,6 +595,50 @@ async fn an_unreachable_provider_keeps_the_window_running() {
         "429 is not news"
     );
     assert!(h.sent("lost").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_sandbox_waiting_for_a_node_is_not_lost_after_the_startup_window() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![lifecycle("lost", 200)]).await;
+    *h.placement.unschedulable.lock().unwrap() = true;
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    expire_window(&mut h);
+    h.owner.unschedulable_since.insert(
+        THREAD.into(),
+        Instant::now() - STARTUP_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.next_check.clear();
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    assert!(h.sent("lost").await.is_empty(), "a scale-up is not a loss");
+    assert_eq!(h.owner.losses(THREAD), 0);
+
+    *h.placement.unschedulable.lock().unwrap() = false;
+    h.owner.next_check.clear();
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    assert!(
+        h.owner.starting_since[THREAD].elapsed() < STARTUP_WINDOW,
+        "the startup window opens once a node takes it"
+    );
+    assert!(!h.owner.unschedulable_since.contains_key(THREAD));
+}
+
+#[tokio::test]
+async fn a_sandbox_without_a_node_is_lost_after_the_capacity_window() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![lifecycle("lost", 200)]).await;
+    *h.placement.unschedulable.lock().unwrap() = true;
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    h.owner.unschedulable_since.insert(
+        THREAD.into(),
+        Instant::now() - CAPACITY_WINDOW - Duration::from_secs(1),
+    );
+    h.owner.next_check.clear();
+    h.owner.converge(&desired("run", "active")).await.unwrap();
+    assert_eq!(
+        h.sent("lost").await[0]["reason"],
+        "sandbox stayed unschedulable beyond the capacity window"
+    );
+    assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
 }
 
 #[tokio::test]

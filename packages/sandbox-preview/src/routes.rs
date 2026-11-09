@@ -11,7 +11,7 @@ use axum::{
     Form, Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{HeaderMap, Request, Response, StatusCode, header},
+    http::{HeaderMap, Method, Request, Response, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -102,7 +102,7 @@ async fn session(State(app): State<App>, headers: HeaderMap) -> Result<impl Into
     let (_, _, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     Ok(private_json(
         &app,
-        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.preview_domain}),
+        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.preview_domain,"wakeWithinMs":system_identity::PREVIEW_WAKE_WITHIN.as_millis()}),
     ))
 }
 
@@ -437,10 +437,45 @@ fn watch(app: App, grant: Arc<Grant>) {
     });
 }
 
-async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Response<Body>> {
+/// Sent to a navigation on a preview host that has no session: it ended, or this
+/// process never issued it. Nothing here records the thread, so it points to Studio.
+fn reopen(app: &App) -> Response<Body> {
+    let link = app
+        .config
+        .preview_tenant()
+        .map(|tenant| format!(r#"<a href="{}/">Back to System</a>"#, tenant.origin))
+        .unwrap_or_default();
+    let mut response = (
+        StatusCode::FORBIDDEN,
+        format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>This preview went to sleep</title></head><body><p>This preview went to sleep. Reopen it from its thread.</p>{link}</body></html>"#
+        ),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        "text/html; charset=utf-8".parse().expect("fixed header"),
+    );
+    secure_headers(app, response.headers_mut());
+    response
+}
+
+async fn guest(State(app): State<App>, request: Request<Body>) -> Result<Response<Body>> {
     let host = host(request.headers())?.to_owned();
+    let navigation = request.method() == Method::GET && policy::navigation(request.headers());
+    match proxy(&app, &host, request).await {
+        Err(Error(StatusCode::FORBIDDEN, ..))
+            if navigation && matches!(app.store.holds(&host), Ok(false)) =>
+        {
+            Ok(reopen(&app))
+        }
+        result => result,
+    }
+}
+
+async fn proxy(app: &App, host: &str, mut request: Request<Body>) -> Result<Response<Body>> {
     if !policy::preview_host(
-        &host,
+        host,
         &app.config.preview_domain,
         &app.config.preview_host_prefix,
     ) || request.uri().path().starts_with(policy::PREFIX)
@@ -451,7 +486,7 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
     if !policy::method_allowed(request.method()) {
         return Err(Error::bad_request());
     }
-    let websocket = policy::websocket(request.headers(), request.method(), &host).map_err(
+    let websocket = policy::websocket(request.headers(), request.method(), host).map_err(
         |error| match error {
             "authorization_denied" => Error::denied(),
             _ => Error::bad_request(),
@@ -463,8 +498,7 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
         request.extensions_mut().insert(policy::WebSocket);
     }
     policy::guest_headers(request.headers()).map_err(|_| Error::bad_request())?;
-    policy::guest_origin(request.headers(), request.method(), &host)
-        .map_err(|_| Error::denied())?;
+    policy::guest_origin(request.headers(), request.method(), host).map_err(|_| Error::denied())?;
     if request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -478,7 +512,7 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
         return Err(Error::bad_request());
     }
     let cookie = policy::preview_cookie(request.headers()).map_err(|_| Error::denied())?;
-    let grant = app.store.lookup(&host, &cookie)?;
+    let grant = app.store.lookup(host, &cookie)?;
     // Requests past the preview's streams wait for one rather than fail, because a
     // browser on HTTP/2 sends every module of a dev server page at once.
     let slot = tokio::select! {
@@ -489,7 +523,7 @@ async fn guest(State(app): State<App>, mut request: Request<Body>) -> Result<Res
     };
     let permit = app.limits.stream()?;
     grant.touch();
-    if let Err(error) = lease(&app, &grant).await {
+    if let Err(error) = lease(app, &grant).await {
         grant.cancel.cancel();
         return Err(error);
     }
