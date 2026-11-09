@@ -344,6 +344,8 @@ async fn enroll_runtime(
         replaced_owner,
     )
     .await?;
+    // Studio may write providers of these types but never import their profiles.
+    crate::fixed_profiles::ensure(&mut client, binding).await?;
     let template_version =
         crate::templates::ensure_configured(&mut client, binding, &app.config).await?;
     // The owner places thread, project thread and team environments only from these templates.
@@ -961,6 +963,18 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(retry.status(), StatusCode::OK);
+        // The workspace got the fixed provider profiles once; the retry found them.
+        assert_eq!(
+            *fixture
+                .state
+                .profile_imports
+                .lock()
+                .expect("fixture profile imports"),
+            [
+                "docker/tenant-c/github-user",
+                "docker/tenant-c/github-installation"
+            ]
+        );
         let retry: serde_json::Value =
             serde_json::from_slice(&retry.into_body().collect().await.expect("body").to_bytes())
                 .expect("retry");
@@ -1467,5 +1481,45 @@ pub(crate) mod local_provisioner_tests {
         );
         assert!(load(dir.join("missing")).is_err());
         assert!(load(dir.to_owned()).is_err());
+    }
+
+    /// Studio saves `github-user` and `github-installation` providers to both gateways
+    /// in dual runtime, so enrollment imports their profiles into each, once.
+    #[tokio::test]
+    async fn enrollment_imports_the_fixed_profiles_on_every_gateway_once() {
+        let mut fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        fixture.app.config = std::sync::Arc::new(config);
+        let google = google_token(&fixture).await;
+        let router = crate::router(fixture.app.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                enroll_status(&fixture.app, &router, &google).await,
+                StatusCode::OK
+            );
+        }
+        let mut imports = fixture
+            .state
+            .profile_imports
+            .lock()
+            .expect("fixture profile imports")
+            .clone();
+        imports.sort();
+        assert_eq!(
+            imports,
+            [
+                "docker/tenant-c/github-installation",
+                "docker/tenant-c/github-user",
+                "standard/tenant-c/github-installation",
+                "standard/tenant-c/github-user",
+            ]
+        );
     }
 }

@@ -87,6 +87,14 @@ class CheckScopeTest(unittest.TestCase):
         federation, _ = jobs(['apps/agent/extensions/model-federation/Cargo.lock'])
         self.assertEqual(federation, {'agent_runtime', 'model_broker'})
 
+    def test_profiles_sandbox_access_compiles_in_also_run_it(self):
+        for path in check_scope.SANDBOX_ACCESS_PROFILES:
+            selected, _ = jobs([path])
+            self.assertEqual(selected, {'studio_runtime', 'studio_database', 'sandbox_access'}, path)
+            self.assertTrue((ROOT / path).is_file(), path)
+        other, _ = jobs(['apps/studio/server/examples/thread-minion/claude-subscription.profile.yaml'])
+        self.assertEqual(other, {'studio_runtime', 'studio_database'})
+
     def test_package_jobs_stay_separate(self):
         sandbox, _ = jobs(['packages/sandbox-access/src/lib.rs'])
         self.assertEqual(sandbox, {'sandbox_access'})

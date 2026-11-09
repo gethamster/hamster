@@ -125,13 +125,31 @@ runtime and optional owner User memberships. During migration, enrollment adds
 the registered memberships before removing the two deterministic subjects from
 the retired local signer; unrelated members remain a conflict.
 
-With `standard_runtime` configured, enrollment prepares the same workspace and
-registered memberships in two separate gateways. Existing `gateway_endpoint`,
-`sandbox_image`, and owner placements describe the Docker-capable gateway;
-`standard_runtime` supplies the normal gateway, image, capacity, owner placements,
-and optional project placements. Each normal owner placement has its own
-process-enforced policy. Hosted normal templates pin `pool=standard-workers`;
-Kata namespace admission is unchanged.
+Enrollment then imports the fixed provider profiles `github-user` and
+`github-installation` into the workspace. Studio writes providers of these types
+when a member links GitHub and when a project connects repositories, but it may
+neither read nor import their profiles. The profiles are the files in
+`apps/studio/server/examples/thread-minion/`, compiled into this service, so
+each Access build imports the profiles of its own System commit. Enrollment
+looks each one up with the operator identity and imports only an id the
+workspace lacks. It never updates or replaces a stored profile, including one an
+operator customised. If the gateway answers an import with "already exists",
+for example because a concurrent enrollment imported it first, enrollment checks
+that the profile is now stored and continues. A failed lookup or any other
+refused import fails the enrollment with 502 (`provider_profile_lookup_failed`,
+`invalid_provider_profile_response`, `provider_profile_import_failed` or
+`provider_profile_import_refused`; 500 `fixed_profiles_invalid` if the compiled-in
+files do not parse) before the binding is published, and a retry resumes safely.
+When a release changes one of these files, an operator still updates the stored
+copy on each gateway.
+
+With `standard_runtime` configured, enrollment prepares the same workspace,
+registered memberships and fixed provider profiles in two separate gateways.
+Existing `gateway_endpoint`, `sandbox_image`, and owner placements describe the
+Docker-capable gateway; `standard_runtime` supplies the normal gateway, image,
+capacity, owner placements, and optional project placements. Each normal owner
+placement has its own process-enforced policy. Hosted normal templates pin
+`pool=standard-workers`; Kata namespace admission is unchanged.
 
 New sandbox creation defaults to `standard`. Authenticated clients may request
 `x-openshell-runtime: standard` or `docker`; this chooses only an operator-owned

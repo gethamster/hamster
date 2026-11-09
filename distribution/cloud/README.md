@@ -74,16 +74,22 @@ flow's `state` with its host label, and that callback redirects the browser to
 `https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
 matching on a domain that also serves previews or other application code. The tenant
 workspace also needs the `github-user` and `github-installation` provider
-profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
-other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import
-these and `claude-subscription` into both gateways: Studio may write providers of
-these types but not read or import their profiles, so it cannot copy them between
-gateways. Without them, saving such a provider writes the primary gateway and
-then fails on the normal one; import the profiles, then save again: the retry
-replaces the primary provider in place and completes (`dual_tests.rs`).
+profiles from `apps/studio/server/examples/thread-minion/`. Sandbox access imports
+them when it enrolls the workspace, into every gateway it enrolls (both with normal
+sandboxes, `SYSTEM_SANDBOX_RUNTIME_MODE=dual`), and only when the workspace lacks
+them; Studio may write providers of these types but not read or import their
+profiles. A workspace enrolled by an earlier Access build gets them at its next
+enrollment (`PUT /v1/tenants/{id}/workspace`; for hosted tenants, a tenant-manager
+reconcile), so re-enroll it after upgrading Access.
+`claude-subscription` and the other profiles remain an operator import; with
+normal sandboxes, import `claude-subscription` into both gateways. Without a
+profile, saving such a provider writes the primary gateway and then fails on the
+normal one; once the profile is present, save again: the retry replaces the
+primary provider in place and completes (`dual_tests.rs`).
 
-The gateway imports a profile only when its id is missing, so updating the example
-does not change an installed one. Installations that followed the release steps of
+The gateway imports a profile only when its id is missing, and enrollment never
+updates a stored one, so updating the example does not change an installed one.
+Installations that followed the release steps of
 #804 (Before/After screenshots) re-imported `github-user` with an
 `uploads.github.com:443` read-write endpoint and added `uploads.github.com:443` to
 the hosted thread network ceiling (`hosted_network.operator_ceiling.tcp_allow`) for
