@@ -141,7 +141,7 @@
       "when": "he opens the link and creates his account",
       "then": "the link opens Sign in; after Create an account, Create your account, the code from the \"Verify email\" mail sent by \"Dashboard\" (\"Email verified. Sign in to continue.\") and a second sign-in, Organization invitation’s Accept invitation lands him on the organization’s Instances, Tessera among them",
       "falsifier": "he isn’t a member after Accept invitation, or an account whose verified email isn’t marcus.rodriguez@tessera.dev can accept it",
-      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept; the invitation link should create, verify and join him in one pass."
+      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept, an invitation he already accepted shows the same Accept page with no sign he is a member, and a verify link for an already verified account shows the plain code form; the invitation link should create, verify and join him in one pass."
     },
     {
       "title": "Grant Marcus access to the instance",
