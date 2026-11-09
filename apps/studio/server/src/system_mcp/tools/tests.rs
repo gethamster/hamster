@@ -1537,3 +1537,26 @@ fn a_thread_reads_as_its_next_step_in_words() {
         assert_eq!(thread_next_step(&status), line, "{status}");
     }
 }
+
+#[test]
+fn read_root_shows_setup_while_source_or_subscription_is_missing() {
+    let shown = |source: Value| {
+        let mut result =
+            json!({"content": [{"type": "text", "text": "# Studio"}], "structuredContent": {}});
+        super::with_source(&mut result, &source);
+        result["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("## Setup still missing")
+    };
+    let next = "Connect GitHub.";
+    assert!(shown(
+        json!({"ready": true, "sourceReady": false, "codingSubscription": true, "nextStep": next})
+    ));
+    assert!(shown(
+        json!({"ready": true, "sourceReady": true, "codingSubscription": false, "nextStep": next})
+    ));
+    assert!(!shown(
+        json!({"ready": true, "sourceReady": true, "codingSubscription": true, "nextStep": next})
+    ));
+}

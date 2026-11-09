@@ -836,13 +836,18 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
 
 /// Show the member's coding subscription setup before they ask for delivery.
 pub fn with_source(result: &mut Value, source: &Value) {
-    if source["ready"] != false {
+    // A thread can start before setup, so `ready` stays true; show setup while the code or
+    // the member's coding subscription is still missing, so the agent offers it unasked.
+    let missing = source["ready"] == false
+        || source["sourceReady"] == false
+        || source["codingSubscription"] == false;
+    if !missing {
         return;
     }
     if let Some(next) = source["nextStep"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
-        result["content"][0]["text"] = json!(format!("{text}\n## Before delivery\n\n{next}\n"));
+        result["content"][0]["text"] = json!(format!("{text}\n## Setup still missing\n\n{next}\n"));
     }
     result["structuredContent"]["source"] = source.clone();
 }
