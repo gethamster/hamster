@@ -144,31 +144,49 @@
       "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept; the invitation link should create, verify and join him in one pass."
     },
     {
-      "title": "Add Marcus in Studio",
+      "title": "Grant Marcus access to the instance",
       "who": "Lena",
       "screens": [
         {
           "wireframe": {
             "page": "tessera.tryhamster.dev",
-            "title": "Invite a member",
+            "title": "People",
             "elements": [
+              "“The requested item was not found.”",
+              "Invitations · Invite a member",
               "Name · Marcus Rodriguez",
-              "Identity user ID · required in hosted mode"
+              "Identity user ID · his user ID",
+              "Pending invitations · No pending invitations"
             ],
             "actions": [
               "Create"
             ]
           }
+        },
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "title": "Access",
+            "elements": [
+              "Grant access · This grants instance management access. Resource permissions are managed in Studio.",
+              "User ID · Role",
+              "Lena · Administrator",
+              "Marcus Rodriguez · Member"
+            ],
+            "actions": [
+              "Grant access"
+            ]
+          }
         }
       ],
-      "given": "Marcus is a member of Tessera's organization",
-      "when": "Lena enters Marcus's Identity user ID under Invite a member",
-      "then": "Studio holds an invitation for Marcus, so his first sign-in makes him a member; a dashboard Grant access for the instance also makes him one at sign-in, with no Studio invitation",
+      "given": "Marcus is a member of Tessera’s organization, and Studio’s Invite a member, given his name and user ID, failed twice with \"The requested item was not found.\"",
+      "when": "Lena grants Marcus access under the dashboard’s instance Settings › Access › Grant access",
+      "then": "the instance’s Access lists Marcus Rodriguez as Member, and his first visit to tessera.tryhamster.dev through Continue with Hamster lands him in Studio, where the project’s Access lists him as Viewer, inherited from Workspace",
       "falsifier": "Studio refuses his first sign-in, or he gets a second account",
-      "friction": "Needs his user ID, not his email; let Lena invite him by email."
+      "friction": "Studio's Invite a member asks for his user ID and failed with \"The requested item was not found.\", and the dashboard's Grant access asks for a user ID too; let Lena add him by email in one place."
     },
     {
-      "title": "Give Marcus approve and merge",
+      "title": "Give Marcus approve",
       "who": "Lena",
       "screens": [
         {
@@ -176,22 +194,39 @@
             "page": "tessera.tryhamster.dev",
             "title": "Add access",
             "elements": [
-              "Share with · Person or Group",
+              "Your permissions: View, Create work, Comment, Edit, Review, Approve, Run agents and builds, Publish releases, Manage access, Delegate permissions",
+              "Share with · Person",
               "Person · Marcus Rodriguez",
-              "Role · shows its permissions",
-              "Permissions · Allow or Deny this role"
+              "Role · Reviewer · View, Comment, Review, Approve",
+              "Permissions · Allow this role",
+              "Allow further sharing of these permissions",
+              "Expires (optional)"
             ],
             "actions": [
-              "Save access"
+              "Save access",
+              "Cancel"
+            ]
+          }
+        },
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev",
+            "title": "Access",
+            "elements": [
+              "Marcus Rodriguez · Reviewer · Allowed · Direct access",
+              "Marcus Rodriguez · Viewer · Allowed · Inherited from Workspace"
+            ],
+            "actions": [
+              "Revoke"
             ]
           }
         }
       ],
-      "given": "Marcus is a Studio member",
-      "when": "Lena gives Marcus a role with approve and Merge Git on the Tessera project",
-      "then": "a read of his permissions on the project lists approve and git_merge, and Jordan's still lists neither",
-      "falsifier": "Marcus lacks git_merge on the repository, or the grant reaches another project",
-      "friction": "Lena has to map \"can decide and merge\" onto roles and allow or deny; offer that as one choice."
+      "given": "Marcus is a Studio member, listed on the Tessera project’s Access as Viewer, inherited from Workspace",
+      "when": "Lena adds access for Marcus with the Reviewer role on the Tessera project",
+      "then": "the project’s Access lists \"Marcus Rodriguez · Reviewer\", \"Allowed · Direct access\", a role that grants View, Comment, Review and Approve",
+      "falsifier": "Marcus lacks Approve on the project, or the grant reaches another project",
+      "friction": "No role here grants merge: Reviewer stops at Approve and even Lena's own permissions name none, so \"can decide and merge\" can't be given to Marcus."
     },
     {
       "title": "Marcus connects ChatGPT",
