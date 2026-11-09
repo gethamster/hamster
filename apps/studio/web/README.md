@@ -46,13 +46,12 @@ model execution, sandbox execution, or a completed release.
 
 ## MCP Apps index
 
-`#dev/components` shows the MCP Apps journey across channels: every card is drawn
-by the real view bundle in an in-page MCP Apps host from the fixtures in
-`src/mcp-apps/fixtures` (the card harness serves the same files). Clicking a card
-opens its surface's states in place;
-`#dev/components?surface=…&state=…&mode=…&theme=…&width=…` links to one,
-and `?view=rules` shows the house rules. `src/mcp-apps-index.mjs` is the one
-registry of surfaces, states, the journey, rules and deviations. The view must be
-built (`npm run build`) for Studio to serve it.
+`#dev/components` shows the user journeys from `src/flows` (one JSON file per flow) as lanes on one canvas, each
+under its story and Given-When-Then, and steps through each screen by screen: real cards drawn by the real view
+bundle in an in-page MCP Apps host from the fixtures in `src/mcp-apps/fixtures` (the card harness serves the same
+files), real Studio components, chats, wireframes and missing screens. Components shows Studio's ready web
+components, what each bot can do, every card state, and the house rules and vocabulary. `?flow=…&step=…`,
+`?view=web` and `?view=mcp` link to a view. `src/mcp-apps-index.mjs` is the registry of surfaces, states, rules and
+words. The view must be built (`npm run build`) for Studio to serve it.
 
 Any signed-in person can open it by its link; no navigation leads to it.

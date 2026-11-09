@@ -1,10 +1,3 @@
-export type Axis = "mode" | "theme" | "width";
-export const AXES: Record<Axis, [id: string, label: string][]>;
-
-export type Rule = { id: string; rule: string; why: string; source: string; linear?: string };
-export type LinearPrinciple = { id: string; rule: string; quote: string; url: string };
-export type Slot = { slot: string; holds: string; never: string };
-export type Deviation = { state?: string; rule: string; note: string };
 export type IndexState = {
   id: string;
   label: string;
@@ -20,34 +13,48 @@ export type Surface = {
   id: string;
   name: string;
   tool: string;
-  job: string;
   input?: Record<string, unknown>;
-  actions: [state: string, actions: string][];
   states: IndexState[];
-  deviates?: Deviation[];
 };
 
-export const SOURCES: Record<string, string>;
-export const LINEAR: LinearPrinciple[];
-export const RULES: Rule[];
-export const ANATOMY: Slot[];
-export const DISCLOSURE: { inline: string[]; fullscreen: string[]; source: string };
-export const VOCABULARY: { kind: string; word: string; meaning: string; where: string }[];
-export const TOKENS: { use: string; token: string }[];
-export const OPEN_DECISIONS: { id: string; question: string; today: string }[];
+export const ANATOMY: { part: string; selector: string }[];
+export const VOCABULARY: { pills?: string[]; buttons?: string[]; outline?: boolean; busy?: boolean; meaning: string }[];
 export const SURFACES: Surface[];
 
-export type JourneyCell = { card: string } | { event: string } | { text: string; observed: string } | { gap: string; test: string } | null;
-export const JOURNEY: { steps: string[]; rows: { id: "card" | "dots" | "text"; name: string; note?: string; test?: string; cells: JourneyCell[] }[] };
+/** The shape of src/flows/*.json (one flow per file) and src/flows/bots.json; see src/flows/README.md. */
+export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
+/** `name` may cover more than one bot on the same layer ("ChatGPT / Codex"); `note` is the evidence. */
+export type Bots = { capabilities: { id: string; label: string }[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
+/** A page outside Studio, or not built yet: where it lives, its title, its fields and lines, and its buttons. */
+export type Wireframe = { page: string; title: string; pill?: string; elements: string[]; actions: string[] };
+/** A chat turn in a text-only bot: the person's message or the bot's. */
+export type ChatTurn = { from: "person" | "bot"; text: string };
+/** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
+ * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
+export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
+/** Max's Given-When-Then: the starting state, the one action, the observable outcome, and what would prove it false. */
+export type Scenario = { given: string; when: string; then: string; falsifier: string };
+export type FlowStep = Scenario & {
+  title: string;
+  who: string;
+  /** The bot the person is in; absent when they're in a browser. */
+  bot?: Bot;
+  /** One screen, or two stacked where the step honestly shows both (a chat turn, then the card it returns). */
+  screens: StepScreen[];
+  /** A real gap, in one sentence: the problem and the fix. */
+  friction?: string;
+};
+/** A journey, Max's way: the story in one line, the scenario the whole flow must make true (`done`), then a scenario
+ * per step. */
+export type Flow = { id: string; title: string; who: string; story: string; done: Scenario; steps: FlowStep[] };
 
-/** `surface` is "" when no surface is open. */
+/** `flow` is "" for the canvas of every flow; `step` counts from 1. */
 export type IndexView = {
-  surface: string;
-  state: string;
-  rules: boolean;
-  mode: "inline" | "fullscreen";
-  theme: "light" | "dark";
-  width: string;
+  tab: "flows" | "components";
+  /** The Components canvas. */
+  sub: "web" | "mcp";
+  flow: string;
+  step: number;
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;

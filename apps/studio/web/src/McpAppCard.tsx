@@ -18,10 +18,20 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 /** How long the host waits for a button it was asked to click. */
 const ACT_WAIT_MS = 5_000;
 
-function fixture(name: string): CallToolResult {
+/** A fixture's result, with `set` putting values over it by dotted path into `structuredContent`, as a flow step
+ * shows its own copy on a shared fixture. A path that names nothing is an error, so the copy can't silently miss. */
+function fixture(name: string, set: Record<string, unknown> = {}): CallToolResult {
   const text = fixtures[`./mcp-apps/fixtures/${name}.json`];
   if (!text) throw new Error(`No MCP Apps fixture named ${name}`);
-  return shapedResult(text, { origin: window.location.origin, project: PROJECT, walkthrough });
+  const result = shapedResult(text, { origin: window.location.origin, project: PROJECT, walkthrough });
+  for (const [path, value] of Object.entries(set)) {
+    const keys = path.split(".");
+    const last = keys.pop()!;
+    const at = keys.reduce((node: Record<string, unknown>, key) => node[key] as Record<string, unknown>, result.structuredContent as Record<string, unknown>);
+    if (!(last in at)) throw new Error(`Fixture ${name} has no ${path}`);
+    at[last] = value;
+  }
+  return result;
 }
 
 /** The host's answer to a tool call the card makes: a fixture, a decide result, or a call left running. */
@@ -49,8 +59,10 @@ async function click(frame: HTMLIFrameElement, label: string, live: () => boolea
  * card's own tool calls. A state's `act` clicks the card's own button, so states like Accepting are the card's. The
  * card is bare: host chrome and fonts are ChatGPT's and Claude's to draw, not ours.
  */
-export function McpAppCard({ surface, state, mode, theme, width, fullHeight }: {
+export function McpAppCard({ surface, state, mode, theme, width, fullHeight, set }: {
   surface: Surface; state: IndexState; mode: McpUiDisplayMode; theme: "light" | "dark"; width: number; fullHeight: number;
+  /** Copy put over the state's result fixture (see `fixture`). */
+  set?: Record<string, unknown>;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const full = mode === "fullscreen";
@@ -77,7 +89,7 @@ export function McpAppCard({ surface, state, mode, theme, width, fullHeight }: {
       bridge.sendToolInput({ arguments: state.input ?? surface.input ?? {} }).catch(closed);
       if (state.cancel) bridge.sendToolCancelled({}).catch(closed);
       if (!state.result) return;
-      bridge.sendToolResult(fixture(state.result)).then(() => {
+      bridge.sendToolResult(fixture(state.result, set)).then(() => {
         if (state.act) void click(element, state.act.click, () => live);
       }, closed);
     };
@@ -85,7 +97,7 @@ export function McpAppCard({ surface, state, mode, theme, width, fullHeight }: {
       if (live) element.srcdoc = shell;
     }, closed);
     return () => { live = false; void bridge.close(); };
-  }, [surface, state, mode, theme]);
+  }, [surface, state, mode, theme, set]);
   return <iframe ref={frame} title={`${surface.name}: ${state.label}`} sandbox="allow-scripts allow-same-origin allow-forms"
     className="mcp-app-card-frame" style={{ width, height: full ? fullHeight : 120 }} />;
 }

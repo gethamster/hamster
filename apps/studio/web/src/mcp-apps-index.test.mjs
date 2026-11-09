@@ -1,42 +1,60 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { JOURNEY, RULES, SURFACES, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
+import { SURFACES, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { readdirSync } from "node:fs";
 
-test("a shared link restores the open surface, state and every control", () => {
-  const hash = "#dev/components?surface=decision&state=accepting&mode=fullscreen&theme=dark&width=768";
-  const view = parseIndexHash(hash);
-  assert.deepEqual(view, { surface: "decision", state: "accepting", rules: false, mode: "fullscreen", theme: "dark", width: "768" });
-  assert.equal(indexHash(view), hash);
-});
+const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
+const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
+/** The flow files the page reads, as it reads them: every JSON file in src/flows but bots.json. */
+const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => name.endsWith(".json") && name !== "bots.json");
+const FLOWS = FILES.map(flowFile);
+const BOTS = flowFile("bots.json");
 
-test("defaults stay out of the link, and the rules are a view of the same page", () => {
-  assert.equal(indexHash(parseIndexHash("#dev/components")), "#dev/components");
-  assert.equal(indexHash(parseIndexHash("#dev/components?theme=dark")), "#dev/components?theme=dark");
-  assert.equal(indexHash(parseIndexHash("#dev/components?view=rules")), "#dev/components?view=rules");
-  assert.equal(indexHash(parseIndexHash("#dev/components?surface=thread")), "#dev/components?surface=thread&state=working");
+test("Flows is the default and shows every flow; a link restores a flow's step or a Components canvas", () => {
+  assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1 });
+  for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?view=web", "#dev/components?view=mcp"]) {
+    assert.equal(indexHash(parseIndexHash(hash)), hash);
+  }
+  assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1 });
 });
 
 test("unknown values fall back instead of breaking the page", () => {
-  assert.deepEqual(parseIndexHash("#dev/components?surface=decision&state=nope&host=claude&width=12"),
-    { surface: "decision", state: "proposal", rules: false, mode: "inline", theme: "light", width: "360" });
-  assert.equal(parseIndexHash("#dev/components?surface=nope&state=x").surface, "");
+  for (const step of ["0", "1.5", "x"]) assert.equal(parseIndexHash(`#dev/components?flow=ship&step=${step}`).step, 1);
+  assert.equal(parseIndexHash("#dev/components?view=rules").tab, "flows");
+});
+
+test("every flow file is a story, a done-when and its steps, named for its order and id", () => {
+  const ids = new Set();
+  for (const [index, flow] of FLOWS.entries()) {
+    assert.deepEqual(Object.keys(flow).sort(), ["done", "id", "steps", "story", "title", "who"], FILES[index]);
+    assert.match(FILES[index], new RegExp(`^\\d+-${flow.id}\\.json$`), `${FILES[index]}: name it <order>-${flow.id}.json`);
+    assert.ok(!ids.has(flow.id), `${flow.id} twice`);
+    ids.add(flow.id);
+    assert.ok(flow.title && flow.who && flow.story && flow.steps.length, flow.id);
+    // The flow's own scenario: the statement the whole journey must make true.
+    assert.deepEqual(Object.keys(flow.done).sort(), ["falsifier", "given", "then", "when"], `${flow.id}: done`);
+    for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
+    for (const step of flow.steps) {
+      // A step is its screens and one scenario: Given, one When, Then and one falsifier. No status, no truths.
+      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction"].includes(key));
+      assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
+    }
+  }
+  assert.ok(FLOWS.length, "no flow files");
 });
 
 test("other Studio routes are not the index", () => {
   for (const hash of ["", "#thread=1", "#knowledge&project=1", "#dev", "#dev/componentsx", "#dev/components/thread", "#settings"]) assert.equal(parseIndexHash(hash), null);
 });
 
-test("every state's fixtures and rules exist", () => {
-  const rules = new Set(RULES.map(rule => rule.id));
+test("every state's fixtures exist", () => {
   const decided = JSON.parse(readFileSync(new URL("./mcp-apps-decide-fixtures.json", import.meta.url), "utf8"));
   // Where a card's button labels come from: its copy tables, the card components, or the fixture it shows.
   const cardText = [JSON.stringify(CARD_WORDS), JSON.stringify(THREAD_WORDS),
     ...readdirSync(new URL("./mcp-apps/cards/", import.meta.url)).map(file => readFileSync(new URL(`./mcp-apps/cards/${file}`, import.meta.url), "utf8"))].join("\n");
   for (const surface of SURFACES) {
-    const states = new Set(surface.states.map(state => state.id));
     for (const state of surface.states) {
       for (const name of Object.values(state.calls ?? {}).filter(name => name.startsWith("decide:"))) assert.ok(name.slice(7) in decided, `${surface.id}/${state.id}: ${name}`);
       // A state that clicks the card's own button names it by its label; the label must still be one the card says.
@@ -45,29 +63,58 @@ test("every state's fixtures and rules exist", () => {
       const files = [state.result, ...Object.values(state.calls ?? {})].filter(name => name && name !== "hold" && !name.startsWith("decide:"));
       for (const name of files) assert.ok(existsSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url)), `${surface.id}/${state.id}: ${name}`);
     }
-    for (const item of surface.deviates ?? []) {
-      assert.ok(rules.has(item.rule), `${surface.id}: rule ${item.rule}`);
-      assert.ok(!item.state || states.has(item.state), `${surface.id}: state ${item.state}`);
+  }
+});
+
+test("every step's screens resolve: a real card and the copy put over it, a Studio web screen, a chat, a wireframe or what's missing", () => {
+  // The web screens are components (McpAppsIndexWeb.tsx WEB_SCREENS); a step names one by its key.
+  const webScreens = readFileSync(new URL("./McpAppsIndexWeb.tsx", import.meta.url), "utf8");
+  for (const flow of FLOWS) {
+    for (const step of flow.steps) {
+      const where = `${flow.id}: ${step.title}`;
+      assert.ok(step.screens.length >= 1 && step.screens.length <= 2, `${where}: one screen, or two stacked`);
+      for (const screen of step.screens) {
+        assert.equal(["card", "web", "chat", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+        if (screen.card) {
+          const [surfaceId, stateId] = screen.card.split("/");
+          const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
+          assert.ok(state, `${where}: ${screen.card}`);
+          // The card puts the copy over its fixture by path, and refuses a path that names nothing.
+          const content = fixture(state.result).structuredContent;
+          for (const path of Object.keys(screen.data ?? {})) {
+            const keys = path.split(".");
+            const last = keys.pop();
+            assert.ok(last in keys.reduce((node, key) => node[key], content), `${where}: ${state.result} has no ${path}`);
+          }
+        }
+        if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
+        if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
+        if (screen.wireframe) assert.ok(screen.wireframe.page && screen.wireframe.title && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
+        if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
+        // A bot's own screens need the bot.
+        if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);
+      }
     }
   }
 });
 
-test("every journey cell resolves: a real card state, a generated event summary, or a server test that exists", () => {
-  const summaries = JSON.parse(readFileSync(new URL("./mcp-apps/event-summaries.json", import.meta.url), "utf8"));
-  const testExists = ref => {
-    const [file, name] = ref.split(" ");
-    return new RegExp(`#\\[(tokio::)?test[^\\]]*\\]\\s*(async\\s+)?fn ${name}\\(`).test(readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"));
-  };
-  for (const row of JOURNEY.rows) {
-    assert.equal(row.cells.length, JOURNEY.steps.length, row.name);
-    if (row.test) assert.ok(testExists(row.test), `${row.name}: ${row.test}`);
-    for (const cell of row.cells.filter(Boolean)) {
-      if ("card" in cell) {
-        const [surface, state] = cell.card.split("/");
-        assert.ok(SURFACES.find(item => item.id === surface)?.states.some(item => item.id === state), `${row.name}: ${cell.card}`);
+test("each step has who, one Given, one When, one Then and one falsifier, in plain words", () => {
+  // A step's bot is one the page draws a mark for (BOT_GLYPHS in McpAppsIndex.tsx), each in the bots table.
+  const bots = ["Grok Bot", "Claude", "ChatGPT"];
+  for (const bot of bots) assert.ok(BOTS.bots.some(row => row.name.split(" / ").includes(bot)), `${bot} is not in bots.json`);
+  for (const flow of FLOWS) {
+    for (const step of flow.steps) {
+      const where = `${flow.id}: ${step.title}`;
+      assert.ok(step.who, where);
+      for (const part of ["given", "when", "then", "falsifier"]) {
+        assert.equal(typeof step[part], "string", `${where}: ${part}`);
+        assert.ok(step[part].trim() && !step[part].includes("\n"), `${where}: one ${part}`);
       }
-      if ("event" in cell) assert.ok(cell.event in summaries, `${row.name}: ${cell.event}`);
-      if ("gap" in cell) assert.ok(testExists(cell.test), `${row.name}: ${cell.test}`);
+      assert.doesNotMatch(step.given, /\bwhen\b/i, `${where}: the Given holds no second action`);
+      assert.ok(!step.bot || bots.includes(step.bot), `${where}: bot ${step.bot} is not in BOTS`);
+      // The prose is plain: straight quotes, no dashes.
+      for (const text of [flow.story, step.title, step.friction ?? ""]) assert.doesNotMatch(text, /[“”‘’—–]/, where);
     }
   }
+  for (const bot of BOTS.bots) for (const item of BOTS.capabilities) assert.ok(bot.has[item.id]?.value && bot.has[item.id].note, `${bot.name}: ${item.id}`);
 });

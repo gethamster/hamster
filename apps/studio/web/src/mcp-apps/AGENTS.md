@@ -13,8 +13,10 @@ capture to a merged change. A task here is usually "update this flow". Judge it 
 and valuable where the person meets it, in their host, at that moment. Prefer small, real, key screens shown in
 context over new surfaces, and keep one step per screen.
 
-The journey's steps and channels are in `JOURNEY` in [`../mcp-apps-index.mjs`](../mcp-apps-index.mjs). Read it before
-changing a step; it says what each channel gets at each step and which gaps are known.
+The user journeys are JSON files in [`../flows`](../flows/README.md), one per flow: each step with the bot it's seen
+in, the screen it lands on (a real card, a Studio web screen, a chat, a wireframe or what's missing), its truths and
+friction, its Gherkin eval and its status (works, built but unproven, broken, blocked, or not built). Read the flow
+before changing a step.
 
 ## What each host actually gets
 
@@ -70,9 +72,32 @@ pins), then its configured provider, then its registered name (`registered_kind`
 - **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
   resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
+## House rules
+
+Every card follows these. `#dev/components` shows them as an annotated card and the real pills and buttons.
+
+- Match Studio; never invent a new look. Hosts supply only color and font.
+- Host chrome and fonts come from ChatGPT and Claude.
+- The status pill sits beside the title, on its first line.
+- Pills and affordances carry the information, not prose.
+- Expand is a small icon button at the top right, on the title's first line, never in the button row.
+- At most two actions inline, primary first.
+- One filled primary; any other action is outline.
+- Buttons are pills; chips and tags are not.
+- One relation chip inline; the rest fold into +N.
+- The person is a byline at the end of the action row, not a chip.
+- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen.
+- One block gap (`--space-3`) between stacked blocks and `--space-4` card padding.
+- The title follows the host's type; two weights inline; no underline at rest.
+- One text scale on tokens and a 4px grid, no raw px, text at least 12px.
+- Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
+- Images live in the card as widget-only data, never as a URL for the model.
+- No fake affordances, empty containers or helper text that repeats the heading.
+- Targets at least 24px for a pointer and 44px on touch.
+
 ## Known gaps
 
-Each is real today; say so in the journey rather than hiding it.
+Each is real today; say so on the flow screen it affects rather than hiding it.
 
 - **Notified when released:** no release event exists. `OFFERS` in `events/mod.rs` covers discovery, threads and
   decisions only.
@@ -96,12 +121,12 @@ Each is real today; say so in the journey rather than hiding it.
   chat or a Chat, or in Studio. No event fires before a change is submitted (test
   `observe::tests::a_thread_change_is_news_once_submitted`).
 
-## Keeping the journey true
+## Keeping the flows true
 
-The journey (`../mcp-apps-index.mjs` JOURNEY) is the per-step source of truth; a behaviour change updates it in the same change.
-`apps/studio/scripts/check.sh` fails when it drifts: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), dots text is generated from the real event summaries into `event-summaries.json` (`observe::tests::journey_event_summaries_match_the_web_copy`; regenerate with `STUDIO_WRITE_JOURNEY=1 cargo test --manifest-path apps/studio/server/Cargo.toml journey_event_summaries`), and each gap cell names the server test that proves it, which the web tests check exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's scenario is the instruction an agent is handed: make it true. Swap a wireframe or missing screen for the real one once it exists.
+`apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier.
 
-Link to the journey data from docs and reviews; never copy its cell text, which goes stale.
+Link to the flow files from docs and reviews; never copy their text, which goes stale.
 
 ## Writing here
 
@@ -114,7 +139,7 @@ Link to the journey data from docs and reviews; never copy its cell text, which 
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
   descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
-  short actions; a card's own `title` is the journey's noun, and `open_decisions` keeps its organization title for
-  the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests` `PREVIEW_CHARS`). The
-  server instructions carry only what no description can. Rerun the golden prompts
+  short actions; a card's own `title` is its surface's noun (`SURFACES` `name`), and `open_decisions` keeps its
+  organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
+  `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.

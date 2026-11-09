@@ -6,165 +6,435 @@
   background: transparent;
 }
 
-.mcp-index-scroll {
-  overflow-x: auto;
-  padding-bottom: var(--space-6);
-}
-
-/* The journey: a channel column, then one track per step. Cards are drawn at 360 and scaled to half into the track. */
-.mcp-index-journey {
-  display: grid;
-  /* As wide as its tracks, so the sticky marks column can follow the scroll all the way to the right end. */
-  width: max-content;
-  gap: var(--space-4) var(--space-6);
-  align-items: start;
-}
-/* The journey scrolls in its own area, its step row pinned on top and its marks column on the left; each paints the
-   page's surface over the gap beside it, so cards slide under them cleanly. */
-.mcp-index-journey-scroll {
-  max-height: 75vh;
-  overflow: auto;
-}
-.mcp-index-corner,
+/* Flows. Every screen is drawn at its real width: a card at the host's inline 360, a chat at a 680 column, a dashboard
+   form at 440, a Studio page at a 1280 desktop. The step-through shows them at that size; the canvas shrinks them all
+   by one scale. Every grid here has one shrinkable column, so nothing wider than the window ever widens the page. */
+.mcp-index-canvas,
+.mcp-index-flow,
 .mcp-index-step,
-.mcp-index-marks {
-  position: sticky;
-  z-index: 1;
-  background: var(--surface-panel);
+.mcp-index-screens,
+.mcp-index-step-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
 }
-.mcp-index-corner {
-  top: 0;
-  left: 0;
-  z-index: 2;
-  align-self: stretch;
-  box-shadow: var(--space-6) 0 0 var(--surface-panel);
+/* Each flow a band: a hairline above, its statement, then its lane. */
+.mcp-index-canvas {
+  justify-items: stretch;
+  gap: var(--space-10);
+  padding-bottom: var(--space-8);
 }
-.mcp-index-step {
-  top: 0;
-  box-shadow: calc(-1 * var(--space-6)) 0 0 var(--surface-panel);
-  margin: 0;
-  padding-bottom: var(--space-2);
-  border-bottom: 1px solid var(--border);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  font-weight: var(--weight-medium);
+.mcp-index-canvas > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-top: var(--space-6);
+  border-top: 1px solid var(--stroke-default);
 }
-/* The connector: each step's rule, with a chevron in the gap into the next step. */
-.mcp-index-step + .mcp-index-step::before {
-  content: "›";
-  position: absolute;
-  bottom: calc(-0.5lh - 1px);
-  left: calc(-1 * var(--space-6));
-  width: var(--space-6);
-  text-align: center;
-  color: var(--text-muted);
+.mcp-index-flow {
+  padding-bottom: var(--space-8);
 }
-/* A channel's marks, on the first line of its row's cells. */
-.mcp-index-marks {
-  left: 0;
-  align-self: stretch;
-  box-shadow: var(--space-6) 0 0 var(--surface-panel);
+.mcp-index-statement {
+  display: grid;
+  gap: var(--space-2);
+}
+.mcp-index-flow-heading {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-1);
-  padding-top: var(--space-2);
-  color: var(--text-muted);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
+  align-items: baseline;
+  gap: var(--space-3);
 }
-.mcp-index-journey-card {
-  display: block;
-  zoom: 0.5;
-  padding: 0;
-  border: 0;
-  background: none;
-  cursor: pointer;
-}
-/* The frame takes no clicks of its own: the whole card opens its surface. */
-.mcp-index-journey-card iframe {
-  pointer-events: none;
-}
-.mcp-index-bubble,
-.mcp-index-gap {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-control);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-}
-.mcp-index-bubble {
-  background: var(--muted);
-}
-.mcp-index-gap {
-  border: 1px dashed var(--border);
-  color: var(--text-muted);
-}
-/* Where the row's mark already says what arrives: the journey's thread runs through. */
-.mcp-index-line {
-  align-self: center;
-  border-top: 1px solid var(--border);
-}
-
-/* An open surface: its states as one row of cards, the linked one marked by its label. */
-.mcp-index-panel {
-  margin-top: var(--space-6);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border);
-}
-.mcp-index-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-6);
-  margin-bottom: var(--space-4);
-}
-.mcp-index-toolbar h2 {
+.mcp-index-flow-heading h2 {
   margin: 0;
   font: var(--font-section-heading);
 }
-.mcp-index-toolbar > :last-child {
-  margin-inline-start: auto;
-}
-.mcp-index-states {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-6);
-}
-.mcp-index-states figure {
-  display: grid;
-  gap: var(--space-2);
+/* Type steps down: the page title, a flow's title, a step's title, then body. */
+.mcp-index-step h3 {
   margin: 0;
+  font-size: var(--text-prose);
+  line-height: var(--text-prose--line-height);
+  font-weight: var(--weight-medium);
 }
-.mcp-index-states figcaption button {
-  padding: 0;
-  border: 0;
-  background: none;
+.mcp-index-flow-heading span,
+.mcp-index-done {
+  margin: 0;
   color: var(--text-muted);
-  font: inherit;
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-index-story {
+  max-width: 48rem;
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+/* A step's number sits apart from its title: small, muted, tabular. */
+.mcp-index-step-number {
+  margin-inline-end: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-regular);
+}
+
+/* The canvas: a lane per flow, its steps in one line at one shared scale, so a page reads wider than a card or a chat,
+   as it does in life. The lane scrolls sideways inside itself; every tile is as tall as the lane's tallest, its
+   screens at the top. The whole step opens it; what's in it takes no clicks. */
+.mcp-index-lane {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  grid-template-rows: auto auto;
+  gap: var(--space-2) var(--space-8);
+  margin: 0;
+  padding: 0 0 var(--space-3);
+  overflow-x: auto;
+  list-style: none;
+}
+.mcp-index-lane > li {
+  position: relative;
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  min-width: 9rem;
+}
+/* A filled surface one step up from the page, so a tile reads as an object without an outline. Each hugs its own
+   screens; a lane's tiles share a bottom edge, like objects on a shelf, with the captions on one line beneath. */
+.mcp-index-tile {
+  grid-area: 1 / 1;
+  align-self: end;
+  display: grid;
+  padding: var(--space-2);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-panel);
+}
+.mcp-index-lane > li:has(> .mcp-index-thumb-open:is(:hover, :focus-visible)) > .mcp-index-tile {
+  background: var(--hover);
+}
+/* The arrow to the next step, in the caption row, centred in the gap on the caption's first line. */
+.mcp-index-arrow {
+  grid-area: 2 / 1;
+  justify-self: end;
+  margin-top: 1px;
+  margin-inline-end: calc(-1 * (var(--space-8) + 14px) / 2);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.mcp-index-thumb {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-6);
+  zoom: 0.35;
+}
+/* The caption sits in the lane's second row, under its tile, and wraps to the tile's width instead of widening it. */
+.mcp-index-caption {
+  grid-area: 2 / 1;
+  width: 0;
+  min-width: 100%;
+}
+.mcp-index-lane p {
+  margin: 0;
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
   font-weight: var(--weight-medium);
-  cursor: pointer;
 }
-.mcp-index-states [data-selected] figcaption button {
-  color: var(--foreground);
-  text-decoration: underline;
-}
-.mcp-index-link {
+.mcp-index-thumb-open {
+  position: absolute;
+  inset: 0;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-panel);
   background: none;
-  color: inherit;
-  font: inherit;
   cursor: pointer;
 }
 
-.mcp-index-sections {
-  display: grid;
-  gap: var(--space-8);
-  max-width: 64rem;
-  padding-bottom: var(--space-8);
+/* The step-through: the flow's statement pinned while stepping; below it the step's screens at their real size, and
+   beside them from 1280 up (below them under it) the step's title, its place in the flow and its scenario. */
+.mcp-index-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  justify-self: stretch;
+  padding: var(--space-3) 0;
+  background: var(--background);
+  border-bottom: 1px solid var(--stroke-default);
 }
-.mcp-index-sections a {
-  color: inherit;
+.mcp-index-step {
+  justify-self: stretch;
+  gap: var(--space-6);
+  padding-top: var(--space-3);
+}
+@media (min-width: 1280px) {
+  .mcp-index-step {
+    grid-template-columns: fit-content(62%) minmax(20rem, 1fr);
+    align-items: start;
+    column-gap: var(--space-8);
+  }
+}
+.mcp-index-step-text {
+  justify-items: stretch;
+  gap: var(--space-4);
+}
+.mcp-index-step-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.mcp-index-stepper {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-variant-numeric: tabular-nums;
+}
+/* A scenario, always visible: labelled lines, the labels one width in every block, the falsifier muted. A flow's own
+   is compact and muted, in a filled panel, so it reads as context for the steps. */
+.mcp-index-scenario {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 48rem);
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+.mcp-index-scenario[data-compact] {
+  justify-self: start;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-panel);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+.mcp-index-scenario dt {
+  color: var(--text-muted);
+  font-weight: var(--weight-medium);
+}
+.mcp-index-scenario dd {
+  margin: 0;
+}
+.mcp-index-scenario .mcp-index-falsifier {
+  color: var(--text-muted);
+}
+/* One frame per place the person is: their bot (chat, cards and what's missing, as one conversation), Studio, or a
+   page. A page wider than the screen scrolls inside its frame, never the page. */
+.mcp-index-surface {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  max-width: 100%;
+  margin: 0;
+  padding: var(--space-4);
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+}
+.mcp-index-surface figcaption {
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* A bot frame of cards only: the bot's mark at the top left, beside its screens. */
+.mcp-index-surface[data-mark] {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-3);
+}
+.mcp-index-surface[data-mark] > :not(.mcp-index-bot-mark) {
+  grid-column: 2;
+}
+.mcp-index-surface[data-mark] > .mcp-index-bot-mark {
+  grid-row: 1 / span 4;
+}
+.mcp-index-bot-mark {
+  display: inline-flex;
+  color: var(--text-primary);
+}
+/* In a chat, the mark opens the bot's first reply. */
+.mcp-index-chat .mcp-index-bot-mark {
+  margin-inline-end: var(--space-2);
+  vertical-align: -3px;
+}
+
+/* The screens, at their real widths (the card's frame sets its own). */
+.mcp-index-chat {
+  display: grid;
+  gap: var(--space-2);
+  width: 680px;
+}
+/* Messages here are spaced by the chat's gap alone, so a frame ends at its last message. */
+.mcp-index-chat .chat-message {
+  margin-bottom: 0;
+}
+.mcp-index-web-screen {
+  width: 1280px;
+}
+/* A dashboard page: the form the person looks at, with the page's padding around it. */
+.mcp-index-page {
+  padding: var(--space-8);
+}
+/* A page outside Studio, or not built: a dashboard form's width, the card's padding and block gap, in grey. */
+.mcp-index-wireframe {
+  display: grid;
+  gap: var(--space-3);
+  width: 440px;
+  padding: var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--muted);
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+.mcp-index-wireframe p {
+  margin: 0;
+}
+.mcp-index-wireframe-heading,
+.mcp-index-wireframe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mcp-index-wireframe-heading strong {
+  color: var(--foreground);
+  font-weight: var(--weight-medium);
+}
+/* A picture of a button: the page's, not ours, so a plain outline. */
+.mcp-index-wireframe-button {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-control);
+  color: var(--foreground);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
+/* A screen that doesn't exist yet: a dashed frame the card's width, saying what must be true there. */
+.mcp-index-missing {
+  width: 360px;
+  margin: 0;
+  padding: var(--space-4);
+  border: 1px dashed var(--text-muted);
+  border-radius: var(--radius-control);
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+/* Components: the canvases, each piece with its name. */
+.mcp-index-sections-wide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-8);
+}
+.mcp-index-bots {
+  max-width: 64rem;
+}
+.mcp-index-states,
+.mcp-web-canvas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-8) var(--space-6);
+}
+.mcp-web-canvas {
+  padding: var(--space-4) 0 var(--space-8);
+}
+.mcp-web-canvas figure {
+  width: 22rem;
+}
+.mcp-index-states figure,
+.mcp-web-canvas figure {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+}
+.mcp-index-states figcaption,
+.mcp-web-canvas figcaption {
+  color: var(--text-muted);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  font-weight: var(--weight-medium);
+}
+.mcp-web-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mcp-web-stack {
+  display: grid;
+  gap: var(--space-3);
+}
+.mcp-web-loading {
+  display: flex;
+  height: calc(2 * var(--space-12));
+}
+
+/* Anatomy: a real card at full size with numbered markers on its parts, the legend beside it. */
+.mcp-index-anatomy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+.mcp-index-anatomy-card {
+  position: relative;
+}
+.mcp-index-marker {
+  display: inline-grid;
+  place-items: center;
+  width: var(--space-5);
+  height: var(--space-5);
+  border-radius: var(--radius-pill);
+  background: var(--foreground);
+  color: var(--background);
+  font-size: var(--text-meta);
+  line-height: 1;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+.mcp-index-anatomy-card > .mcp-index-marker {
+  position: absolute;
+  translate: -60% -60%;
+  pointer-events: none;
+}
+.mcp-index-legend {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+.mcp-index-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* Vocabulary: each word as the pill or buttons that say it, its meaning muted beside it. */
+.mcp-index-vocabulary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3) var(--space-6);
+  margin: 0;
+}
+.mcp-index-vocabulary > div {
+  display: contents;
+}
+.mcp-index-vocabulary dt {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.mcp-index-vocabulary dd {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }

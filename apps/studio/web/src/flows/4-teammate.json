@@ -1,0 +1,181 @@
+{
+  "id": "teammate",
+  "title": "Bring a teammate in",
+  "who": "Lena and Marcus",
+  "story": "Lena brings Marcus onto Tessera, and his ChatGPT follows the team's rules.",
+  "done": {
+    "given": "Lena owns Tessera and Marcus has no account yet",
+    "when": "Lena brings Marcus in",
+    "then": "Marcus's ChatGPT is connected to Tessera with approve and merge, and shows the rules for his next step.",
+    "falsifier": "Marcus lacks approve or merge on Tessera, or his bot doesn't see the team's rules."
+  },
+  "steps": [
+    {
+      "title": "\"Invite Marcus as an admin\"",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Invite marcus.rodriguez@tessera.dev as an admin."
+            },
+            {
+              "from": "bot",
+              "text": "I can’t invite people from here. Use the dashboard’s Team page."
+            }
+          ]
+        },
+        {
+          "missing": "Lena’s bot invites Marcus by email to the organization, the instance and the Tessera project."
+        }
+      ],
+      "given": "Lena owns Tessera's organization and instance",
+      "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev as an admin\"",
+      "then": "within 60 seconds Marcus receives one invitation that grants organization, instance and Tessera project access",
+      "falsifier": "the bot can't invite, or the invitation needs a second admin step before Marcus can use Tessera",
+      "friction": "No bot can invite anyone; one invite tool should cover the organization, the instance and the project."
+    },
+    {
+      "title": "Invite Marcus to the organization",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev (oss-dashboard)",
+            "title": "Invite person",
+            "elements": [
+              "Email · marcus.rodriguez@tessera.dev",
+              "Role · member by default; owner excluded",
+              "Then: “Invitation sent.”"
+            ],
+            "actions": [
+              "Cancel",
+              "Send"
+            ]
+          }
+        }
+      ],
+      "given": "Lena is on the dashboard Team page",
+      "when": "she sends an invitation to marcus.rodriguez@tessera.dev as admin",
+      "then": "within 60 seconds Marcus receives an invitation link for Tessera's organization",
+      "falsifier": "no email within 60 seconds, or the invitation grants access to another organization"
+    },
+    {
+      "title": "Marcus creates an account and joins",
+      "who": "Marcus",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev (oss-dashboard)",
+            "title": "Join the organization",
+            "elements": [
+              "Create your account · Name, Email, Password (12+)",
+              "Verify your email · Verification code",
+              "Sign in · Email, Password",
+              "“Your verified email must match the invitation recipient.”"
+            ],
+            "actions": [
+              "Accept invitation"
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has no Hamster account and holds the invitation link",
+      "when": "he opens the link and creates his account",
+      "then": "he is a member of Tessera's organization without a separate verification code or a second sign-in",
+      "falsifier": "he must verify by code, sign in again, or press Accept invitation as a separate step",
+      "friction": "Makes him verify and sign in again, then press Accept; the invitation link should verify and join him."
+    },
+    {
+      "title": "Add Marcus in Studio",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev (Studio)",
+            "title": "Invite a member",
+            "elements": [
+              "Name · Marcus Rodriguez",
+              "Identity user ID · required in hosted mode",
+              "Then: “Invitation created. Share the link privately with the invited member.”"
+            ],
+            "actions": [
+              "Create"
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is a member of Tessera's organization",
+      "when": "Lena invites marcus.rodriguez@tessera.dev to Studio",
+      "then": "Marcus can sign in to tessera.tryhamster.dev without Lena entering his identity user ID",
+      "falsifier": "the form requires an identity user ID, or Marcus gets a second account",
+      "friction": "Needs his user ID, not his email; let Lena invite him by email."
+    },
+    {
+      "title": "Give Marcus approve and merge",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev (Studio)",
+            "title": "Add access",
+            "elements": [
+              "Share with · Person or Group",
+              "Person · Marcus Rodriguez",
+              "Role · shows its permissions",
+              "Permissions · Allow or Deny this role"
+            ],
+            "actions": [
+              "Add access"
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is a Studio member",
+      "when": "Lena gives him a role with approve and git_merge on the Tessera project",
+      "then": "a read of his permissions on the project lists approve and git_merge, and Jordan's still lists neither",
+      "falsifier": "Marcus lacks git_merge on the repository, or the grant reaches another project",
+      "friction": "Lena has to map \"can decide and merge\" onto roles and allow or deny; offer that as one choice."
+    },
+    {
+      "title": "Marcus connects ChatGPT",
+      "who": "Marcus",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev (Studio)",
+            "title": "Connect ChatGPT",
+            "elements": [
+              "Project · Tessera"
+            ],
+            "actions": [
+              "Connect agent",
+              "Cancel"
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is a Studio member with approve and git_merge",
+      "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
+      "then": "his ChatGPT lists the Studio card tools and \"Tessera decisions\" in its sidebar",
+      "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
+      "friction": "Marcus types the MCP URL into ChatGPT himself; put it, with a copy button, in his invitation."
+    },
+    {
+      "title": "Marcus's bot already knows the rules",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "card": "guidance/applies"
+        }
+      ],
+      "given": "Marcus's ChatGPT is connected to Tessera and Lena's rollback rule is accepted",
+      "when": "he asks \"What should I follow to run the Frankfurt cutover 100% step?\"",
+      "then": "his card lists the rollback rule as accepted guidance, with no Discovery ask created",
+      "falsifier": "the rule is missing, a proposal is shown as accepted, or a Chief turn starts"
+    }
+  ]
+}

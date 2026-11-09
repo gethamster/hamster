@@ -1,0 +1,259 @@
+{
+  "id": "sign-up",
+  "title": "Sign up from Grok Bot",
+  "who": "Lena",
+  "story": "Lena signs up from Grok Bot and saves Tessera's first team rule.",
+  "done": {
+    "given": "Lena has no Hamster account, only Grok Bot",
+    "when": "she asks Grok Bot to set her up and to save a team rule",
+    "then": "Lena has her own Tessera instance, her bot is connected to it, and her first team rule is accepted in her name.",
+    "falsifier": "The instance isn't ready, her bot can't reach it, or the rule's receipt names anyone but Lena."
+  },
+  "steps": [
+    {
+      "title": "\"Check out Supabuild for me\"",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Check out Supabuild for me, it’s at foundry.tryhamster.dev/mcp"
+            },
+            {
+              "from": "bot",
+              "text": "Supabuild gives Tessera its own instance with its own MCP server. Micro is $9 a month: 1 vCPU, 1 GiB memory and a 40 GiB disk. Saving a card earns $15 of starter credit, and nothing is charged now. Setting it up creates your account, an organization and the instance. Approve in browser: <link>"
+            }
+          ]
+        }
+      ],
+      "given": "Lena has no Hamster account and Grok Bot has no Hamster server configured",
+      "when": "she says \"Check out Supabuild for me, it's at foundry.tryhamster.dev/mcp\"",
+      "then": "Grok Bot replies with Micro at $9/mo, $15 starter credit once she saves a card, what will be created, \"nothing is charged now\" and one Approve in browser link",
+      "falsifier": "the prices differ from get_pricing, or an account, organization or instance exists before she approves",
+      "friction": "Nothing public answers the name Supabuild, so Lena has to paste the URL; a listed Grok Bot plugin or a public page under that name fixes it."
+    },
+    {
+      "title": "Create your account",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev (oss-dashboard)",
+            "title": "Create your account",
+            "elements": [
+              "Name",
+              "Email · lena.okafor@tessera.dev",
+              "Password · at least 12 characters, plus a symbol if the policy says so"
+            ],
+            "actions": [
+              "Register"
+            ]
+          }
+        }
+      ],
+      "given": "Grok Bot's create_instance returned 401 and Lena opened its sign-in link",
+      "when": "she registers with her name and lena.okafor@tessera.dev",
+      "then": "within 60 seconds a verification code arrives and the page asks for it",
+      "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request",
+      "friction": "Asks for a 12+ character password the emailed code already makes pointless."
+    },
+    {
+      "title": "Verify your email, then sign in again",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev (oss-dashboard)",
+            "title": "Verify your email",
+            "elements": [
+              "Verification code · prefilled from the emailed link",
+              "“Email verified. Sign in to continue.”",
+              "Sign in · Email, Password, or Sign in with a passkey"
+            ],
+            "actions": [
+              "Verify email",
+              "Sign in"
+            ]
+          }
+        }
+      ],
+      "given": "Lena registered and holds the emailed code",
+      "when": "she opens the emailed link and presses Verify email",
+      "then": "she lands on the consent page for Grok Bot's request without entering her password again",
+      "falsifier": "she must sign in again, or the consent page is for a different request",
+      "friction": "Asks for the password again right after she made it; verifying should finish the sign-in."
+    },
+    {
+      "title": "Approve Grok Bot",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev (oss-dashboard) /connect-agent",
+            "title": "Connect Cursor to Hamster",
+            "pill": "Unverified app",
+            "elements": [
+              "Cursor wants to use your Hamster account.",
+              "Signed in as · Returns to",
+              "The scope list",
+              "☐ I agree to the Terms of Service"
+            ],
+            "actions": [
+              "Deny",
+              "Approve"
+            ]
+          }
+        }
+      ],
+      "given": "Lena is signed in and verified on the consent page for Grok Bot's request",
+      "when": "she ticks the terms and presses Approve",
+      "then": "within 60 seconds Grok Bot's next account call succeeds as Lena, and an organization named for her exists",
+      "falsifier": "the call still returns 401, an instance exists before funding, or a second Approve creates a second organization",
+      "friction": "Shows Grok Bot as \"Cursor · Unverified\" with a separate terms checkbox; name it Grok Bot and let Approve accept the terms."
+    },
+    {
+      "title": "Save a card for the $15 credit",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "To start the instance, save a card. It costs nothing now and earns $15 of starter credit: <link>"
+            }
+          ]
+        },
+        {
+          "wireframe": {
+            "page": "checkout.stripe.com (Stripe setup Checkout)",
+            "title": "Save card",
+            "elements": [
+              "Card number",
+              "Expiry · CVC",
+              "Name",
+              "Country"
+            ],
+            "actions": [
+              "Save card"
+            ]
+          }
+        }
+      ],
+      "given": "Lena's organization has no funds and Grok Bot gave her the payment link",
+      "when": "she saves a card on the Stripe page",
+      "then": "within 60 seconds Grok Bot reports $15 starter credit and that nothing was charged",
+      "falsifier": "her card is charged, the credit isn't $15, or a retry or a second card grants another $15",
+      "friction": "Saving the card is a second browser visit; open Checkout straight after Approve."
+    },
+    {
+      "title": "Tessera's instance is ready",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Tessera’s instance is ready at tessera.tryhamster.dev: your own instance, on Micro, drawing from your $15 credit. Want me to connect to it? Its MCP URL is tessera.tryhamster.dev/mcp."
+            }
+          ]
+        }
+      ],
+      "given": "Lena's organization holds the starter credit",
+      "when": "Grok Bot calls create_instance with slug \"tessera\"",
+      "then": "within 1 minute Grok Bot shows tessera.tryhamster.dev and its MCP URL, and Chief on that instance can answer one ask",
+      "falsifier": "no ready instance within 1 minute, a retry creates a second instance, or Chief has no models"
+    },
+    {
+      "title": "Sign in to Tessera and connect Grok Bot",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Yes, connect."
+            }
+          ]
+        },
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev (Studio)",
+            "title": "Connect Cursor",
+            "pill": "Unverified agent",
+            "elements": [
+              "Sign in · Email, Password, passkey (when signed out)",
+              "“You don’t have a project yet.” · Project name: Tessera",
+              "Project picker"
+            ],
+            "actions": [
+              "Create project",
+              "Connect agent"
+            ]
+          }
+        }
+      ],
+      "given": "tessera.tryhamster.dev is ready and Lena is its owner, signed in to the dashboard",
+      "when": "she approves Grok Bot on the instance's consent page",
+      "then": "Grok Bot's read of \"/\" returns the Tessera project, without Lena entering a password on the instance",
+      "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
+      "friction": "A second consent, maybe a third sign-in and a project to name; the instance should trust the dashboard sign-in and create the project itself."
+    },
+    {
+      "title": "Turn on updates in this chat",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Do you want Supabuild updates in this chat?"
+            },
+            {
+              "from": "person",
+              "text": "Yes."
+            },
+            {
+              "from": "bot",
+              "text": "Create a webhook routine named Supabuild, then I’ll save its URL."
+            }
+          ]
+        }
+      ],
+      "given": "Lena's Grok Bot is connected with no webhook",
+      "when": "she answers \"Yes\" to the updates question",
+      "then": "Studio's test event reaches her Grok routine, and read help reports the webhook and asks no more",
+      "falsifier": "the test event fails, or the question is asked again after her answer",
+      "friction": "She has to create a Grok routine herself; one \"yes\" should set it up."
+    },
+    {
+      "title": "Save Tessera's first rule",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+            },
+            {
+              "from": "bot",
+              "text": "Saved and accepted as Tessera guidance: “Every cutover step names its rollback before it runs.” Accepted by you. Every teammate’s bot will follow it, whichever one they use. Open in Studio: <link>"
+            }
+          ]
+        }
+      ],
+      "given": "Lena's Grok Bot is connected to the Tessera project and she holds approve",
+      "when": "she says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+      "then": "a read of knowledge shows that decision Accepted, with a receipt naming Lena and channel mcp-app",
+      "falsifier": "a Chief turn was needed, the receipt names the bot or anyone but Lena, or repeating the request creates a second document",
+      "friction": "She has to say \"accept it\" on her own proposal; a sole decider's rule should save as accepted."
+    }
+  ]
+}

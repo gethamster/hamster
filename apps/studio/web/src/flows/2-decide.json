@@ -1,0 +1,105 @@
+{
+  "id": "decide",
+  "title": "Decide without a meeting",
+  "who": "Jordan and Marcus",
+  "story": "Jordan proposes the Frankfurt hold in Grok Bot, and Marcus decides it in ChatGPT.",
+  "done": {
+    "given": "Jordan can propose but not decide, and Marcus can decide",
+    "when": "Jordan proposes the Frankfurt hold from Grok Bot",
+    "then": "The hold is accepted with Marcus's receipt, and Jordan is told.",
+    "falsifier": "Anyone but Marcus can accept it, or Jordan is never told."
+  },
+  "steps": [
+    {
+      "title": "Jordan proposes the Frankfurt hold",
+      "who": "Jordan",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides."
+            },
+            {
+              "from": "bot",
+              "text": "Proposed “Hold EU-Frankfurt at the 25% step through Resolve week” for Marcus Rodriguez to decide. It follows “Every cutover step names its rollback before it runs”. Open in Studio: <link>"
+            }
+          ]
+        }
+      ],
+      "given": "Jordan can propose but not approve on the Tessera project, and the rollback rule is accepted",
+      "when": "he tells Grok Bot \"Propose holding EU-Frankfurt at the 25% step through Resolve week; Marcus decides\"",
+      "then": "a read shows one Proposal with Marcus as decider, Jordan as proposer and a link to the rollback rule",
+      "falsifier": "the document reads Accepted, a retry creates a second proposal, or Jordan can accept it"
+    },
+    {
+      "title": "Marcus hears a decision is waiting",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it?"
+            }
+          ]
+        }
+      ],
+      "given": "Marcus's ChatGPT Work chat watches Tessera decisions",
+      "when": "Jordan's proposal is published",
+      "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
+      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them",
+      "friction": "Marcus only hears in a Work chat he set up beforehand; offer the watch when he connects."
+    },
+    {
+      "title": "Marcus accepts it on the card",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "card": "decision/accepted-here"
+        }
+      ],
+      "given": "Marcus holds approve and his card shows Jordan's proposal",
+      "when": "Marcus presses Accept",
+      "then": "the card shows \"Accepted by Marcus Rodriguez\" and a read returns one receipt naming Marcus at the reviewed revision",
+      "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept",
+      "friction": "The card says Accept and Studio says \"Use as guidance\" for the same act; use one word."
+    },
+    {
+      "title": "Jordan hears it was accepted",
+      "who": "Jordan",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Marcus accepted “Hold EU-Frankfurt at the 25% step through Resolve week”. EU-Frankfurt stays at 25% until Friday Nov 13; the earliest 100% step is Tuesday Nov 17."
+            }
+          ]
+        }
+      ],
+      "given": "Jordan's Grok Bot has the Supabuild routine webhook for the Tessera project",
+      "when": "Marcus accepts the Frankfurt hold",
+      "then": "within 60 seconds Jordan's Grok Bot says the Frankfurt hold was accepted by Marcus",
+      "falsifier": "no message within 60 seconds, the message names the wrong decider, or a member outside the project is told"
+    },
+    {
+      "title": "Anyone can find what was decided",
+      "who": "Priya",
+      "bot": "Claude",
+      "screens": [
+        {
+          "card": "search/results"
+        }
+      ],
+      "given": "the Frankfurt hold is accepted",
+      "when": "Priya asks Claude \"What did we decide about rollback for the Frankfurt cutover?\"",
+      "then": "her card lists the Frankfurt hold as accepted by Marcus and the rollback rule, with no Discovery ask created",
+      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row"
+    }
+  ]
+}

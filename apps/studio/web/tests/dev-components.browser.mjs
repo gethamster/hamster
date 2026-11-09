@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { ANATOMY, SURFACES } from '../src/mcp-apps-index.mjs';
+
+// The flow files, in the page's order.
+const flowsDir = new URL('../src/flows/', import.meta.url);
+const FLOWS = readdirSync(flowsDir).filter(name => name.endsWith('.json') && name !== 'bots.json')
+  .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(name => JSON.parse(readFileSync(new URL(name, flowsDir), 'utf8')));
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -21,7 +28,127 @@ await page.route('**/auth/session', route => reply(route, {
 
 try {
   await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
-  await page.getByRole('heading', { name: 'MCP app cards', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Flows and components', exact: true }).waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Flows', exact: true }).getAttribute('aria-selected'), 'true');
+  for (const flow of FLOWS) {
+    const row = page.getByRole('region', { name: flow.title, exact: true });
+    await row.getByText(flow.story, { exact: true }).waitFor();
+    assert.equal(await row.getByRole('listitem').count(), flow.steps.length, flow.title);
+  }
+  console.log('PASS: the canvas shows every flow file as a lane, with its story');
+
+  // The page never scrolls sideways; a lane scrolls inside itself, and a wide page scrolls inside its own frame.
+  for (const width of [1568, 1440, 1280, 1024]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const hash of ['', '?flow=ship&step=4', '?flow=waiting&step=3', '?flow=sign-up&step=2', '?view=web', '?view=mcp']) {
+      await page.goto(`${server.resolvedUrls.local[0]}#dev/components${hash}`);
+      await page.getByRole('heading', { name: 'Flows and components', exact: true }).waitFor();
+      await page.waitForTimeout(300);
+      const [scroll, inner] = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+      assert.ok(scroll <= inner, `${width}px ${hash || 'canvas'}: the page is ${scroll}px wide`);
+      if (!hash) {
+        const [lane, box] = await page.getByRole('list', { name: `${FLOWS[0].title} steps`, exact: true }).evaluate(el => [el.scrollWidth, el.clientWidth]);
+        assert.ok(lane > box, `${width}px: the first lane doesn't scroll (${lane} in ${box})`);
+        // Every lane reads as a shelf: each tile hugs its screens, every tile bottom on one line, captions under them,
+        // nothing clipped.
+        const problems = await page.evaluate(() => [...document.querySelectorAll('.mcp-index-lane')].flatMap(lane => {
+          const name = lane.getAttribute('aria-label');
+          const items = [...lane.children];
+          const tiles = items.map(li => li.querySelector('.mcp-index-tile').getBoundingClientRect());
+          const shelf = tiles[0].bottom;
+          return items.flatMap((li, index) => {
+            const tile = tiles[index];
+            const element = li.querySelector('.mcp-index-tile');
+            const style = getComputedStyle(element);
+            const content = li.querySelector('.mcp-index-thumb').getBoundingClientRect().height + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+            const caption = li.querySelector('.mcp-index-caption').getBoundingClientRect();
+            const where = `${name} ${index + 1}`;
+            return [
+              tiles.some(other => caption.top < other.bottom && caption.bottom > other.top && caption.left < other.right && caption.right > other.left) && `${where}: caption over a tile`,
+              Math.abs(tile.bottom - shelf) > 1 && `${where}: tile bottom off the shelf`,
+              tile.height > content + 1 && `${where}: tile ${tile.height}px for ${content}px of content`,
+              element.scrollWidth > element.clientWidth && `${where}: content clipped`,
+            ].filter(Boolean);
+          });
+        }));
+        assert.deepEqual(problems, [], `${width}px`);
+      }
+    }
+  }
+  await page.goto(`${server.resolvedUrls.local[0]}#dev/components`);
+  console.log('PASS: no sideways page scroll at 1568, 1440, 1280 or 1024; lanes scroll inside themselves, evenly, unclipped');
+
+  const flow = FLOWS.find(item => item.id === 'ship');
+  await page.getByRole('button', { name: `${flow.title}, step 4: ${flow.steps[3].title}`, exact: true }).click();
+  const board = page.getByRole('region', { name: flow.title, exact: true });
+  const at = async step => {
+    await board.getByRole('article', { name: flow.steps[step - 1].title, exact: true }).waitFor();
+    assert.match(page.url(), step === 1 ? /\?flow=ship$/ : new RegExp(`flow=ship&step=${step}$`));
+  };
+  await at(4);
+  await board.getByRole('button', { name: 'Next step', exact: true }).click();
+  await at(5);
+  await page.keyboard.press('ArrowLeft');
+  await at(4);
+  await board.getByRole('button', { name: 'Previous step', exact: true }).click();
+  await at(3);
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await at(1);
+  await board.getByText(`1 of ${flow.steps.length}`, { exact: true }).waitFor();
+  console.log('PASS: a step on the canvas opens the step-through, which moves with the arrows and the keys');
+
+  // The story and done-when stay pinned, and each step's scenario shows in full.
+  await board.getByText(flow.story, { exact: true }).waitFor();
+  await board.locator('.mcp-index-pinned').getByText(`Done when: ${flow.done.then}`, { exact: true }).waitFor();
+  assert.equal(await board.locator('.mcp-index-scenario').count(), 1, 'one Given-When-Then on a step: its own');
+  for (const part of ['given', 'when', 'then', 'falsifier']) await board.getByText(flow.steps[0][part], { exact: true }).waitFor();
+  console.log('PASS: the step-through pins the story and done-when, and shows the step’s Given, When, Then and falsifier');
+
+  // Every step of every flow: its screens render in their frames, each kind as itself, and its friction when it has one.
+  for (const each of FLOWS) {
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
+    const region = page.getByRole('region', { name: each.title, exact: true });
+    for (const [index, step] of each.steps.entries()) {
+      if (index) await page.keyboard.press('ArrowRight');
+      const article = region.getByRole('article', { name: step.title, exact: true });
+      await article.waitFor();
+      // One frame per place the person is: a bot's chat and cards share one, a page has its own.
+      const inBot = screen => !screen.web && !screen.wireframe;
+      const frames = step.screens.filter((screen, at) => !(at && inBot(screen) && inBot(step.screens[at - 1]))).length;
+      assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
+      assert.equal(await article.getByText('Friction', { exact: true }).count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
+      await article.getByText(step.then, { exact: true }).waitFor();
+      for (const screen of step.screens) {
+        if (screen.chat) await article.getByText(screen.chat[0].text, { exact: true }).waitFor();
+        if (screen.web) await article.locator('.knowledge-document').waitFor();
+        if (screen.wireframe) await article.locator('strong', { hasText: screen.wireframe.title }).first().waitFor();
+        if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
+        if (screen.card) await article.locator('iframe').first().waitFor();
+      }
+    }
+  }
+  console.log('PASS: every step’s screens render: cards, Studio web screens, chats, wireframes and missing screens');
+
+  await page.getByRole('button', { name: 'All flows', exact: true }).click();
+  await page.getByRole('region', { name: FLOWS[0].title, exact: true }).waitFor();
+  assert.match(page.url(), /#dev\/components$/);
+  console.log('PASS: All flows returns to the canvas');
+
+  await page.getByRole('tab', { name: 'Components', exact: true }).click();
+  await page.locator('.mcp-web-canvas figcaption', { hasText: /^Button$/ }).waitFor();
+  assert.match(page.url(), /view=web$/);
+  console.log('PASS: Components opens on the web canvas');
+  await page.getByRole('button', { name: 'MCP', exact: true }).click();
+  await page.getByRole('columnheader', { name: 'Can approve on a card', exact: true }).waitFor();
+  const captions = await page.locator('.mcp-index-states figcaption').allTextContents();
+  assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
+  await page.locator('.mcp-index-legend').getByText(ANATOMY.at(-1).part, { exact: true }).waitFor();
+  await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Open decisions|Deviations|not fixed/).count(), 0);
+  assert.match(page.url(), /view=mcp$/);
+  console.log('PASS: the MCP canvas shows the bots, every card state and the house rules');
+
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
   assert.deepEqual(errors, []);

@@ -28,9 +28,3 @@ export function GrokGlyph({ size, ...props }: BrandGlyphProps) {
     <path d="M10.9503 23.0313C7.07343 19.3235 7.74185 13.5853 11.0498 10.2763C13.4959 7.82722 17.5036 6.82767 21.0021 8.2971L24.7595 6.55998C24.0826 6.07017 23.215 5.54334 22.2195 5.17313C17.7198 3.31926 12.3326 4.24192 8.67479 7.90126C5.15635 11.4239 4.0499 16.8403 5.94992 21.4622C7.36924 24.9165 5.04257 27.3598 2.69884 29.826C1.86829 30.7002 1.0349 31.5745 0.36364 32.5L10.9474 23.0341" />
   </svg>;
 }
-
-export function DotsGlyph({ size, ...props }: BrandGlyphProps) {
-  return <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" focusable="false" {...props}>
-    <path fillRule="evenodd" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20Zm0 6a4 4 0 1 1 0 8a4 4 0 1 1 0-8Z" />
-  </svg>;
-}

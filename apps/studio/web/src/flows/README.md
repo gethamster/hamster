@@ -1,0 +1,25 @@
+# Flows
+
+The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the bot capability table. The page reads every file here, so adding or editing a flow needs no code.
+
+Each flow follows Max's BDD shape: a story, then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false.
+
+A flow is `{ id, title, who, story, done, steps }`:
+
+- `title` names the real bot when the flow happens in one.
+- `story` is one line: who does what, and where.
+- `done` is the scenario the whole flow must make true. The page pins it above the steps.
+
+A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction? }`:
+
+- `bot` is `Grok Bot`, `Claude` or `ChatGPT`. Leave it out when the person is in a browser.
+- `screens` holds one screen, or two where the step shows both (a chat turn, then the card it returns). A screen is one of:
+  - `{ "card": "surface/state", "data": { "dotted.path": value } }`, a real MCP card from `SURFACES` in `../mcp-apps-index.mjs`, with `data` put over its fixture;
+  - `{ "web": "key", "data": {...} }`, a real Studio component from `WEB_SCREENS` in `../McpAppsIndexWeb.tsx`;
+  - `{ "chat": [{ "from": "person" | "bot", "text": "..." }] }`, a bot's turns;
+  - `{ "wireframe": { "page", "title", "pill"?, "elements": [], "actions": [] } }`, a page outside Studio or not built yet;
+  - `{ "missing": "The one sentence that must be true." }`.
+- `given`, `when`, `then` and `falsifier` are the step's one scenario, one line each.
+- `friction` is one sentence naming a real gap in the journey and its fix. Leave it out otherwise.
+
+`npm test` checks every file.
