@@ -54,7 +54,8 @@ pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String
         values.insert(INFERENCE_TOKEN_FILE.into(), token.clone());
     }
     if producer == "system-agent"
-        && let Some(delivery) = read_environment(&telemetry.join("delivery").join("environment"))?
+        && let Some(delivery) =
+            read_environment(&telemetry.join("system-agent-delivery").join("environment"))?
         && let Some(token) = delivery.get(TOKEN_FILE)
         && delivery.get(ENDPOINT) == values.get(ENDPOINT)
     {

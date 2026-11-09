@@ -191,6 +191,8 @@ def affected(path):
         jobs.add('model_broker')
     if under(path, 'packages/sandbox-preview'):
         jobs.add('system_runtime')
+    if under(path, 'packages/platform-telemetry'):
+        jobs.update(('sandbox_access', 'system_runtime'))
     if any(under(path, root) for root in SYSTEM_TREES):
         jobs.add('system_runtime')
     if native_related(path):

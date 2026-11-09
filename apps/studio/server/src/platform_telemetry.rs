@@ -195,6 +195,18 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
             return None;
         }
     };
+    let preference = match settings.preference() {
+        Ok(preference) => preference,
+        Err(_) => {
+            tracing::warn!("Platform telemetry preference is unavailable");
+            return None;
+        }
+    };
+    if preference.enabled {
+        let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
+        capture.release = Some(configured_release());
+        capture.window(minute());
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -202,7 +214,7 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         .build()
         .ok()?;
     Some(tokio::spawn(async move {
-        let mut last_preference = None;
+        let mut last_preference = Some(preference);
         loop {
             if run(&pool, &settings, &client, &mut last_preference)
                 .await
@@ -229,6 +241,7 @@ async fn run(
 ) -> Result<()> {
     let mut connection = pool.acquire().await?;
     connection.close_on_drop();
+    refresh_release().await;
     let mut enrolled = false;
     let mut retry = Instant::now();
     loop {
@@ -263,6 +276,37 @@ async fn run(
     }
 }
 
+fn configured_release() -> (String, String) {
+    (
+        std::env::var("SYSTEM_PLATFORM_TELEMETRY_RELEASE").unwrap_or_else(|_| "unknown".into()),
+        std::env::var("SYSTEM_PLATFORM_TELEMETRY_TRACK").unwrap_or_else(|_| "unknown".into()),
+    )
+}
+
+async fn refresh_release() {
+    let release = if let Ok(snapshot) = crate::system_updates::installed_features().await
+        && let (Some(release), Some(track)) = (snapshot.manifest_digest, snapshot.track)
+    {
+        (release, track.as_str().to_owned())
+    } else {
+        configured_release()
+    };
+    let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
+    // Before the first installed snapshot is available, startup observations use
+    // the configured artifact identity and are retained when it is resolved.
+    if capture
+        .release
+        .as_ref()
+        .is_some_and(|(_, track)| track == "unknown")
+    {
+        for window in capture.windows.values_mut() {
+            window.release = release.0.clone();
+            window.track = release.1.clone();
+        }
+    }
+    capture.release = Some(release);
+}
+
 async fn close_windows(connection: &mut PgConnection) -> Result<()> {
     let now = minute();
     let needs_release = {
@@ -270,20 +314,11 @@ async fn close_windows(connection: &mut PgConnection) -> Result<()> {
         capture.release.is_none() || !capture.windows.contains_key(&now)
     };
     if needs_release {
-        let release = if let Ok(snapshot) = crate::system_updates::installed_features().await
-            && let (Some(release), Some(track)) = (snapshot.manifest_digest, snapshot.track)
-        {
-            (release, track.as_str().to_owned())
-        } else {
-            (
-                std::env::var("SYSTEM_PLATFORM_TELEMETRY_RELEASE")
-                    .unwrap_or_else(|_| "unknown".into()),
-                "unknown".into(),
-            )
-        };
-        let mut capture = CAPTURE.lock().expect("platform telemetry capture lock");
-        capture.release = Some(release);
-        capture.window(now);
+        refresh_release().await;
+        CAPTURE
+            .lock()
+            .expect("platform telemetry capture lock")
+            .window(now);
     }
     persistence::flush(connection).await?;
     sqlx::query(

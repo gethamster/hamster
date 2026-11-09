@@ -69,9 +69,6 @@ pub(super) struct Window {
 
 impl Window {
     pub fn operation(&mut self, dimension: Dimension, duration: Option<Duration>) {
-        if !self.rows.contains_key(&dimension) && self.rows.len() >= 256 {
-            return;
-        }
         let row = self.rows.entry(dimension.clone()).or_insert_with(|| Row {
             dimension,
             ..Row::default()
@@ -108,7 +105,7 @@ impl Window {
                 prior.count = prior.count.saturating_add(1).min(1_000_000);
                 prior.last_seen = error.last_seen;
             }
-        } else if self.errors.len() < 64 {
+        } else {
             error.stacktrace = error.stacktrace.take().filter(|value| !value.is_empty());
             self.errors.insert(key, error);
         }

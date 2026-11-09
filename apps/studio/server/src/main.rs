@@ -156,6 +156,7 @@ async fn serve() -> anyhow::Result<()> {
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let platform_telemetry = studio::platform_telemetry::start(pool.clone());
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -240,7 +241,6 @@ async fn serve() -> anyhow::Result<()> {
         state.clone(),
     ));
     let update_poller = studio::system_updates::start_poller();
-    let platform_telemetry = studio::platform_telemetry::start(pool.clone());
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");

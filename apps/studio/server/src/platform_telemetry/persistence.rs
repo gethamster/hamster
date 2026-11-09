@@ -105,7 +105,7 @@ pub(super) async fn prepare(connection: &mut PgConnection) -> Result<()> {
         && let Some(summary) = seal(&stored)?
     {
         anyhow::ensure!(
-            serde_json::to_vec(&summary)?.len() <= 65_536,
+            serde_json::to_vec(&summary)?.len() <= 1_048_576,
             "platform telemetry window exceeds the ingestion envelope"
         );
         sqlx::query("UPDATE platform_telemetry_windows SET summary=$2 WHERE window_start=$1")
