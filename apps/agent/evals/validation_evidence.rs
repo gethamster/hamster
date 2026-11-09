@@ -63,7 +63,7 @@ impl Sandbox {
             command: command.iter().map(|s| (*s).into()).collect(),
             directory: None,
         };
-        validation::run(&self.root(), &self.workspace(), &self.path(), &input).await
+        validation::run(&self.root(), &self.workspace(), &self.path(), &[], &input).await
     }
     fn cite(&self, ids: &[&str]) -> anyhow::Result<()> {
         let ids: Vec<String> = ids.iter().map(|s| (*s).into()).collect();
