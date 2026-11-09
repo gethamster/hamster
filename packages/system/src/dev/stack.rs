@@ -529,8 +529,16 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
-    if let Some(client) = claude::pinned(layout)? {
-        studio.env(claude::BINARY_SETTING, client);
+    // Only hosted Claude sign-in needs the client, so the rest of the stack runs without it.
+    match claude::pinned(layout) {
+        Ok(Some(client)) => {
+            studio.env(claude::BINARY_SETTING, client);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "warning: hosted Claude sign-in is unavailable: {error:#}. Set {} to the pinned Claude client to use it.",
+            claude::BINARY_SETTING
+        ),
     }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
