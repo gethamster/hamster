@@ -68,7 +68,7 @@
         },
         "signup": {
           "value": "Yes; you add the connector yourself",
-          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent."
+          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05)."
         }
       }
     },
