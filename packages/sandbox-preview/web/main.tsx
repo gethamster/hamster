@@ -9,12 +9,12 @@ import {Choice,Field} from '../../../apps/studio/web/src/admin/AdminControls';
 import '../../../apps/studio/web/src/index.css';
 
 type Named={id:string;name:string};
-type Session={user:Named;csrfToken:string;organizations:Named[];previewHostPrefix:string;previewDomain:string};
+/** `wakeWithinMs` is the runtime's own wake bound (PREVIEW_WAKE_WITHIN in system-identity). */
+type Session={user:Named;csrfToken:string;organizations:Named[];previewHostPrefix:string;previewDomain:string;wakeWithinMs:number};
 type Launch={url:string;ticket:string};
 const base='/sandbox-previews';
 const unavailable='Preview access is unavailable.';
 const POLL_MS=5_000;
-const WAKE_MS=180_000;
 
 /** A refused call; `code` is the stable code from Error in src/lib.rs, when it has one. */
 class Refused extends Error{constructor(message:string,readonly status:number,readonly code?:string){super(message);}}
@@ -92,7 +92,7 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
         if(!(cause instanceof Refused&&(cause.status===429||cause.status===503)&&cause.code!=='sessions_full'))throw cause;
       }
       if(!live)return;
-      if(Date.now()-started>=WAKE_MS){setOpening({phase:'stalled'});return;}
+      if(Date.now()-started>=session.wakeWithinMs){setOpening({phase:'stalled'});return;}
       setOpening({phase:'starting'});
       timer=window.setTimeout(()=>void poll(session).catch(fail),POLL_MS);
     }
@@ -108,7 +108,7 @@ function OpenPreview({thread,port}:{thread:string;port:number}){
   },[thread,port,attempt]);
   const retry=()=>{setOpening({phase:'starting'});setAttempt(value=>value+1);};
   return <PageContent width="conversation" className="grid gap-3" aria-label="Open preview">
-    {opening.phase==='starting'&&<><PanelContentHeader title="Starting the app"/><StatusRegion className="text-sm text-muted-foreground">The thread's sandbox is waking. This can take up to 3 minutes.</StatusRegion></>}
+    {opening.phase==='starting'&&<><PanelContentHeader title="Starting the app"/><StatusRegion className="text-sm text-muted-foreground">The thread's sandbox is waking. This can take several minutes.</StatusRegion></>}
     {opening.phase==='opening'&&<><PanelContentHeader title="Opening the app"/><StatusRegion className="text-sm text-muted-foreground">The app is ready.</StatusRegion></>}
     {opening.phase==='stalled'&&<><PanelContentHeader title="The app did not start" actions={<a href="/">Back to System</a>}/><p className="text-sm text-muted-foreground">The sandbox is still waking. Try again in a moment.</p><Button className="justify-self-start" onClick={retry}>Try again</Button></>}
     {opening.phase==='failed'&&<><PanelContentHeader title="The preview could not open" actions={<a href="/">Back to System</a>}/><p role="alert" className="text-sm text-destructive">{opening.message}</p><Button variant="ghost" className="justify-self-start" onClick={retry}>Try again</Button></>}

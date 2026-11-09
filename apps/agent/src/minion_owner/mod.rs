@@ -251,11 +251,13 @@ impl InPlace {
     }
 }
 
-/// A sandbox that has not served within this window is not serving.
-const STARTUP_WINDOW: Duration = Duration::from_secs(180);
+/// A sandbox that has not served within this window is not serving. The preview open
+/// page waits it out, so it lives in `system-identity`.
+const STARTUP_WINDOW: Duration = system_identity::SANDBOX_START_WITHIN;
 /// A sandbox waiting for a node, as while its node pool scales up, is not serving
-/// after this window. Its startup window opens once a node takes it.
-const CAPACITY_WINDOW: Duration = Duration::from_secs(600);
+/// after this window. Its startup window opens once a node takes it. The preview open
+/// page waits it out too.
+const CAPACITY_WINDOW: Duration = system_identity::SANDBOX_CAPACITY_WITHIN;
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
 /// Where the owner uploads a generation's boot; the entry consumes it into `current/`.

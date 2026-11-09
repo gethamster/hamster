@@ -154,9 +154,12 @@ A thread's app opens from its stable link,
 `/sandbox-previews/open/<lowercase thread UUID>/<port>`, on the tenant host. Without a
 Studio session the page sends the member to `/auth/login?next=<that path>`, and
 Studio returns them there after sign-in. The page then asks to resolve the thread
-and port every 5 seconds for up to 3 minutes, showing "Starting the app" while
-Studio wakes a suspended sandbox. Once the app is ready it launches and hands the
-ticket to the preview host in the same tab.
+and port every 5 seconds, showing "Starting the app" while Studio wakes a
+suspended sandbox. It waits for the owner's wait for a node, its sandbox start
+window and the runtime's app ready window together, `PREVIEW_WAKE_WITHIN` in
+`system-identity`; the agent reads all three windows from the same crate. The
+session response carries it as `wakeWithinMs`. Once the app is ready it launches
+and hands the ticket to the preview host in the same tab.
 
 The release smoke drives the older control page: open the tenant's
 `/sandbox-previews`, choose an authorized conversation, supply its exact sandbox
@@ -168,7 +171,7 @@ The control surface reuses Studio UI components. Its private routes are:
 | --- | --- |
 | `GET /sandbox-previews` | Authenticated control page |
 | `GET /sandbox-previews/open/<thread>/<port>` | A thread preview's open page; signs in first |
-| `GET /sandbox-previews/session` | Current user, organizations, CSRF token and configured preview prefix/domain |
+| `GET /sandbox-previews/session` | Current user, organizations, CSRF token, configured preview prefix/domain and the open page's wake wait |
 | `GET /sandbox-previews/conversations?org_id=<UUID>` | Current user's authorized Chief conversations |
 | `POST /sandbox-previews/resolve` | `{thread_id, port}`: wake the thread's sandbox if needed; answers `{ready}` |
 | `POST /sandbox-previews/launch` | Create a bounded launch ticket |

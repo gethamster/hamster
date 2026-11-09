@@ -3,10 +3,12 @@
 //! Token verification establishes identity, audience and lifetime. The resource
 //! owner must additionally enforce the current grant and execution binding.
 //! It also holds the out-of-turn capability list that binding verification enforces,
-//! and the thread agent's own ports, which are reserved from previews.
+//! the thread agent's own ports, which are reserved from previews, and the bounds on a
+//! sandbox's wake that the preview open page waits out.
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 /// Local OIDC authority for integration tests.
 #[cfg(feature = "test-util")]
@@ -43,6 +45,19 @@ pub const SYSTEM_RELAY_PORT: u16 = 18786;
 /// The agent refuses to declare them; Studio refuses them on `team.preview`, which is the
 /// boundary, since anything holding the binding key can call it.
 pub const RESERVED_PREVIEW_PORTS: [u16; 2] = [AGENT_PORT, SYSTEM_RELAY_PORT];
+
+/// How long a sandbox may wait for a node, as while its node pool scales up, before
+/// the owner counts a loss. Its start window opens once a node takes it.
+pub const SANDBOX_CAPACITY_WITHIN: Duration = Duration::from_secs(600);
+/// How long a started sandbox has to serve its agent before the owner counts a loss.
+pub const SANDBOX_START_WITHIN: Duration = Duration::from_secs(180);
+/// How long a woken thread's runtime gives each restored preview app to answer.
+pub const PREVIEW_READY_WITHIN: Duration = Duration::from_secs(150);
+/// How long the preview open page waits for a suspended thread's app before it gives
+/// up: the sandbox's wait for a node, its start window, then its app's ready window.
+pub const PREVIEW_WAKE_WITHIN: Duration = SANDBOX_CAPACITY_WITHIN
+    .saturating_add(SANDBOX_START_WITHIN)
+    .saturating_add(PREVIEW_READY_WITHIN);
 
 /// An identity is the exact issuer/subject pair, independent of a session or email.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]

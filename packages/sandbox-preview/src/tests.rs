@@ -1164,3 +1164,16 @@ async fn a_preview_host_that_names_no_tenant_reopens_without_a_link() {
     assert!(!page.contains("href"), "{page}");
 }
 
+#[tokio::test]
+async fn the_open_page_waits_out_the_runtimes_whole_wake() {
+    let f = fixture();
+    let session = value(control(&f, "/sandbox-previews/session", Value::Null).await).await;
+    let wait = session["wakeWithinMs"].as_u64().expect("wake budget");
+    let bound = system_identity::SANDBOX_CAPACITY_WITHIN
+        + system_identity::SANDBOX_START_WITHIN
+        + system_identity::PREVIEW_READY_WITHIN;
+    assert!(
+        u128::from(wait) >= bound.as_millis(),
+        "{wait} ms < {bound:?}"
+    );
+}

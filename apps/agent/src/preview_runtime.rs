@@ -25,7 +25,8 @@ use std::{
 /// The boot file naming the previews to restore.
 pub const PREVIEWS: &str = "previews.json";
 const LOGS: &str = "/sandbox/.system-minion/previews";
-pub(crate) const READY_WITHIN: Duration = Duration::from_secs(150);
+/// The preview open page waits this out, so it lives in `system-identity`.
+pub(crate) const READY_WITHIN: Duration = system_identity::PREVIEW_READY_WITHIN;
 const READY_PAUSE: Duration = Duration::from_secs(2);
 const GRACE: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_secs(20);

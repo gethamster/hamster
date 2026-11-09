@@ -102,7 +102,7 @@ async fn session(State(app): State<App>, headers: HeaderMap) -> Result<impl Into
     let (_, _, user, _permit) = authenticated(&app, &headers, Window::Control).await?;
     Ok(private_json(
         &app,
-        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.preview_domain}),
+        json!({"user":{"id":user.id,"name":user.name},"csrfToken":user.csrf,"organizations":user.organizations,"previewHostPrefix":app.config.preview_host_prefix,"previewDomain":app.config.preview_domain,"wakeWithinMs":system_identity::PREVIEW_WAKE_WITHIN.as_millis()}),
     ))
 }
 

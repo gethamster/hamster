@@ -40,7 +40,7 @@ try{
   await page.goto(open);
   try{await page.getByRole('heading',{name:'Starting the app'}).waitFor({timeout:10000});}
   catch(error){throw new Error(`Open page failed: ${JSON.stringify({errors:failures,text:(await page.locator('body').innerText()).slice(0,1000)})}`,{cause:error});}
-  await page.getByText('This can take up to 3 minutes.').waitFor();
+  await page.getByText('This can take several minutes.').waitFor();
   await capture(page,'2-starting');
 
   try{await page.waitForURL(url=>previewHost.test(url.hostname)&&url.pathname==='/',{timeout:20000});}
