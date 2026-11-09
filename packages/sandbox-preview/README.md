@@ -203,6 +203,14 @@ The window has no opener; framing is denied. The control response uses
 without sending paths or query strings, and its CSP allows forms only to the
 preview domain. Guest requests receive no Referer.
 
+A preview host keeps no record once its session ends, so a later request finds
+nothing there, the same as after a restart. A top-level navigation (Fetch Metadata
+`navigate` to a `document`) still gets the usual 403, with a short HTML page that
+says the preview went to sleep and to reopen it from its thread. For a
+`pv-<tenant id>` host the page links to that tenant's origin; `pv` and release
+cohort hosts name no tenant, so their page has no link. Every other request keeps
+the `{error}` JSON.
+
 ## Authorization and boundaries
 
 The service extracts only the owning tenant's computed host-only Studio session

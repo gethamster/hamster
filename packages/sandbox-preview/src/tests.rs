@@ -1073,3 +1073,94 @@ async fn a_slow_studio_still_revokes_an_open_stream_within_one_lease_and_a_tick(
     );
     assert!(body.await.expect("body task").is_err());
 }
+
+/// A top-level browser navigation to `path` on `host`, carrying `cookie` when given.
+fn navigation(host: &str, cookie: Option<&str>, path: &str) -> Request<Body> {
+    let mut request = Request::builder()
+        .uri(path)
+        .header("host", host)
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-dest", "document");
+    if let Some(cookie) = cookie {
+        request = request.header("cookie", cookie);
+    }
+    request.body(Body::empty()).expect("navigation request")
+}
+
+async fn reopen_page(f: &Fixture, request: Request<Body>) -> String {
+    let response = public_router(f.app.clone())
+        .oneshot(request)
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert!(response.headers().contains_key("content-security-policy"));
+    let page = String::from_utf8(
+        to_bytes(response.into_body(), 4096)
+            .await
+            .expect("page")
+            .to_vec(),
+    )
+    .expect("UTF-8 page");
+    assert!(page.contains("This preview went to sleep."), "{page}");
+    assert!(!page.contains(&f.thread.to_string()), "{page}");
+    page
+}
+
+async fn denied_json(f: &Fixture, request: Request<Body>) {
+    let response = public_router(f.app.clone())
+        .oneshot(request)
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        value(response).await,
+        json!({"error":"Preview access is unavailable."})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_navigation_to_an_ended_preview_points_back_to_its_tenant() {
+    let mut f = fixture();
+    let config = Arc::get_mut(&mut f.app.config).expect("unshared config");
+    config.preview_host_prefix = "pv-tenant-a".into();
+    config.preview_domain = "tryhamster.io".into();
+    let reopen = r#"<a href="https://tenant-a.tryhamster.dev/">"#;
+    let launch = issue(&f).await;
+    let (host, cookie) = activate(&f, &launch).await;
+    let response = public_router(f.app.clone())
+        .oneshot(navigation(&host, Some(&cookie), "/"))
+        .await
+        .expect("HTTP");
+    assert_eq!(response.status(), StatusCode::OK, "a live preview serves");
+    denied_json(&f, navigation(&host, Some("__Host-preview=wrong"), "/")).await;
+
+    // The thread suspends: Studio stops authorizing, so the next check ends the grant.
+    f.backend.authorized.store(false, Ordering::SeqCst);
+    tokio::time::advance(state::LEASE).await;
+    let page = reopen_page(&f, navigation(&host, Some(&cookie), "/deep/link")).await;
+    assert!(page.contains(reopen), "{page}");
+    let page = reopen_page(&f, navigation(&host, None, "/")).await;
+    assert!(page.contains(reopen), "{page}");
+    denied_json(&f, guest_request(&host, &cookie, "/assets/app.js")).await;
+
+    // A host this process never issued, as after a restart.
+    let unknown = format!("pv-tenant-a-{}.tryhamster.io", "0".repeat(32));
+    let page = reopen_page(&f, navigation(&unknown, None, "/")).await;
+    assert!(page.contains(reopen), "{page}");
+    denied_json(&f, guest_request(&unknown, &cookie, "/")).await;
+}
+
+#[tokio::test]
+async fn a_preview_host_that_names_no_tenant_reopens_without_a_link() {
+    let f = fixture();
+    let host = format!("pv-{}.tryhamster.dev", "0".repeat(32));
+    let page = reopen_page(&f, navigation(&host, None, "/")).await;
+    assert!(!page.contains("href"), "{page}");
+}
+

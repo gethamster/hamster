@@ -465,9 +465,7 @@ impl Config {
         } else {
             input.domain.clone()
         };
-        if crate::policy::cohort_suffix(&input.preview_host_prefix).is_none()
-            && let Some(owner) = input.preview_host_prefix.strip_prefix("pv-")
-        {
+        if let Some(owner) = crate::policy::prefix_tenant(&input.preview_host_prefix) {
             ensure!(
                 matches!(input.tenants.as_slice(), [only] if only.tenant_id == owner),
                 "a tenant preview prefix serves exactly that one tenant"
@@ -632,5 +630,15 @@ impl Config {
 
     pub(crate) fn tenant(&self, host: &str) -> Option<Arc<Tenant>> {
         self.tenants.get(&format!("https://{host}")).cloned()
+    }
+
+    /// The tenant that this service's `pv-<tenant id>` preview hosts serve. A `pv` or
+    /// release cohort host names no tenant.
+    pub(crate) fn preview_tenant(&self) -> Option<&Tenant> {
+        let id = crate::policy::prefix_tenant(&self.preview_host_prefix)?;
+        self.tenants
+            .values()
+            .find(|tenant| tenant.id == id)
+            .map(AsRef::as_ref)
     }
 }

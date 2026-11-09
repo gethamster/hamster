@@ -86,7 +86,8 @@ try{
   await page.getByText('live reload closed',{exact:true}).waitFor({timeout:10000});
   assert.deepEqual(failures,[]);
   await page.reload();
-  await page.getByText('Preview access is unavailable.',{exact:false}).waitFor();
+  await page.getByText('This preview went to sleep. Reopen it from its thread.').waitFor();
+  assert.equal(await page.getByRole('link',{name:'Back to System'}).getAttribute('href'),`${tenant}/`);
 
   // The open page branches on the error code, not its text: the service's own
   // session-cap body without its code keeps waking; with the code it stops.
@@ -103,5 +104,5 @@ try{
   assert.equal(launches,2);
   assert.equal(await capped.getByRole('alert').innerText(),fixture.sessions_full.error);
   await capture(capped,'4-sessions-full');
-  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,app_css_js_image:true,app_live_reload_connected:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_denied:true,sessions_full_by_code:true})+'\n');
+  process.stdout.write(JSON.stringify({status:'PASS',sign_in_redirect:true,starting_shown:true,cross_site_strict_cookie:true,app_css_js_image:true,app_live_reload_connected:true,websocket_echo:true,websocket_closed_on_revoke:code,revoke_reopen_page:true,sessions_full_by_code:true})+'\n');
 }finally{await browser.close();}
