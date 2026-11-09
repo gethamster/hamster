@@ -45,7 +45,7 @@ export type FlowStep = Scenario & {
 };
 /** A journey, Max's way: the story in one line, the scenario the whole flow must make true (`done`), then a scenario
  * per step. */
-export type Flow = { id: string; title: string; who: string; story: string; done: Scenario; steps: FlowStep[] };
+export type Flow = { id: string; title: string; story: string; done: Scenario; steps: FlowStep[] };
 
 /** `flow` is "" for the canvas of every flow; `step` counts from 1. */
 export type IndexView = {

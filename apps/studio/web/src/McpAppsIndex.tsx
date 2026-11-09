@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ChevronLeft, ChevronRight, Copy, Link2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { MessageBubble } from "@/components/MessageBubble";
@@ -94,12 +94,15 @@ function PageLabel({ screen }: { screen: StepScreen }) {
 }
 
 /** A Gherkin scenario: its name, Given / When / Then in the keyword column, the falsifier as a `# Falsifier:` comment,
- * and any friction under it. A flow's own scenario opens with its Feature and the story; a step's name is its heading. */
+ * and any friction under it. A flow's own scenario opens with its Feature, the flow's heading, and the story; a step's
+ * name is its heading. */
 function Scenario({ name, scenario, feature, friction, heading = false, compact = false }: {
-  name: string; scenario: Flow["done"]; feature?: Flow; friction?: string; heading?: boolean; compact?: boolean;
+  name: string; scenario: Flow["done"]; feature?: { flow: Flow; headingId: string }; friction?: string; heading?: boolean; compact?: boolean;
 }) {
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
-    {feature && <><dt>Feature:</dt><dd>{feature.title}</dd><dd className="mcp-index-description">{feature.story}</dd></>}
+    {feature && <><dt>Feature:</dt>
+      <dd className="mcp-index-flow-heading"><h2 id={feature.headingId}>{feature.flow.title}</h2><CopyGherkin flow={feature.flow} /></dd>
+      <dd className="mcp-index-description">{feature.flow.story}</dd></>}
     <dt>Scenario:</dt><dd>{heading ? <h3>{name}</h3> : name}</dd>
     <dt>Given</dt><dd>{scenario.given}</dd>
     <dt>When</dt><dd>{scenario.when}</dd>
@@ -116,15 +119,14 @@ function CopyGherkin({ flow }: { flow: Flow }) {
   return <Button variant="ghost" size="sm" onClick={copy} onBlur={() => setCopied("")}><Copy />{copied || "Copy as Gherkin"}</Button>;
 }
 
-/** A flow's statement, the truth the whole journey must make true: its title, who, and its Feature with its own
- * scenario. On a step, only the story and outcome stay, as context for the step's own scenario. */
+/** A flow's statement, the truth the whole journey must make true: its Feature, headed by the flow's title, with its
+ * own scenario. On a step, only the title, story and outcome stay, as context for the step's own scenario. */
 function Statement({ flow, headingId, brief = false }: { flow: Flow; headingId: string; brief?: boolean }) {
+  if (!brief) return <Scenario name={DONE_SCENARIO} scenario={flow.done} feature={{ flow, headingId }} compact />;
   return <div className="mcp-index-statement">
-    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><span>{flow.who}</span><CopyGherkin flow={flow} /></div>
-    {brief ? <>
-      <p className="mcp-index-story">{flow.story}</p>
-      <p className="mcp-index-done">Done when: {flow.done.then}</p>
-    </> : <Scenario name={DONE_SCENARIO} scenario={flow.done} feature={flow} compact />}
+    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><CopyGherkin flow={flow} /></div>
+    <p className="mcp-index-story">{flow.story}</p>
+    <p className="mcp-index-done">Done when: {flow.done.then}</p>
   </div>;
 }
 
@@ -220,7 +222,6 @@ export function McpAppsIndex() {
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
-  const [copied, setCopied] = useState<"" | "Link copied" | "Couldn’t copy">("");
   if (!view) return null;
   const flow = FLOWS.find(item => item.id === view.flow);
   const set: SetView = patch => {
@@ -228,12 +229,8 @@ export function McpAppsIndex() {
     setView(next);
     history.replaceState(history.state, "", indexHash(next));
   };
-  const copy = () => void navigator.clipboard.writeText(window.location.href).then(() => setCopied("Link copied"), () => setCopied("Couldn’t copy"));
   return <div className="app-shell"><PageShell screenKey="mcp-apps-index"><PageContent width="full" spacing="responsive">
-    <PageHeader title="Flows and components" actions={<>
-      <Button variant="ghost" onClick={copy} onBlur={() => setCopied("")}><Link2 />{copied || "Copy link"}</Button>
-      <Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>
-    </>} />
+    <PageHeader title="Flows and components" actions={<Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>} />
     <PageTabs variant="tabs" ariaLabel="Index" value={view.tab} onChange={tab => set({ tab })}
       items={[{ value: "flows", label: "Flows" }, { value: "components", label: "Components" }]}>
       {view.tab === "flows" ? flow ? <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} set={set} />

@@ -1,7 +1,6 @@
 {
   "id": "waiting",
   "title": "What's waiting on me in ChatGPT?",
-  "who": "Sarah",
   "story": "Sarah opens Workspace decisions in ChatGPT and decides one.",
   "done": {
     "given": "three proposals wait on Sarah",

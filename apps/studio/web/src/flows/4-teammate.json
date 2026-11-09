@@ -1,7 +1,6 @@
 {
   "id": "teammate",
   "title": "Bring a teammate in",
-  "who": "Lena and Marcus",
   "story": "Lena brings Marcus onto Tessera, and his ChatGPT follows the team's rules.",
   "done": {
     "given": "Lena owns Tessera and Marcus has no account yet",

@@ -1,7 +1,6 @@
 {
   "id": "sign-up",
   "title": "Sign up from Grok Bot",
-  "who": "Lena",
   "story": "Lena onboards Grok Bot from tryhamster.dev and saves Tessera's first team rule.",
   "done": {
     "given": "Lena has no Hamster account, only Grok Bot",

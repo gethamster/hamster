@@ -1,7 +1,6 @@
 {
   "id": "decide",
   "title": "Decide without a meeting",
-  "who": "Jordan and Marcus",
   "story": "Jordan proposes the Frankfurt hold in Grok Bot, and Marcus decides it in ChatGPT.",
   "done": {
     "given": "Jordan can propose but not decide, and Marcus can decide",

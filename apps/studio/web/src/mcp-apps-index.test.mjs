@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { DONE_SCENARIO, SURFACES, gherkin, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
 import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
-import { readdirSync } from "node:fs";
 
 const fixture = name => JSON.parse(readFileSync(new URL(`./mcp-apps/fixtures/${name}.json`, import.meta.url), "utf8"));
 const flowFile = name => JSON.parse(readFileSync(new URL(`./flows/${name}`, import.meta.url), "utf8"));
@@ -29,11 +28,11 @@ test("unknown values fall back instead of breaking the page", () => {
 test("every flow file is a story, a done-when and its steps, named for its order and id", () => {
   const ids = new Set();
   for (const [index, flow] of FLOWS.entries()) {
-    assert.deepEqual(Object.keys(flow).sort(), ["done", "id", "steps", "story", "title", "who"], FILES[index]);
+    assert.deepEqual(Object.keys(flow).sort(), ["done", "id", "steps", "story", "title"], FILES[index]);
     assert.match(FILES[index], new RegExp(`^\\d+-${flow.id}\\.json$`), `${FILES[index]}: name it <order>-${flow.id}.json`);
     assert.ok(!ids.has(flow.id), `${flow.id} twice`);
     ids.add(flow.id);
-    assert.ok(flow.title && flow.who && flow.story && flow.steps.length, flow.id);
+    assert.ok(flow.title && flow.story && flow.steps.length, flow.id);
     // The flow's own scenario: the statement the whole journey must make true.
     assert.deepEqual(Object.keys(flow.done).sort(), ["falsifier", "given", "then", "when"], `${flow.id}: done`);
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);

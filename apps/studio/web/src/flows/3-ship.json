@@ -1,7 +1,6 @@
 {
   "id": "ship",
   "title": "Ask for a change, see it, ship it",
-  "who": "Priya and Marcus",
   "story": "Priya asks Claude for the Frankfurt label, and Marcus approves it in ChatGPT.",
   "done": {
     "given": "Priya can approve plans and Marcus can merge",
