@@ -202,28 +202,53 @@
           "chat": [
             {
               "from": "bot",
-              "text": "To start the instance, save a card. It costs nothing now and can earn $15 of starter credit: <link>"
+              "text": "**What team address would you like before .tryhamster.dev?**",
+              "options": [
+                "A  tessera",
+                "Type your own answer",
+                "Submit"
+              ]
+            },
+            {
+              "from": "person",
+              "text": "Use tessera. I have no invitation code."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll request `tessera` and get the card-verification link if it’s needed."
+            },
+            {
+              "from": "bot",
+              "text": "[Verify your card](<link>) to activate eligible starter credit without a payment."
             }
           ]
         },
         {
           "wireframe": {
             "page": "checkout.stripe.com",
-            "title": "Save card",
+            "title": "",
             "elements": [
-              "Card details"
+              "Apple Pay",
+              "OR",
+              "Enter payment details",
+              "Email",
+              "Save payment information",
+              "Card information · 1234 1234 1234 1234 · MM / YY · CVC",
+              "Cardholder name",
+              "Country or region · ZIP",
+              "By saving your payment information, you allow WHEEL GO FAST, INC. to charge you for future payments in accordance with their terms."
             ],
             "actions": [
-              "Save card"
+              "Save"
             ]
           }
         }
       ],
-      "given": "Lena's organization has no funds and Grok Bot gave her the save-card link",
-      "when": "she saves a card on the Stripe page",
+      "given": "Lena's new account has no organizations or instances, she has no invitation code, and Grok Bot asked for her team address",
+      "when": "she answers tessera, opens Verify your card and presses Save on the Stripe page",
       "then": "within 60 seconds Grok Bot reports $15 starter credit and that nothing was charged",
       "falsifier": "her card is charged, the credit isn't $15, or a retry or a second card grants another $15",
-      "friction": "Saving the card is a second browser visit; open Checkout straight after Approve."
+      "friction": "Saving the card is a second browser visit, and the Stripe page names WHEEL GO FAST, INC., not Hamster; open Checkout straight after Approve, under Hamster's name."
     },
     {
       "title": "Tessera's instance is ready",

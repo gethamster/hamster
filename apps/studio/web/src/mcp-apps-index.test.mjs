@@ -84,7 +84,7 @@ test("every step's screens resolve: a real card and the copy put over it, a Stud
         }
         if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
         if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
-        if (screen.wireframe) assert.ok(screen.wireframe.page && screen.wireframe.title && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
+        if (screen.wireframe) assert.ok(screen.wireframe.page && typeof screen.wireframe.title === "string" && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
         if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
         // A bot's own screens need the bot.
         if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);

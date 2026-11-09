@@ -52,11 +52,15 @@ function BotMark({ bot }: { bot: FlowStep["bot"] }) {
   return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
 }
 
-/** `**…**` as bold, as the bot wrote it. */
-const bold = (text: string) => text.split("**").map((part, index) => index % 2 ? <strong key={index}>{part}</strong> : part);
+/** `**…**` as bold, `` `…` `` as code and `[…](…)` as a link's words, as the bot wrote them. */
+const inline = (text: string) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[[^\]]+\]\([^)]*\))/).map((part, index) =>
+  part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={index}>{part.slice(2, -2)}</strong>
+  : /^`[^`]+`$/.test(part) ? <code key={index}>{part.slice(1, -1)}</code>
+  : /^\[[^\]]+\]\([^)]*\)$/.test(part) ? <u key={index}>{part.slice(1, part.indexOf("]"))}</u>
+  : part);
 
-/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list, `**…**` as
- * bold, and the host's own choice buttons under it, labelled as the host labels them. */
+/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list, bold, code
+ * and links inline, and the host's own choice buttons under it, labelled as the host labels them. */
 function ChatText({ turn }: { turn: ChatTurn }) {
   const blocks: { list: boolean; lines: string[] }[] = [];
   for (const line of turn.text.split("\n")) {
@@ -67,8 +71,8 @@ function ChatText({ turn }: { turn: ChatTurn }) {
   }
   return <>
     {blocks.map((block, index) => block.list
-      ? <ol key={index} className="mcp-index-chat-list">{block.lines.map((line, at) => <li key={at}>{bold(line)}</li>)}</ol>
-      : <span key={index}>{bold(block.lines.join("\n"))}</span>)}
+      ? <ol key={index} className="mcp-index-chat-list">{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ol>
+      : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
     {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
   </>;
 }
@@ -83,7 +87,7 @@ function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
     return <div className="mcp-index-page"><div className="mcp-index-wireframe">
-      <div className="mcp-index-wireframe-heading"><strong>{title}</strong>{pill && <StatusPill>{pill}</StatusPill>}</div>
+      {title && <div className="mcp-index-wireframe-heading"><strong>{title}</strong>{pill && <StatusPill>{pill}</StatusPill>}</div>}
       {elements.map((element, index) => <p key={index}>{element}</p>)}
       <div className="mcp-index-wireframe-actions">{actions.map((action, index) => <span key={index} className="mcp-index-wireframe-button">{action}</span>)}</div>
     </div></div>;

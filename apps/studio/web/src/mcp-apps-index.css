@@ -297,6 +297,12 @@
 .mcp-index-chat strong {
   font-weight: var(--weight-semibold);
 }
+.mcp-index-chat code {
+  font-family: ui-monospace, monospace;
+  background: var(--muted);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-1);
+}
 /* A numbered list in a reply, as the bot sends it. */
 .mcp-index-chat-list {
   display: grid;

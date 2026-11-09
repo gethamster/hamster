@@ -124,9 +124,12 @@ try {
       assert.equal(await article.locator('.mcp-index-scenario').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
       await article.getByText(step.then, { exact: true }).waitFor();
       for (const screen of step.screens) {
-        if (screen.chat) await article.getByText(screen.chat[0].text, { exact: true }).waitFor();
+        // A chat line reads as rendered: bold, code and link markup gone, a link left as its words.
+        if (screen.chat) await article.getByText(screen.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1'), { exact: true }).waitFor();
         if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
-        if (screen.wireframe) await article.locator('strong', { hasText: screen.wireframe.title }).first().waitFor();
+        if (screen.wireframe) await (screen.wireframe.title
+          ? article.locator('strong', { hasText: screen.wireframe.title })
+          : article.getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
         if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
         if (screen.card) await article.locator('iframe').first().waitFor();
       }

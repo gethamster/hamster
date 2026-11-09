@@ -24,10 +24,11 @@ export const SURFACES: Surface[];
 export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
 /** `name` may cover more than one bot on the same layer ("ChatGPT / Codex"); `note` is the evidence. */
 export type Bots = { capabilities: { id: string; label: string }[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
-/** A page outside Studio, or not built yet: where it lives, its title, its fields and lines, and its buttons. */
+/** A page outside Studio, or not built yet: where it lives, its title ("" when it shows none), its fields and lines,
+ * and its buttons. */
 export type Wireframe = { page: string; title: string; pill?: string; elements: string[]; actions: string[] };
-/** A chat turn as the bot or person wrote it: line breaks kept, `**bold**` where the bot bolds, and the labels of any
- * choice buttons the host draws under it (Grok's A / B options). */
+/** A chat turn as the bot or person wrote it: line breaks kept, `**bold**`, `` `code` `` and `[link](…)` where the bot
+ * uses them, and the labels of any choice buttons the host draws under it (Grok's A / B options). */
 export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[] };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
