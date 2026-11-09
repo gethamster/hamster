@@ -12,6 +12,12 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::{
+    collections::HashMap,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 mod action_secrets;
 mod artifacts;
@@ -49,8 +55,17 @@ async fn build(
         return Err(AppError::NotFound);
     }
     let scope = resolve(&state, &user, org, project, &query).await?;
-    let (client, _) = scope.configured(org)?.ok_or_else(unavailable)?;
-    Ok(Json(client.get_segments(&["builds", &build]).await?))
+    let (client, repository) = {
+        let (client, bound) = scope.configured(org)?.ok_or_else(unavailable)?;
+        (client, bound.repository_id.clone())
+    };
+    let mut body = client.get_segments(&["builds", &build]).await?;
+    let source = selected_source(&state, org, project, repository.as_deref())
+        .await
+        .ok()
+        .flatten();
+    attach_change(&state, org, project, source.as_ref(), &mut body["build"]).await;
+    Ok(Json(body))
 }
 
 async fn overview(
@@ -65,7 +80,7 @@ async fn overview(
             json!({"available":false,"configuration":null,"builds":[],"repositories":resolution.repositories}),
         ));
     };
-    let (configuration, builds, capabilities, source) = tokio::try_join!(
+    let (configuration, mut builds, capabilities, source) = tokio::try_join!(
         client.get("configuration"),
         client.get("builds"),
         client.get("capabilities"),
@@ -110,6 +125,17 @@ async fn overview(
                 || saved.get("secrets").cloned().unwrap_or_else(|| json!({})) != current["secrets"]
             {
                 variables_changed = true;
+            }
+        }
+    }
+    if let Value::Array(items) = &mut builds {
+        if items
+            .iter()
+            .any(|build| build["source"]["commit_sha"].as_str().is_some())
+        {
+            let notes = commit_notes(&state, org, project, source.as_ref()).await;
+            for build in items.iter_mut() {
+                attach_change_note(build, &notes);
             }
         }
     }
@@ -267,5 +293,340 @@ fn projection(configuration: &Value) -> Value {
             "variableNames":configuration["variables"].as_object().map(|values| values.keys().collect::<Vec<_>>()).unwrap_or_default(),
             "source":{"provider":configuration["source"]["provider"],"repositoryId":configuration["source"]["repository_id"],"branch":configuration["source"]["branch"]}
         })
+    }
+}
+
+#[derive(Clone)]
+struct CommitNote {
+    title: String,
+    files: Vec<String>,
+    author: Option<String>,
+}
+
+struct CachedNotes {
+    at: Instant,
+    notes: HashMap<String, CommitNote>,
+}
+
+const NOTES_FRESH: Duration = Duration::from_secs(20);
+const NOTES_KEPT: usize = 32;
+
+static NOTE_CACHE: LazyLock<Mutex<HashMap<String, CachedNotes>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn attach_change(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    source: Option<&Value>,
+    build: &mut Value,
+) {
+    let Some(sha) = build["source"]["commit_sha"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let mut notes = commit_notes(state, org, project, source).await;
+    // The branch list has subjects only. One open build can afford its own commit.
+    if notes.get(&sha).is_none_or(|note| note.files.is_empty()) {
+        if let Some(mut note) = github_commit_note(state, org, project, source, &sha).await {
+            if note.author.is_none() {
+                note.author = notes.get(&sha).and_then(|previous| previous.author.clone());
+            }
+            notes.insert(sha, note);
+        }
+    }
+    attach_change_note(build, &notes);
+}
+
+fn attach_change_note(build: &mut Value, notes: &HashMap<String, CommitNote>) {
+    let Some(sha) = build["source"]["commit_sha"].as_str() else {
+        return;
+    };
+    let Some(note) = notes.get(sha) else { return };
+    let mut change = json!({"title": note.title});
+    if !note.files.is_empty() {
+        change["files"] = json!(note.files);
+    }
+    if let Some(author) = &note.author {
+        change["author"] = json!(author);
+    }
+    build["change"] = change;
+}
+
+/// Subjects are immutable per commit. A failed read keeps the last good set for this branch.
+async fn commit_notes(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    source: Option<&Value>,
+) -> HashMap<String, CommitNote> {
+    let Some(source) = source else {
+        return HashMap::new();
+    };
+    let Some(key) = source["provider"]
+        .as_str()
+        .zip(source["repositoryId"].as_str())
+        .zip(source["branch"].as_str())
+        .map(|((provider, repository), branch)| {
+            format!("{org}:{project}:{provider}:{repository}:{branch}")
+        })
+    else {
+        return HashMap::new();
+    };
+    {
+        let cache = NOTE_CACHE.lock().await;
+        if let Some(entry) = cache.get(&key) {
+            if entry.at.elapsed() < NOTES_FRESH {
+                return entry.notes.clone();
+            }
+        }
+    }
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(8),
+        load_notes(state, org, project, source),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
+    let mut cache = NOTE_CACHE.lock().await;
+    let notes = loaded.unwrap_or_else(|| {
+        cache
+            .get(&key)
+            .map(|entry| entry.notes.clone())
+            .unwrap_or_default()
+    });
+    store_notes(&mut cache, key, notes.clone());
+    notes
+}
+
+fn store_notes(
+    cache: &mut HashMap<String, CachedNotes>,
+    key: String,
+    notes: HashMap<String, CommitNote>,
+) {
+    if cache.len() >= NOTES_KEPT && !cache.contains_key(&key) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.at)
+            .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+    }
+    cache.insert(
+        key,
+        CachedNotes {
+            at: Instant::now(),
+            notes,
+        },
+    );
+}
+
+/// Files for the open build. A miss is remembered so the 5s poll does not refetch.
+async fn github_commit_note(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    source: Option<&Value>,
+    sha: &str,
+) -> Option<CommitNote> {
+    let source = source?;
+    if source["provider"] != "github"
+        || sha.len() != 40
+        || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let key = format!("{org}:{project}:commit:{sha}");
+    {
+        let cache = NOTE_CACHE.lock().await;
+        if let Some(entry) = cache.get(&key) {
+            if entry.at.elapsed() < NOTES_FRESH {
+                return entry.notes.get(sha).cloned();
+            }
+        }
+    }
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(8),
+        load_github_commit(state, org, project, source, sha),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .flatten();
+    let mut cache = NOTE_CACHE.lock().await;
+    let notes = match &loaded {
+        Some(note) => HashMap::from([(sha.to_owned(), note.clone())]),
+        None => cache
+            .get(&key)
+            .map(|entry| entry.notes.clone())
+            .unwrap_or_default(),
+    };
+    let note = notes.get(sha).cloned();
+    store_notes(&mut cache, key, notes);
+    note
+}
+
+async fn load_github_commit(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    source: &Value,
+    sha: &str,
+) -> AppResult<Option<CommitNote>> {
+    let Some(full_name) = source["name"].as_str() else {
+        return Ok(None);
+    };
+    let Some(repository) = source["repositoryId"]
+        .as_str()
+        .and_then(|id| id.parse::<i64>().ok())
+    else {
+        return Ok(None);
+    };
+    let Some(installation) = sqlx::query_scalar::<_, i64>("SELECT installation_id FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
+        .bind(org).bind(project).bind(repository).fetch_optional(&state.pool).await? else { return Ok(None) };
+    let Some(app) = crate::github::GitHubApp::configured().ok() else {
+        return Ok(None);
+    };
+    let (message, files, author) = app
+        .commit_change(installation as u64, repository as u64, full_name, sha)
+        .await?;
+    let Some(title) = commit_subject(&message) else {
+        return Ok(None);
+    };
+    Ok(Some(CommitNote {
+        title,
+        files: files
+            .into_iter()
+            .filter(|path| changed_file(path))
+            .take(12)
+            .collect(),
+        author: commit_author(&author),
+    }))
+}
+
+async fn load_notes(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    source: &Value,
+) -> AppResult<HashMap<String, CommitNote>> {
+    let provider = source["provider"].as_str().unwrap_or("");
+    let branch = source["branch"].as_str().unwrap_or("");
+    let mut notes = HashMap::new();
+    match provider {
+        "our_git" => {
+            let Some(remote) = source["remote"].as_str() else {
+                return Ok(notes);
+            };
+            for (sha, (subject, files, author)) in
+                crate::source::branch_subjects(remote, branch).await?
+            {
+                if let Some(title) = commit_subject(&subject) {
+                    notes.insert(
+                        sha,
+                        CommitNote {
+                            title,
+                            files: files
+                                .into_iter()
+                                .filter(|path| changed_file(path))
+                                .take(12)
+                                .collect(),
+                            author: commit_author(&author),
+                        },
+                    );
+                }
+            }
+        }
+        "github" => {
+            let Some(full_name) = source["name"].as_str() else {
+                return Ok(notes);
+            };
+            let Some(repository) = source["repositoryId"]
+                .as_str()
+                .and_then(|id| id.parse::<i64>().ok())
+            else {
+                return Ok(notes);
+            };
+            let Some(installation) = sqlx::query_scalar::<_, i64>("SELECT installation_id FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
+                .bind(org).bind(project).bind(repository).fetch_optional(&state.pool).await? else { return Ok(notes) };
+            let Some(app) = crate::github::GitHubApp::configured().ok() else {
+                return Ok(notes);
+            };
+            for (sha, (message, author)) in app
+                .commit_subjects(installation as u64, repository as u64, full_name, branch)
+                .await?
+            {
+                if let Some(title) = commit_subject(&message) {
+                    notes.insert(
+                        sha,
+                        CommitNote {
+                            title,
+                            files: Vec::new(),
+                            author: commit_author(&author),
+                        },
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(notes)
+}
+
+fn commit_author(name: &str) -> Option<String> {
+    let mut author = String::new();
+    for ch in name.lines().next()?.trim().chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if author.chars().count() >= 80 {
+            break;
+        }
+        author.push(ch);
+    }
+    let author = author.trim().to_owned();
+    (!author.is_empty()).then_some(author)
+}
+
+fn commit_subject(message: &str) -> Option<String> {
+    let mut title = String::new();
+    for ch in message.lines().next()?.trim().chars() {
+        if ch.is_control() {
+            continue;
+        }
+        if title.chars().count() >= 200 {
+            break;
+        }
+        title.push(ch);
+    }
+    let title = title.trim().to_owned();
+    (!title.is_empty()).then_some(title)
+}
+
+fn changed_file(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && !path.starts_with('/')
+        && !path.chars().any(char::is_control)
+        && std::path::Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+#[cfg(test)]
+mod subject_tests {
+    use super::*;
+
+    #[test]
+    fn subject_is_the_first_line_without_controls() {
+        assert_eq!(
+            commit_subject("fix: quote the decision\n\nbody").as_deref(),
+            Some("fix: quote the decision")
+        );
+        assert_eq!(commit_subject("  \nbare").as_deref(), None);
+        assert_eq!(
+            commit_subject("bad\u{0007}title").as_deref(),
+            Some("badtitle")
+        );
     }
 }

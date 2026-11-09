@@ -22,8 +22,11 @@ header. An available Our Git revision first uses **Prepare approval** to freeze
 the exact source identity. **Review imported source** opens a separate review
 that approves existing history for builds without merging or moving a branch.
 
-The **Builds** view lists build results separately from source review. Open a
-build to inspect checks, artifacts, publication, and deployment results. Build
+The **Builds** view lists build results separately from source review. Each build
+is labeled with the commit subject from its branch, and the row names the
+commit's author and a couple of the files that commit changed. Open a build to read those files, the recipe
+and platform, any pinned inputs, checks, artifacts, logs, publication, and
+deployment results. Build
 settings have their own view; background updates preserve unsaved edits.
 
 In **Signals → Incidents**, members who can read the linked Thread can follow

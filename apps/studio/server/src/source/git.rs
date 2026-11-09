@@ -1,6 +1,6 @@
 //! Source-side Git operations never execute repository hooks or source code.
 use crate::error::{AppError, AppResult};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{collections::HashMap, path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 pub(super) struct Checkout {
@@ -179,4 +179,129 @@ pub(crate) fn hardened(directory: &Path, authorization: Option<&str>) -> Command
         "protocol.ext.allow=never",
     ]);
     command
+}
+
+/// Recent subjects and changed paths on one branch. Commit text is untrusted.
+/// ponytail: depth 80 covers the builds page; older commits stay unlabeled.
+pub(crate) async fn branch_subjects(
+    remote: &str,
+    branch: &str,
+) -> AppResult<HashMap<String, (String, Vec<String>, String)>> {
+    if remote.is_empty()
+        || remote.len() > 512
+        || remote.chars().any(char::is_control)
+        || !valid_branch(branch)
+    {
+        return Err(AppError::Invalid("Invalid source branch.".into()));
+    }
+    let checkout = Checkout::empty(remote).await?;
+    let spec = format!("+refs/heads/{branch}:refs/heads/tip");
+    checkout
+        .run(
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=80",
+                "origin",
+                &spec,
+            ],
+            None,
+            None,
+        )
+        .await?;
+    let log = checkout
+        .run(
+            &[
+                "log",
+                "--format=%H%x1f%s%x1e%an",
+                "--name-only",
+                "-n",
+                "80",
+                "refs/heads/tip",
+            ],
+            None,
+            None,
+        )
+        .await?;
+    Ok(parse_commit_log(&log))
+}
+
+fn valid_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 128
+        && !branch.starts_with('-')
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.contains("..")
+        && !branch.contains('@')
+        && !branch.contains(':')
+        && branch
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+}
+
+pub(crate) fn parse_commit_log(log: &str) -> HashMap<String, (String, Vec<String>, String)> {
+    let mut commits = HashMap::new();
+    let mut current: Option<(String, String, Vec<String>, String)> = None;
+    for line in log.lines() {
+        if let Some((sha, rest)) = line.split_once('\u{1f}') {
+            if let Some((sha, subject, files, author)) = current.take() {
+                commits.insert(sha, (subject, files, author));
+            }
+            let (subject, author) = rest.split_once('\u{1e}').unwrap_or((rest, ""));
+            if is_sha(sha) && !subject.is_empty() {
+                current = Some((
+                    sha.to_owned(),
+                    subject.to_owned(),
+                    Vec::new(),
+                    author.to_owned(),
+                ));
+            }
+            continue;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let Some((_, _, files, _)) = current.as_mut() else {
+            continue;
+        };
+        if files.len() < 30
+            && line.len() <= 512
+            && !line.starts_with('/')
+            && !line.chars().any(char::is_control)
+            && Path::new(line)
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            files.push(line.to_owned());
+        }
+    }
+    if let Some((sha, subject, files, author)) = current {
+        commits.insert(sha, (subject, files, author));
+    }
+    commits
+}
+
+fn is_sha(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_log_keeps_subject_and_paths() {
+        let sha = "a".repeat(40);
+        let other = "b".repeat(40);
+        let log = format!(
+            "{sha}\u{1f}fix: quote the decision\n\napps/studio/web/src/a.rs\n../escape\n{other}\u{1f}chore: tidy\n\n"
+        );
+        let commits = parse_commit_log(&log);
+        assert_eq!(commits[&sha].0, "fix: quote the decision");
+        assert_eq!(commits[&sha].1, vec!["apps/studio/web/src/a.rs".to_owned()]);
+        assert_eq!(commits[&other].0, "chore: tidy");
+        assert!(commits[&other].1.is_empty());
+    }
 }

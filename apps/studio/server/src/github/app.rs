@@ -4,7 +4,7 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{sync::OnceLock, time::Duration};
+use std::{collections::HashMap, sync::OnceLock, time::Duration};
 
 #[path = "source.rs"]
 mod source;
@@ -274,6 +274,88 @@ impl GitHubApp {
             .ok_or_else(unavailable)
     }
 
+    /// Subjects of the recent commits on one branch. Messages are untrusted.
+    pub async fn commit_subjects(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        branch: &str,
+    ) -> AppResult<HashMap<String, (String, String)>> {
+        let valid = github_repo(full_name)
+            && !branch.is_empty()
+            && branch.len() <= 128
+            && branch
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+            && !branch.contains("..");
+        if !valid {
+            return Err(AppError::Invalid("Invalid GitHub branch.".into()));
+        }
+        let token = self.contents_token(installation, &[repository]).await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!(
+                        "{}/repos/{full_name}/commits?sha={}&per_page=80",
+                        self.api,
+                        urlencode(branch)
+                    ))
+                    .bearer_auth(&token.token),
+            )
+            .await?;
+        let mut subjects = HashMap::new();
+        for commit in value.as_array().into_iter().flatten() {
+            let Some(sha) = commit["sha"]
+                .as_str()
+                .filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            else {
+                continue;
+            };
+            let Some(message) = commit["commit"]["message"].as_str() else {
+                continue;
+            };
+            subjects.insert(sha.to_owned(), (message.to_owned(), commit_author(commit)));
+        }
+        Ok(subjects)
+    }
+
+    /// Message and changed paths for one commit. Both are untrusted.
+    pub async fn commit_change(
+        &self,
+        installation: u64,
+        repository: u64,
+        full_name: &str,
+        sha: &str,
+    ) -> AppResult<(String, Vec<String>, String)> {
+        if !github_repo(full_name)
+            || sha.len() != 40
+            || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(AppError::Invalid("Invalid GitHub commit.".into()));
+        }
+        let token = self.contents_token(installation, &[repository]).await?;
+        let value = self
+            .send(
+                self.http
+                    .get(format!("{}/repos/{full_name}/commits/{sha}", self.api))
+                    .bearer_auth(&token.token),
+            )
+            .await?;
+        let files = value["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file["filename"].as_str().map(str::to_owned))
+            .take(300)
+            .collect();
+        Ok((
+            value["commit"]["message"].as_str().unwrap_or("").to_owned(),
+            files,
+            commit_author(&value),
+        ))
+    }
+
     /// One commit's gzipped tarball, bounded so a huge repository cannot exhaust
     /// memory. Callers treat its content as untrusted data.
     pub async fn tarball(
@@ -457,6 +539,32 @@ impl GitHubApp {
         }
         Ok(all)
     }
+}
+
+/// GitHub login when the commit is tied to an account, otherwise the git author name.
+fn commit_author(commit: &serde_json::Value) -> String {
+    commit["author"]["login"]
+        .as_str()
+        .filter(|login| !login.is_empty())
+        .or_else(|| commit["commit"]["author"]["name"].as_str())
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn github_repo(full_name: &str) -> bool {
+    let mut parts = full_name.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(owner), Some(repo), None)
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && [owner, repo].iter().all(|part| {
+                    part.len() <= 128
+                        && part
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+                })
+    )
 }
 
 fn unavailable() -> AppError {

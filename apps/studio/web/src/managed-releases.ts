@@ -18,10 +18,12 @@ export type ReleaseConfiguration = {
 export type ReleaseBuild = {
   id: string; state: 'queued' | 'running' | 'succeeded' | 'failed';
   source: { commit_sha: string; tree_sha: string; branch_ref: string };
+  configuration?: { recipe?: string; platform?: string; environment?: string; source_inputs?: Record<string, { commit_sha?: string }>; artifact_inputs?: Record<string, { artifacts?: { name: string }[] }> };
+  change?: { title?: string; files?: string[]; author?: string };
 };
 export type BuildDetails = {
   build: ReleaseBuild;
-  result: null | { outcome: { status: string; code?: string; checks?: { name: string; passed: boolean }[]; artifacts?: { name: string; size: number; sha256: string }[] } };
+  result: null | { completed_at?: number; logs?: { name: string; size: number; sha256: string }[]; outcome: { status: string; code?: string; checks?: { name: string; passed: boolean }[]; artifacts?: { name: string; size: number; sha256: string }[] } };
   actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null }[];
   publications: { id: string; state: string; failure_code: string | null }[];
 };
