@@ -42,7 +42,7 @@ try {
   // The page never scrolls sideways; a lane scrolls inside itself, and a wide page scrolls inside its own frame.
   for (const width of [1568, 1440, 1280, 1024]) {
     await page.setViewportSize({ width, height: 900 });
-    for (const hash of ['', '?flow=ship&step=4', '?flow=waiting&step=3', '?flow=sign-up&step=2', '?view=web', '?view=mcp']) {
+    for (const hash of ['', '?flow=ship&step=4', '?flow=decide&step=3', '?flow=sign-up&step=2', '?view=web', '?view=mcp']) {
       await page.goto(`${server.resolvedUrls.local[0]}#dev/components${hash}`);
       await page.getByRole('heading', { name: 'Flows and components', exact: true }).waitFor();
       await page.waitForTimeout(300);
