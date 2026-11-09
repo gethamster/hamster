@@ -149,12 +149,13 @@ pub(crate) async fn admission_ready(
 
 /// A delivery reached the thread's active environment (`admission_ready` locked it):
 /// the turn it runs ends any preview hold, so the next idle period's held requests
-/// start their own and an earlier hold cannot cut that one short.
+/// start their own and an earlier hold cannot cut that one short. It is also the
+/// thread's latest use, which the idle backstop waits out (`past_hold`).
 pub(crate) async fn delivered(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_delivery_environments SET preview_hold_started_at=NULL WHERE thread_id=$1 AND preview_hold_started_at IS NOT NULL")
+    sqlx::query("UPDATE team_delivery_environments SET preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .execute(&mut **tx)
         .await?;
@@ -407,39 +408,49 @@ const HOLD_CEILING: &str = "60 minutes";
 fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
-/// Environment `e` (with its work `w`) of a completed or failed thread its backstop may
-/// suspend: neither preview use (`last_preview_at`) nor its completion within a
-/// `backstop_period`, or a hold that reached `HOLD_CEILING`.
+/// Environment `e` (with its work `w`) its backstop may suspend: no preview use
+/// (`last_preview_at`), completion or delivery within a `backstop_period`, or a hold
+/// that reached `HOLD_CEILING`. A delivery stamps the environment's `updated_at`
+/// (`delivered`), as does its activation.
 fn past_hold() -> String {
     format!(
-        "(COALESCE({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
+        "(GREATEST({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
         super::preview::RETAINED_FROM,
         backstop_period()
     )
 }
+/// Environment `e` (with its work `w`) the backstop considers: a thread that is not
+/// stopped, with the draft checkpoint it holds (`RECORDED_CHECKPOINT`); or a completed
+/// one with none, which it retires instead.
+fn backstop_scope() -> String {
+    format!("(w.state='completed' OR (w.state<>'stopped' AND {RECORDED_CHECKPOINT} IS NOT NULL))")
+}
 
-/// Suspend one completed or failed thread its runtime left running, as
-/// `workspace::idle_one` stops a quiet workspace. A woken completed thread and a
-/// failed one run no turn, so its runtime's idle loop is otherwise its only
-/// suspender. It qualifies 70 minutes after both its completion and its last preview use, past any hold (10 minutes of use, held at most 60), or once its
-/// hold reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its
-/// runtime has died; use with no hold started starts one here, as the runtime's
-/// suspension request would. The suspension names the draft checkpoint the thread
-/// holds (`RECORDED_CHECKPOINT`). With none, Studio invents none: it records the
-/// skip and looks again after another hold period, in case the runtime reports one.
-/// A completed thread still running then gets a `retire_reason`, so its desired state
-/// retires it: its code is on its pull request branch, and leaving it up would keep a
-/// sandbox running with no bound. Its phase stays the owner's observation; the
-/// sandbox is not lost. A failed thread is never retired: a retired environment never
-/// runs again, and `team.retry` runs the thread in it. So the backstop passes over a
-/// failed thread with no checkpoint, recording no skip and starting no hold, which
-/// nothing would then end.
-/// Quiescence still waits for any turn to end before the owner stops a suspended one.
+/// Suspend one thread its runtime left running, as `workspace::idle_one` stops a quiet
+/// workspace. A runtime asks only when its model calls suspension and a woken
+/// generation's only once its idle loop starts, so this is the suspender of every
+/// other thread: running, blocked, completed or failed. It qualifies 70 minutes after
+/// its last delivery, completion and preview use, past any hold (10 minutes of use,
+/// held at most 60), or once its hold reaches `HOLD_CEILING`, so an open preview tab
+/// cannot keep it up when its runtime has died; use with no hold started starts one
+/// here, as the runtime's suspension request would. The suspension names the draft
+/// checkpoint the thread holds (`RECORDED_CHECKPOINT`). With none, Studio invents none.
+/// For a completed thread it records the skip and looks again after another hold
+/// period, in case the runtime reports one. A completed thread still running then gets
+/// a `retire_reason`, so its desired state retires it: its code is on its pull request
+/// branch, and leaving it up would keep a sandbox running with no bound. Its phase
+/// stays the owner's observation; the sandbox is not lost. No other thread is ever
+/// retired: a retired environment never runs again, while a running or blocked thread
+/// still has work and `team.retry` runs a failed one in it. So the backstop passes over
+/// those with no checkpoint, recording no skip and starting no hold, which nothing
+/// would then end.
+/// Quiescence still waits for any turn to end before the owner stops a suspended one,
+/// and admission holds every message until then.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND (w.state='completed' OR (w.state='failed' AND {RECORDED_CHECKPOINT} IS NOT NULL)) AND e.phase='active' AND e.retire_reason IS NULL AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'"))
+    sqlx::query(&format!("UPDATE team_delivery_environments e SET preview_hold_started_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND {} AND e.phase='active' AND e.retire_reason IS NULL AND e.preview_hold_started_at IS NULL AND e.last_preview_at>now()-interval '{USE_WINDOW}'", backstop_scope()))
         .execute(&state.pool)
         .await?;
-    let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND (w.state='completed' OR (w.state='failed' AND {RECORDED_CHECKPOINT} IS NOT NULL)) AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-{}) ORDER BY e.updated_at LIMIT 1", past_hold(), backstop_period()))
+    let candidate = sqlx::query(&format!("SELECT e.thread_id,e.generation,b.id AS binding,w.org_id,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.state='active' WHERE e.phase='active' AND {} AND {} AND NOT EXISTS(SELECT 1 FROM audit_events a WHERE a.org_id=w.org_id AND a.resource_id=e.thread_id AND a.action=$1 AND (a.data->>'generation')::bigint=e.generation AND a.created_at>now()-{}) ORDER BY e.updated_at LIMIT 1", backstop_scope(), past_hold(), backstop_period()))
         .bind(BACKSTOP_SKIPPED)
         .fetch_optional(&state.pool)
         .await?;
@@ -483,7 +494,7 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
         return Ok(true);
     };
     let mut tx = state.pool.begin().await?;
-    let changed = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND w.state IN ('completed','failed') AND e.phase='active' AND {}", past_hold()))
+    let changed = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() FROM team_work w WHERE w.thread_id=e.thread_id AND e.thread_id=$1 AND e.generation=$2 AND w.state<>'stopped' AND e.phase='active' AND {}", past_hold()))
         .bind(thread).bind(generation).execute(&mut *tx).await?;
     if changed.rows_affected() == 1 {
         sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")

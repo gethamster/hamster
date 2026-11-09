@@ -1678,6 +1678,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { unasked(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { nul_history(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
@@ -2514,6 +2519,79 @@ async fn backstopped(
         desired_of(state, idle).await?,
         wants("stop", "suspended"),
         "a backstopped failed thread stays suspended for a retry, not retired"
+    );
+    Ok(())
+}
+
+/// A running or blocked thread whose runtime never asks to suspend is suspended past
+/// the same hold, from its last delivery as well as its last preview use; one with no
+/// draft checkpoint is left up, neither skipped nor retired.
+async fn unasked(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let checkpoint = "c".repeat(64);
+    // Each tuple is (work state, observed, minutes since preview use or 0 for none).
+    let mut threads = Vec::new();
+    for (work, observed, used) in [
+        ("running", true, 0),
+        ("blocked", true, 0),
+        ("running", false, 0),
+        ("running", true, 120),
+    ] {
+        let thread = bare_thread(pool, (org, project, actor, grant), work).await?;
+        let sandbox = thread.to_string();
+        if observed {
+            sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+                .bind(thread)
+                .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":sandbox,"sandboxName":"tm-unasked","generation":1,"phase":"active","draftCheckpoint":checkpoint}))
+                .execute(pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,updated_at) VALUES($1,'openshell','active',1,$2,'tm-unasked',CASE WHEN $3>0 THEN now()-make_interval(mins=>$3) END,now()-interval '3 days')")
+            .bind(thread).bind(&sandbox).bind(used).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,1,$3,'tm-unasked','http://127.0.0.1:1/','{3000}')")
+            .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).execute(pool).await?;
+        threads.push(thread);
+    }
+    let [running, blocked, unobserved, delivering] = threads[..] else {
+        unreachable!()
+    };
+    // A delivery just ran a turn: its last preview use is old, but the thread is in use.
+    let mut tx = pool.begin().await?;
+    delivered(&mut tx, delivering).await?;
+    tx.commit().await?;
+    while idle_one(state).await? {}
+    let row = |thread: Uuid| {
+        sqlx::query_as::<_, (String, Option<String>, Option<String>)>("SELECT e.phase,e.retire_reason,s.operation_id FROM team_delivery_environments e LEFT JOIN team_delivery_suspensions s ON s.thread_id=e.thread_id AND s.generation=e.generation WHERE e.thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    for thread in [running, blocked] {
+        assert_eq!(
+            row(thread).await?,
+            ("suspend_requested".into(), None, Some("backstop:1".into())),
+            "a thread whose runtime never asked is suspended past the hold"
+        );
+    }
+    assert_eq!(
+        row(unobserved).await?,
+        ("active".into(), None, None),
+        "with no checkpoint it is left up: retiring it would end its work"
+    );
+    let skipped: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='thread.idle_backstop_skipped'")
+        .bind(unobserved)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(skipped, 0, "and no skip is recorded for it");
+    assert_eq!(
+        row(delivering).await?,
+        ("active".into(), None, None),
+        "a delivery restarts the hold"
     );
     Ok(())
 }
