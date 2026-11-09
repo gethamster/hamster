@@ -125,7 +125,9 @@ such as sending it a message, is refused rather than waited on. A generation a
 member's preview woke has no message to run, so Studio asks for it when it becomes
 ready, deferred the same way. A thread whose runtime never asks is suspended by
 Studio 70 minutes after its last message, completion and preview use, or 60 minutes
-into a preview's hold. A runtime that saved no draft names no draft checkpoint,
+into a preview's hold, and in either case only 70 minutes after its generation's last
+code checkpoint, which a running coding session takes about once a minute. A runtime
+that saved no draft names no draft checkpoint,
 and Studio records the one this generation observed, else the one the thread last
 stopped with, refusing when there is neither. Every declaration names
 the command that starts the app, so a sleeping thread's latest previews keep their
@@ -162,7 +164,8 @@ threads are never retired for room.
 Studio also suspends a completed or failed thread its runtime left running
 (`idle_one`): once 70 minutes have passed since both its completion and its last
 preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
-a thread in use without one. It names the draft checkpoint the thread holds and
+a thread in use without one, and never within 70 minutes of its generation's last
+code checkpoint. It names the draft checkpoint the thread holds and
 never invents one: a completed thread with none is skipped once, and if it is still
 running a period later Studio asks the lifecycle owner to retire it (`retire_reason`
 `no_checkpoint`), revokes its binding and stops its previews; its phase stays the

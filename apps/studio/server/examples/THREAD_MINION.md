@@ -38,7 +38,9 @@ used for 10 minutes, or at the latest 60 minutes after the ask; a delivery befor
 then withdraws it. System also asks for a generation a preview woke with no message
 to run, and requests suspension of any thread whose runtime never asks, 70 minutes
 after its last message, completion and preview use or 60 minutes into a preview's
-hold, even mid-turn; its stop then waits for that turn. System observes the
+hold, and only 70 minutes after its generation's last code checkpoint (a running
+coding session takes one about once a minute), even mid-turn; its stop then waits
+for that turn. System observes the
 finished turn from Adam history (no inference); the
 owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
 holds every message from `suspend_requested` until then. Each wake activates the

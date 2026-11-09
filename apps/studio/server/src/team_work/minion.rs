@@ -444,15 +444,20 @@ pub(super) fn preview_held() -> String {
 fn backstop_period() -> String {
     format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
 }
-/// Environment `e` (with its work `w`) its backstop may suspend: no preview use
-/// (`last_preview_at`), completion or delivery within a `backstop_period`, or a hold
-/// that reached `HOLD_CEILING`. A delivery stamps the environment's `updated_at`
-/// (`delivered`), as does its activation.
+/// When environment `e`'s generation last checkpointed its code. While a supervised
+/// coding session runs, its runtime checkpoints about once a minute, unchanged work
+/// included, so this is how Studio sees a session that outlives its turn.
+const CHECKPOINTED_AT: &str = "(SELECT max(c.created_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
+/// Environment `e` (with its work `w`) its backstop may suspend: no code checkpoint
+/// (`CHECKPOINTED_AT`) within a `backstop_period`, since the runtime refuses its own
+/// suspension while a coding session runs; and no preview use (`last_preview_at`),
+/// completion or delivery within one either, or a hold that reached `HOLD_CEILING`. A
+/// delivery stamps the environment's `updated_at` (`delivered`), as does its activation.
 fn past_hold() -> String {
     format!(
-        "(GREATEST({},e.updated_at)<now()-{} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}')",
+        "(COALESCE({CHECKPOINTED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
         super::preview::RETAINED_FROM,
-        backstop_period()
+        period = backstop_period()
     )
 }
 /// Environment `e` (with its work `w`) the backstop considers: a thread that is not
@@ -469,8 +474,10 @@ fn backstop_scope() -> String {
 /// completed or failed. It qualifies 70 minutes after its last delivery, completion and
 /// preview use, past any hold (10 minutes of use, held at most 60), or once its hold
 /// reaches `HOLD_CEILING`, so an open preview tab cannot keep it up when its runtime
-/// has died; use with no hold started starts one here, as the runtime's ask would. The
-/// suspension names the draft checkpoint the thread holds (`RECORDED_CHECKPOINT`). With
+/// has died; either way only 70 minutes after its generation's last code checkpoint,
+/// so it does not stop a coding session that is still checkpointing. Use with no hold
+/// started starts one here, as the runtime's ask would. The suspension names the
+/// draft checkpoint the thread holds (`RECORDED_CHECKPOINT`). With
 /// none, Studio invents none. For a completed thread it records the skip and looks
 /// again after another hold period, in case the runtime reports one. A completed thread
 /// still running then gets a `retire_reason`, so its desired state retires it: its code

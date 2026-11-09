@@ -1692,6 +1692,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { coding_session(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { turnless(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
@@ -2606,6 +2611,79 @@ async fn unasked(
         row(delivering).await?,
         ("active".into(), None, None),
         "a delivery restarts the hold"
+    );
+    Ok(())
+}
+
+/// A coding session outlives the turn that started it, and the runtime refuses its own
+/// suspension while one runs. While it runs the runtime checkpoints its code at least
+/// once a minute, unchanged work included, so the backstop leaves a thread up while
+/// its generation checkpointed within the hold, past a preview hold's ceiling too. An
+/// old checkpoint, or one of an earlier generation, holds nothing.
+async fn coding_session(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let draft = "c".repeat(64);
+    // Each tuple is (generation, minutes since its checkpoint, the checkpoint's
+    // generation, preview hold past its ceiling).
+    let mut threads = Vec::new();
+    for (generation, checkpointed, of, held) in [
+        (1_i64, 1, 1_i64, false),
+        (1, 1, 1, true),
+        (1, 120, 1, false),
+        (2, 1, 1, false),
+    ] {
+        let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
+        let sandbox = thread.to_string();
+        sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":sandbox,"sandboxName":"tm-coding","generation":generation,"phase":"active","draftCheckpoint":draft}))
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at,preview_hold_started_at,updated_at) VALUES($1,'openshell','active',$2,$3,'tm-coding',CASE WHEN $4 THEN now()-interval '5 minutes' END,CASE WHEN $4 THEN now()-interval '2 hours' END,now()-interval '3 days')")
+            .bind(thread).bind(generation).bind(&sandbox).bind(held).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,$3,$4,'tm-coding','http://127.0.0.1:1/','{3000}')")
+            .bind(Uuid::new_v4()).bind(thread).bind(generation).bind(&sandbox).execute(pool).await?;
+        sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,$4,$5,'[]',now()-make_interval(mins=>$6))")
+            .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).bind(of).bind(&sandbox).bind(checkpointed)
+            .execute(pool).await?;
+        threads.push(thread);
+    }
+    let [writing, writing_held, finished, earlier] = threads[..] else {
+        unreachable!()
+    };
+    while idle_one(state).await? {}
+    let phase = |thread: Uuid| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT phase FROM team_delivery_environments WHERE thread_id=$1",
+        )
+        .bind(thread)
+        .fetch_one(pool)
+    };
+    assert_eq!(
+        phase(writing).await?,
+        "active",
+        "a running coding session is not stopped"
+    );
+    assert_eq!(
+        phase(writing_held).await?,
+        "active",
+        "nor once a preview's hold reaches its ceiling"
+    );
+    assert_eq!(
+        phase(finished).await?,
+        "suspend_requested",
+        "a session that stopped checkpointing a hold ago holds nothing"
+    );
+    assert_eq!(
+        phase(earlier).await?,
+        "suspend_requested",
+        "an earlier generation's session ended with its sandbox"
     );
     Ok(())
 }
