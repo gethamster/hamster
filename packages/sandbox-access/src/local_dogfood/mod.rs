@@ -138,6 +138,7 @@ impl FixtureConfig {
             owner_policies: crate::config::test_owner_placements().1,
             image_read: None,
             owner_installation_providers: Default::default(),
+            owner_image_repository: None,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),

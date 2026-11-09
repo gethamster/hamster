@@ -6,10 +6,19 @@
 //! provisioner: the enrolled owner converges every configured owner placement
 //! here and reads back the exact `(image, template, version)` pins enrollment
 //! reports, so the runtime can give its preview exact pins again.
-use crate::{ApiError, App, store::Caller, templates::OwnerWorkload};
+//!
+//! A hosted tenant may also run its own release track's owner images: the
+//! provisioner assigns them (`PUT /v1/tenants/{tenant}/workspace/owner-images`) inside the
+//! operator's `owner_image_repository`, and every later placement, convergence,
+//! enrollment and snapshot for that tenant resolves through them.
+use crate::{
+    ApiError, App,
+    store::{Binding, Caller, OwnerImages},
+    templates::OwnerWorkload,
+};
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -27,12 +36,61 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
     if caller != Caller::Owner {
         return Err(ApiError(StatusCode::FORBIDDEN, "owner_required"));
     }
+    let app = app.for_tenant(&binding.tenant_id)?;
     let _permit = app
         .limits
         .admit(&binding.tenant_id, crate::limits::LIFECYCLE_LIMIT)
         .await?;
     // Serialized with enrollment and placement, as every template write is.
     let _guard = app.store.mutation.lock().await;
+    let owners = converge(&app, &binding).await?;
+    Ok(response(&binding, owners))
+}
+
+/// `PUT /v1/tenants/{tenant}/workspace/owner-images`: the provisioner assigns an enrolled
+/// tenant its own owner images, converges its owner templates to them and returns
+/// the same `{"tenant_id", "owner_workloads"}` as the owner refresh. Existing
+/// sandboxes keep their image; the next placement uses the new one.
+pub async fn assign(
+    State(app): State<App>,
+    Path(tenant): Path<String>,
+    headers: HeaderMap,
+    Json(images): Json<OwnerImages>,
+) -> Result<Response, ApiError> {
+    let _permit = app
+        .limits
+        .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
+        .await?;
+    app.identity
+        .provisioner(&app.config, &app.http, &headers)
+        .await?;
+    app.config
+        .tenant_name(&tenant)
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    let config = app.config.with_owner_images(&images).map_err(|_| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            "owner_images_outside_operator_ceiling",
+        )
+    })?;
+    let _guard = app.store.mutation.lock().await;
+    let binding = app
+        .store
+        .binding(&tenant)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?
+        .ok_or(ApiError(StatusCode::CONFLICT, "workspace_not_enrolled"))?;
+    app.store
+        .set_owner_images(&tenant, &images)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
+    let mut tenant_app = app.clone();
+    tenant_app.config = std::sync::Arc::new(config);
+    let owners = converge(&tenant_app, &binding).await?;
+    Ok(response(&binding, owners))
+}
+
+/// Converge each runtime's owner placements for one tenant; the caller holds the
+/// store mutation lock.
+async fn converge(app: &App, binding: &Binding) -> Result<Vec<OwnerWorkload>, ApiError> {
     let mut owners: Vec<OwnerWorkload> = Vec::new();
     for runtime in app.config.runtimes() {
         let runtime_app = app.for_runtime(runtime)?;
@@ -45,7 +103,7 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
                 .any(|owner| owner.template == placement.template)
         }) {
             let version =
-                crate::templates::converge_configured(&mut client, &binding, config, placement)
+                crate::templates::converge_configured(&mut client, binding, config, placement)
                     .await?;
             let owner = OwnerWorkload::new(placement, version);
             if !owners.contains(&owner) {
@@ -53,11 +111,15 @@ pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Respo
             }
         }
     }
-    Ok((
+    Ok(owners)
+}
+
+fn response(binding: &Binding, owners: Vec<OwnerWorkload>) -> Response {
+    (
         [("cache-control", "no-store")],
         Json(json!({"tenant_id": binding.tenant_id, "owner_workloads": owners})),
     )
-        .into_response())
+        .into_response()
 }
 
 #[cfg(test)]

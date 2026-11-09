@@ -53,6 +53,7 @@ async fn authorized_snapshot(
 }
 
 async fn snapshot(app: &App, tenant: &str) -> Result<Value, ApiError> {
+    let app = &app.for_tenant(tenant)?;
     let _guard = app.store.mutation.lock().await;
     let mut docker = snapshot_runtime(app, tenant).await?;
     let mut result = if app.config.standard_runtime.is_some() {

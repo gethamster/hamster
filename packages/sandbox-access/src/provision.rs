@@ -168,6 +168,7 @@ pub async fn enroll(
     app.config
         .tenant_name(&tenant)
         .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_tenant"))?;
+    let app = app.for_tenant(&tenant)?;
     let _guard = app.store.mutation.lock().await;
     let mut binding = app
         .store
@@ -1309,7 +1310,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod local_provisioner_tests {
+pub(crate) mod local_provisioner_tests {
     use super::*;
     use crate::identity::Identity;
     use axum::{body::Body, http::Request};
@@ -1321,7 +1322,7 @@ mod local_provisioner_tests {
     const LOCAL_TOKEN: &str = "local-provisioner-token-0123456789abcdef";
 
     /// A Google-shaped token that the Google path accepts for this fixture.
-    async fn google_token(fixture: &crate::test_fixture::Fixture) -> String {
+    pub(crate) async fn google_token(fixture: &crate::test_fixture::Fixture) -> String {
         let key_path = fixture._dir.path().join("server.key");
         let output = std::process::Command::new("openssl")
             .args([

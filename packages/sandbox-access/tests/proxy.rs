@@ -352,6 +352,7 @@ pub(crate) async fn fixture() -> Fixture {
         owner_policies: system_sandbox_access::config::test_owner_placements().1,
         image_read: None,
         owner_installation_providers: Default::default(),
+        owner_image_repository: None,
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         local_provisioner_token_file: None,

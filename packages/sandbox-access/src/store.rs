@@ -123,6 +123,18 @@ impl Registration {
     }
 }
 
+/// A tenant's own owner placement images: its release track's delivery thread
+/// images, set by the provisioner. Absent, the tenant uses the operator images.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerImages {
+    /// Image per owner template on the Docker (Kata) runtime.
+    pub docker: BTreeMap<String, String>,
+    /// Image per owner template on the normal runtime, when it is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<BTreeMap<String, String>>,
+}
+
 /// Private durable store. Mutation serialization spans gateway enrollment as well.
 #[derive(Clone)]
 pub struct Store {
@@ -491,6 +503,30 @@ impl Store {
             Err(error) => Err(error.into()),
         }
     }
+    fn owner_images_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        Ok(self.root.join(format!(
+            "owner-images-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        )))
+    }
+    /// The tenant's own owner images; None means the operator images apply.
+    pub fn owner_images(&self, tenant: &str) -> anyhow::Result<Option<OwnerImages>> {
+        match fs::read(self.owner_images_path(tenant)?) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Persist an enrolled tenant's owner images. The caller validated them against
+    /// the operator ceiling and holds the mutation lock.
+    pub fn set_owner_images(&self, tenant: &str, images: &OwnerImages) -> anyhow::Result<()> {
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        atomic_write(
+            &self.owner_images_path(tenant)?,
+            &serde_json::to_vec(images)?,
+        )
+    }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {
         atomic_write(
@@ -507,6 +543,11 @@ impl Store {
         self.validate_tenant(tenant)?;
         if !self.deleted(tenant) {
             return Ok(());
+        }
+        match fs::remove_file(self.owner_images_path(tenant)?) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         let mut records = self.bindings()?;
         if records.remove(tenant).is_some() {

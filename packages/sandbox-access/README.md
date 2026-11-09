@@ -160,6 +160,20 @@ changes only owner images changes no principal, so the runtime reads the new
 pins for its preview through the owner instead of re-enrolling through the
 provisioner. Runtime and Studio callers are refused.
 
+A hosted operator may set `owner_image_repository` (`host/project/repository`).
+The provisioner can then give an enrolled tenant its own owner images, the
+delivery thread images of the release track the tenant follows:
+`PUT /v1/tenants/{tenant}/workspace/owner-images` with
+`{"docker": {"thread-minion": ..., "team-workspace": ...}, "standard": {...}}`
+(`standard` exactly when the normal runtime is configured). Every image must be
+digest-pinned and directly inside that repository; templates, sizes and policies
+stay the operator's. Access stores them beside the tenant's binding, converges the
+tenant's owner templates to them, and returns `{"tenant_id", "owner_workloads"}`.
+From then on that tenant's placements, owner refresh, enrollment, snapshots, start
+images and dependency preparation use its images; other tenants keep theirs or the
+operator images. Existing sandboxes keep their image. Removing the tenant removes
+its images. Without the repository setting, assignment is refused.
+
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
 process profiles with reference markers. The normal gateway uses the private
