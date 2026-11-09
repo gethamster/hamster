@@ -30,7 +30,7 @@
       "when": "she tells Grok Bot \"Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week\"",
       "then": "Chief prepares one verified route to Marcus and asks him one question written for him alone, and Lena's ask waits for input",
       "falsifier": "Chief sends one question that names several people, or anyone other than Marcus can read the question",
-      "friction": "Lena's own ask lists Marcus's question as input she owes, yet Studio refuses her answer to it; the ask should show it as waiting on Marcus."
+      "friction": "The ask stops here today: in a live run from Claude, Chief failed twice with \"Model request denied or unavailable.\", so nothing reached the teammate (his bot said nothing was waiting on him) and the bot had no other way to reach him; once routed, Lena's own ask also lists Marcus's question as input she owes, yet Studio refuses her answer to it."
     },
     {
       "title": "Marcus's bot hears only his question",

@@ -51,8 +51,8 @@
       "name": "Claude",
       "has": {
         "cards": {
-          "value": "Yes, after a one-time tool permission",
-          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card."
+          "value": "Yes, after a tool permission",
+          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card. Each Hamster tool call asks its own permission when it is allowed once: one request to ask a teammate brought four prompts in a row (Create, Read, Create, Create; r2/explore/9-ask-a-teammate/02)."
         },
         "approve": {
           "value": "App-only tools listed; not run",
