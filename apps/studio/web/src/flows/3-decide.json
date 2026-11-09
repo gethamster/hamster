@@ -18,28 +18,32 @@
           "chat": [
             {
               "from": "person",
-              "text": "Using my jordan connection, propose one more for Marcus to decide: \"Pause EU-Frankfurt rollout during Resolve week\" — hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides."
+              "text": "Using my jordan connection: Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\"."
             },
             {
               "from": "bot",
-              "text": "I’ll save another proposal through `jordan` with that exact title, leaving it for Marcus to decide."
+              "text": "I’ll use your `jordan` connection to propose the hold, with Marcus as the decision-maker."
             },
             {
               "from": "bot",
-              "text": "I’m saving it as a separate proposal, leaving the earlier one unchanged."
+              "text": "Hamster’s proposal draft failed with “Model request denied or unavailable.” I’m checking whether I can save it directly as a proposal awaiting Marcus’s decision."
             },
             {
               "from": "bot",
-              "text": "Saved [the new proposal](<link>) through `jordan` with your exact title, holding EU-Frankfurt at 25% through Resolve week. It remains proposed; Marcus is named in the text but not formally assigned. The earlier proposal is unchanged."
+              "text": "I’ve started checking the direct-save option; the proposal isn’t saved yet."
+            },
+            {
+              "from": "bot",
+              "text": "Saved [the proposal](<link>) under your `jordan` account with the exact title. It’s proposed, not accepted; Marcus is named as the decision-maker in the text, but isn’t formally assigned."
             }
           ]
         }
       ],
-      "given": "Jordan holds the Editor role on the Tessera project (View, Comment, Edit, Create work), his Grok Bot is connected with his own Hamster account as `jordan`, and his earlier proposal \"Hold EU-Frankfurt at the 25% step through Resolve week\" is open",
-      "when": "he tells Grok Bot \"Using my jordan connection, propose one more for Marcus to decide: \"Pause EU-Frankfurt rollout during Resolve week\" — hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides.\"",
-      "then": "Grok Bot saves \"Pause EU-Frankfurt rollout during Resolve week\" under Jordan's account as a proposal, not accepted, with Marcus named in the text but not formally assigned",
-      "falsifier": "the document reads Accepted, a second proposal with the same title appears, or Jordan can accept it",
-      "friction": "Hamster's proposal draft failed on Jordan's first proposal with \"Model request denied or unavailable.\", so Grok Bot saves the text directly, and Marcus is named in the text but never assigned as decider; a saved proposal should still set its decider."
+      "given": "Jordan holds the Editor role on the Tessera project (View, Comment, Edit, Create work), and his Grok Bot is connected to Tessera with his own Hamster account, labelled jordan",
+      "when": "he tells Grok Bot \"Using my jordan connection: Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\".\"",
+      "then": "Hamster's proposal draft fails with \"Model request denied or unavailable.\", and Grok Bot saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" under Jordan's account as a proposal, not accepted, with Marcus named as the decision-maker in the text but not formally assigned",
+      "falsifier": "the document reads Accepted, or Jordan can accept it",
+      "friction": "When the draft fails, Grok Bot saves the text directly, and Marcus is named in the text but never assigned as decider; a saved proposal should still set its decider."
     },
     {
       "title": "Marcus hears a decision is waiting",
@@ -60,7 +64,7 @@
         }
       ],
       "given": "Marcus asked his ChatGPT Work chat to watch Tessera for decisions waiting on him, and ChatGPT replied \"The watch is active for Tessera.\"",
-      "when": "Jordan's proposal is saved",
+      "when": "Jordan saves a second proposal the same way, \"Pause EU-Frankfurt rollout during Resolve week\"",
       "then": "Marcus's Work chat says Hamster flagged \"Pause EU-Frankfurt rollout during Resolve week\" for his decision, names Jordan Kim as proposer, links View in Studio and offers to open the decision card",
       "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
       "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, and a chat he hasn't asked to watch hears nothing."
