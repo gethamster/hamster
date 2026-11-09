@@ -621,5 +621,14 @@ async fn finish_native(
             &detail,
         )
         .await;
+        if ok {
+            let provider = if attempt.request.library_id == "codex" {
+                "Codex"
+            } else {
+                "Claude Code"
+            };
+            crate::team_work::resume::after_subscription(&state, attempt.user.user_id, provider)
+                .await;
+        }
     }
 }

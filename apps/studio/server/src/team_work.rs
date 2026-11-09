@@ -17,6 +17,7 @@ mod completion;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
+pub(crate) mod resume;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod start_image;
