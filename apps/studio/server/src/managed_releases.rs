@@ -128,15 +128,14 @@ async fn overview(
             }
         }
     }
-    if let Value::Array(items) = &mut builds {
-        if items
+    if let Value::Array(items) = &mut builds
+        && items
             .iter()
             .any(|build| build["source"]["commit_sha"].as_str().is_some())
-        {
-            let notes = commit_notes(&state, org, project, source.as_ref()).await;
-            for build in items.iter_mut() {
-                attach_change_note(build, &notes);
-            }
+    {
+        let notes = commit_notes(&state, org, project, source.as_ref()).await;
+        for build in items.iter_mut() {
+            attach_change_note(build, &notes);
         }
     }
     Ok(Json(
@@ -326,13 +325,13 @@ async fn attach_change(
     };
     let mut notes = commit_notes(state, org, project, source).await;
     // The branch list has subjects only. One open build can afford its own commit.
-    if notes.get(&sha).is_none_or(|note| note.files.is_empty()) {
-        if let Some(mut note) = github_commit_note(state, org, project, source, &sha).await {
-            if note.author.is_none() {
-                note.author = notes.get(&sha).and_then(|previous| previous.author.clone());
-            }
-            notes.insert(sha, note);
+    if notes.get(&sha).is_none_or(|note| note.files.is_empty())
+        && let Some(mut note) = github_commit_note(state, org, project, source, &sha).await
+    {
+        if note.author.is_none() {
+            note.author = notes.get(&sha).and_then(|previous| previous.author.clone());
         }
+        notes.insert(sha, note);
     }
     attach_change_note(build, &notes);
 }
@@ -374,10 +373,10 @@ async fn commit_notes(
     };
     {
         let cache = NOTE_CACHE.lock().await;
-        if let Some(entry) = cache.get(&key) {
-            if entry.at.elapsed() < NOTES_FRESH {
-                return entry.notes.clone();
-            }
+        if let Some(entry) = cache.get(&key)
+            && entry.at.elapsed() < NOTES_FRESH
+        {
+            return entry.notes.clone();
         }
     }
     let loaded = tokio::time::timeout(
@@ -403,14 +402,14 @@ fn store_notes(
     key: String,
     notes: HashMap<String, CommitNote>,
 ) {
-    if cache.len() >= NOTES_KEPT && !cache.contains_key(&key) {
-        if let Some(oldest) = cache
+    if cache.len() >= NOTES_KEPT
+        && !cache.contains_key(&key)
+        && let Some(oldest) = cache
             .iter()
             .min_by_key(|(_, entry)| entry.at)
             .map(|(key, _)| key.clone())
-        {
-            cache.remove(&oldest);
-        }
+    {
+        cache.remove(&oldest);
     }
     cache.insert(
         key,
@@ -439,10 +438,10 @@ async fn github_commit_note(
     let key = format!("{org}:{project}:commit:{sha}");
     {
         let cache = NOTE_CACHE.lock().await;
-        if let Some(entry) = cache.get(&key) {
-            if entry.at.elapsed() < NOTES_FRESH {
-                return entry.notes.get(sha).cloned();
-            }
+        if let Some(entry) = cache.get(&key)
+            && entry.at.elapsed() < NOTES_FRESH
+        {
+            return entry.notes.get(sha).cloned();
         }
     }
     let loaded = tokio::time::timeout(
