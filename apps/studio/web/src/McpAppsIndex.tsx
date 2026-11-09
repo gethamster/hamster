@@ -94,13 +94,13 @@ function PageLabel({ screen }: { screen: StepScreen }) {
 }
 
 /** A Gherkin scenario: its name, Given / When / Then in the keyword column, the falsifier as a `# Falsifier:` comment,
- * and any friction under it. A flow's own scenario opens with its Feature and the story. */
-function Scenario({ name, scenario, feature, friction, compact = false }: {
-  name: string; scenario: Flow["done"]; feature?: Flow; friction?: string; compact?: boolean;
+ * and any friction under it. A flow's own scenario opens with its Feature and the story; a step's name is its heading. */
+function Scenario({ name, scenario, feature, friction, heading = false, compact = false }: {
+  name: string; scenario: Flow["done"]; feature?: Flow; friction?: string; heading?: boolean; compact?: boolean;
 }) {
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
     {feature && <><dt>Feature:</dt><dd>{feature.title}</dd><dd className="mcp-index-description">{feature.story}</dd></>}
-    <dt>Scenario:</dt><dd>{name}</dd>
+    <dt>Scenario:</dt><dd>{heading ? <h3>{name}</h3> : name}</dd>
     <dt>Given</dt><dd>{scenario.given}</dd>
     <dt>When</dt><dd>{scenario.when}</dd>
     <dt>Then</dt><dd>{scenario.then}</dd>
@@ -175,8 +175,7 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
           : <figure key={index} className="mcp-index-surface"><PageLabel screen={screens[0]} />{body}</figure>;
       })}</div>
       <div className="mcp-index-step-text">
-        <h3>{step.title}</h3>
-        <Scenario name={step.title} scenario={step} friction={step.friction} />
+        <Scenario name={step.title} scenario={step} friction={step.friction} heading />
       </div>
     </article>
   </section>;
