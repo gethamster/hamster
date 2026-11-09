@@ -347,6 +347,7 @@ async fn apply(tx: &mut PgConnection, plan: &Plan, digest: &str) -> Result<Value
     sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND id=ANY($2) AND archived_at IS NULL")
         .bind(org).bind(&ids).execute(&mut *tx).await?;
     crate::team_work::workspace::archive_in_tx(tx, &ids).await?;
+    crate::team_work::delivery_archive::archive_in_tx(tx, &ids).await?;
     let receipt = json!({"applied":true,"confirmation":digest,"plan":plan,"projects":destinations});
     verify_applied(tx, org, &receipt).await?;
     Ok(receipt)

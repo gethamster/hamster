@@ -3,6 +3,8 @@
 use super::*;
 use sqlx::PgPool;
 
+#[path = "minion_tests/archived.rs"]
+mod archived;
 #[path = "minion_tests/model.rs"]
 mod model;
 #[path = "minion_tests/preview.rs"]
@@ -1719,6 +1721,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { stopped_thread(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    archived::archived_threads(&state, pool, org, actor, grant).await?;
     archived_workspace(&state, pool, org, project, chief, actor).await?;
     Ok(())
 }
