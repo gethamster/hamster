@@ -50,8 +50,8 @@ model execution, sandbox execution, or a completed release.
 under its story and Given-When-Then, and steps through each screen by screen: real cards drawn by the real view
 bundle in an in-page MCP Apps host from the fixtures in `src/mcp-apps/fixtures` (the card harness serves the same
 files), real Studio components, chats, wireframes and missing screens. Components shows Studio's ready web
-components, what each bot can do, every card state, and the house rules and vocabulary. `?flow=…&step=…`,
-`?view=web` and `?view=mcp` link to a view. `src/mcp-apps-index.mjs` is the registry of surfaces, states, rules and
-words. The view must be built (`npm run build`) for Studio to serve it.
+components, what each bot can do, the cards' vocabulary and every card state. `?flow=…&step=…`, `?view=web` and
+`?view=mcp` link to a view. `src/mcp-apps-index.mjs` is the registry of surfaces, states and words; the house rules
+are in `src/mcp-apps/AGENTS.md`. The view must be built (`npm run build`) for Studio to serve it.
 
 Any signed-in person can open it by its link; no navigation leads to it.

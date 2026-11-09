@@ -243,25 +243,20 @@
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
 }
-/* A bot frame of cards only: the bot's mark at the top left, beside its screens. */
+/* A bot's frame: the bot's mark at the top left, its screens beside it. */
 .mcp-index-surface[data-mark] {
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--space-3);
 }
-.mcp-index-surface[data-mark] > :not(.mcp-index-bot-mark) {
-  grid-column: 2;
-}
-.mcp-index-surface[data-mark] > .mcp-index-bot-mark {
-  grid-row: 1 / span 4;
+.mcp-index-surface-body {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  min-width: 0;
 }
 .mcp-index-bot-mark {
   display: inline-flex;
   color: var(--text-primary);
-}
-/* In a chat, the mark opens the bot's first reply. */
-.mcp-index-chat .mcp-index-bot-mark {
-  margin-inline-end: var(--space-2);
-  vertical-align: -3px;
 }
 
 /* The screens, at their real widths (the card's frame sets its own). */

@@ -52,18 +52,12 @@ function BotMark({ bot }: { bot: FlowStep["bot"] }) {
   return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
 }
 
-/** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat (the bot's
- * mark opening its first reply), a grey wireframe of a page with its fields and buttons, or a missing screen saying
- * what must be true there. */
+/** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
+ * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
 function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
-  if ("web" in screen) return <div className="mcp-index-web-screen">{WEB_SCREENS[screen.web](screen.data)}</div>;
-  if ("chat" in screen) {
-    const firstReply = screen.chat.findIndex(turn => turn.from === "bot");
-    return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-      <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}>
-        {index === firstReply && <BotMark bot={step.bot} />}{turn.text}
-      </MessageBubble>)}</div>;
-  }
+  if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
+  if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
+    <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}>{turn.text}</MessageBubble>)}</div>;
   if ("missing" in screen) return <p className="mcp-index-missing">{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
@@ -78,10 +72,12 @@ function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
   return <Card surface={surface} state={surface.states.find(item => item.id === stateId)!} set={screen.data} />;
 }
 
-/** A step's screens grouped by where the person sees them: everything in the bot (chat, cards, what's missing) is one
- * conversation in one frame; a page in the browser is a frame of its own. */
+/** Whether a screen is in the person's bot (chat, cards, what's missing) rather than a page in the browser. */
+const inBot = (screen: StepScreen) => !("web" in screen) && !("wireframe" in screen);
+
+/** A step's screens grouped by where the person sees them: everything in the bot is one conversation in one frame; a
+ * page in the browser is a frame of its own. */
 function frames(step: FlowStep) {
-  const inBot = (screen: StepScreen) => !("web" in screen) && !("wireframe" in screen);
   return step.screens.reduce<StepScreen[][]>((all, screen) => {
     const last = all.at(-1);
     if (last && inBot(screen) && inBot(last[0])) last.push(screen);
@@ -90,16 +86,11 @@ function frames(step: FlowStep) {
   }, []);
 }
 
-/** Where a frame is: Studio, or the page a wireframe names. A bot's frame needs no label; its mark is in it. */
+/** Where a frame is: Studio, or the page a wireframe names. A bot's frame has its mark in the gutter instead. */
 function PageLabel({ screen }: { screen: StepScreen }) {
   if ("web" in screen) return <figcaption>Studio</figcaption>;
   if ("wireframe" in screen) return <figcaption>{screen.wireframe.page}</figcaption>;
   return null;
-}
-
-/** A bot's frame: its mark at the top left, unless a chat reply in it already opens with the mark. */
-function inChatMark(screens: StepScreen[]) {
-  return screens.some(screen => "chat" in screen && screen.chat.some(turn => turn.from === "bot"));
 }
 
 /** A scenario as labelled lines: Given, When, Then, what would prove it false, and any friction. */
@@ -164,12 +155,10 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
     </div>
     <article className="mcp-index-step" aria-label={step.title}>
       <div className="mcp-index-screens">{frames(step).map((screens, index) => {
-        const mark = !("web" in screens[0]) && !("wireframe" in screens[0]) && !inChatMark(screens);
-        return <figure key={index} className="mcp-index-surface" data-mark={mark || undefined}>
-          <PageLabel screen={screens[0]} />
-          {mark && <BotMark bot={step.bot} />}
-          {screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />)}
-        </figure>;
+        const body = screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />);
+        return inBot(screens[0])
+          ? <figure key={index} className="mcp-index-surface" data-mark><BotMark bot={step.bot} /><div className="mcp-index-surface-body">{body}</div></figure>
+          : <figure key={index} className="mcp-index-surface"><PageLabel screen={screens[0]} />{body}</figure>;
       })}</div>
       <div className="mcp-index-step-text">
         <h3>{step.title}</h3>

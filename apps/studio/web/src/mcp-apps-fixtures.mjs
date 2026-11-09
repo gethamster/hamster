@@ -12,3 +12,15 @@ export function shapedResult(text, { origin, project, walkthrough, now = Date.no
   result.content = [{ type: "text", text: JSON.stringify(result.structuredContent) }];
   return result;
 }
+
+/** Puts `set` over a fixture's structuredContent by dotted path, as a flow step shows its own copy on a shared fixture.
+ * A path that names nothing throws, so the copy can't silently miss. */
+export function putOver(content, set, name) {
+  for (const [path, value] of Object.entries(set)) {
+    const keys = path.split(".");
+    const last = keys.pop();
+    const at = keys.reduce((node, key) => node[key], content);
+    if (!(last in at)) throw new Error(`Fixture ${name} has no ${path}`);
+    at[last] = value;
+  }
+}

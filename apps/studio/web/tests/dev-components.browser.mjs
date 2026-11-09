@@ -121,7 +121,7 @@ try {
       await article.getByText(step.then, { exact: true }).waitFor();
       for (const screen of step.screens) {
         if (screen.chat) await article.getByText(screen.chat[0].text, { exact: true }).waitFor();
-        if (screen.web) await article.locator('.knowledge-document').waitFor();
+        if (screen.web) await article.locator(`[data-web="${screen.web}"]`).waitFor();
         if (screen.wireframe) await article.locator('strong', { hasText: screen.wireframe.title }).first().waitFor();
         if (screen.missing) await article.getByText(screen.missing, { exact: true }).waitFor();
         if (screen.card) await article.locator('iframe').first().waitFor();
@@ -144,9 +144,8 @@ try {
   const captions = await page.locator('.mcp-index-states figcaption').allTextContents();
   assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
   await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
-  assert.equal(await page.getByText(/Open decisions|Deviations|not fixed/).count(), 0);
   assert.match(page.url(), /view=mcp$/);
-  console.log('PASS: the MCP canvas shows the bots, every card state and the house rules');
+  console.log('PASS: the MCP canvas shows the bots, the vocabulary and every card state');
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();

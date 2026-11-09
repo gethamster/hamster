@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { SURFACES, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
+import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { readdirSync } from "node:fs";
 
@@ -22,7 +23,7 @@ test("Flows is the default and shows every flow; a link restores a flow's step o
 
 test("unknown values fall back instead of breaking the page", () => {
   for (const step of ["0", "1.5", "x"]) assert.equal(parseIndexHash(`#dev/components?flow=ship&step=${step}`).step, 1);
-  assert.equal(parseIndexHash("#dev/components?view=rules").tab, "flows");
+  assert.equal(parseIndexHash("#dev/components?view=nope").tab, "flows");
 });
 
 test("every flow file is a story, a done-when and its steps, named for its order and id", () => {
@@ -37,7 +38,7 @@ test("every flow file is a story, a done-when and its steps, named for its order
     assert.deepEqual(Object.keys(flow.done).sort(), ["falsifier", "given", "then", "when"], `${flow.id}: done`);
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
     for (const step of flow.steps) {
-      // A step is its screens and one scenario: Given, one When, Then and one falsifier. No status, no truths.
+      // A step is its screens and one scenario: Given, one When, Then and one falsifier.
       const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction"].includes(key));
       assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
     }
@@ -80,12 +81,7 @@ test("every step's screens resolve: a real card and the copy put over it, a Stud
           const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
           assert.ok(state, `${where}: ${screen.card}`);
           // The card puts the copy over its fixture by path, and refuses a path that names nothing.
-          const content = fixture(state.result).structuredContent;
-          for (const path of Object.keys(screen.data ?? {})) {
-            const keys = path.split(".");
-            const last = keys.pop();
-            assert.ok(last in keys.reduce((node, key) => node[key], content), `${where}: ${state.result} has no ${path}`);
-          }
+          assert.doesNotThrow(() => putOver(fixture(state.result).structuredContent, screen.data ?? {}, state.result), where);
         }
         if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
         if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);

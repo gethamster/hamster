@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AppBridge, PostMessageTransport, type McpUiDisplayMode } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { CallToolResult } from "@modelcontextprotocol/client";
-import { shapedResult } from "./mcp-apps-fixtures.mjs";
+import { putOver, shapedResult } from "./mcp-apps-fixtures.mjs";
 import type { IndexState, Surface } from "./mcp-apps-index.mjs";
 import decidedText from "./mcp-apps-decide-fixtures.json?raw";
 /** The view's document as hosts receive it from `resources/read`, with Studio's own origin: the server's `shell`
@@ -18,19 +18,13 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 /** How long the host waits for a button it was asked to click. */
 const ACT_WAIT_MS = 5_000;
 
-/** A fixture's result, with `set` putting values over it by dotted path into `structuredContent`, as a flow step
- * shows its own copy on a shared fixture. A path that names nothing is an error, so the copy can't silently miss. */
+/** A fixture's result, with `set` put over it by dotted path into `structuredContent` (`putOver`), as a flow step
+ * shows its own copy on a shared fixture. */
 function fixture(name: string, set: Record<string, unknown> = {}): CallToolResult {
   const text = fixtures[`./mcp-apps/fixtures/${name}.json`];
   if (!text) throw new Error(`No MCP Apps fixture named ${name}`);
   const result = shapedResult(text, { origin: window.location.origin, project: PROJECT, walkthrough });
-  for (const [path, value] of Object.entries(set)) {
-    const keys = path.split(".");
-    const last = keys.pop()!;
-    const at = keys.reduce((node: Record<string, unknown>, key) => node[key] as Record<string, unknown>, result.structuredContent as Record<string, unknown>);
-    if (!(last in at)) throw new Error(`Fixture ${name} has no ${path}`);
-    at[last] = value;
-  }
+  putOver(result.structuredContent, set, name);
   return result;
 }
 

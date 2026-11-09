@@ -14,9 +14,8 @@ and valuable where the person meets it, in their host, at that moment. Prefer sm
 context over new surfaces, and keep one step per screen.
 
 The user journeys are JSON files in [`../flows`](../flows/README.md), one per flow: each step with the bot it's seen
-in, the screen it lands on (a real card, a Studio web screen, a chat, a wireframe or what's missing), its truths and
-friction, its Gherkin eval and its status (works, built but unproven, broken, blocked, or not built). Read the flow
-before changing a step.
+in, its screens (a real card, a Studio web screen, a chat, a wireframe or what's missing), its Given / When / Then /
+Falsifier and any friction. Read the flow before changing a step.
 
 ## What each host actually gets
 
