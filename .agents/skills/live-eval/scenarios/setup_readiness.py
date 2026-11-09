@@ -3,7 +3,7 @@
 Run on a fresh slot, before the member connects a coding subscription. The founder is an
 organization admin and can accept the scope Chief drafts; --teammate covers the member path
 (steps 1-3 only: a member cannot accept the scope, so no thread starts):
-  live_eval.py run [--teammate] scenarios/setup_readiness.py [--receiver URL] [--thread | --thread-id ID] [--sign-in claude|codex]
+  live_eval.py run [--teammate] scenarios/setup_readiness.py [--receiver URL [--receiver-log FILE]] [--thread | --thread-id ID] [--sign-in claude|codex]
 
 1. read source names what is missing, and the in-chat step for it, not only Settings.
 2. update github/installations: an admin gets one-use links; anyone else is told an admin
@@ -37,6 +37,9 @@ def option(name):
 
 
 RECEIVER = option("--receiver")
+# The receiver's local log, one JSON line per POST with its raw "body" (setup.updated is
+# best-effort and does not move the webhook's lastDeliveryAt).
+RECEIVER_LOG = option("--receiver-log")
 SIGN_IN = option("--sign-in")
 THREAD = "--thread" in args
 THREAD_ID = option("--thread-id")  # reuse a thread already blocked on the subscription
@@ -66,8 +69,15 @@ else:
               "a member is told an admin connects GitHub", github)
 
 
-def last_delivery():
-    return ev.call("read", path="webhook").get("webhook", {}).get("lastDeliveryAt")
+def setup_events():
+    if not RECEIVER_LOG or not os.path.exists(RECEIVER_LOG):
+        return []
+    events = []
+    for line in open(RECEIVER_LOG):
+        body = json.loads(json.loads(line).get("body") or "{}")
+        if body.get("name") == "setup.updated":
+            events.append(body)
+    return events
 
 
 # 3. Both event paths can hear setup.updated.
@@ -116,7 +126,7 @@ if THREAD and not THREAD_ID:
 
 # 5. In-chat sign-in; Studio tells the agent when it finishes.
 if SIGN_IN:
-    before = last_delivery() if RECEIVER else None
+    seen = len(setup_events())
     start = ev.call("update", path="providers/subscription", body=SIGN_IN)
     ev.expect(not start["isError"], f"the {SIGN_IN} sign-in starts", start)
     attempt = start.get("attemptId")
@@ -133,9 +143,10 @@ if SIGN_IN:
     settled = ev.wait(f"providers/subscription/{attempt}", lambda r: r.get("status") != "pending", timeout=600)
     ev.expect(settled.get("status") == "connected", "the sign-in connects", settled)
     ev.expect(ev.call("read", path="source").get("codingSubscription") is True, "read source shows the subscription")
-    if RECEIVER:
+    if RECEIVER_LOG:
         time.sleep(5)
-        ev.expect(last_delivery() != before, "Studio posted to the webhook without being told", before)
+        new = [e for e in setup_events()[seen:] if e["data"].get("step") == "codingSubscription"]
+        ev.expect(any(e["data"].get("ok") for e in new), "Studio posted setup.updated without being told", new)
 
 # 6. The blocked thread resumes on its own, logged in.
 if thread and SIGN_IN:
