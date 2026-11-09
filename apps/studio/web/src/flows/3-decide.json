@@ -137,7 +137,7 @@
       "when": "Jordan asks Grok Bot \"Was my Hold EU-Frankfurt proposal decided, and by whom?\"",
       "then": "Grok Bot says the proposal was accepted by Marcus today at 5:30 PM EST, with no rationale recorded",
       "falsifier": "Grok Bot says it is still open, or names anyone but Marcus as the decider",
-      "friction": "Nothing arrives unless Jordan asks: left alone for four minutes, his chat showed nothing, and only his question brought the answer."
+      "friction": "With no updates set up nothing arrives: left alone for four minutes, his chat showed nothing and only his question brought the answer; with the routine Grok Bot sets up when asked, the news comes on its hourly poll, not when the decision is made."
     },
     {
       "title": "Anyone can find what was decided",

@@ -35,7 +35,7 @@
         },
         "events": {
           "value": "Via its own webhook routine; you paste the URL and key",
-          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead, and no message came unasked."
+          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead; that routine later posted by itself on its hourly poll, not when the decisions were made, and said “Hamster doesn't record who wrote them, so I matched them to you by title only.” (r2/explore/2-connection-ends/06)."
         },
         "fullscreen": {
           "value": "No",
