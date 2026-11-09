@@ -347,8 +347,14 @@ fn project_thread_change(
     change
 }
 
+/// The thread's own changes: its head against where it last met the base branch, never
+/// against the base's current tip, whose newer commits would read as reverted.
 async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> {
-    let base = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let current = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let merge_base = checkout
+        .run(&["merge-base", current, &change.head_sha], None, None)
+        .await?;
+    let base = merge_base.as_str();
     let diff = checkout
         .run(
             &[
