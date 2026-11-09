@@ -346,6 +346,7 @@ async fn apply(tx: &mut PgConnection, plan: &Plan, digest: &str) -> Result<Value
         .collect::<Vec<_>>();
     sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND id=ANY($2) AND archived_at IS NULL")
         .bind(org).bind(&ids).execute(&mut *tx).await?;
+    crate::team_work::workspace::archive_in_tx(tx, &ids).await?;
     let receipt = json!({"applied":true,"confirmation":digest,"plan":plan,"projects":destinations});
     verify_applied(tx, org, &receipt).await?;
     Ok(receipt)
@@ -501,6 +502,8 @@ mod tests {
                 sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
                     .bind(repository).bind(project).bind(format!("gethamster/{name}")).execute(&mut *tx).await?;
             }
+            sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id,sandbox_name) VALUES($1,$2,'active',2,'retained-workspace','tw-retained')")
+                .bind(old_projects[0]).bind(org).execute(&mut *tx).await?;
             let old_system = old_projects[1];
             let role = Uuid::new_v4();
             sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor',ARRAY['read','edit','git_read','git_write'])")
@@ -549,6 +552,11 @@ mod tests {
             assert!(run(&pool, org, actor, None, Some(digest)).await.is_err());
             let applied = run(&pool, org, actor, Some(extra), Some(digest)).await?;
             assert_eq!(run(&pool, org, actor, Some(extra), Some(digest)).await?, applied);
+            let workspace: (String, i64, String) = sqlx::query_as(
+                "SELECT phase,generation,sandbox_id FROM team_workspaces WHERE project_id=$1",
+            ).bind(old_projects[0]).fetch_one(&pool).await?;
+            assert_eq!(workspace, ("idle".into(), 2, "retained-workspace".into()),
+                "the archive requests stopping without deleting its workspace");
             let old_operation: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE resource_id=$1 AND operation_id='legacy'")
                 .bind(chief).fetch_one(&pool).await?;
             assert_eq!(old_operation, "unknown");
