@@ -13,9 +13,11 @@ capture to a merged change. A task here is usually "update this flow". Judge it 
 and valuable where the person meets it, in their host, at that moment. Prefer small, real, key screens shown in
 context over new surfaces, and keep one step per screen.
 
-The user journeys are JSON files in [`../flows`](../flows/README.md), one per flow: each step with the bot it's seen
-in, its screens (a real card, a Studio web screen, a chat, a wireframe or what's missing), its Given / When / Then /
-Falsifier and any friction. Read the flow before changing a step.
+The user journeys are Gherkin (BDD) journeys, stored as JSON in [`../flows`](../flows/README.md), one file per
+flow: each step with the bot it's seen in, its screens (a real card, a Studio web screen, a chat, a wireframe or
+what's missing), its Given / When / Then with a `# Falsifier:` comment, and any friction. The page renders each flow
+as a Gherkin Feature and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`). Read the flow before
+changing a step.
 
 ## What each host actually gets
 
@@ -122,7 +124,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
 
 ## Keeping the flows true
 
-The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's scenario is the instruction an agent is handed: make it true. Swap a wireframe or missing screen for the real one once it exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass ("Copy as Gherkin" on the page gives the whole `.feature`). Swap a wireframe or missing screen for the real one once it exists.
 `apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier.
 
 Link to the flow files from docs and reviews; never copy their text, which goes stale.

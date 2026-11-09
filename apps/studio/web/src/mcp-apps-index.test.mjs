@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { SURFACES, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
+import { DONE_SCENARIO, SURFACES, gherkin, indexHash, parseIndexHash } from "./mcp-apps-index.mjs";
 import { putOver } from "./mcp-apps-fixtures.mjs";
 import { CARD_WORDS, THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { readdirSync } from "node:fs";
@@ -91,6 +91,28 @@ test("every step's screens resolve: a real card and the copy put over it, a Stud
         if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);
       }
     }
+  }
+});
+
+test("each flow copies as a valid Gherkin feature: a Feature, then scenarios of one Given, When and Then with a falsifier", () => {
+  for (const flow of FLOWS) {
+    const lines = gherkin(flow).split("\n").filter(line => line.trim());
+    assert.equal(lines[0], `Feature: ${flow.title}`, flow.id);
+    assert.equal(lines[1].trim(), flow.story, `${flow.id}: the story describes the feature`);
+    const rest = lines.slice(2).map(line => line.trim());
+    // Each scenario is five lines, in this order: its name, Given, When, Then, then the falsifier as a comment.
+    assert.equal(rest.length, 5 * (flow.steps.length + 1), `${flow.id}: one scenario for the flow and one per step`);
+    const names = [];
+    for (let at = 0; at < rest.length; at += 5) {
+      const [name, given, when, then, falsifier] = rest.slice(at, at + 5);
+      assert.match(name, /^Scenario: \S/, `${flow.id}: ${name}`);
+      assert.match(given, /^Given \S/, `${flow.id}: ${name}`);
+      assert.match(when, /^When \S/, `${flow.id}: ${name}`);
+      assert.match(then, /^Then \S/, `${flow.id}: ${name}`);
+      assert.match(falsifier, /^# Falsifier: \S/, `${flow.id}: ${name}`);
+      names.push(name.slice("Scenario: ".length));
+    }
+    assert.deepEqual(names, [DONE_SCENARIO, ...flow.steps.map(step => step.title)], flow.id);
   }
 });
 

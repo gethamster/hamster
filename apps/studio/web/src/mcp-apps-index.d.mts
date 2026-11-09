@@ -57,3 +57,5 @@ export type IndexView = {
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;
+export const DONE_SCENARIO: string;
+export function gherkin(flow: Flow): string;

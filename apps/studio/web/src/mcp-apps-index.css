@@ -200,11 +200,12 @@
   line-height: var(--text-meta--line-height);
   font-variant-numeric: tabular-nums;
 }
-/* A scenario, always visible: labelled lines, the labels one width in every block, the falsifier muted. A flow's own
-   is compact and muted, in a filled panel, so it reads as context for the steps. */
+/* A Gherkin scenario, always visible: its keywords in one muted column, the same width in every block; a Feature's
+   description sits under its title, and the falsifier is a muted `#` comment across both columns. A flow's own is
+   compact, in a filled panel. */
 .mcp-index-scenario {
   display: grid;
-  grid-template-columns: 4.5rem minmax(0, 48rem);
+  grid-template-columns: 5rem minmax(0, 48rem);
   gap: var(--space-2) var(--space-3);
   margin: 0;
   font-size: var(--text-body);
@@ -230,7 +231,11 @@
 .mcp-index-scenario dd {
   margin: 0;
 }
-.mcp-index-scenario .mcp-index-falsifier {
+.mcp-index-scenario .mcp-index-description {
+  grid-column: 2;
+}
+.mcp-index-scenario .mcp-index-comment {
+  grid-column: 1 / -1;
   color: var(--text-muted);
 }
 /* One frame per place the person is: their bot (chat, cards and what's missing, as one conversation), Studio, or a

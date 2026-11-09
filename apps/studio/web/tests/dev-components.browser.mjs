@@ -33,9 +33,11 @@ try {
   for (const flow of FLOWS) {
     const row = page.getByRole('region', { name: flow.title, exact: true });
     await row.getByText(flow.story, { exact: true }).waitFor();
+    await row.getByText(`# Falsifier: ${flow.done.falsifier}`, { exact: true }).waitFor();
+    await row.getByRole('button', { name: 'Copy as Gherkin', exact: true }).waitFor();
     assert.equal(await row.getByRole('listitem').count(), flow.steps.length, flow.title);
   }
-  console.log('PASS: the canvas shows every flow file as a lane, with its story');
+  console.log('PASS: the canvas shows every flow file as a lane, under its Gherkin Feature, with Copy as Gherkin');
 
   // The page never scrolls sideways; a lane scrolls inside itself, and a wide page scrolls inside its own frame.
   for (const width of [1568, 1440, 1280, 1024]) {
@@ -102,8 +104,9 @@ try {
   await board.getByText(flow.story, { exact: true }).waitFor();
   await board.locator('.mcp-index-pinned').getByText(`Done when: ${flow.done.then}`, { exact: true }).waitFor();
   assert.equal(await board.locator('.mcp-index-scenario').count(), 1, 'one Given-When-Then on a step: its own');
-  for (const part of ['given', 'when', 'then', 'falsifier']) await board.getByText(flow.steps[0][part], { exact: true }).waitFor();
-  console.log('PASS: the step-through pins the story and done-when, and shows the step’s Given, When, Then and falsifier');
+  for (const part of ['given', 'when', 'then']) await board.getByText(flow.steps[0][part], { exact: true }).waitFor();
+  await board.getByText(`# Falsifier: ${flow.steps[0].falsifier}`, { exact: true }).waitFor();
+  console.log('PASS: the step-through pins the story and done-when, and shows the step as a Gherkin scenario');
 
   // Every step of every flow: its screens render in their frames, each kind as itself, and its friction when it has one.
   for (const each of FLOWS) {

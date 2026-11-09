@@ -2,7 +2,7 @@
 
 The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the bot capability table. The page reads every file here, so adding or editing a flow needs no code.
 
-Each flow follows Max's BDD shape: a story, then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false.
+Each flow is a Gherkin (BDD) journey, stored as JSON fields: a Feature (the flow's `title`, with its `story` as the description), then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false, which Gherkin carries as a `# Falsifier:` comment. The page renders every flow as Gherkin and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`); `npm test` checks that each copies as valid Gherkin.
 
 A flow is `{ id, title, who, story, done, steps }`:
 

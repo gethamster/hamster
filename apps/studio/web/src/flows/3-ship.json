@@ -6,8 +6,8 @@
   "done": {
     "given": "Priya can approve plans and Marcus can merge",
     "when": "Priya asks Claude to build the Frankfurt label",
-    "then": "Main's tree equals the tree Marcus reviewed, and Deployed is reported for that commit.",
-    "falsifier": "The merged tree differs from what Marcus reviewed, or nothing reports the deploy."
+    "then": "main's tree equals the tree Marcus reviewed, and Deployed is reported for that commit",
+    "falsifier": "the merged tree differs from what Marcus reviewed, or nothing reports the deploy"
   },
   "steps": [
     {

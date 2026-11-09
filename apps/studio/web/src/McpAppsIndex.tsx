@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ChevronLeft, ChevronRight, Link2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Link2 } from "lucide-react";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
 import { MessageBubble } from "@/components/MessageBubble";
@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
-  SURFACES, VOCABULARY,
+  DONE_SCENARIO, SURFACES, VOCABULARY, gherkin,
   indexHash, parseIndexHash, type Bots, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
@@ -93,24 +93,38 @@ function PageLabel({ screen }: { screen: StepScreen }) {
   return null;
 }
 
-/** A scenario as labelled lines: Given, When, Then, what would prove it false, and any friction. */
-function Scenario({ scenario, friction, compact = false }: { scenario: Flow["done"]; friction?: string; compact?: boolean }) {
+/** A Gherkin scenario: its name, Given / When / Then in the keyword column, the falsifier as a `# Falsifier:` comment,
+ * and any friction under it. A flow's own scenario opens with its Feature and the story. */
+function Scenario({ name, scenario, feature, friction, compact = false }: {
+  name: string; scenario: Flow["done"]; feature?: Flow; friction?: string; compact?: boolean;
+}) {
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
+    {feature && <><dt>Feature:</dt><dd>{feature.title}</dd><dd className="mcp-index-description">{feature.story}</dd></>}
+    <dt>Scenario:</dt><dd>{name}</dd>
     <dt>Given</dt><dd>{scenario.given}</dd>
     <dt>When</dt><dd>{scenario.when}</dd>
     <dt>Then</dt><dd>{scenario.then}</dd>
-    <dt>Falsifier</dt><dd className="mcp-index-falsifier">{scenario.falsifier}</dd>
+    <dd className="mcp-index-comment"># Falsifier: {scenario.falsifier}</dd>
     {friction && <><dt>Friction</dt><dd>{friction}</dd></>}
   </dl>;
 }
 
-/** A flow's statement, the truth the whole journey must make true: its title, who, story, and its own scenario. On a
- * step, only the outcome stays, as context for the step's own scenario. */
+/** Copies a flow as a Gherkin `.feature`, the text an agent is handed to make pass. */
+function CopyGherkin({ flow }: { flow: Flow }) {
+  const [copied, setCopied] = useState<"" | "Copied" | "Couldn’t copy">("");
+  const copy = () => void navigator.clipboard.writeText(gherkin(flow)).then(() => setCopied("Copied"), () => setCopied("Couldn’t copy"));
+  return <Button variant="ghost" size="sm" onClick={copy} onBlur={() => setCopied("")}><Copy />{copied || "Copy as Gherkin"}</Button>;
+}
+
+/** A flow's statement, the truth the whole journey must make true: its title, who, and its Feature with its own
+ * scenario. On a step, only the story and outcome stay, as context for the step's own scenario. */
 function Statement({ flow, headingId, brief = false }: { flow: Flow; headingId: string; brief?: boolean }) {
   return <div className="mcp-index-statement">
-    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><span>{flow.who}</span></div>
-    <p className="mcp-index-story">{flow.story}</p>
-    {brief ? <p className="mcp-index-done">Done when: {flow.done.then}</p> : <Scenario scenario={flow.done} compact />}
+    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><span>{flow.who}</span><CopyGherkin flow={flow} /></div>
+    {brief ? <>
+      <p className="mcp-index-story">{flow.story}</p>
+      <p className="mcp-index-done">Done when: {flow.done.then}</p>
+    </> : <Scenario name={DONE_SCENARIO} scenario={flow.done} feature={flow} compact />}
   </div>;
 }
 
@@ -162,7 +176,7 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
       })}</div>
       <div className="mcp-index-step-text">
         <h3>{step.title}</h3>
-        <Scenario scenario={step} friction={step.friction} />
+        <Scenario name={step.title} scenario={step} friction={step.friction} />
       </div>
     </article>
   </section>;

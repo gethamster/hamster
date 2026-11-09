@@ -6,8 +6,8 @@
   "done": {
     "given": "Lena has no Hamster account, only Grok Bot",
     "when": "she pastes the onboard prompt from tryhamster.dev into Grok Bot and saves a team rule",
-    "then": "Lena has her own Tessera instance, her bot is connected to it, and her first team rule is accepted in her name.",
-    "falsifier": "The instance isn't ready, her bot can't reach it, or the rule's receipt names anyone but Lena."
+    "then": "Lena has her own Tessera instance, her bot is connected to it, and her first team rule is accepted in her name",
+    "falsifier": "the instance isn't ready, her bot can't reach it, or the rule's receipt names anyone but Lena"
   },
   "steps": [
     {

@@ -6,8 +6,8 @@
   "done": {
     "given": "Jordan can propose but not decide, and Marcus can decide",
     "when": "Jordan proposes the Frankfurt hold from Grok Bot",
-    "then": "The hold is accepted with Marcus's receipt, and Jordan is told.",
-    "falsifier": "Anyone but Marcus can accept it, or Jordan is never told."
+    "then": "the hold is accepted with Marcus's receipt, and Jordan is told",
+    "falsifier": "anyone but Marcus can accept it, or Jordan is never told"
   },
   "steps": [
     {

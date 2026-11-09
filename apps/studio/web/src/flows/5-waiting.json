@@ -4,10 +4,10 @@
   "who": "Sarah",
   "story": "Sarah opens Tessera decisions in ChatGPT and decides one.",
   "done": {
-    "given": "Three proposals wait on Sarah",
+    "given": "three proposals wait on Sarah",
     "when": "she opens Tessera decisions in ChatGPT and decides one",
-    "then": "The receipt names Sarah, and Studio shows the same state as the card.",
-    "falsifier": "The receipt names anyone else, or Studio disagrees with the card."
+    "then": "the receipt names Sarah, and Studio shows the same state as the card",
+    "falsifier": "the receipt names anyone else, or Studio disagrees with the card"
   },
   "steps": [
     {
