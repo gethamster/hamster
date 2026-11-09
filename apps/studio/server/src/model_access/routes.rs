@@ -60,6 +60,7 @@ pub(super) fn router_with_configs(
         .route("/internal/models/claim", post(claim))
         .route("/internal/models/authorize", post(authorize))
         .route("/internal/models/complete", post(complete))
+        .route("/internal/models/telemetry", post(telemetry))
         .route("/internal/models/connections/enroll", post(enroll))
         .layer(DefaultBodyLimit::max(16_384))
         .layer(Extension(config))
@@ -279,6 +280,28 @@ async fn complete(
         ],
     )?;
     Ok(private(permits::complete(&state, &cfg, &args).await?))
+}
+
+async fn telemetry(
+    State(state): State<AppState>,
+    Extension(config): Extension<Option<config::Config>>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> AppResult<Response> {
+    let cfg = cfg(&config)?;
+    cfg.authenticate(&headers)?;
+    fields(
+        &args,
+        &[
+            "tenant_id",
+            "call_id",
+            "lease_id",
+            "connection_id",
+            "connection_revision",
+            "spans",
+        ],
+    )?;
+    Ok(private(permits::telemetry(&state, &cfg, &args).await?))
 }
 async fn enroll(
     State(state): State<AppState>,

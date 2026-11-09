@@ -505,8 +505,35 @@ pub(super) async fn complete(
         .await?;
     tx.commit().await?;
     crate::telemetry_http::model_call(&row, outcome);
-    crate::platform_telemetry::inference(outcome);
+    let created: DateTime<Utc> = row.get("created_at");
+    let duration = (Utc::now() - created).to_std().unwrap_or_default();
+    let terminal = match outcome {
+        "completed" => "success",
+        "cancelled" => "cancelled",
+        _ => "unknown",
+    };
+    crate::platform_telemetry::record_operation("inference", "model_call", terminal, "", duration);
     Ok(json!({"settled":true}))
+}
+
+pub(super) async fn telemetry(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1")
+        .bind(id(args, "call_id")?)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Forbidden)?;
+    binding(cfg, &row, args)?;
+    let spans = args["spans"].as_array().ok_or(AppError::Forbidden)?;
+    if !crate::telemetry_http::broker_inference(&row, spans)? {
+        return Err(AppError::Unavailable(
+            "Inference telemetry export is unavailable.".into(),
+        ));
+    }
+    Ok(json!({"accepted":true}))
 }
 
 fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
