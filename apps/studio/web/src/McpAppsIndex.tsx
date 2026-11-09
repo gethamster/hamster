@@ -187,8 +187,12 @@ function BotsTable() {
   </Table>;
 }
 
-/** A real proposal card with its parts numbered, and a legend naming them. The numbers follow the parts as the card
- * lays out, read from the card's own markup. */
+/** A marker's place in the gutter left of the card: level with its part's first line, and a slot further along when
+ * an earlier part shares that line. */
+const MARKER_STEP = 24;
+
+/** A real proposal card with its parts numbered in a gutter beside it, and a legend naming them. The numbers follow
+ * the parts as the card lays out, read from the card's own markup, and never cover it. */
 function Anatomy() {
   const surface = SURFACES.find(item => item.id === "decision")!;
   const state = surface.states.find(item => item.id === "proposal")!;
@@ -200,9 +204,9 @@ function Anatomy() {
       const frame = box.current?.querySelector("iframe");
       const parts = ANATOMY.map(part => frame?.contentDocument?.querySelector(part.selector)?.getBoundingClientRect());
       if (frame && parts.every(Boolean)) {
-        const base = box.current!.getBoundingClientRect();
-        const origin = frame.getBoundingClientRect();
-        const next = parts.map(rect => ({ top: Math.round(origin.top - base.top + rect!.top), left: Math.round(origin.left - base.left + rect!.left) }));
+        const offset = frame.getBoundingClientRect().top - box.current!.getBoundingClientRect().top;
+        const lines = parts.map(rect => Math.round(offset + rect!.top + Math.min(rect!.height / 2, 12)));
+        const next = lines.map((top, index) => ({ top, left: lines.slice(0, index).filter(other => Math.abs(other - top) < 12).length * MARKER_STEP }));
         setMarks(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
       }
       timer = window.setTimeout(measure, 500);
