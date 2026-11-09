@@ -24,6 +24,9 @@ pub struct GitHubApp {
     private_key: jsonwebtoken::EncodingKey,
     api: String,
     web: String,
+    /// `STUDIO_GITHUB_CALLBACK_URL`: one exact callback shared by many Studios,
+    /// which forwards GitHub's redirect to the Studio its `state` names.
+    callback: Option<String>,
     http: reqwest::Client,
 }
 
@@ -90,6 +93,7 @@ impl GitHubApp {
                 .unwrap_or_else(|| "https://github.com".into())
                 .trim_end_matches('/')
                 .to_owned(),
+            callback: callback_url(var("STUDIO_GITHUB_CALLBACK_URL"))?,
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(20))
                 .user_agent("hamster-system-studio")
@@ -133,6 +137,23 @@ impl GitHubApp {
             urlencode(state),
             urlencode(redirect)
         )
+    }
+
+    /// The `redirect_uri` for both authorization and the code exchange: the
+    /// shared callback when configured, else this Studio's own.
+    pub fn redirect_uri(&self, public_origin: &str) -> String {
+        redirect_uri(self.callback.as_deref(), public_origin)
+    }
+
+    /// A flow's `state`. With a shared callback it starts with this Studio's
+    /// host label, which is how the callback finds its way back here; a Studio
+    /// that is not `<label>.<callback host>` cannot be reached that way.
+    pub fn flow_state(&self, public_origin: &str, random: &str) -> AppResult<String> {
+        flow_state(self.callback.as_deref(), public_origin, random).ok_or_else(|| {
+            AppError::NotConfigured(
+                "STUDIO_GITHUB_CALLBACK_URL does not serve this installation's host.".into(),
+            )
+        })
     }
 
     fn jwt(&self) -> AppResult<String> {
@@ -573,6 +594,118 @@ fn unavailable() -> AppError {
 
 pub fn urlencode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// A shared callback is an exact HTTPS URL (loopback may use HTTP). GitHub
+/// sends the authorization code to it, so it carries no query or fragment.
+fn callback_url(value: Option<String>) -> anyhow::Result<Option<String>> {
+    let Some(value) = value else { return Ok(None) };
+    let url = url::Url::parse(&value)
+        .map_err(|_| anyhow::anyhow!("STUDIO_GITHUB_CALLBACK_URL must be a URL"))?;
+    anyhow::ensure!(
+        (url.scheme() == "https"
+            || (url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))))
+            && url.host_str().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "STUDIO_GITHUB_CALLBACK_URL must be an exact HTTPS URL without query or fragment"
+    );
+    Ok(Some(value))
+}
+
+fn redirect_uri(callback: Option<&str>, public_origin: &str) -> String {
+    match callback {
+        Some(callback) => callback.to_owned(),
+        None => format!(
+            "{}/api/v1/github/callback",
+            public_origin.trim_end_matches('/')
+        ),
+    }
+}
+
+/// This Studio's label when its public host is exactly `<label>.<callback host>`;
+/// without a shared callback the state is the random value alone.
+fn flow_state(callback: Option<&str>, public_origin: &str, random: &str) -> Option<String> {
+    let Some(callback) = callback else {
+        return Some(random.to_owned());
+    };
+    let host = url::Url::parse(public_origin)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    let domain = url::Url::parse(callback)
+        .ok()?
+        .host_str()?
+        .to_ascii_lowercase();
+    let label = host.strip_suffix(&format!(".{domain}"))?;
+    (!label.is_empty() && !label.contains('.')).then(|| format!("{label}.{random}"))
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+
+    const SHARED: &str = "https://tryhamster.dev/api/v1/github/callback";
+
+    #[test]
+    fn without_a_shared_callback_studio_keeps_its_own_redirect_and_plain_state() {
+        assert_eq!(
+            redirect_uri(None, "https://acme.tryhamster.dev/"),
+            "https://acme.tryhamster.dev/api/v1/github/callback"
+        );
+        assert_eq!(
+            flow_state(None, "https://acme.tryhamster.dev", "ab12").as_deref(),
+            Some("ab12")
+        );
+    }
+
+    #[test]
+    fn a_shared_callback_is_the_redirect_and_the_state_names_this_studio() {
+        assert_eq!(
+            redirect_uri(Some(SHARED), "https://acme.tryhamster.dev"),
+            SHARED
+        );
+        let state =
+            flow_state(Some(SHARED), "https://Acme.tryhamster.dev", "ab12").expect("tenant host");
+        assert_eq!(state, "acme.ab12");
+        assert_eq!(state.split_once('.'), Some(("acme", "ab12")));
+    }
+
+    #[test]
+    fn a_studio_the_shared_callback_cannot_route_back_to_gets_no_state() {
+        for origin in [
+            "https://tryhamster.dev",
+            "https://a.b.tryhamster.dev",
+            "https://acme.example.dev",
+            "https://acmetryhamster.dev",
+            "http://localhost:8080",
+            "not a url",
+        ] {
+            assert_eq!(flow_state(Some(SHARED), origin, "ab12"), None, "{origin}");
+        }
+    }
+
+    #[test]
+    fn the_shared_callback_must_be_an_exact_https_url() {
+        assert_eq!(callback_url(None).unwrap(), None);
+        assert_eq!(
+            callback_url(Some(SHARED.into())).unwrap().as_deref(),
+            Some(SHARED)
+        );
+        assert!(callback_url(Some("http://127.0.0.1:8080/api/v1/github/callback".into())).is_ok());
+        for invalid in [
+            "tryhamster.dev/api/v1/github/callback",
+            "http://tryhamster.dev/api/v1/github/callback",
+            "https://tryhamster.dev/api/v1/github/callback?next=x",
+            "https://tryhamster.dev/api/v1/github/callback#x",
+            "https://user@tryhamster.dev/api/v1/github/callback",
+        ] {
+            assert!(callback_url(Some(invalid.into())).is_err(), "{invalid}");
+        }
+    }
 }
 
 #[derive(Deserialize)]

@@ -85,6 +85,7 @@ async fn screenshots_are_stored_under_a_ref_and_shown_in_the_pull_request() {
         private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
         api: format!("http://{address}"),
         web: "https://github.com".into(),
+        callback: None,
         http: reqwest::Client::new(),
     };
     let reference = "refs/system/screenshots/thread";

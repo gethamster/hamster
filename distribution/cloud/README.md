@@ -66,7 +66,12 @@ projects and members link their GitHub accounts. Create the App with
 its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
-as a mounted `*_FILE`). All five are set together or not at all. The tenant
+as a mounted `*_FILE`). All five are set together or not at all. When one App
+serves many Studios under a shared domain, set `STUDIO_GITHUB_CALLBACK_URL` to the
+App's one exact callback: Studio then sends it as `redirect_uri` and prefixes each
+flow's `state` with its host label, and that callback redirects the browser to
+`https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
+matching on a domain that also serves previews or other application code. The tenant
 workspace also needs the `github-user` and `github-installation` provider
 profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
 other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import

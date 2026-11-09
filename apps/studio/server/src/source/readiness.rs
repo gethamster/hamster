@@ -100,7 +100,8 @@ pub(crate) async fn with_subscription(
 fn subscription_step(origin: &str) -> String {
     format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
 }
-const SUBSCRIPTION_STEP: &str = "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
+const SUBSCRIPTION_STEP: &str =
+    "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";

@@ -58,6 +58,7 @@ async fn only_final_merges_for_the_selected_repository_and_branch_are_observed()
         private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
         api: format!("http://{address}"),
         web: String::new(),
+        callback: None,
         http: reqwest::Client::new(),
     };
     let repository = Repository {
