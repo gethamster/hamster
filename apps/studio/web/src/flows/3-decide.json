@@ -181,6 +181,17 @@
                 "rationale": "",
                 "proposedBy": null,
                 "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000104"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000105",
+                "path": "decisions/05.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000105"
               }
             ]
           }
@@ -208,9 +219,9 @@
       ],
       "given": "the Frankfurt hold is accepted, and Priya's Claude has the Tessera connector with no tool allowed yet",
       "when": "Priya asks Claude \"Use the Tessera connector. What did we decide about rollback for the Frankfurt cutover?\"",
-      "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
+      "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio and Show more, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
       "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
-      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the rule is listed once per bot that saved it."
+      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the card shows the same rule in three rows, with a fourth behind Show more, because each bot saved its own copy."
     }
   ]
 }
