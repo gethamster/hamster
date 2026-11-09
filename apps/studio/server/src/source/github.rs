@@ -33,16 +33,30 @@ pub(crate) struct Selected {
     pub(crate) base_branch: Option<String>,
 }
 
-/// `PUT .../projects/{project}/repositories`: [`replace`] as the signed-in member.
+/// `PUT .../projects/{project}/repositories`: [`replace`] as the signed-in member. A choice
+/// made here, outside the chat, tells the member's agent through `setup.updated`.
 pub(super) async fn select(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Selection>,
 ) -> AppResult<Json<Value>> {
-    replace(&state, user.user_id, org, project, input.repositories)
-        .await
-        .map(Json)
+    let saved = replace(&state, user.user_id, org, project, input.repositories).await?;
+    let detail = saved["repositories"]
+        .as_array()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let member = user.user_id;
+    tokio::spawn(async move {
+        crate::system_mcp::setup::notify(&state, member, "repositories", true, &detail).await;
+    });
+    Ok(Json(saved))
 }
 
 /// Replace a project's repositories, as `actor` with `manage_org`. Every one must come

@@ -129,7 +129,7 @@ The project's connected repositories and their base branches. Chief can research
 with the conversation's permissions, and threads can check them out as needed. An
 organization admin connects source in Studio at `studioUrl` and can also choose GitHub
 repositories here. Each member connects their own coding subscription (Claude Code or
-Codex) to run coding sessions. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App.
+Codex) to run coding sessions. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
