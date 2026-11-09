@@ -625,7 +625,9 @@ async fn metered_stream(
             state.observation.polling();
             let part = tokio::select! {part=state.inner.next()=>part,_=state.abort.cancelled()=>Some(Err(ModelError::Aborted))};
             let content = matches!(&part, Some(Ok(ModelStreamPart::TextDelta { delta, .. })) if !delta.is_empty());
-            state.observation.received(content);
+            if part.is_some() {
+                state.observation.received(content);
+            }
             if part.is_none() {
                 state.observation.outcome("incomplete");
             }
@@ -663,6 +665,7 @@ async fn metered_stream(
                     // Finish settles observed bytes even when token usage is unknown.
                     let mut receipt = json!({"scope":state.scope,"callId":state.call_id,"outputBytes":state.bytes});
                     if let Some(usage) = usage {
+                        state.observation.usage(&usage);
                         let Some(tokens) = token_receipt(&usage) else {
                             state.ended = true;
                             return Some((

@@ -540,7 +540,7 @@ pub async fn native_tools(
         "signals_investigate",
         "signals.investigate",
         Signals,
-        "Claim one scoped investigation, query read-only ClickStack tools, or record an evidence-backed result. Preserve operation IDs across retries. This capability cannot initiate repairs or releases."
+        "Claim one scoped investigation, query read-only ClickStack tools, read grouped error diagnostics with action errors and payload filters (start, end, scope, environment, service, operation, fingerprint, cohort, track, code, cursor), or record an evidence-backed result. Preserve operation IDs across retries."
     );
     tool!(
         SignalsInspect,

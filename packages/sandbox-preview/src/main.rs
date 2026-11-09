@@ -1,12 +1,18 @@
 use anyhow::bail;
 use std::{path::PathBuf, time::Duration};
 use system_sandbox_preview::{App, config::Config, control_router, public_router};
+use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+        )
+        .with(platform_telemetry::ErrorLayer)
         .init();
+    platform_telemetry::start("sandbox-preview");
     // The JSON file serves hosted cohorts and standalone installs; a tenant
     // namespace's own preview reads the runtime env it shares with the agent.
     let config = match std::env::var_os("SANDBOX_PREVIEW_CONFIG") {

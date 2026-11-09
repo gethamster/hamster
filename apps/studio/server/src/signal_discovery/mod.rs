@@ -409,6 +409,7 @@ pub(crate) async fn confine(
             "context"
                 | "model.selection"
                 | "telemetry.inference"
+                | "telemetry.agent"
                 | "budget.policy"
                 | "budget.reserve"
                 | "budget.settle"

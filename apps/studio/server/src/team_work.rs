@@ -30,7 +30,7 @@ mod validation;
 // SKIP LOCKED can select another thread, never a later message of the same thread.
 /// Why `team.retry` ended a thread's failed session.
 const SESSION_FAILED: &str = "session_failed";
-const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
+const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
 /// budget, or their authority or session needed the reconciliation a retry performs.
@@ -1434,6 +1434,15 @@ async fn minion_binding(
 /// Replay-safe dispatch uses the owning conversation's persisted delivery IDs.
 /// A worker holds a database lock across admission; a crash releases it for exact replay.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
+    let started = std::time::Instant::now();
+    let result = dispatch_one_observed(state).await;
+    if !matches!(&result, Ok(false)) {
+        crate::platform_telemetry::result("delivery", "dispatch_one", started.elapsed(), &result);
+    }
+    result
+}
+
+async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     let row = sqlx::query(NEXT_DELIVERY).fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
@@ -1481,6 +1490,16 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             Err(error) => return Err(error),
         }
     }
+    let queued_at: chrono::DateTime<chrono::Utc> = row.get("next_attempt_at");
+    crate::platform_telemetry::record_operation(
+        "delivery",
+        "queue.delay",
+        "success",
+        "",
+        (chrono::Utc::now() - queued_at)
+            .to_std()
+            .unwrap_or_default(),
+    );
     let result = async {
         let grant_id = row.get("grant_id");
         let guard = agent_access::operation_guard(state, grant_id).await?;
@@ -1603,6 +1622,15 @@ async fn record_transient_failure(
 /// Background reconciliation projects lifecycle only; private event bodies stay private.
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
+    let started = std::time::Instant::now();
+    let result = reconcile_one_observed(state).await;
+    if !matches!(&result, Ok(false)) {
+        crate::platform_telemetry::result("delivery", "reconcile_one", started.elapsed(), &result);
+    }
+    result
+}
+
+async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     workspace::idle_one(state).await?;
     // Studio promotes asked suspensions and suspends a thread its runtime left running.
     if let Err(error) = minion::idle_one(state).await {

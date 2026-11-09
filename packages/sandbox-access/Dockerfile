@@ -3,6 +3,7 @@ ARG RUNTIME_IMAGE
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
 COPY packages/identity ./packages/identity
+COPY packages/platform-telemetry ./packages/platform-telemetry
 COPY packages/provider-library ./packages/provider-library
 COPY packages/sandbox-access ./packages/sandbox-access
 COPY packages/sandbox-credential-relay ./packages/sandbox-credential-relay

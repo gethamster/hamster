@@ -150,6 +150,7 @@ pub fn router(app: App) -> Router {
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
+        .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
 }
 
@@ -158,6 +159,16 @@ pub fn router(app: App) -> Router {
 pub struct ApiError(pub axum::http::StatusCode, pub &'static str);
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
+        platform_telemetry::failure(
+            if self.0.is_server_error() {
+                "platform_error"
+            } else {
+                "rejected"
+            },
+            self.1,
+            "sandbox-access",
+            self.1,
+        );
         (
             self.0,
             axum::Json(serde_json::json!({"error":{"code":self.1,"message":self.1}})),

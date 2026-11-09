@@ -634,13 +634,15 @@ async fn reserve_and_send(
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
+    let traceparent = observation.traceparent();
     let remote: SharedModel = match model.provider() {
         "openrouter.chat" | "tuara.chat" => {
             let provider = model.provider().trim_end_matches(".chat");
             let mut remote = OpenAiChatModel::new(model.model_id(), auth)
                 .with_provider(model.provider(), provider)
                 .with_base_url(format!("{}/{provider}/v1", config.url))
-                .with_http_client(client);
+                .with_http_client(client)
+                .with_header("traceparent", traceparent.clone());
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -652,7 +654,8 @@ async fn reserve_and_send(
         "openai.responses" => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
-                .with_http_client(client);
+                .with_http_client(client)
+                .with_header("traceparent", traceparent.clone());
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -664,7 +667,8 @@ async fn reserve_and_send(
         "anthropic.messages" => {
             let mut remote = AnthropicModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/anthropic/v1", config.url))
-                .with_http_client(client);
+                .with_http_client(client)
+                .with_header("traceparent", traceparent.clone());
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",
@@ -676,7 +680,8 @@ async fn reserve_and_send(
         "google.vertex.chat" => {
             let mut remote = GoogleModel::new(model.model_id(), auth)
                 .with_vertex_base_url(format!("{}/google/v1", config.url))
-                .with_http_client(client);
+                .with_http_client(client)
+                .with_header("traceparent", traceparent.clone());
             if !config.service.is_empty() {
                 remote = remote.with_header(
                     "x-model-service-authorization",

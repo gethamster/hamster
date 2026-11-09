@@ -203,7 +203,7 @@ async fn admit(
             }
         })?;
     lease.selected_provider = lease.provider_credential.is_some();
-    timing.bind(&lease);
+    timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {
         validate_lease(&lease, &tenant, route, &request, bytes.len())
@@ -320,9 +320,11 @@ async fn admit(
         // with no refreshed credential) failed, so it settles as failed and needs no
         // reconciliation.
         if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            timing.failure("unknown", "upstream_outcome_unknown");
             stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
             return Err(Denied::OutcomeUnknown);
         }
+        timing.failure("failed", "upstream_unavailable");
         stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
         return Err(StatusCode::BAD_GATEWAY.into());
     };
@@ -340,9 +342,11 @@ async fn admit(
         let answered_success = response.status().is_success();
         drop(response);
         if answered_success {
+            timing.failure("unknown", "invalid_stream");
             stream::complete(&tenant, &lease, Outcome::Unknown, 0, None).await;
             return Err(Denied::OutcomeUnknown);
         }
+        timing.failure("failed", "provider_error");
         stream::complete(&tenant, &lease, Outcome::Failed, 0, None).await;
         return Err(StatusCode::BAD_GATEWAY.into());
     }

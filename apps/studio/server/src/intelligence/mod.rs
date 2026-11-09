@@ -206,6 +206,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
         "context"
             | "model.selection"
             | "telemetry.inference"
+            | "telemetry.agent"
             | "budget.reserve"
             | "budget.policy"
             | "budget.settle"
@@ -700,6 +701,19 @@ async fn native_operation(
         return Ok(Json(
             serde_json::to_value(context).map_err(anyhow::Error::from)?,
         ));
+    }
+    if input.capability == "telemetry.agent" {
+        crate::telemetry_http::native_agent(
+            &context,
+            &claims.session_id,
+            crate::team_work::minion::requested_binding(&headers)?,
+            minion.is_some(),
+            input.arguments,
+        )?;
+        if let Some(guard) = guard {
+            guard.commit().await?;
+        }
+        return Ok(Json(serde_json::json!({"accepted":true})));
     }
     if input.capability == "telemetry.inference" {
         crate::telemetry_http::native_inference(
