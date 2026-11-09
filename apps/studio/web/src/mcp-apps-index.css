@@ -374,10 +374,14 @@
   height: calc(2 * var(--space-12));
 }
 
-/* Vocabulary: each word as the pill or buttons that say it, its meaning muted beside it. */
+/* Section labels here start on the content's edge, not a card's inset. */
+.mcp-index-sections-wide .settings-section-header {
+  padding-inline: 0;
+}
+/* Vocabulary: each word as the pill or buttons that say it, its meaning muted beside it at one fixed offset. */
 .mcp-index-vocabulary {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: 12.5rem minmax(0, 1fr);
   align-items: center;
   gap: var(--space-3) var(--space-6);
   margin: 0;
