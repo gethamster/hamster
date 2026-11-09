@@ -26,12 +26,12 @@
       "name": "Grok Bot",
       "has": {
         "cards": {
-          "value": "No",
-          "note": "Text only: it registers as Cursor over a loopback callback, so it is unpinned."
+          "value": "Unknown",
+          "note": "Registers through Cursor’s web callback, which pins it as Cursor, a card host, so it is offered the card tools. Whether Grok draws them is unproven."
         },
         "approve": {
-          "value": "No",
-          "note": "Card actions need a pinned host. It can record a decision asked for in chat, never submit or merge."
+          "value": "Unknown",
+          "note": "Pinned, so card actions are offered; they need Grok to draw the card. Never run."
         },
         "events": {
           "value": "Yes",
@@ -43,7 +43,7 @@
         },
         "signup": {
           "value": "Yes in docs",
-          "note": "Registers dynamically as Cursor. Never run; consent pages call it “Cursor”, marked Unverified."
+          "note": "Registers dynamically through Cursor’s web callback; consent pages call it “Cursor”, marked Unverified. Never run."
         }
       }
     },
@@ -93,7 +93,7 @@
         },
         "signup": {
           "value": "Partly",
-          "note": "OAuth works, but there is no Checkout or billing link, only info pages."
+          "note": "OAuth works for both. ChatGPT gets only information pages instead of Checkout; Codex’s client metadata is not ChatGPT, so it gets the real Checkout link."
         }
       }
     },

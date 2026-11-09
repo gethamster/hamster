@@ -69,6 +69,7 @@
             "page": "tryhamster.dev (oss-dashboard)",
             "title": "Create your account",
             "elements": [
+              "From Sign in · Create an account",
               "Name",
               "Email · lena.okafor@tessera.dev",
               "Password · at least 12 characters, plus a symbol if the policy says so"
@@ -79,7 +80,7 @@
           }
         }
       ],
-      "given": "Grok Bot's create_instance returned 401 and Lena opened its sign-in link",
+      "given": "Grok Bot's create_instance returned 401, its OAuth flow opened the dashboard's Sign in page, and Lena clicked Create an account",
       "when": "she registers with her name and lena.okafor@tessera.dev",
       "then": "within 60 seconds a verification code arrives and the page asks for it",
       "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request",
@@ -107,8 +108,8 @@
       ],
       "given": "Lena registered and holds the emailed code",
       "when": "she opens the emailed link and presses Verify email",
-      "then": "she lands on the consent page for Grok Bot's request without entering her password again",
-      "falsifier": "she must sign in again, or the consent page is for a different request",
+      "then": "the page says \"Email verified. Sign in to continue.\" and, once she signs in again, she lands on the consent page for Grok Bot's request",
+      "falsifier": "signing in loses Grok Bot's request, or the consent page is for a different request",
       "friction": "Asks for the password again right after she made it; verifying should finish the sign-in."
     },
     {
@@ -135,8 +136,8 @@
       ],
       "given": "Lena is signed in and verified on the consent page for Grok Bot's request",
       "when": "she ticks the terms and presses Approve",
-      "then": "within 60 seconds Grok Bot's next account call succeeds as Lena, and an organization named for her exists",
-      "falsifier": "the call still returns 401, an instance exists before funding, or a second Approve creates a second organization",
+      "then": "within 60 seconds Grok Bot's next account call succeeds as Lena",
+      "falsifier": "the call still returns 401, an instance exists before funding, or a second Approve is not refused with \"This request was already decided.\"",
       "friction": "Shows Grok Bot as \"Cursor · Unverified\" with a separate terms checkbox; name it Grok Bot and let Approve accept the terms."
     },
     {
@@ -148,7 +149,7 @@
           "chat": [
             {
               "from": "bot",
-              "text": "To start the instance, save a card. It costs nothing now and earns $15 of starter credit: <link>"
+              "text": "To start the instance, save and verify a card. There’s no payment, and eligible accounts receive $15 starter credit: <link>"
             }
           ]
         },
@@ -168,10 +169,10 @@
           }
         }
       ],
-      "given": "Lena's organization has no funds and Grok Bot gave her the payment link",
+      "given": "Grok Bot's first create_instance made \"Lena Okafor's organization\" with no funds and returned a save-card link",
       "when": "she saves a card on the Stripe page",
       "then": "within 60 seconds Grok Bot reports $15 starter credit and that nothing was charged",
-      "falsifier": "her card is charged, the credit isn't $15, or a retry or a second card grants another $15",
+      "falsifier": "her card is charged, the credit isn't $15, or the same card or person earns a second $15",
       "friction": "Saving the card is a second browser visit; open Checkout straight after Approve."
     },
     {
@@ -183,15 +184,15 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Tessera’s instance is ready at tessera.tryhamster.dev: your own instance, on Micro, drawing from your $15 credit. Want me to connect to it? Its MCP URL is tessera.tryhamster.dev/mcp."
+              "text": "Tessera’s instance is up at tessera.tryhamster.dev, on Micro, drawing from your $15 credit. Shall I connect to it? Its MCP URL is tessera.tryhamster.dev/mcp."
             }
           ]
         }
       ],
       "given": "Lena's organization holds the starter credit",
       "when": "Grok Bot calls create_instance with slug \"tessera\"",
-      "then": "within 1 minute Grok Bot shows tessera.tryhamster.dev and its MCP URL, and Chief on that instance can answer one ask",
-      "falsifier": "no ready instance within 1 minute, a retry creates a second instance, or Chief has no models"
+      "then": "Grok Bot polls get_instance until ready is true, then shows tessera.tryhamster.dev and its MCP URL without calling it ready",
+      "falsifier": "a retry creates a second instance, or Grok Bot says it is ready before read on \"/\" works on the instance"
     },
     {
       "title": "Sign in to Tessera and connect Grok Bot",
@@ -210,10 +211,10 @@
           "wireframe": {
             "page": "tessera.tryhamster.dev (Studio)",
             "title": "Connect Cursor",
-            "pill": "Unverified agent",
             "elements": [
-              "Sign in · Email, Password, passkey (when signed out)",
-              "“You don’t have a project yet.” · Project name: Tessera",
+              "Sign in · Continue with Hamster (when signed out)",
+              "“Unverified agent. This app registered itself; this installation has not verified its name.”",
+              "“You don’t have a project yet.” · Project name: Workspace, which Lena changes to Tessera",
               "Project picker"
             ],
             "actions": [
@@ -225,7 +226,7 @@
       ],
       "given": "tessera.tryhamster.dev is ready and Lena is its owner, signed in to the dashboard",
       "when": "she approves Grok Bot on the instance's consent page",
-      "then": "Grok Bot's read of \"/\" returns the Tessera project, without Lena entering a password on the instance",
+      "then": "Grok Bot's read of \"/\" returns the ontology, the updates offer and the \"Setup still missing\" note, without Lena entering a password on the instance",
       "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
       "friction": "A second consent, maybe a third sign-in and a project to name; the instance should trust the dashboard sign-in and create the project itself."
     },
@@ -246,16 +247,15 @@
             },
             {
               "from": "bot",
-              "text": "Create a webhook routine named Supabuild, then I’ll save its URL."
+              "text": "Done. I made a webhook routine named Supabuild, and Supabuild updates now come to this chat."
             }
           ]
         }
       ],
       "given": "Lena's Grok Bot is connected with no webhook",
       "when": "she answers \"Yes\" to the updates question",
-      "then": "Studio's test event reaches her Grok routine, and read help reports the webhook and asks no more",
-      "falsifier": "the test event fails, or the question is asked again after her answer",
-      "friction": "She has to create a Grok routine herself; one \"yes\" should set it up."
+      "then": "Grok Bot makes the routine itself, Studio's test event reaches it, and read help reports the webhook and asks no more",
+      "falsifier": "the test event fails, or the question is asked again after her answer"
     },
     {
       "title": "Save Tessera's first rule",
