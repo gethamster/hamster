@@ -12,6 +12,11 @@ ARG SOURCE=bundles
 
 FROM rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 AS base
 ENV RUSTUP_TOOLCHAIN=1.99.0
+# A build host may reach the internet only through HTTP(S)_PROXY (Foundry's Kata
+# build guests do). curl, cargo, go and uv honor it; Node's fetch (corepack's pnpm and
+# yarn downloads) does only with this set. It changes nothing without a proxy, and the
+# runtime images start from `os`, so they never inherit it.
+ENV NODE_USE_ENV_PROXY=1
 WORKDIR /src
 
 FROM base AS source-checkout
