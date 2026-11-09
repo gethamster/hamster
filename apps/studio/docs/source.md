@@ -150,9 +150,10 @@ When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
 `GET .../source/our-git/available` (organization administration). Choose
 repositories and their base branches, then save the selection. Studio enrolls
-any newly selected repository with installation access. **Connect by name** and
-**Connect repository** (with a delivery token) remain for repositories the
-listing does not show.
+any newly selected repository with installation access, and **Create
+repository** creates a new one. Administrators can still enroll a repository
+directly through `POST .../source/our-git` (with a delivery token) or
+`POST .../source/our-git/installation`.
 
 ## Commit authorship
 

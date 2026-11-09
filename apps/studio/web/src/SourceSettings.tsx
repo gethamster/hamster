@@ -45,12 +45,11 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
 }
 
 function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:()=>Promise<Source>}) {
- const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
- const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
- const [installationAccess,setInstallationAccess]=useState(false);
+ const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'create'|null>(null);
+ const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
  const [editing,setEditing]=useState(false);
- // A retried connection of the same repository and branch keeps its operation identity.
+ // A retried enrollment of the same repository and branch keeps its operation identity.
  const operations=useRef(new Map<string,string>());
  const enrollment=!!data.ourGitAvailable&&!!data.ourGitEnrollmentAvailable;
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
@@ -63,8 +62,8 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
   await refresh();
   setNotice('Repository connected.');
  }
- async function enroll(fullName:string,baseBranch:string,installation:boolean,operationId:string){
-  const result=await request<{repositoryId:string}>(path(org,project)+'/our-git'+(installation?'/installation':''),{method:'POST',body:JSON.stringify({operationId,fullName,baseBranch,...(!installation?{token}:{})})});
+ async function enroll(fullName:string,baseBranch:string,operationId:string){
+  const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/installation',{method:'POST',body:JSON.stringify({operationId,fullName,baseBranch})});
   return result.repositoryId;
  }
  async function save(chosen:PickedRepository[]){
@@ -78,7 +77,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
     const key=`${pick.key}@${pick.branch}`;
     const operationId=operations.current.get(key)??crypto.randomUUID();
     operations.current.set(key,operationId);
-    repositoryIds.push(await enroll(pick.key,pick.branch,true,operationId));
+    repositoryIds.push(await enroll(pick.key,pick.branch,operationId));
    }
   }
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
@@ -86,12 +85,11 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
   setEditing(false);
   setNotice('Repositories saved.');
  }
- async function connect(){await choose(await enroll(name,branch,installationAccess,operation));setToken('');setForm(null);setOperation(crypto.randomUUID());}
  async function createRepository(input:Creation){
   try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
   catch(error){await refresh().catch(()=>{});throw error;}
  }
- function openForm(next:'connect'|'create',installation=false){setForm(next);setEditing(false);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
+ function openForm(next:'create'){setForm(next);setEditing(false);setName('');setBranch('main');setOperation(crypto.randomUUID());}
  if(!data.ourGitAvailable)return <SettingsStatus label="Our Git" description="Not configured" />;
  const current=data.provider==='our_git'?data.repositories:[];
  // Connected repositories (by name, with the branch they were connected on) and the rest the installation can see.
@@ -108,17 +106,11 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
   {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
-  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
+  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}</div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></div>
-  </form>}
-  {form==='connect'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(connect)}}>
-   <Field label="Repository"><Input required placeholder="owner/repository" value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></Field>
-   <Field label="Base branch"><Input required value={branch} onChange={e=>setBranch(e.target.value)} disabled={busy}/></Field>
-   {!installationAccess&&<Field label="Delivery access token"><Input required type="password" autoComplete="new-password" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>}
-   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Connect and use repository</Button></div>
   </form>}
  </div>;
 }
