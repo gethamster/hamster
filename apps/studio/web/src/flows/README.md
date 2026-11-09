@@ -23,4 +23,6 @@ A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction? 
 - `given`, `when`, `then` and `falsifier` are the step's one scenario, one line each.
 - `friction` is one sentence naming a real gap in the journey and its fix. Leave it out otherwise. It is our note on the journey, shown under the scenario and never in the copied Gherkin.
 
+A step that has been run live shows what the run observed, verbatim: the bot's words, the card or page text, and its Given, When and Then. A step not yet run live is derived from the code, and a live run replaces it once it reaches that step. `bots.json` records what each host did in the latest live run.
+
 `npm test` checks every file; `npm run test:dev-components` renders every step in Chrome.
