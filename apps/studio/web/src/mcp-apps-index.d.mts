@@ -31,20 +31,20 @@ export type ChatTurn = { from: "person" | "bot"; text: string };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
 export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
-/** Max's Given-When-Then: the starting state, the one action, the observable outcome, and what would prove it false. */
+/** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
 export type FlowStep = Scenario & {
   title: string;
   who: string;
   /** The bot the person is in; absent when they're in a browser. */
   bot?: Bot;
-  /** One screen, or two stacked where the step honestly shows both (a chat turn, then the card it returns). */
+  /** One screen, or two stacked where the step shows both (a chat turn, then the card it returns). */
   screens: StepScreen[];
   /** A real gap, in one sentence: the problem and the fix. */
   friction?: string;
 };
-/** A journey, Max's way: the story in one line, the scenario the whole flow must make true (`done`), then a scenario
- * per step. */
+/** A flow as a Gherkin Feature: the story in one line, the scenario the whole flow must make true (`done`), then a
+ * scenario per step. */
 export type Flow = { id: string; title: string; story: string; done: Scenario; steps: FlowStep[] };
 
 /** `flow` is "" for the canvas of every flow; `step` counts from 1. */

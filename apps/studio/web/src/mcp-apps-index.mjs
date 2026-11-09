@@ -1,6 +1,6 @@
-// Studio's MCP Apps index: every card surface the view draws, each state it can be in, and the cards' words. The
-// flows are data files in src/flows. The flows and the MCP canvas read this one
-// registry, so a state is data handed to the real view, never a second copy of a card. Fixture names are files in
+// Studio's MCP Apps index: every card surface the view draws, each state it can be in, the cards' words, and a
+// flow's Gherkin. The flows are data files in src/flows. The flows and the MCP canvas read this one registry, so a
+// state is data handed to the real view, never a second copy of a card. Fixture names are files in
 // src/mcp-apps/fixtures, the results the card harness (tests/chatgpt-app.browser.mjs) serves too. The house rules
 // live in src/mcp-apps/AGENTS.md.
 

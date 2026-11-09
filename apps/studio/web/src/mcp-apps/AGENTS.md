@@ -2,7 +2,7 @@
 
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
 `cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
-(`../McpAppsIndex.tsx`, `../mcp-apps-index.mjs`). Server paths below are relative to
+(`../McpAppsIndex.tsx`, `../McpAppsIndexWeb.tsx`, `../mcp-apps-index.mjs`, `../flows`). Server paths below are relative to
 `apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
 `source/`.
 
@@ -69,7 +69,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   [`../mcp-apps-cards.mjs`](../mcp-apps-cards.mjs); reuse a word there before adding one.
 - **The index shows our bare card and never imitates host chrome.** Host chrome (titles, expand, the fullscreen
   frame) and fonts are drawn by ChatGPT and Claude, differ per host and change without us, so the index sends the
-  view no host styling and draws no frame (`../McpAppCard.tsx`). The real host look is checked in the hosts.
+  view no host styling and draws no host frame around a card (`../McpAppCard.tsx`); a flow step's bordered frame only
+  says where the person is. The real host look is checked in the hosts.
 - **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
   resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
@@ -90,7 +91,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen.
 - One block gap (`--space-3`) between stacked blocks and `--space-4` card padding.
 - The title follows the host's type; two weights inline; no underline at rest.
-- One text scale on tokens and a 4px grid, no raw px, text at least 12px.
+- One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
 - Images live in the card as widget-only data, never as a URL for the model.
 - No fake affordances, empty containers or helper text that repeats the heading.
@@ -125,7 +126,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
 ## Keeping the flows true
 
 The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass ("Copy as Gherkin" on the page gives the whole `.feature`). Swap a wireframe or missing screen for the real one once it exists.
-`apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier.
+`apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier. After a page change, run `npm --prefix apps/studio/web run test:dev-components`.
 
 Link to the flow files from docs and reviews; never copy their text, which goes stale.
 
@@ -140,7 +141,7 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
   descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
-  short actions; a card's own `title` is its surface's noun (`SURFACES` `name`), and `open_decisions` keeps its
+  short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
   `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.
