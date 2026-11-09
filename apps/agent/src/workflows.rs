@@ -234,6 +234,7 @@ pub enum SignalsInvestigationAction {
     Claim,
     Query,
     Complete,
+    Errors,
 }
 
 #[cfg(test)]
