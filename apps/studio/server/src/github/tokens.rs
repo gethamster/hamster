@@ -131,21 +131,46 @@ pub async fn delete_member(member: Uuid, organization: Uuid) -> AppResult<()> {
     }
 }
 
+/// Outcome of waiting out a sandbox that still lists the member credential.
+pub(super) enum MemberRelease {
+    /// The gateway credential is gone.
+    Removed,
+    /// A new `member_github_accounts` row appeared. The credential was left
+    /// in place, and the caller must not write the previous row back.
+    Relinked,
+}
+
 /// Delete after thread sandboxes have released the provider. OpenShell refuses
 /// the delete while any sandbox still lists it.
-pub(super) async fn delete_member_released(member: Uuid, organization: Uuid) -> AppResult<()> {
+pub(super) async fn delete_member_released(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+    organization: Uuid,
+) -> AppResult<MemberRelease> {
     // The owner reconciles a running sandbox on its 30s check, then detaches.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
     loop {
+        // Reconnect saves the new token before it inserts the row. Once that
+        // row is visible, a delete would remove the new token and leave the
+        // account pointing at nothing.
+        if account_relinked(pool, member).await? {
+            tracing::info!(%member, "GitHub account was linked again; leaving the new credential");
+            return Ok(MemberRelease::Relinked);
+        }
         match delete_member(member, organization).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => return Ok(MemberRelease::Removed),
             Err(error) if credential_attached(&error) && tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
             Err(error) => {
+                if account_relinked(pool, member).await? {
+                    tracing::info!(%member, "GitHub account was linked again; leaving the new credential");
+                    return Ok(MemberRelease::Relinked);
+                }
                 // The normal-gateway reference may already be gone while the
                 // primary secret remains. Put the reference back so a retry
-                // still resolves.
+                // still resolves. This replaces an existing provider's
+                // credential, so it must not run after a reconnect.
                 if let Ok(access) = access() {
                     if let Err(repair) = access
                         .mirror_shared(
@@ -170,6 +195,15 @@ pub(super) async fn delete_member_released(member: Uuid, organization: Uuid) -> 
             }
         }
     }
+}
+
+async fn account_relinked(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
+    let linked: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM member_github_accounts WHERE user_id=$1)")
+            .bind(member)
+            .fetch_one(pool)
+            .await?;
+    Ok(linked)
 }
 
 /// When each project's installation token was last written to expire.
