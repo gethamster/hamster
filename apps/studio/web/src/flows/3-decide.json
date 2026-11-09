@@ -71,14 +71,33 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "card": "decision/accepted-here"
+          "card": "decision/proposal",
+          "data": {
+            "document.title": "Pause EU-Frankfurt rollout during Resolve week",
+            "document.rationale": "",
+            "links.outgoing": [],
+            "proposedBy.at": "2026-11-09T21:49:36Z"
+          }
+        },
+        {
+          "card": "decision/accepted",
+          "data": {
+            "document.title": "Pause EU-Frankfurt rollout during Resolve week",
+            "document.rationale": "",
+            "links.outgoing": [],
+            "links.backlinks": [],
+            "receipts.0.actor": "Marcus Rodriguez",
+            "receipts.0.at": "2026-11-09T21:51:49Z",
+            "receipts.0.channel": "mcp-app",
+            "receipts.0.rationale": ""
+          }
         }
       ],
-      "given": "Marcus holds approve and his card shows Jordan's proposal",
+      "given": "Marcus holds approve, and on \"Yes, open the decision card.\" ChatGPT opened Jordan's proposal as a decision card with a Proposal pill and Accept and Reject",
       "when": "Marcus presses Accept",
-      "then": "the card shows Accepted guidance with Marcus Rodriguez as decider and a read returns one receipt naming Marcus at the reviewed revision",
+      "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept",
-      "friction": "The card says Accept and Studio says \"Use as guidance\" for the same act; use one word."
+      "friction": "Under the card, ChatGPT says \"Open the Frankfurt rollout decision card in Studio. Hamster returned the proposal as open, but the card didn't render here.\", though the card rendered and Accept worked."
     },
     {
       "title": "Jordan hears it was accepted",
