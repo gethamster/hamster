@@ -180,7 +180,7 @@ pub(super) async fn callback(
     {
         let state = state.clone();
         let member = user.user_id;
-        let detail = detail.to_owned();
+        let detail = failure_detail(detail);
         tokio::spawn(async move {
             crate::system_mcp::setup::notify(&state, member, "github", false, &detail).await;
         });
@@ -192,6 +192,17 @@ pub(super) async fn callback(
         });
     }
     Redirect::to(&location).into_response()
+}
+
+/// What the person's agent tells them after a failed connect: the next step, not a code.
+fn failure_detail(code: &str) -> String {
+    match code {
+        "not-installed" => "The GitHub App is not installed on any account this GitHub user can access. Install it with installUrl first, then open a new redirectUrl from update github/installations.",
+        "expired" => "The connect link was already used or expired (it works once, for 10 minutes). Get a new one with update github/installations.",
+        "forbidden" => "This GitHub user cannot access that installation, or the member is not an organization admin.",
+        _ => "GitHub did not finish connecting. Get a new link with update github/installations and try again.",
+    }
+    .to_owned()
 }
 
 /// Whether the callback's flow belongs to an organization's installations.

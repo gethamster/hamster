@@ -209,7 +209,7 @@ A new connection starts with `read /`. While it cannot hear events yet, `read /`
 `read help` both return a `suggestion`: ask the person its `ask` one time, then follow it.
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the person asks it
-to watch. Any other client, such as a Grok routine or a Cursor automation, gets events
+to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
 ## github
@@ -263,6 +263,7 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `invalid_input` | A missing body or key, a malformed ID, or an unknown query name | Fix what `message` names. |
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
+| `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |

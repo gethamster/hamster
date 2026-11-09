@@ -130,7 +130,7 @@ fn executable(setting: &str, fallback: &str) -> AppResult<PathBuf> {
     path.and_then(|path| path.canonicalize().ok())
         .filter(|path| runnable(path))
         .ok_or_else(|| {
-            unavailable(&format!(
+            AppError::NotConfigured(format!(
                 "Install {fallback} on this System host to sign in."
             ))
         })
@@ -809,7 +809,7 @@ async fn ensure_pinned_claude(binary: &Path, directory: &Path) -> AppResult<()> 
         return Ok(());
     }
     tracing::warn!(binary = %binary.display(), version, pin, "Hosted Claude sign-in refused an unpinned client");
-    Err(AppError::Unavailable(format!(
+    Err(AppError::NotConfigured(format!(
         "Hosted Claude sign-in needs Studio's pinned Claude {pin}. Point SYSTEM_CLAUDE_BINARY at it on this System host."
     )))
 }
@@ -1203,7 +1203,7 @@ mod claude_tests {
         std::fs::write(&fake, script.replace(&pinned, "'0.0.0 (Claude Code)'")).unwrap();
         let refused = claude(fake.clone(), true, CODE_TIMEOUT).await.err();
         assert!(
-            matches!(&refused, Some(AppError::Unavailable(message)) if message.contains(claude_pin())),
+            matches!(&refused, Some(AppError::NotConfigured(message)) if message.contains(claude_pin())),
             "{refused:?}"
         );
         // A local sign-in takes the loopback link and reads no paste-code screen.

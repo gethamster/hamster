@@ -485,7 +485,7 @@ pub(super) fn result(structured: Value, error: bool) -> Value {
 }
 
 pub(super) fn error(code: &str, status: u16, message: &str, recovery: &str) -> Value {
-    json!({"error":{"code":code,"status":status,"message":message,"retryable":status >= 500,"recovery":recovery}})
+    json!({"error":{"code":code,"status":status,"message":message,"retryable":status >= 500 && status != 501,"recovery":recovery}})
 }
 
 /// A refusal for a path or verb that doesn't exist: what is allowed there, and the part of
@@ -639,7 +639,7 @@ pub(super) fn failure(error: AppError) -> (u16, String) {
     // Converting logs internal failures and gives the same status as the endpoint.
     let status = error.into_response().status().as_u16();
     let message = match status {
-        503 => message,
+        501 | 503 => message,
         500.. => "Studio could not complete this request.".into(),
         _ => message,
     };
@@ -656,6 +656,7 @@ pub(super) fn code(status: u16) -> &'static str {
         409 => "conflict",
         410 => "gone",
         429 => "rate_limited",
+        501 => "not_configured",
         503 => "unavailable",
         _ if status >= 500 => "internal",
         _ => "refused",
@@ -668,6 +669,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
     let code = code(status);
     let label = route.label();
     let recovery: String = match (code, route.retry()) {
+        ("not_configured", _) => "Retrying will not help: an operator has to set this up on the installation. Tell the person once what the message says, and continue with the setup steps that remain.".into(),
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }

@@ -155,9 +155,13 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 }
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
-    if readiness["appConfigured"] == false {
+    if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
             "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
+        )
+    } else if readiness["appConfigured"] == false {
+        format!(
+            "{APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
         )
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Studio at {url}.")
@@ -231,7 +235,9 @@ mod tests {
         assert!(
             blocked.contains("operator")
                 && blocked.contains("coding subscription")
-                && blocked.contains("Settings cannot create it."),
+                && blocked.contains("Settings cannot create it.")
+                // No Our Git is configured here, so it is not offered.
+                && !blocked.contains("Our Git"),
             "{blocked}"
         );
         let mut our_git = json!({"ready": true, "sourceReady": false, "provider": "our_git", "studioUrl": "u", "sourceMissing": [OUR_GIT_UNAVAILABLE]});

@@ -256,6 +256,9 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "SYSTEM_OWNER_SUBJECT",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_ID",
         "SYSTEM_TOKEN_EXCHANGE_CLIENT_SECRET_FILE",
+        // Subscription sign-in clients; hosted Claude sign-in refuses an unpinned one.
+        "SYSTEM_CLAUDE_BINARY",
+        "SYSTEM_CODEX_BINARY",
         "STUDIO_GITHUB_APP_ID",
         "STUDIO_GITHUB_APP_SLUG",
         "STUDIO_GITHUB_CLIENT_ID",

@@ -105,7 +105,7 @@ impl GitHubApp {
 
     pub fn configured() -> AppResult<&'static Self> {
         Self::get().ok_or_else(|| {
-            AppError::Unavailable("This installation has no GitHub App configured.".into())
+            AppError::NotConfigured("This installation has no GitHub App configured.".into())
         })
     }
 

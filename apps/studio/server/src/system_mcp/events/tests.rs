@@ -188,7 +188,12 @@ fn every_event_is_listed_for_webhook_delivery() {
         .collect();
     assert_eq!(
         names,
-        vec![DISCOVERY_UPDATED, THREAD_UPDATED, DECISION_REQUESTED]
+        vec![
+            DISCOVERY_UPDATED,
+            THREAD_UPDATED,
+            DECISION_REQUESTED,
+            SETUP_UPDATED
+        ]
     );
     for (event, list) in listed["events"].as_array().unwrap().iter().zip([
         "read discovery/<invocationId>",

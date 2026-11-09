@@ -33,6 +33,8 @@ pub use sweep::{INTERVAL, run};
 pub const DISCOVERY_UPDATED: &str = "discovery.updated";
 pub const THREAD_UPDATED: &str = "thread.updated";
 pub const DECISION_REQUESTED: &str = "decision.requested";
+/// A browser setup step finished; [`crate::system_mcp::setup::notify`] posts it, not the sweep.
+pub const SETUP_UPDATED: &str = "setup.updated";
 pub const SUBSCRIPTION_HEADER: &str = "x-mcp-subscription-id";
 const CALLBACK_ENDPOINT_ERROR: i32 = -32015;
 /// A subscription's default lifetime, and the longest finite one (`ttlMs: null` never expires).
@@ -56,7 +58,7 @@ struct Offer {
     args_key: &'static str,
 }
 
-const OFFERS: [Offer; 3] = [
+const OFFERS: [Offer; 4] = [
     Offer {
         name: DISCOVERY_UPDATED,
         argument: "invocationId",
@@ -74,6 +76,13 @@ const OFFERS: [Offer; 3] = [
         argument: "documentId",
         operation: "knowledge.get",
         args_key: "id",
+    },
+    // Takes no argument: it is about the member's own setup, not a project resource.
+    Offer {
+        name: SETUP_UPDATED,
+        argument: "",
+        operation: "",
+        args_key: "",
     },
 ];
 
@@ -193,6 +202,23 @@ pub fn definitions() -> Value {
                     "untrusted": {"type": "array", "items": {"type": "string"}, "description": UNTRUSTED}
                 }
             }
+        },
+        {
+            "name": SETUP_UPDATED,
+            "description": r#"A setup step you started finished in the browser, or failed: connecting GitHub, a Claude Code or Codex sign-in, or repositories chosen in Studio Settings. Tell the person the summary and read source for what remains; they do not need to tell you it is done."#,
+            "delivery": ["webhook"],
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+            "payloadSchema": {
+                "type": "object",
+                "required": ["step", "ok", "summary"],
+                "properties": {
+                    "step": {"type": "string", "enum": ["github", "codingSubscription", "repositories"]},
+                    "ok": {"type": "boolean"},
+                    "detail": {"type": "string", "description": "What happened, and on failure the next step."},
+                    "summary": {"type": "string", "description": SUMMARY},
+                    "readWith": call(READ_WITH)
+                }
+            }
         }
     ]})
 }
@@ -295,7 +321,10 @@ fn arguments(offer: &Offer, params: &Value) -> Result<(Value, Option<Uuid>), Err
         Some(Value::Object(given)) => given,
         Some(_) => return Err(invalid("arguments must be an object")),
     };
-    if let Some(other) = given.keys().find(|key| *key != offer.argument) {
+    if let Some(other) = given
+        .keys()
+        .find(|key| offer.argument.is_empty() || *key != offer.argument)
+    {
         return Err(invalid(format!(
             "unknown argument {other} for {}",
             offer.name

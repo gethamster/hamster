@@ -2041,7 +2041,8 @@ mod tests {
             [
                 super::super::DISCOVERY_UPDATED,
                 super::super::THREAD_UPDATED,
-                super::super::DECISION_REQUESTED
+                super::super::DECISION_REQUESTED,
+                super::super::SETUP_UPDATED
             ]
         );
         let mut data = json!({});

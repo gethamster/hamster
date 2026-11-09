@@ -30,6 +30,9 @@ pub enum AppError {
     AgentSessionStarting,
     #[error("{0}")]
     Unavailable(String),
+    /// Something only an operator can install or configure is missing; retrying won't help.
+    #[error("{0}")]
+    NotConfigured(String),
     /// A per-resource rate limit; retry after an hour at most.
     #[error("{0}")]
     TooMany(String),
@@ -52,6 +55,7 @@ impl IntoResponse for AppError {
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
             Self::AgentSessionStarting => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
+            Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
                 tracing::error!(error = %self, "request failed");

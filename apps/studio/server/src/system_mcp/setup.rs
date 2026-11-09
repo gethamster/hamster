@@ -115,11 +115,14 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
 /// Delivery is best-effort and does not change the webhook's recorded error: a receiver
 /// that only subscribed to other events still hears this one.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
-    let rows: Vec<(String, String, Option<String>)> = match sqlx::query_as(
-        "SELECT DISTINCT s.url, s.secret, s.auth_header FROM mcp_event_subscriptions s \
-         JOIN agent_connections c ON c.id=s.grant_id \
-         WHERE c.actor_id=$1 AND c.revoked_at IS NULL AND s.origin='studio' \
-         AND (s.expires_at IS NULL OR s.expires_at>now())",
+    // A Studio webhook hears every setup step; a client's MCP Events subscription only
+    // when it subscribed to setup.updated, and then carries its subscription ID.
+    let rows: Vec<(Option<String>, String, String, Option<String>)> = match sqlx::query_as(
+        "SELECT DISTINCT ON (s.url) CASE WHEN s.origin='studio' THEN NULL ELSE s.id END, s.url, s.secret, s.auth_header \
+         FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
+         WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
+         AND (s.origin='studio' OR s.event='setup.updated') \
+         AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC",
     )
     .bind(member)
     .fetch_all(&state.pool)
@@ -140,14 +143,14 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         format!("{step} did not succeed: {detail}")
     };
     let sender = Sender::default();
-    for (url, secret, authorization) in rows {
+    for (subscription, url, secret, authorization) in rows {
         let Ok(secret) = Secret::parse(&secret) else {
             continue;
         };
         let id = format!("evt_setup_{}", Uuid::new_v4().simple());
         let body = json!({
             "eventId": id,
-            "name": "setup.updated",
+            "name": super::events::SETUP_UPDATED,
             "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "data": {
                 "step": step,
@@ -159,6 +162,9 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         })
         .to_string();
         let mut headers = Vec::new();
+        if let Some(id) = subscription.as_deref() {
+            headers.push((super::events::SUBSCRIPTION_HEADER, id));
+        }
         if let Some(value) = authorization.as_deref() {
             headers.push(("authorization", value));
         }
