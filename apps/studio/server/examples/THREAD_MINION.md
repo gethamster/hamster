@@ -83,7 +83,10 @@ by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads: completed ones once their previews go
-idle, and stopped ones at once, in any phase.
+idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
+bounds thread sandboxes, Studio hands the owner no start beyond that budget
+(`team_work::capacity`): the thread stays queued until a slot frees, and a new one
+needing a kept slot first retires the completed thread kept longest.
 
 A member who may execute a thread stops its work for good with Studio's `stop`
 command or System MCP `delete threads/<threadId>` (`team.stop`). The work becomes

@@ -134,6 +134,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     studio_identity::sandbox_access::require()?;
     studio::github::require()?;
+    studio::team_work::capacity::require()?;
     let mode = match std::env::var("STUDIO_MIGRATE") {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),

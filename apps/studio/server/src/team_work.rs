@@ -12,6 +12,7 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) mod attention;
+pub mod capacity;
 mod code_checkpoint;
 mod completion;
 pub(crate) use completion::pull_request as delivery_pull_request;

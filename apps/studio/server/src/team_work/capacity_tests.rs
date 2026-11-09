@@ -1,0 +1,255 @@
+use super::*;
+use sqlx::PgPool;
+
+fn slot(phase: &str, want: &str, sandbox: bool, minutes_ago: i64) -> Slot {
+    Slot {
+        thread: Uuid::new_v4(),
+        phase: phase.into(),
+        want: want.into(),
+        sandbox,
+        since: chrono::Utc::now() - chrono::Duration::minutes(minutes_ago),
+    }
+}
+
+const BUDGET: Budget = Budget {
+    running: 2,
+    retained: 3,
+};
+
+#[test]
+fn a_full_running_budget_queues_every_start_without_evicting() {
+    let slots = [
+        slot("active", "run", true, 50),
+        slot("quiesced", "stop", true, 40),
+        slot("requested", "run", false, 30),
+        slot("suspended", "run", true, 20),
+    ];
+    let admission = admit_slots(BUDGET, &slots);
+    assert_eq!(
+        admission.queued,
+        HashSet::from([slots[2].thread, slots[3].thread])
+    );
+    assert!(!admission.evict, "a retained slot frees no running one");
+}
+
+#[test]
+fn starts_take_free_running_slots_earliest_first() {
+    let slots = [
+        slot("active", "run", true, 50),
+        slot("requested", "run", false, 10),
+        slot("suspended", "run", true, 20),
+    ];
+    let admission = admit_slots(BUDGET, &slots);
+    assert_eq!(admission.queued, HashSet::from([slots[1].thread]));
+    assert!(!admission.evict);
+}
+
+#[test]
+fn a_new_environment_waits_for_a_retained_slot_while_a_wake_runs() {
+    let slots = [
+        slot("suspended", "stop", true, 90),
+        slot("suspended", "stop", true, 80),
+        slot("requested", "run", false, 30),
+        slot("suspended", "run", true, 20),
+    ];
+    let admission = admit_slots(BUDGET, &slots);
+    assert_eq!(admission.queued, HashSet::from([slots[2].thread]));
+    assert!(admission.evict, "only a retirement frees its slot");
+
+    // A retirement already under way frees it; nothing more is retired.
+    let slots = [
+        slot("suspended", "retire", true, 90),
+        slot("suspended", "stop", true, 80),
+        slot("suspended", "stop", true, 70),
+        slot("requested", "run", false, 30),
+    ];
+    let admission = admit_slots(BUDGET, &slots);
+    assert_eq!(admission.queued, HashSet::from([slots[3].thread]));
+    assert!(!admission.evict);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_thread_capacity_admission() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("capacity", |pool| exercise(pool, url)).await
+}
+
+/// A thread with work in `state` and an environment in `phase`, its sandbox stopped or
+/// running; a retained one declared a preview port and was used `used` minutes ago.
+async fn thread(
+    pool: &PgPool,
+    (org, project, actor, grant): (Uuid, Uuid, Uuid, Uuid),
+    state: &str,
+    phase: &str,
+    used: Option<i32>,
+) -> anyhow::Result<Uuid> {
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Capacity','Contract')").bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(state).execute(pool).await?;
+    if phase == "requested" {
+        sqlx::query(
+            "INSERT INTO team_delivery_environments(thread_id,provider) VALUES($1,'openshell')",
+        )
+        .bind(thread)
+        .execute(pool)
+        .await?;
+        return Ok(thread);
+    }
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at) VALUES($1,'openshell',$2,1,$3,'tm-capacity',now()-make_interval(mins=>$4))")
+        .bind(thread).bind(phase).bind(thread.to_string()).bind(used.unwrap_or(0)).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports,state) VALUES($1,$2,1,$3,'tm-capacity','http://127.0.0.1:1/',CASE WHEN $4 THEN '{3000}'::bigint[] ELSE '{}'::bigint[] END,CASE WHEN $5='active' THEN 'active' ELSE 'revoked' END)")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).bind(used.is_some()).bind(phase).execute(pool).await?;
+    Ok(thread)
+}
+
+async fn want(state: &AppState, thread: Uuid) -> anyhow::Result<String> {
+    let all =
+        crate::team_work::minion::lifecycle_action(state, &json!({"action":"desired"})).await?;
+    Ok(all["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["threadId"] == json!(thread))
+        .map(|e| e["want"].as_str().unwrap().to_owned())
+        .unwrap_or_else(|| "absent".into()))
+}
+
+async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
+    // SAFETY: this database test runs alone in its own process (`database_tests.py`).
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "2");
+        std::env::set_var(RETAINED_VAR, "3");
+    }
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: url,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "capacity-contract".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+            design_index_organizations: vec![],
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let actor = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Capacity contract')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Capacity','capacity')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+    )
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let scope = (org, project, actor, grant);
+
+    // One running thread and two stopped ones fill the three retained slots: unfinished
+    // work stopped longest ago, and a completed thread whose preview was used a day ago.
+    let running = thread(&pool, scope, "running", "active", None).await?;
+    let unfinished = thread(&pool, scope, "waiting", "suspended", Some(3 * 24 * 60)).await?;
+    let completed = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    let first = thread(&pool, scope, "queued", "requested", None).await?;
+    assert_eq!(want(&state, running).await?, "run");
+    assert_eq!(
+        want(&state, first).await?,
+        "stop",
+        "a new thread is not created while its sandbox would exceed the retained limit"
+    );
+    assert_eq!(
+        want(&state, completed).await?,
+        "retire",
+        "the completed thread kept longest is retired for it"
+    );
+    assert_eq!(
+        want(&state, unfinished).await?,
+        "stop",
+        "unfinished work is never retired for room"
+    );
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT retire_reason FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(completed)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(reason.as_deref(), Some("capacity"));
+    let waiting = crate::team_work::attention::attention(&state, first, actor)
+        .await?
+        .expect("team work");
+    assert_eq!(waiting["state"], "Working", "{waiting}");
+    assert_eq!(waiting["waitingFor"]["kind"], "environment");
+    assert!(
+        waiting["waitingFor"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Queued:"),
+        "{waiting}"
+    );
+
+    // Once the owner has deleted its sandbox, the new thread starts.
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":completed,"sandboxId":completed.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, first).await?, "run");
+    assert_eq!(want(&state, unfinished).await?, "stop");
+    let waiting = crate::team_work::attention::attention(&state, first, actor)
+        .await?
+        .expect("team work");
+    assert_eq!(waiting["waitingFor"]["phase"], "requested");
+    assert!(
+        !waiting["waitingFor"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Queued:"),
+        "{waiting}"
+    );
+
+    // Both running slots are taken: the next one waits, and nothing is retired for it.
+    let second = thread(&pool, scope, "queued", "requested", None).await?;
+    assert_eq!(
+        want(&state, first).await?,
+        "run",
+        "an admitted start stays admitted"
+    );
+    assert_eq!(want(&state, second).await?, "stop");
+    assert_eq!(want(&state, unfinished).await?, "stop");
+
+    // A deployment that declares no budget admits every start.
+    unsafe {
+        std::env::remove_var(RUNNING_VAR);
+        std::env::remove_var(RETAINED_VAR);
+    }
+    assert_eq!(want(&state, second).await?, "run");
+    Ok(())
+}

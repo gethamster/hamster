@@ -220,7 +220,9 @@ pub(super) const RETAINED_FROM: &str = retained_from!();
 /// opened, is not retained. While retained its previews open and a link wakes it; a
 /// completed thread keeps its stopped sandbox for that. A completed thread's sandbox
 /// cannot be created again, so a wake still pending after 15 minutes ends retention,
-/// for a failed thread too; so does the end of its starter's grant.
+/// for a failed thread too; so does the end of its starter's grant. A new thread
+/// short of a kept sandbox ends the oldest completed thread's retention early
+/// (`capacity::admit`).
 /// `e` is the thread's environment and `w` its work. The grant clause repeats the
 /// revocation, expiry, token and active-account checks of `agent_access::active_grant`
 /// in SQL, because the owner's desired state decides every environment in one query;

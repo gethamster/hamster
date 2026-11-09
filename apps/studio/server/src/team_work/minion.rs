@@ -1138,15 +1138,26 @@ async fn replacement_continuation(
     Ok(())
 }
 
+/// What the owner should do with thread environment `e` (with its work `w`), before
+/// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
+/// A stopped thread's environment is retired in any phase: nothing will run there; so
+/// is one Studio asked to retire (`retire_reason`, set by `idle_one` and
+/// `capacity::admit`), and a completed one whose retention ended.
+pub(super) fn want() -> String {
+    format!(
+        "CASE WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        super::preview::RETAINED
+    )
+}
+
 /// The desired state of every live thread environment (ADR 0010). The owner
 /// converges each one: `run` serves the current or next generation, `stop`
-/// keeps it stopped (a planned suspension), `retire` deletes a finished one. A
-/// stopped thread's environment is retired in any phase: nothing will run there; so is
-/// one Studio asked to retire (`retire_reason`, set by `idle_one`).
+/// keeps it stopped (a planned suspension, or a start queued for capacity), `retire`
+/// deletes a finished one (`want`).
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END AS want FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", super::preview::RETAINED))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
@@ -1160,6 +1171,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
                 "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id"),"projectId":r.get::<Uuid,_>("project_id")})
         })
         .collect();
+    super::capacity::admit(&state.pool, &rows, &mut environments).await?;
     with_model_providers(state, &mut environments).await?;
     for environment in &mut environments {
         let thread: Uuid = serde_json::from_value(environment["threadId"].clone())

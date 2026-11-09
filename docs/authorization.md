@@ -150,6 +150,15 @@ thread never restarts in another sandbox. When any condition fails, the lifecycl
 owner retires it and deletes its sandbox; its previews are then not found. A failed
 thread's previews open under the same conditions, but its sandbox is not retired
 when they lapse, so `team.retry` can run it again.
+Where the tenant sets a thread sandbox budget (`STUDIO_THREAD_SANDBOX_CONCURRENCY`
+running, `STUDIO_THREAD_SANDBOX_LIMIT` kept, the numbers its sandbox quota enforces),
+Studio asks the owner for no start beyond it: a new thread or a wake waits queued,
+as an unfinished thread's status says, until a slot frees, earliest first. A queued wake is
+still pending, so a completed thread's retention ends after 15 minutes of it as
+above. A new thread that waits only for a kept slot first retires the suspended
+completed thread whose retention runs from longest ago (`retire_reason`
+`capacity`), ending its retention early; unfinished, failed, running or waking
+threads are never retired for room.
 Studio also suspends a completed or failed thread its runtime left running
 (`idle_one`): once 70 minutes have passed since both its completion and its last
 preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
