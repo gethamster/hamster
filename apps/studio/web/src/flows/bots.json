@@ -101,12 +101,12 @@
       "name": "Cursor",
       "has": {
         "cards": {
-          "value": "Web agents only",
-          "note": "In CARD_KINDS, pinned only by Cursor’s web callback (registration.rs); the IDE registers a loopback callback, which never pins."
+          "value": "Cursor on the web, not the IDE; never run",
+          "note": "Cursor’s web agents register a web callback, which pins the connection so its cards render and its card actions are allowed; the Cursor IDE registers a loopback callback, which never pins, so it is known by name only and gets the card tools without the routing instructions or card actions (registration.rs, mcp_apps.rs). No run has shown a card in either."
         },
         "approve": {
-          "value": "Web agents only, in code",
-          "note": "Web agents only, in code."
+          "value": "Cursor on the web, in code; never run",
+          "note": "Cursor’s web agents register a web callback, which pins the connection so its cards render and its card actions are allowed; the Cursor IDE registers a loopback callback, which never pins, so it is known by name only and gets the card tools without the routing instructions or card actions (registration.rs, mcp_apps.rs). No run has shown a card in either."
         },
         "events": {
           "value": "No",
