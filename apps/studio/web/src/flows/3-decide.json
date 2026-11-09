@@ -75,7 +75,7 @@
       "when": "Jordan saves the proposal",
       "then": "Marcus's Work chat says Jordan Kim's new proposal, \"Hold EU-Frankfurt at the 25% step through Resolve week\", is waiting for his decision, links View in Studio and offers to open the decision card on request",
       "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
-      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, and a chat he hasn't asked to watch hears nothing."
+      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, a chat he hasn't asked to watch hears nothing, and asking \"What decisions are waiting on me?\" instead lists every open proposal, his own included, with no Workspace decisions sidebar entry; ChatGPT should offer the watch at connect and the list should hold only what waits on him."
     },
     {
       "title": "Marcus accepts it on the card",
@@ -105,11 +105,11 @@
           }
         }
       ],
-      "given": "Marcus holds approve, and on \"Open the decision card.\" ChatGPT opened Jordan's proposal as a decision card with a Proposal pill and Accept and Reject",
+      "given": "Marcus holds approve, and ChatGPT opened Jordan's proposal as a decision card with a Proposal pill and Accept and Reject, on \"Open the decision card.\" after its notice, or on \"Open the Hold EU-Frankfurt at the 25% step through Resolve week proposal so I can decide it.\" after he asked \"What decisions are waiting on me?\"",
       "when": "Marcus presses Accept",
       "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
-      "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept",
-      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked."
+      "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
+      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected."
     },
     {
       "title": "Jordan asks whether it was accepted",
@@ -137,7 +137,7 @@
       "when": "Jordan asks Grok Bot \"Was my Hold EU-Frankfurt proposal decided, and by whom?\"",
       "then": "Grok Bot says the proposal was accepted by Marcus today at 5:30 PM EST, with no rationale recorded",
       "falsifier": "Grok Bot says it is still open, or names anyone but Marcus as the decider",
-      "friction": "Nothing arrives unless Jordan asks: left alone for four minutes, his chat showed nothing, and only his question brought the answer."
+      "friction": "With no updates set up nothing arrives: left alone for four minutes, his chat showed nothing and only his question brought the answer; with the routine Grok Bot sets up when asked, the news comes on its hourly poll, not when the decision is made."
     },
     {
       "title": "Anyone can find what was decided",

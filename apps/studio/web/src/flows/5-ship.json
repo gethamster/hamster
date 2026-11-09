@@ -3,7 +3,7 @@
   "title": "Ask for a change, see it, ship it",
   "story": "Priya asks Claude for the Frankfurt label, and Marcus approves it in ChatGPT.",
   "done": {
-    "given": "Priya can approve scopes and submit changes, and Marcus can merge",
+    "given": "Tessera's GitHub repository and Priya's own Claude subscription are connected, Priya can approve scopes and submit changes, and Marcus can merge",
     "when": "Priya asks Claude to build the Frankfurt label",
     "then": "main's tree equals the tree Marcus reviewed",
     "falsifier": "the merged tree differs from what Marcus reviewed"
@@ -15,19 +15,31 @@
       "bot": "Claude",
       "screens": [
         {
-          "card": "thread/working",
-          "data": {
-            "title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "attention.stage": "Building the change",
-            "progress": "Adding “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
-          }
+          "chat": [
+            {
+              "from": "person",
+              "text": "Use the Tessera connector. Build the Frankfurt region label and CET/CEST on the latency and crash views now."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll pull up the Frankfurt region label and CET/CEST work in Tessera connector first, then build it on the latency and crash views."
+            },
+            {
+              "from": "bot",
+              "text": "The build hasn’t started: Studio can’t run any code work on this project right now, because its GitHub App isn’t configured on this installation. That needs an operator to set up; neither you nor an org admin can fix it from Studio, so I didn’t send the build request."
+            },
+            {
+              "from": "bot",
+              "text": "In the meantime I can publish the scope as a proposal (EU-Frankfurt label with CET/CEST on both views), so the build can start as soon as the GitHub App is configured. Do you want that?"
+            }
+          ]
         }
       ],
-      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists",
+      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists, and her own Claude subscription is connected to Tessera",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
-      "friction": "Without approve, the reply only says someone with approve must accept the drafted scope; name who can."
+      "friction": "On the hosted instance the build never starts, because \"its GitHub App isn't configured on this installation\" and no thread is created, after Claude asked for a permission answer twelve times for this one request; every hosted instance needs the platform GitHub App."
     },
     {
       "title": "Ready to look at",

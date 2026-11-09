@@ -5,8 +5,8 @@
   "done": {
     "given": "Lena owns Tessera and Marcus has no account yet",
     "when": "Lena brings Marcus in",
-    "then": "Marcus's ChatGPT is connected to Tessera with approve and merge, and shows the rules for his next step",
-    "falsifier": "Marcus lacks approve or merge on Tessera, or his bot doesn't see the team's rules"
+    "then": "Marcus's ChatGPT is connected to Tessera with approve, and shows the rules for his next step",
+    "falsifier": "Marcus lacks approve on Tessera, or his bot doesn't see the team's rules"
   },
   "steps": [
     {
@@ -141,7 +141,7 @@
       "when": "he opens the link and creates his account",
       "then": "the link opens Sign in; after Create an account, Create your account, the code from the \"Verify email\" mail sent by \"Dashboard\" (\"Email verified. Sign in to continue.\") and a second sign-in, Organization invitation’s Accept invitation lands him on the organization’s Instances, Tessera among them",
       "falsifier": "he isn’t a member after Accept invitation, or an account whose verified email isn’t marcus.rodriguez@tessera.dev can accept it",
-      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept; the invitation link should create, verify and join him in one pass."
+      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept, an invitation he already accepted shows the same Accept page with no sign he is a member, and a verify link for an already verified account shows the plain code form; the invitation link should create, verify and join him in one pass."
     },
     {
       "title": "Grant Marcus access to the instance",
@@ -289,11 +289,11 @@
           ]
         }
       ],
-      "given": "Marcus is a Studio member with approve and git_merge",
+      "given": "Marcus is a Studio member with approve",
       "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
       "then": "his ChatGPT lists the Studio card tools and \"Workspace decisions\" in its sidebar",
       "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
-      "friction": "Marcus types the MCP URL into ChatGPT himself; put it, with a copy button, in his invitation.",
+      "friction": "Marcus types the MCP URL into ChatGPT himself, so put it, with a copy button, in his invitation; and when a connection is revoked in Studio, Grok Bot showed only an Authorize card and \"This bot couldn't finish replying.\" without saying access was revoked, Authorize led back through the same consent page, and that page says the connection expires in 30 days while Settings › Agents shows no expiry date.",
       "bot": "ChatGPT"
     },
     {

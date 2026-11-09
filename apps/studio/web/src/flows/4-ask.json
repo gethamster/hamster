@@ -1,0 +1,86 @@
+{
+  "id": "ask",
+  "title": "Ask a teammate and keep going",
+  "story": "Lena asks Chief in Grok Bot to put one question to Marcus, he answers in ChatGPT, and her same ask carries on with his answer.",
+  "done": {
+    "given": "Lena has a private Discovery ask open on Tessera in Grok Bot, and Marcus's ChatGPT is connected to Tessera and watching it for Discovery asks",
+    "when": "Lena tells Grok Bot \"Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week\"",
+    "then": "Marcus sees only that question and answers it once as himself, and Lena's same ask carries on as Lena with his answer",
+    "falsifier": "Marcus sees anything else of Lena's ask, a second answer counts, a new ask starts, or the ask carries on as Marcus"
+  },
+  "steps": [
+    {
+      "title": "Ask Marcus about Resolve week",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week."
+            }
+          ]
+        },
+        {
+          "missing": "Chief asks Marcus one question written for him alone, and Lena's ask waits for input."
+        }
+      ],
+      "given": "Lena's Grok Bot is connected to Tessera, and Marcus has a live Tessera connection with a discovery.updated subscription for every ask",
+      "when": "she tells Grok Bot \"Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week\"",
+      "then": "Chief prepares one verified route to Marcus and asks him one question written for him alone, and Lena's ask waits for input",
+      "falsifier": "Chief sends one question that names several people, or anyone other than Marcus can read the question",
+      "friction": "The ask stops here today: in a live run from Claude, Chief failed twice with \"Model request denied or unavailable.\", so nothing reached the teammate (his bot said nothing was waiting on him) and the bot had no other way to reach him; once routed, Lena's own ask also lists Marcus's question as input she owes, yet Studio refuses her answer to it."
+    },
+    {
+      "title": "Marcus's bot hears only his question",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "missing": "Marcus's Work chat hears only his question from Lena's ask."
+        }
+      ],
+      "given": "Marcus asked his ChatGPT Work chat to watch Tessera, and Chief has routed Lena's question to him",
+      "when": "the discovery.updated event reaches his Work chat",
+      "then": "the message quotes only his question, and a read of the ask shows teammateAsk true and his question, with no messages, progress or result",
+      "falsifier": "the message or the read shows Lena's messages, progress or result, or Jordan's connection hears or reads the question"
+    },
+    {
+      "title": "Marcus answers as himself",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "No. Hold at 25% until Resolve week ends."
+            }
+          ]
+        },
+        {
+          "missing": "Marcus's answer reaches Lena's ask once, as Lena, and he can no longer read the ask."
+        }
+      ],
+      "given": "Marcus's question is open and no one else was asked in the same batch",
+      "when": "he gives his answer and his bot updates the question's request",
+      "then": "the answer reaches Lena's ask once, as Lena, and Marcus's connection can no longer read the ask",
+      "falsifier": "the ask carries on as Marcus, a retried or second answer counts again, or Marcus can still read the ask"
+    },
+    {
+      "title": "Lena's same ask carries on with his answer",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "missing": "Grok Bot tells Lena her same ask carried on with Marcus's answer."
+        }
+      ],
+      "given": "Marcus has answered the routed question",
+      "when": "Chief finishes the turn in Lena's ask",
+      "then": "the same ask reports completed, and its result uses Marcus's answer",
+      "falsifier": "a new ask appears, or the result ignores, changes or makes up Marcus's answer"
+    }
+  ]
+}

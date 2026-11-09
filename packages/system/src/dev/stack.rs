@@ -3,7 +3,7 @@
 use super::{
     access,
     build::{self, Artifacts},
-    gateway, identity,
+    claude, gateway, identity,
     layout::{Layout, Slot, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -373,6 +373,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--workspace-policy")
         .arg(layout.path("policies/team-workspace.yaml"))
         .args(["--model-provider", "vertex-local"])
+        .arg("--sandbox-agent")
+        .arg(&artifacts.sandbox_agent)
         .args([
             "--workspace-image-revision",
             &artifacts.workspace_image,
@@ -525,6 +527,17 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    // Only hosted Claude sign-in needs the client, so the rest of the stack runs without it.
+    match claude::pinned(layout) {
+        Ok(Some(client)) => {
+            studio.env(claude::BINARY_SETTING, client);
+        }
+        Ok(None) => {}
+        Err(error) => eprintln!(
+            "warning: hosted Claude sign-in is unavailable: {error:#}. Set {} to the pinned Claude client to use it.",
+            claude::BINARY_SETTING
+        ),
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);

@@ -98,7 +98,7 @@ access. Each call carries the owner's token and the Studio context of the thread
 actor); access admits only the operator-pinned image and policy pairs and asks
 Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from the
 `thread-minion` and `team-workspace` templates access enrolled; both images are built
-by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
+by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads: completed ones once their previews go

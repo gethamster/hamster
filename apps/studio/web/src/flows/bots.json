@@ -31,11 +31,11 @@
         },
         "approve": {
           "value": "In chat, not on a card",
-          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted."
+          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted. Round 2 live run (r2/f3c/04, 05, 06): on Marcus’s own connection, Grok Bot first said his connection “reports no decision permission”, which was wrong, then, asked to accept anyway, accepted the proposal by tool with no card, and Studio recorded the acceptance in his name with his reason."
         },
         "events": {
           "value": "Via its own webhook routine; you paste the URL and key",
-          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead, and no message came unasked."
+          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead; that routine later posted by itself on its hourly poll, not when the decisions were made, and said “Hamster doesn't record who wrote them, so I matched them to you by title only.” (r2/explore/2-connection-ends/06)."
         },
         "fullscreen": {
           "value": "No",
@@ -51,8 +51,8 @@
       "name": "Claude",
       "has": {
         "cards": {
-          "value": "Yes, after a one-time tool permission",
-          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card."
+          "value": "Yes, after a tool permission",
+          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card. Each Hamster tool call asks its own permission when it is allowed once: one request to ask a teammate brought four prompts in a row (Create, Read, Create, Create; r2/explore/9-ask-a-teammate/02)."
         },
         "approve": {
           "value": "App-only tools listed; not run",
@@ -68,7 +68,7 @@
         },
         "signup": {
           "value": "Yes; you add the connector yourself",
-          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent."
+          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent. Under the 1.1.0 skill, on an account that already existed, Claude opened with no plan and no “shall I go ahead” and asked four questions in its own question widget (what setup should do, which organization, what size, what address) before creating anything (r2/explore/5-signup-from-bots/01-05)."
         }
       }
     },

@@ -158,7 +158,10 @@ Cache-reuse smoke evidence remains a separate required acceptance step.
 ## Delivery thread environment images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
-`sandboxes/environments/Dockerfile` with the verified `source` and `sdk` bundles.
+`sandboxes/environments/Dockerfile` with the verified `source` bundle. The images
+carry no agent: the lifecycle owner delivers the installed release's agent at
+sandbox start, so the `images` check proves each image's declared sandbox contract
+and runs a stand-in delivered agent through its launcher.
 Its `kata` source input is oss-openshell-kata: the build also retains that
 revision's Kata guest layer (`runtime/Dockerfile.layer`) as `kata-layer.json`,
 the final `FROM ${BASE}` stage as ordered steps, plus the files it copies
