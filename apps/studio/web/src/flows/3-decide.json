@@ -50,16 +50,20 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it? <link>"
+              "text": "Hamster flagged **Pause EU-Frankfurt rollout during Resolve week** for your decision. Jordan Kim proposed it, and it’s still open. [View in Studio](<link>)"
+            },
+            {
+              "from": "bot",
+              "text": "I can open the decision card here if you’d like."
             }
           ]
         }
       ],
-      "given": "After connecting, Marcus's ChatGPT offered unprompted to set up monitoring for decisions, Discovery and delivery threads, and he asked his ChatGPT Work chat to watch for decisions waiting on him",
-      "when": "Jordan's proposal is published",
-      "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
-      "falsifier": "no message within 60 seconds, two messages, or a member who isn't a decider is told it waits for them",
-      "friction": "Marcus only hears in a Work chat or dot he asked to watch; a plain ChatGPT chat can't subscribe, so Studio should reach him another way, such as email."
+      "given": "Marcus asked his ChatGPT Work chat to watch Tessera for decisions waiting on him, and ChatGPT replied \"The watch is active for Tessera.\"",
+      "when": "Jordan's proposal is saved",
+      "then": "Marcus's Work chat says Hamster flagged \"Pause EU-Frankfurt rollout during Resolve week\" for his decision, names Jordan Kim as proposer, links View in Studio and offers to open the decision card",
+      "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
+      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, and a chat he hasn't asked to watch hears nothing."
     },
     {
       "title": "Marcus accepts it on the card",
