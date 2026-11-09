@@ -51,8 +51,8 @@
       "name": "Claude",
       "has": {
         "cards": {
-          "value": "Not seen for saves; card tools listed",
-          "note": "Live run: saving a rule rendered plain text with a link and a “Used [Claude] Jeremiah’s Dev ›” chip, not a card, while the connector lists the Interactive card tools (Capture to Studio, Find decisions, Get guidance, Workspace decisions, Open decision, Show threads)."
+          "value": "Yes, after a one-time tool permission",
+          "note": "Round 2 live run on claude.ai: asked what was decided, Claude first asked “Claude wants to use Find decisions …” (Decline, Always allow, Allow once); after Allow once a “Decisions about …” card rendered with Open in Studio and Show more, and a Show decision card followed after a second permission. A rule save in round 1 rendered no card."
         },
         "approve": {
           "value": "App-only tools listed; not run",
