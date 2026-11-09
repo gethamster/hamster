@@ -1,4 +1,4 @@
-use super::{export_inference, export_system};
+use super::{export_delivery, export_inference, export_system};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -8,6 +8,7 @@ pub(crate) fn native_agent(
     context: &crate::intelligence::ExecutionContext,
     session: &str,
     binding: Option<Uuid>,
+    delivery: bool,
     span: Value,
 ) -> crate::error::AppResult<()> {
     use crate::error::AppError;
@@ -50,6 +51,7 @@ pub(crate) fn native_agent(
                 | "conversation.id"
                 | "agent.session.id"
                 | "agent.root_session.id"
+                | "agent.role"
         ) {
             continue;
         }
@@ -131,6 +133,7 @@ pub(crate) fn native_agent(
         }
     }
     attributes.push(json!({"key":"agent.session.id","value":{"stringValue":session}}));
+    attributes.push(json!({"key":"agent.role","value":{"stringValue":if delivery {"delivery"} else {"discovery"}}}));
     if let Some(binding) = binding {
         attributes
             .push(json!({"key":"service.instance.id","value":{"stringValue":binding.to_string()}}));
@@ -170,7 +173,7 @@ pub(crate) fn native_agent(
     let logical = !mcp
         || !(name.starts_with("mcp.http/")
             || name.starts_with("mcp.sse/")
-            || name.starts_with("mcp.session/"));
+            || name.starts_with("mcp.authorization/"));
     if logical {
         crate::platform_telemetry::record_operation(
             component,
@@ -203,6 +206,8 @@ pub(crate) fn native_agent(
     let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":[safe]}]}]});
     let accepted = if inference {
         export_inference(body)
+    } else if delivery && !mcp {
+        export_delivery(body)
     } else {
         export_system(body)
     };

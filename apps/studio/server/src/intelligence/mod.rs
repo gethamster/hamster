@@ -703,6 +703,7 @@ async fn native_operation(
             &context,
             &claims.session_id,
             crate::team_work::minion::requested_binding(&headers)?,
+            minion.is_some(),
             input.arguments,
         )?;
         if let Some(guard) = guard {
