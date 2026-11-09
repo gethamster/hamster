@@ -172,7 +172,11 @@ impl SandboxAccess {
         let operation = uuid::Uuid::new_v4().to_string();
         let _: PlacedResponse = self
             .rpc(authority, Some(id))
-            .unary(method, lifecycle_request(name, self.rpc.scope()), &operation)
+            .unary(
+                method,
+                lifecycle_request(name, self.rpc.scope()),
+                &operation,
+            )
             .await?;
         Ok(())
     }
