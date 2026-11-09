@@ -3,7 +3,7 @@
   "title": "Ask for a change, see it, ship it",
   "story": "Priya asks Claude for the Frankfurt label, and Marcus approves it in ChatGPT.",
   "done": {
-    "given": "Priya can approve scopes and submit changes, and Marcus can merge",
+    "given": "Tessera's GitHub repository and Priya's own Claude subscription are connected, Priya can approve scopes and submit changes, and Marcus can merge",
     "when": "Priya asks Claude to build the Frankfurt label",
     "then": "main's tree equals the tree Marcus reviewed",
     "falsifier": "the merged tree differs from what Marcus reviewed"
@@ -23,7 +23,7 @@
           }
         }
       ],
-      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists",
+      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists, and her own Claude subscription is connected to Tessera",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
