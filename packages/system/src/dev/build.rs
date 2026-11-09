@@ -19,6 +19,8 @@ use std::{
 const ADAM_GIT: &str = "git+https://github.com/gethamster/adam.git";
 /// The one recipe for thread and team environment images, shared with release builds.
 const RECIPE: &str = "sandboxes/environments";
+/// The recipe for the agent the owner delivers into those images (a Linux build).
+const AGENT_RECIPE: &str = "sandboxes/agent";
 /// The recipe for the image Chief's Docker sandbox backend starts sessions from.
 const BASE_RECIPE: &str = "sandboxes/native-agent";
 /// The tag Chief's Docker sandbox backend looks for; installations bind it at install time.
@@ -30,6 +32,8 @@ pub struct Artifacts {
     pub sandbox_access: PathBuf,
     pub minion_image: String,
     pub workspace_image: String,
+    /// The delivered sandbox agent (`agent.tar.gz` and `agent.json`).
+    pub sandbox_agent: PathBuf,
 }
 
 /// The Adam source a build uses.
@@ -264,17 +268,15 @@ fn hash_tree(hasher: &mut Sha256, root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A hash of everything the image build can read: the Dockerfile, its allowlist of
-/// System paths (`!path` lines in Dockerfile.dockerignore), the Adam override and the
-/// Adam source. Both targets share it, so it is computed once; see `fingerprint`.
-fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
-    let recipe = layout.system.join(RECIPE);
+/// A hash of everything a recipe's build can read: the Dockerfile and its allowlist of
+/// System paths (`!path` lines in Dockerfile.dockerignore), and for the agent the model,
+/// the Adam override and the Adam source. Both image targets share one; see `fingerprint`.
+fn sources(layout: &Layout, recipe: &str, adam: Option<&Path>) -> Result<Sha256> {
+    let recipe = layout.system.join(recipe);
     let ignore = fs::read_to_string(recipe.join("Dockerfile.dockerignore"))?;
     let mut hasher = Sha256::new();
-    hasher.update(super::stack::MODEL.as_bytes());
     hasher.update(fs::read(recipe.join("Dockerfile"))?);
     hasher.update(ignore.as_bytes());
-    hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
     // Release-only inputs (the Git bundles) are absent from a checkout build.
     for allowed in ignore
         .lines()
@@ -287,8 +289,12 @@ fn sources(layout: &Layout, adam: &Path) -> Result<Sha256> {
             &layout.system.join(allowed.trim()),
         )?;
     }
-    hasher.update(b"adam\0");
-    hash_tree(&mut hasher, adam, adam)?;
+    if let Some(adam) = adam {
+        hasher.update(super::stack::MODEL.as_bytes());
+        hasher.update(fs::read(layout.path("build/image/adam-override.toml"))?);
+        hasher.update(b"adam\0");
+        hash_tree(&mut hasher, adam, adam)?;
+    }
     Ok(hasher)
 }
 
@@ -304,16 +310,8 @@ fn fingerprint(sources: &Sha256, target: &str) -> String {
         .collect()
 }
 
-/// Builds a sandbox image from the System checkout, with Adam's source as the named
-/// `adam` context (filtered by Adam's own .dockerignore).
-fn image(
-    layout: &Layout,
-    adam: &Path,
-    sources: &Sha256,
-    what: &str,
-    folder: &str,
-    tag: &str,
-) -> Result<String> {
+/// Builds a sandbox image from the System checkout.
+fn image(layout: &Layout, sources: &Sha256, what: &str, folder: &str, tag: &str) -> Result<String> {
     let digest = fingerprint(sources, folder);
     let recipe = layout.system.join(RECIPE);
     let record = layout.path(&format!("build/{folder}.image"));
@@ -338,13 +336,6 @@ fn image(
         .arg(recipe.join("Dockerfile"))
         .args(["--target", folder])
         .args(["--build-arg", "SOURCE=checkout"])
-        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
-        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
-        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
-        .arg("--build-context")
-        .arg(format!("override={}", layout.path("build/image").display()))
-        .arg("--build-context")
-        .arg(format!("adam={}", adam.display()))
         .args(["-t", tag, "--iidfile"])
         .arg(&iid)
         .arg(&layout.system);
@@ -479,13 +470,14 @@ pub fn all(layout: &Layout) -> Result<Artifacts> {
         (joined(images), host)
     });
     host?;
-    let (minion_image, workspace_image) = images?;
+    let (minion_image, workspace_image, sandbox_agent) = images?;
     Ok(Artifacts {
         studio: system.join("apps/studio/server/target/debug/examples/local_team"),
         agent: system.join("apps/agent/target/debug/system-agent"),
         sandbox_access: system.join("packages/sandbox-access/target/debug/system-sandbox-access"),
         minion_image,
         workspace_image,
+        sandbox_agent,
     })
 }
 
@@ -495,14 +487,14 @@ fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T>>) -> Result<T> 
         .unwrap_or_else(|_| Err(anyhow::anyhow!("a build step panicked")))
 }
 
-/// The thread and team environment images, the sandbox base image and the policies.
-fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
+/// The thread and team environment images, the agent delivered into them, the sandbox
+/// base image and the policies.
+fn images(layout: &Layout, adam: &Adam) -> Result<(String, String, PathBuf)> {
     let tag = |folder: &str| format!("{}/{folder}:latest", slot().gateway());
-    let sources = sources(layout, adam.root())?;
-    // The workspace image reuses the minion image's builder layers, so these run in order.
+    let sources = sources(layout, RECIPE, None)?;
+    // The workspace image reuses the minion image's shared layers, so these run in order.
     let minion_image = image(
         layout,
-        adam.root(),
         &sources,
         "Build thread minion image",
         "thread-minion",
@@ -510,15 +502,52 @@ fn images(layout: &Layout, adam: &Adam) -> Result<(String, String)> {
     )?;
     let workspace_image = image(
         layout,
-        adam.root(),
         &sources,
         "Build team workspace image",
         "team-workspace",
         &tag("team-workspace"),
     )?;
+    let agent = sandbox_agent(layout, adam.root())?;
     base_image(layout)?;
     render_policies(layout)?;
-    Ok((minion_image, workspace_image))
+    Ok((minion_image, workspace_image, agent))
+}
+
+/// Builds the Linux agent the owner delivers into each sandbox (`AGENT_RECIPE`) and
+/// exports its bundle to the slot's state, reusing it while its sources are unchanged.
+fn sandbox_agent(layout: &Layout, adam: &Path) -> Result<PathBuf> {
+    const WHAT: &str = "Build sandbox agent";
+    let digest = fingerprint(&sources(layout, AGENT_RECIPE, Some(adam))?, "bundle");
+    let output = layout.path("build/sandbox-agent");
+    let record = layout.path("build/sandbox-agent.source");
+    if fs::read_to_string(&record).ok().as_deref().map(str::trim) == Some(digest.as_str())
+        && output.join("agent.json").is_file()
+    {
+        eprintln!("==> {WHAT}: sources unchanged, reusing it");
+        return Ok(output);
+    }
+    let mut command = Command::new("docker");
+    command
+        .env("DOCKER_BUILDKIT", "1")
+        .args(["build", "--quiet", "-f"])
+        .arg(layout.system.join(AGENT_RECIPE).join("Dockerfile"))
+        .args(["--target", "bundle"])
+        .args(["--build-arg", "MODEL_PROVIDER=vertex"])
+        .args(["--build-arg", &format!("MODEL_ID={}", super::stack::MODEL)])
+        .args(["--build-arg", "CARGO_INCREMENTAL=1"])
+        .arg("--build-context")
+        .arg(format!("override={}", layout.path("build/image").display()))
+        .arg("--build-context")
+        .arg(format!("adam={}", adam.display()))
+        .arg("--output")
+        .arg(format!("type=local,dest={}", output.display()))
+        .arg(&layout.system);
+    step(WHAT, &mut command)?;
+    if !output.join("agent.json").is_file() || !output.join("agent.tar.gz").is_file() {
+        bail!("{WHAT} produced no bundle");
+    }
+    private_file(&record, format!("{digest}\n").as_bytes())?;
+    Ok(output)
 }
 
 #[cfg(test)]
