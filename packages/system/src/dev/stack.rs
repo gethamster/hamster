@@ -422,6 +422,14 @@ fn web(layout: &Layout) -> Result<Command> {
             "STUDIO_DEV_BACKEND",
             format!("http://127.0.0.1:{}", ports().studio),
         );
+    // Vite answers 403 to any Host it does not know, so a public origin must be allowed.
+    if let Some(host) = url::Url::parse(&login::origin())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .filter(|host| host != "localhost")
+    {
+        vite.env("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", host);
+    }
     Ok(vite)
 }
 
