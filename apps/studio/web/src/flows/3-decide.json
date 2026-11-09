@@ -62,18 +62,18 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Hamster flagged **Pause EU-Frankfurt rollout during Resolve week** for your decision. Jordan Kim proposed it, and it’s still open. [View in Studio](<link>)"
+              "text": "Jordan Kim’s new proposal, “Hold EU-Frankfurt at the 25% step through Resolve week,” is waiting for your decision. [View in Studio](<link>)"
             },
             {
               "from": "bot",
-              "text": "I can open the decision card here if you’d like."
+              "text": "I can open the decision card here on request."
             }
           ]
         }
       ],
       "given": "Marcus asked his ChatGPT Work chat to watch Tessera for decisions waiting on him, and ChatGPT replied \"The watch is active for Tessera.\"",
-      "when": "Jordan saves a second proposal the same way, \"Pause EU-Frankfurt rollout during Resolve week\"",
-      "then": "Marcus's Work chat says Hamster flagged \"Pause EU-Frankfurt rollout during Resolve week\" for his decision, names Jordan Kim as proposer, links View in Studio and offers to open the decision card",
+      "when": "Jordan saves the proposal",
+      "then": "Marcus's Work chat says Jordan Kim's new proposal, \"Hold EU-Frankfurt at the 25% step through Resolve week\", is waiting for his decision, links View in Studio and offers to open the decision card on request",
       "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
       "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, and a chat he hasn't asked to watch hears nothing."
     },
