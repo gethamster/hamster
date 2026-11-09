@@ -214,6 +214,13 @@ pub async fn create_thread_in_context(
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
         return Err(AppError::Invalid("Invalid thread type.".into()));
     }
+    // Delivery belongs to its team even when initiated from private Discovery.
+    // Goals and initiatives retain their explicit parent scope.
+    let parent = if input.thread_kind == "work" {
+        Some(input.project_id.unwrap_or(input.org_id))
+    } else {
+        parent
+    };
     let mut tx = state.pool.begin().await?;
     let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     if let Some(parent) = parent {

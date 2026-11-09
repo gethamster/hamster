@@ -14,6 +14,8 @@ A delegated thread's receipt means admitted work, not completed work. Track the 
 
 For sustained work, use Studio's durable continuation records and valid handles. Store the objective, completed results, remaining dependencies, current version, next authorized action, and stopping condition. A runtime session handle is not a permanent cross-session identifier. Continue only while policy permits and meaningful progress remains. Pause for required human input, permission, exhausted bounds, or a genuine external blocker; do not loop on unchanged state.
 
+Delivery threads and their results belong to the team; the originating Discovery conversation stays private. Send only the scoped work request and appropriate shared references into Delivery, never the private conversation transcript.
+
 ## Team knowledge on disk
 
 Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file. You have no shell. At the start of any knowledge task call knowledge_files with action list: it refreshes `published/` and `MAP.md` to the current revision and restores your drafts. Then use the file tools.
