@@ -24,7 +24,7 @@ that approves existing history for builds without merging or moving a branch.
 
 The **Builds** view lists build results separately from source review. Each build
 is labeled with the commit subject from its branch, and the row names the
-commit's author and a couple of the files that commit changed. Open a build to read those files, the recipe
+commit's author and a couple of the files that commit changed. The Time column shows when a build started or finished, and how long that took. Open a build to read those files, the recipe
 and platform, any pinned inputs, checks, artifacts, logs, publication, and
 deployment results. Build
 settings have their own view; background updates preserve unsaved edits.

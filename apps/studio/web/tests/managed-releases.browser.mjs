@@ -22,7 +22,8 @@ const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
 let configurationEditable=true;
-const builds=[{id,state:'succeeded',source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
+const queuedAt=1_700_000_000, startedAt=queuedAt+600, finishedAt=startedAt+600;
+const builds=[{id,state:'succeeded',queued_at:queuedAt,started_at:startedAt,finished_at:finishedAt,source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
@@ -53,6 +54,12 @@ try{
  await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
  await page.getByRole('heading',{name:'Releases',exact:true}).waitFor();
  await page.getByRole('tab',{name:'Builds',exact:true}).click();
+ const times=page.locator('.release-table .release-when');
+ await times.waitFor();
+ assert.equal(await times.count(), 1);
+ assert.equal(await times.getAttribute('dateTime'), new Date(finishedAt * 1000).toISOString());
+ assert.match(await times.innerText(), / · 10m$/);
+ assert.equal(await page.getByRole('columnheader', {name:'Time', exact:true}).count(), 1);
  assert.deepEqual(await page.locator('.desktop-navigation .nav-content > nav').evaluateAll(items => items.map(item => item.getAttribute('aria-label'))), ['Chief','Threads','Knowledge','Signals','Releases']);
  assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
  await page.getByRole('button',{name:'Build settings',exact:true}).click();
