@@ -227,9 +227,7 @@ fn api_base(
             {
                 return Err(invalid());
             }
-            base = internal
-                .join(&expected)
-                .map_err(|_| invalid())?;
+            base = internal.join(&expected).map_err(|_| invalid())?;
         }
     }
     let path = base.path().strip_suffix(".git").ok_or_else(invalid)?;
