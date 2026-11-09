@@ -3,7 +3,7 @@
 use super::{
     access,
     build::{self, Artifacts},
-    gateway, identity,
+    claude, gateway, identity,
     layout::{Layout, Slot, ports, slot},
     leftovers, login, secrets,
     secrets::Secrets,
@@ -529,6 +529,9 @@ pub fn up(layout: &Layout, open_browser: bool) -> Result<()> {
     compile_chief(layout, &secrets, &artifacts)?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    if let Some(client) = claude::pinned(layout)? {
+        studio.env(claude::BINARY_SETTING, client);
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);
