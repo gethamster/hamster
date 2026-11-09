@@ -8,6 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
+platform-telemetry = { path = "../platform-telemetry" }
 system-provider-library = { path = "../provider-library" }
 system-identity = { path = "../identity" }
 system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
