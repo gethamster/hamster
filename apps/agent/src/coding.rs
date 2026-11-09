@@ -584,16 +584,19 @@ impl Supervisor {
             command.env("GIT_CONFIG_GLOBAL", config);
         }
         // The coding process uses the member's subscription only; never the
-        // installation API key that the minion's own model client uses.
+        // installation API key that the minion's own model client uses. Read the
+        // refreshed snapshot, so a subscription connected after boot reaches it.
         for key in [
             "CLAUDE_CODE_OAUTH_TOKEN",
             "SYSTEM_CODEX_ACCESS_TOKEN",
             "CODEX_ACCOUNT_ID",
-            "CURSOR_AUTH_TOKEN",
         ] {
-            if let Ok(value) = std::env::var(key) {
+            if let Some(value) = crate::provider_environment::var(key)? {
                 command.env(key, value);
             }
+        }
+        if let Ok(value) = std::env::var("CURSOR_AUTH_TOKEN") {
+            command.env("CURSOR_AUTH_TOKEN", value);
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)

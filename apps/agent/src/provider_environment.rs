@@ -18,6 +18,7 @@ const TOKEN_KEYS: &[&str] = &[
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "SYSTEM_CODEX_ACCESS_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
 ];
 const GITHUB_TOKEN_KEYS: &[&str] = &["GITHUB_INSTALLATION_TOKEN", "GITHUB_USER_TOKEN"];
 const ACCOUNT_KEY: &str = "CODEX_ACCOUNT_ID";
@@ -194,8 +195,19 @@ mod tests {
                 "sk-OPENSHELL-RESOLVE-ENV-v2_SYSTEM_CODEX_ACCESS_TOKEN".into(),
             ),
             (ACCOUNT_KEY.into(), "account-id".into()),
+            (
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                "openshell:resolve:env:v2_CLAUDE_CODE_OAUTH_TOKEN".into(),
+            ),
         ]);
         write(&path, &replacement).unwrap();
+        // A subscription connected after boot reaches coding sessions through the snapshot.
+        assert_eq!(
+            read(&path, "CLAUDE_CODE_OAUTH_TOKEN").unwrap(),
+            Some(Some(
+                "openshell:resolve:env:v2_CLAUDE_CODE_OAUTH_TOKEN".into()
+            ))
+        );
         assert_eq!(read(&path, TOKEN_KEYS[0]).unwrap(), Some(None));
         assert_eq!(
             read(&path, ACCOUNT_KEY).unwrap(),
