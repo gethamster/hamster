@@ -1941,7 +1941,7 @@ mod tests {
     }
 
     /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
-    /// `web/src/flows/3-ship.json` stays a missing screen.
+    /// `web/src/flows/4-ship.json` stays a missing screen.
     #[test]
     fn no_event_announces_a_release() {
         let names = super::super::OFFERS.map(|offer| offer.name);
