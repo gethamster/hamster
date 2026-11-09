@@ -171,8 +171,8 @@ pub(super) async fn delete_member_released(
                 // primary secret remains. Put the reference back so a retry
                 // still resolves. This replaces an existing provider's
                 // credential, so it must not run after a reconnect.
-                if let Ok(access) = access() {
-                    if let Err(repair) = access
+                if let Ok(access) = access()
+                    && let Err(repair) = access
                         .mirror_shared(
                             &user_provider(member),
                             USER_TYPE,
@@ -181,9 +181,8 @@ pub(super) async fn delete_member_released(
                             organization,
                         )
                         .await
-                    {
-                        tracing::warn!(%repair, "GitHub credential reference was not restored");
-                    }
+                {
+                    tracing::warn!(%repair, "GitHub credential reference was not restored");
                 }
                 return Err(if credential_attached(&error) {
                     AppError::Unavailable(
