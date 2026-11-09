@@ -17,6 +17,7 @@ KATA_SUFFIX = '-kata'
 KATA_LAYER = 'runtime/Dockerfile.layer'
 KATA_PLAN = 'kata-layer.json'
 KATA_STAGES = ('helper', 'compose')
+WORKSPACE_HELPER = '/usr/local/bin/kata-workspace'
 # The environment Dockerfile's own pinned base; it carries git for the bundle checkout.
 GIT_IMAGE = 'rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6'
 REVISION_LABEL = 'org.opencontainers.image.revision'
@@ -28,7 +29,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-async def images(source, source_inputs, source_identity, platform, variables):
+async def images(source, source_inputs, source_identity, platform, variables, plan, files):
     identity, values = json.loads(source_identity), json.loads(variables)
     if (platform != 'linux/amd64' or not re.fullmatch('[a-f0-9]{40}', identity.get('commit_sha', ''))
             or set(values) != {'MODEL_PROVIDER', 'MODEL_ID'}
@@ -40,9 +41,12 @@ async def images(source, source_inputs, source_identity, platform, variables):
                .with_file('sdk.bundle', source_inputs.file('sdk.bundle'))
                .with_new_file('.managed-environments.Dockerfile', environment))
     arguments = {'SOURCE': 'bundles', 'SYSTEM_SOURCE_COMMIT': identity['commit_sha'], **values}
+    helper, = (step['copy'] for step in plan['steps'] if step.get('target') == WORKSPACE_HELPER)
+    helper_mode = int(plan['modes'][helper], 8)
     built = {name: context.docker_build(dockerfile='.managed-environments.Dockerfile',
                                        platform=dagger.Platform(platform), target=name,
                                        build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
+                   .with_file(WORKSPACE_HELPER, files[helper], permissions=helper_mode)
                    .with_label(REVISION_LABEL, identity['commit_sha'])
              for name in COMPONENTS}
     return built
@@ -160,8 +164,12 @@ def apply_layer(image, plan, files):
 
 
 async def test(source, source_inputs, source_identity, platform, variables):
-    built = await images(source, source_inputs, source_identity, platform, variables)
+    plan, files = await kata_layer(source_inputs, platform)
+    built = await images(source, source_inputs, source_identity, platform, variables, plan, files)
     for image in built.values():
+        protocol = await image.with_exec([WORKSPACE_HELPER, 'protocol']).stdout()
+        require(protocol == 'openshell-kata-workspace/1\n', 'Environment image lacks the workspace launcher protocol')
+        await image.with_exec(['/usr/local/bin/system-agent', '--help']).sync()
         for path in ('/usr/local/bin/system-agent', '/usr/local/share/system-minion/source.sha256',
                      '/usr/local/share/system-minion/binary.sha256'):
             if await image.file(path).size() <= 0:
@@ -170,7 +178,6 @@ async def test(source, source_inputs, source_identity, platform, variables):
     if sum(sizes.values()) > 2 * 1024**3:
         raise ValueError('Environment archives exceed the managed transfer allowance: ' + json.dumps(sizes))
     # Verify the Kata guests publication will produce: the layer's own smoke steps run here.
-    plan, files = await kata_layer(source_inputs, platform)
     for name, image in built.items():
         guest = apply_layer(image, plan, files)
         for path in ('/usr/local/sbin/openshell-kata-init', '/usr/local/bin/kata-workspace', '/usr/local/bin/system-agent'):
@@ -182,9 +189,9 @@ async def test(source, source_inputs, source_identity, platform, variables):
 
 async def build(source, source_inputs, source_identity, platform, variables):
     output = dag.directory().with_file('LICENSE', source.file('LICENSE'))
-    for name, image in (await images(source, source_inputs, source_identity, platform, variables)).items():
-        output = output.with_file(name + '.oci.tar', image.as_tarball())
     plan, files = await kata_layer(source_inputs, platform)
+    for name, image in (await images(source, source_inputs, source_identity, platform, variables, plan, files)).items():
+        output = output.with_file(name + '.oci.tar', image.as_tarball())
     output = output.with_new_file(KATA_PLAN, json.dumps(plan, indent=2, sort_keys=True) + '\n')
     for name, file in files.items():
         output = output.with_file(name, file)
