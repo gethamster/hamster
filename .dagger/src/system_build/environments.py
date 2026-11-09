@@ -18,6 +18,7 @@ KATA_LAYER = 'runtime/Dockerfile.layer'
 KATA_PLAN = 'kata-layer.json'
 KATA_STAGES = ('helper', 'compose')
 WORKSPACE_HELPER = '/usr/local/bin/kata-workspace'
+LAUNCH_ID = '00000000-0000-4000-8000-000000000001'
 # The environment Dockerfile's own pinned base; it carries git for the bundle checkout.
 GIT_IMAGE = 'rust@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6'
 REVISION_LABEL = 'org.opencontainers.image.revision'
@@ -170,6 +171,11 @@ async def test(source, source_inputs, source_identity, platform, variables):
         protocol = await image.with_exec([WORKSPACE_HELPER, 'protocol']).stdout()
         require(protocol == 'openshell-kata-workspace/1\n', 'Environment image lacks the workspace launcher protocol')
         await image.with_exec(['/usr/local/bin/system-agent', '--help']).sync()
+        # The normal runtime's real launch (apps/agent/src/minion_owner/promotion.rs): the
+        # helper runs the workload, then holds the transport. hold must stay up (timeout 124).
+        launch = (f"{WORKSPACE_HELPER} run {LAUNCH_ID} '[\"/usr/local/bin/system-agent\",\"--help\"]'"
+                  f' && {{ timeout 5 {WORKSPACE_HELPER} hold {LAUNCH_ID}; test $? -eq 124; }}')
+        await image.with_exec(['/bin/sh', '-c', launch]).sync()
         for path in ('/usr/local/bin/system-agent', '/usr/local/share/system-minion/source.sha256',
                      '/usr/local/share/system-minion/binary.sha256'):
             if await image.file(path).size() <= 0:
