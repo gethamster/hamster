@@ -540,7 +540,9 @@ fn stale() -> AppError {
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
-/// The changes made by this thread, on the member's current Source permissions.
+/// The changes made by this thread, on the member's current Source permissions: none for an
+/// Our Git repository while the thread still works with nothing submitted there, which never
+/// reads Git.
 pub(crate) async fn thread_changes(
     state: &AppState,
     actor: Uuid,
@@ -648,8 +650,12 @@ async fn our_git_change(
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let latest: Option<Uuid> = sqlx::query_scalar("SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1")
-        .bind(thread).bind(project).bind(repository).fetch_optional(&member.pool).await?;
+    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1)")
+        .bind(thread).bind(project).bind(repository).fetch_one(&member.pool).await?;
+    // Still working with nothing submitted in this repository: its branch is mid-turn, so Git isn't read.
+    if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
+        return Ok(None);
+    }
     let submission = match latest {
         Some(id) => Some(our_git::submission(member, org, project, id, true).await?),
         None => None,

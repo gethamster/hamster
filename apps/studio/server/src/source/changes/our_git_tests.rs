@@ -214,6 +214,38 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let second_id = format!("thread:{thread}:{second}");
     assert!(ids.contains(&frozen.id.as_str()));
     assert!(ids.contains(&second_id.as_str()));
+    // While the thread still works, a repository with nothing submitted is mid-turn and
+    // Git isn't read for it; the repository with a submission is still listed.
+    let (grant, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Fix login','Fix login')")
+        .bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Gate',now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'gate-conversation')")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'gate-start',repeat('a',64),'running')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
+    let working = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    assert_eq!(
+        working
+            .iter()
+            .map(|change| change["repositoryId"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(repository.to_string())],
+        "a running thread shows only the repository it submitted"
+    );
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let finished = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    assert_eq!(
+        finished.len(),
+        2,
+        "a finished thread shows every repository's change"
+    );
     let first = changes::detail(
         State(state.clone()),
         user,
