@@ -162,6 +162,16 @@ impl SandboxAccess {
         rpc
     }
 
+    /// Whether the recorded sandbox is no longer the one the gateway shows this owner
+    /// under its name: none at all (deleted, or hidden because the owner may no longer
+    /// reach it), or a replacement.
+    async fn absent(&self, authority: &Authority, name: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .sandbox(authority, name)
+            .await?
+            .is_none_or(|current| current.id != id))
+    }
+
     async fn lifecycle(
         &self,
         authority: &Authority,
@@ -514,6 +524,9 @@ impl Placement for SandboxAccess {
         keep: &[String],
         installation: Option<&str>,
     ) -> Result<()> {
+        if self.absent(authority, name, id).await? {
+            return Ok(());
+        }
         self.detach_absent(authority, name, id, keep, installation)
             .await
             .map(|_| ())
@@ -642,6 +655,15 @@ impl Placement for SandboxAccess {
     }
 
     async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox> {
+        // As in `delete`: a sandbox the gateway no longer shows this owner, gone or
+        // no longer authorized, can never be stopped by it, so it is stopped here.
+        if self.absent(authority, name, id).await? {
+            return Ok(Sandbox {
+                id: id.to_owned(),
+                phase: Phase::Stopped,
+                unschedulable: false,
+            });
+        }
         self.lifecycle(authority, "/openshell.v1.OpenShell/StopSandbox", name, id)
             .await?;
         self.wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
@@ -660,10 +682,8 @@ impl Placement for SandboxAccess {
         id: &str,
         request_id: &str,
     ) -> Result<()> {
-        match self.sandbox(authority, name).await? {
-            None => return Ok(()),
-            Some(current) if current.id != id => return Ok(()),
-            Some(_) => {}
+        if self.absent(authority, name, id).await? {
+            return Ok(());
         }
         let operation = request_id.to_owned();
         let result: std::result::Result<wire::Deleted, tonic::Status> = self
