@@ -27,15 +27,15 @@
       "has": {
         "cards": {
           "value": "Unknown",
-          "note": "Registers through Cursor’s web callback, which pins it as Cursor, a card host, so it is offered the card tools. Whether Grok draws them is unproven."
+          "note": "Pinning unproven: depends on which callback Grok Bot registers."
         },
         "approve": {
           "value": "Unknown",
-          "note": "Pinned, so card actions are offered; they need Grok to draw the card. Never run."
+          "note": "Card actions need a pinned host; whether Grok Bot pins is unproven. Never run."
         },
         "events": {
           "value": "Yes",
-          "note": "Through a Studio-configured webhook on a Grok routine. Proven locally only."
+          "note": "Through a Studio-configured webhook on a Grok routine. Local runbook only; its pass box is unticked."
         },
         "fullscreen": {
           "value": "No",
@@ -43,7 +43,7 @@
         },
         "signup": {
           "value": "Yes in docs",
-          "note": "Registers dynamically through Cursor’s web callback; consent pages call it “Cursor”, marked Unverified. Never run."
+          "note": "Registers dynamically; consent pages call it “Cursor”, marked Unverified. Which callback it registers is unproven. Never run."
         }
       }
     },
@@ -55,16 +55,16 @@
           "note": "Pinned through its claude.ai callback."
         },
         "approve": {
-          "value": "Yes in code",
-          "note": "No hosted run."
+          "value": "Yes on claude.ai",
+          "note": "Shown on claude.ai against a local Studio. Claude Code: No (canDecide false in post-merge validation)."
         },
         "events": {
           "value": "No",
           "note": "No Claude surface implements MCP Events."
         },
         "fullscreen": {
-          "value": "Unknown",
-          "note": "The view asks only if the host offers it."
+          "value": "Yes on claude.ai",
+          "note": "Shown on claude.ai against a local Studio."
         },
         "signup": {
           "value": "Yes in docs",
@@ -81,11 +81,11 @@
         },
         "approve": {
           "value": "Yes",
-          "note": "One live approve and merge: PR #106 on Nov 7."
+          "note": "PR #106 in harveyfullstack/hello-world-nextjs merged on 2026-11-07 at 18:14 UTC by the instance’s GitHub app (app/system-jeremiah-tryhamster). No record shows who approved it or that it was done from ChatGPT."
         },
         "events": {
           "value": "Partly",
-          "note": "Dots and Work chat hear MCP Events as text, once asked to watch; a decision’s card renders in a Work chat or a Chat. Proven locally only; a plain Chat hears none."
+          "note": "Dots and Work chat hear MCP Events as text, once asked to watch; a decision’s card renders in a Work chat or a Chat. Proven locally only; a plain Chat hears none. Event-started Work chat runs rendered no card, in four live runs against a local Studio."
         },
         "fullscreen": {
           "value": "Yes",

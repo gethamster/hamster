@@ -35,13 +35,14 @@
             "document.rationale": "Enterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.",
             "document.content": "---\nsupabuild:\n  status: proposed\n---\n# Per-tier cap on explainer spend\n\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n",
             "proposedBy.actor": "Marcus Rodriguez",
-            "links.outgoing": []
+            "links.outgoing": [],
+            "document.appliesTo": []
           }
         }
       ],
       "given": "Sarah holds approve and the explainer-spend proposal is listed",
       "when": "she opens it and presses Accept",
-      "then": "the receipt shows \"Accepted by Sarah Chen\" and the list no longer shows it as waiting",
+      "then": "the card shows it Accepted with Sarah Chen as decider and the list no longer shows it as waiting",
       "falsifier": "the receipt names anyone else, a retry records a second decision, or the list still shows it waiting"
     },
     {
@@ -51,19 +52,19 @@
         {
           "web": "knowledge-document",
           "data": {
-            "revision": "explainer-2",
-            "head": "explainer-2",
+            "revision": "explainer-3",
+            "head": "explainer-3",
             "canDecide": true,
             "canEdit": false,
             "document": {
               "id": "explainer-spend",
               "path": "decisions/per-tier-cap-on-explainer-spend.md",
-              "revision": "explainer-2",
+              "revision": "explainer-3",
               "type": "Decision",
               "title": "Per-tier cap on explainer spend",
               "standing": "accepted",
               "rationale": "Enterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.",
-              "content": "---\nsupabuild:\n  status: accepted\n---\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n"
+              "content": "---\nsupabuild:\n  status: accepted\n---\n# Per-tier cap on explainer spend\n\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n"
             },
             "links": {
               "outgoing": [],
@@ -83,7 +84,7 @@
                 "id": "explainer-accept",
                 "action": "accept",
                 "reviewedRevision": "explainer-2",
-                "revision": "explainer-2",
+                "revision": "explainer-3",
                 "rationale": "",
                 "actor": "Sarah Chen",
                 "at": "2026-11-09T10:00:00Z",

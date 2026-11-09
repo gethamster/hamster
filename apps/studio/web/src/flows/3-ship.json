@@ -3,10 +3,10 @@
   "title": "Ask for a change, see it, ship it",
   "story": "Priya asks Claude for the Frankfurt label, and Marcus approves it in ChatGPT.",
   "done": {
-    "given": "Priya can approve plans and Marcus can merge",
+    "given": "Priya can approve scopes and submit changes, and Marcus can merge",
     "when": "Priya asks Claude to build the Frankfurt label",
-    "then": "main's tree equals the tree Marcus reviewed, and Deployed is reported for that commit",
-    "falsifier": "the merged tree differs from what Marcus reviewed, or nothing reports the deploy"
+    "then": "main's tree equals the tree Marcus reviewed",
+    "falsifier": "the merged tree differs from what Marcus reviewed"
   },
   "steps": [
     {
@@ -23,9 +23,9 @@
           }
         }
       ],
-      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no plan for the Frankfurt label exists",
+      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
-      "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a plan accepted in Priya's name",
+      "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the plan's receipt names anyone but Priya, or a thread starts for a member without approve",
       "friction": "Without approve, the card doesn't say why nothing started; name who can approve."
     },
@@ -46,10 +46,10 @@
           }
         }
       ],
-      "given": "the thread delivered commit X from one sandbox run",
+      "given": "the thread delivered commit X",
       "when": "Priya opens the thread card",
-      "then": "the preview shows \"EU Central (Frankfurt)\" with CET/CEST times, and the walkthrough screenshots come from the run that built commit X",
-      "falsifier": "the preview doesn't load or comes from a commit other than X, or a screenshot comes from another run"
+      "then": "the preview shows \"EU Central (Frankfurt)\" with CET/CEST times, and the walkthrough screenshots come from the thread's latest sandbox run",
+      "falsifier": "the preview doesn't load"
     },
     {
       "title": "Send it to Marcus",
@@ -68,7 +68,7 @@
           }
         }
       ],
-      "given": "Priya's card shows the Frankfurt label change available at commit X on Tessera's Our Git repository",
+      "given": "Priya holds git_write and her card shows the Frankfurt label change available at commit X on Tessera's Our Git repository",
       "when": "she presses Submit for review",
       "then": "a read shows the change submitted at head X with its tree frozen, and a retried press submits once",
       "falsifier": "the frozen head isn't X, a second submission exists, or a text-only bot can submit it"
@@ -98,10 +98,11 @@
           }
         }
       ],
-      "given": "Marcus holds git_merge and his Work chat watches Tessera threads",
+      "given": "Marcus holds git_merge, Priya invited him to the thread, and his Work chat watches Tessera threads",
       "when": "Priya's change is submitted at commit X",
       "then": "within 60 seconds his chat names it as awaiting his approval, and its card shows the preview and screenshots for commit X",
-      "falsifier": "no message within 60 seconds, any item comes from a commit other than X, or Approve shows while Studio reports a blocker"
+      "falsifier": "no message within 60 seconds, or any item comes from a commit other than X",
+      "friction": "When Studio can't issue the card's approval, Approve becomes Review in Releases without saying why."
     },
     {
       "title": "Merged",

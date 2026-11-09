@@ -6,7 +6,7 @@
     "given": "Jordan can propose but not decide, and Marcus can decide",
     "when": "Jordan proposes the Frankfurt hold from Grok Bot",
     "then": "the hold is accepted with Marcus's receipt, and Jordan is told",
-    "falsifier": "anyone but Marcus can accept it, or Jordan is never told"
+    "falsifier": "Jordan, or anyone without approve, can accept it, or Jordan is never told"
   },
   "steps": [
     {
@@ -41,15 +41,16 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it?"
+              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it? <Studio link>"
             }
           ]
         }
       ],
-      "given": "Marcus's ChatGPT Work chat watches the Tessera project's decisions",
+      "given": "Marcus's ChatGPT Work chat watches Workspace decisions",
       "when": "Jordan's proposal is published",
       "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
-      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them"
+      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them",
+      "friction": "Marcus only hears in a Work chat or dot he asked to watch; a plain ChatGPT chat can't subscribe."
     },
     {
       "title": "Marcus accepts it on the card",
@@ -62,7 +63,7 @@
       ],
       "given": "Marcus holds approve and his card shows Jordan's proposal",
       "when": "Marcus presses Accept",
-      "then": "the card shows \"Accepted by Marcus Rodriguez\" and a read returns one receipt naming Marcus at the reviewed revision",
+      "then": "the card shows Accepted guidance with Marcus Rodriguez as decider and a read returns one receipt naming Marcus at the reviewed revision",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept",
       "friction": "The card says Accept and Studio says \"Use as guidance\" for the same act; use one word."
     },
@@ -91,12 +92,16 @@
       "bot": "Claude",
       "screens": [
         {
-          "card": "search/results"
+          "card": "search/results",
+          "data": {
+            "decisions.1.standing": "accepted",
+            "decisions.1.proposedBy": null
+          }
         }
       ],
       "given": "the Frankfurt hold is accepted",
       "when": "Priya asks Claude \"What did we decide about rollback for the Frankfurt cutover?\"",
-      "then": "her card lists the Frankfurt hold as accepted by Marcus and the rollback rule, with no Discovery ask created",
+      "then": "her card lists the Frankfurt hold as accepted and the rollback rule, with no Discovery ask created",
       "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row"
     }
   ]
