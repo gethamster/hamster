@@ -81,7 +81,7 @@
         },
         "approve": {
           "value": "Yes",
-          "note": "ChatGPT’s callback pins it, so its cards carry Accept and Reject on a proposal and Submit for review and Approve and merge on a change."
+          "note": "ChatGPT’s callback pins it, so its cards carry Accept and Reject on a proposal and Submit for review and Approve and merge on a change. Live run: the plugin’s settings page says “These private tools can't render their widgets: approve_change, ask_for_changes, decide_proposal, submit_change”."
         },
         "events": {
           "value": "Offered unprompted (monitoring)",

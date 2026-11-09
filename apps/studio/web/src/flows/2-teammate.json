@@ -301,13 +301,76 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "card": "guidance/applies"
+          "card": "guidance/applies",
+          "data": {
+            "applicableDecisions": [
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000101",
+                "title": "Cutover steps name their rollback",
+                "why": [
+                  {
+                    "kind": "unscopedRelevant"
+                  }
+                ]
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000102",
+                "title": "Cutover steps name their rollback",
+                "why": [
+                  {
+                    "kind": "unscopedRelevant"
+                  }
+                ]
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000103",
+                "title": "Cutover steps name their rollback",
+                "why": [
+                  {
+                    "kind": "unscopedRelevant"
+                  }
+                ]
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000104",
+                "title": "Cutover steps name their rollback",
+                "why": [
+                  {
+                    "kind": "unscopedRelevant"
+                  }
+                ]
+              }
+            ],
+            "method": [],
+            "openProposals": []
+          }
+        },
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "The Hamster guidance confirms one binding rule for the Frankfurt 100% cutover: **every cutover step must have an explicitly documented, identifiable rollback procedure before execution.**"
+            },
+            {
+              "from": "bot",
+              "text": "Your accepted decision, **Cutover steps name their rollback**, applies. Hamster returned no additional cutover-specific procedure, validation criteria, or go/no-go thresholds."
+            },
+            {
+              "from": "bot",
+              "text": "**Do not start the 100% step** until its rollback is documented and the execution team can identify it."
+            },
+            {
+              "from": "bot",
+              "text": "The full accepted guidance is in the card above."
+            }
+          ]
         }
       ],
-      "given": "Marcus's ChatGPT is connected to Tessera and Lena's rollback rule is accepted",
-      "when": "he asks \"What should I follow to run the Frankfurt cutover 100% step?\"",
-      "then": "his card lists the rollback rule as accepted guidance, with no Discovery ask created",
-      "falsifier": "the rule is missing, a proposal is shown as accepted, or a Chief turn starts"
+      "given": "Marcus’s ChatGPT is connected to Tessera and Lena’s rollback rule is accepted",
+      "when": "he asks \"Use the Hamster (tessera.tryhamster.dev) plugin. What should I follow to run the Frankfurt cutover 100% step?\"",
+      "then": "his card lists the rollback rule under Must follow, \"Matches the request\", with Open in Studio and Show all, and ChatGPT says not to start the 100% step until its rollback is documented",
+      "falsifier": "the rule is missing, a proposal is listed under Must follow, or a Chief turn starts",
+      "friction": "The same rule is listed once per bot that saved it, because each bot saved its own copy; a save should find the accepted rule it repeats."
     }
   ]
 }
