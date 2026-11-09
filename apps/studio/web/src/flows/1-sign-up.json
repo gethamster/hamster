@@ -50,21 +50,17 @@
             },
             {
               "from": "bot",
-              "text": "I’ll fetch the Hamster OSS setup instructions and start from there."
+              "text": "I’ll fetch the Hamster OSS instructions and start the setup."
             },
             {
               "from": "bot",
-              "text": "Fetching the setup guide"
+              "text": "Here’s how I’ll set you up on Hamster OSS:\n1. You sign up or sign in, then approve access.\n2. You verify a card on Stripe with no payment, or use an invitation code. Eligible new accounts get $15 in starter credit.\n3. I create your team’s Micro instance at $9 a month.\n4. I connect to it, and you sign in and choose a project."
             },
             {
               "from": "bot",
-              "text": "The setup instructions call for your approval before signup:\n1. You sign in or sign up and approve access.\n2. You verify a card through Stripe with no payment, or use an invitation code. Eligible new accounts receive $15 in starter credit.\n3. I create your team’s Micro instance at $9 a month.\n4. I connect it, then you sign in and choose a project."
-            },
-            {
-              "from": "bot",
-              "text": "**Shall I go ahead with this setup?**",
+              "text": "**Shall I go ahead?**",
               "options": [
-                "A  Go ahead",
+                "A  Yes, go ahead",
                 "B  Not now"
               ]
             }
@@ -73,8 +69,9 @@
       ],
       "given": "Lena copied the onboard prompt and Grok Bot has no Hamster server configured",
       "when": "she pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into Grok Bot",
-      "then": "Grok Bot fetches SKILL.md, sums up its four-step plan as a numbered list and asks \"Shall I go ahead with this setup?\" with Go ahead and Not now",
-      "falsifier": "Grok Bot signs her up or creates anything before she chooses Go ahead, or its list leaves out a step of the plan"
+      "then": "Grok Bot fetches SKILL.md, sums up its four-step plan as a numbered list and asks \"Shall I go ahead?\" with Yes, go ahead and Not now",
+      "falsifier": "Grok Bot signs her up or creates anything before she chooses Yes, go ahead, or its list leaves out a step of the plan",
+      "friction": "Grok Bot words the plan and its question differently from run to run (\"Shall I go ahead with this setup?\" in one run, \"Shall I go ahead?\" in the next), so no guide can quote what Lena will see."
     },
     {
       "title": "Create your account",
@@ -123,7 +120,7 @@
           }
         }
       ],
-      "given": "Lena chose Go ahead, pressed Connect and then Continue on Grok Bot's \"Connect to hamster-oss-account\" dialog, and on the dashboard's Sign in page clicked Create an account",
+      "given": "Lena chose Yes, go ahead, pressed Connect and then Continue on Grok Bot's \"Connect to hamster-oss-account\" dialog, and on the dashboard's Sign in page clicked Create an account",
       "when": "she registers with her name and lena.okafor@tessera.dev",
       "then": "within 60 seconds a verification code arrives and the page asks for it",
       "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request",
