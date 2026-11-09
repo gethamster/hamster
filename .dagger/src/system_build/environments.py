@@ -142,7 +142,10 @@ def apply_layer(image, plan, files):
         elif 'run' in step:
             image = image.with_exec(['/bin/sh', '-c', step['run']])
         elif 'copy' in step:
-            image = image.with_file(step['target'], files[step['copy']])
+            # Releases retains file bytes without executable modes. Docker only discovers an executable plugin.
+            target = step['target']
+            permissions = 0o755 if target == '/usr/libexec/docker/cli-plugins/docker-compose' else None
+            image = image.with_file(target, files[step['copy']], permissions=permissions)
         else:
             image = image.with_entrypoint(step['entrypoint'])
     return image.with_label(KATA_LABEL, plan['source_commit'])
