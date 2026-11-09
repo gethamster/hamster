@@ -8,7 +8,7 @@ use crate::{
     agent_access::{self, Host},
     error::AppError,
     integrations::external_agents,
-    knowledge_files::{self, acceptance},
+    knowledge_files::acceptance,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -298,7 +298,38 @@ impl SystemMcp {
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
-                tools::outcome(&call, self.decide_on_request(&call, access).await?)
+                let outcome = self.decide_on_request(&call, access).await?;
+                match tools::settle(&call, outcome) {
+                    Ok(receipt) => tools::result(receipt, false),
+                    Err(mut refused) => {
+                        if refused["error"]["code"] == "conflict" {
+                            let id = &call.arguments["id"];
+                            refused["error"]["documentId"] = id.clone();
+                            refused["error"]["readWith"] = serde_json::json!({
+                                "tool": "read", "arguments": {"path": format!("knowledge/{}", id.as_str().unwrap_or_default())}
+                            });
+                            // Read through the same guarded boundary as a normal MCP read;
+                            // a conflict never grants access to additional knowledge.
+                            if let Ok(guard) =
+                                agent_access::operation_guard(&self.state, access.grant.id).await
+                            {
+                                if let Ok(current) = external_agents::perform(
+                                    &self.state,
+                                    guard,
+                                    &access.grant,
+                                    "knowledge.get",
+                                    &serde_json::json!({"id": id}),
+                                )
+                                .await
+                                {
+                                    refused["error"]["current"] = current;
+                                    refused["error"]["untrusted"] = serde_json::json!(["current"]);
+                                }
+                            }
+                        }
+                        tools::result(refused, true)
+                    }
+                }
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
@@ -334,7 +365,7 @@ impl SystemMcp {
     }
 
     /// `update knowledge/<documentId>/decision`: the decision the person asked their agent
-    /// for, at the current revision, with their own approve authority, audited as an agent
+    /// for, at the revision they reviewed, with their own approve authority, audited as an agent
     /// operation. The decision adapts to the document's standing (`acceptance::decide_tx`).
     async fn decide_on_request(
         &self,
@@ -378,9 +409,14 @@ impl SystemMcp {
         let action = acceptance::action_named(words).ok_or_else(|| {
             AppError::Invalid("Say accept, reject or retire as the first line of the body.".into())
         })?;
-        let revision = knowledge_files::head(&self.state, project)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let revision = arguments["revision"]
+            .as_str()
+            .and_then(|revision| uuid::Uuid::parse_str(revision).ok())
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Include revision=<reviewed revision> from read knowledge/<documentId>.".into(),
+                )
+            })?;
         let input = acceptance::Decide {
             file_id,
             revision,

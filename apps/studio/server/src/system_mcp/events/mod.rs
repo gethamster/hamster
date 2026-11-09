@@ -186,6 +186,7 @@ pub fn definitions() -> Value {
                 "required": ["documentId", "change", "standing"],
                 "properties": {
                     "documentId": {"type": "string", "format": "uuid"},
+                    "revision": {"type": "string", "format": "uuid", "description": "The published revision described by this event and bound into decideWith. A later change requires a new review."},
                     "change": {"type": "string", "enum": ["requested", "accepted", "rejected", "withdrawn"]},
                     "summary": {"type": "string", "description": SUMMARY},
                     "readWith": call(READ_WITH),

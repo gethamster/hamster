@@ -174,6 +174,15 @@ pub(crate) async fn decide_tx(
         native: None,
     };
     authorize_file(state, &authority, input.file_id, "approve").await?;
+    // Serialize decisions with publications before checking receipts or standing. A stale
+    // no-op is still stale, and simultaneous retries must observe the first receipt.
+    let head: Option<Uuid> = sqlx::query_scalar(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR UPDATE",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
     if let Some(prior) = sqlx::query("SELECT file_id,revision,action,result_revision FROM knowledge_file_acceptances WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
         .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
     {
@@ -182,7 +191,12 @@ pub(crate) async fn decide_tx(
         if prior.get::<Uuid, _>("file_id") != input.file_id {
             return Err(AppError::Conflict("This decision operation recorded another decision.".into()));
         }
-        return Ok(json!({"fileId":input.file_id,"action":input.action,"reviewedRevision":input.revision,"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
+        return Ok(json!({"fileId":input.file_id,"action":prior.get::<String, _>("action"),"reviewedRevision":prior.get::<Uuid, _>("revision"),"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
+    }
+    if head != Some(input.revision) {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; review the current revision first.".into(),
+        ));
     }
     let storage = Storage::configured()?;
     let snapshot = load_unchecked(state, project, Some(input.revision), &storage).await?;

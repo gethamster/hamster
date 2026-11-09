@@ -92,8 +92,8 @@
           "note": "Expand opens the card full screen, and the sidebar entry opens it full screen."
         },
         "signup": {
-          "value": "Blocked today: can’t fetch SKILL.md",
-          "note": "Live run: the onboard prompt in a new chat ended “Hamster OSS setup is blocked at the skill retrieval step” because the web fetch rejected the Markdown content type, the terminal fetch hit a DNS error and search found no copy, and adding an MCP server goes through the Plugin Creator plugin, since Settings → Plugins has no add-URL button."
+          "value": "Yes in a normal chat; Work mode can’t fetch SKILL.md",
+          "note": "Live run (r2/explore/5-signup-from-bots/fetch-probe): in fresh Chat-mode chats ChatGPT fetches SKILL.md (served as text/plain, version 1.1.0) and the other agent files, and the onboard prompt is fetched and followed, “Fetched and followed the Hamster OSS setup instructions.”, reporting an existing instance’s state and creating nothing (08-onboard-chat); in Work mode the same prompt still ends “Hamster OSS setup is blocked. I couldn’t retrieve SKILL.md” (09-onboard-work); an earlier Chat-mode attempt the same day, after the site already served plain text, failed with “The web fetch rejected the Markdown content type.” (10-chatgpt-onboard); adding an MCP server goes through the Plugin Creator plugin, since Settings → Plugins has no add-URL button."
         }
       }
     },
