@@ -2,6 +2,7 @@
 pub mod config;
 mod federation;
 pub mod fences;
+mod fixed_profiles;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;

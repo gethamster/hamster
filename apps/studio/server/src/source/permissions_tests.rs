@@ -170,7 +170,24 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .unwrap();
         assert_eq!(pending["canReview"], can_review);
         assert_eq!(pending["canApprove"], can_approve);
+        assert_eq!(
+            pending["canReject"], can_review,
+            "rejecting takes Write Git"
+        );
     }
+    assert!(matches!(
+        reject(
+            State(state.clone()),
+            reader,
+            Path((org, project, format!("submission:{submission}"))),
+            Json(rejection::RejectInput {
+                operation_id: Uuid::new_v4(),
+                head_sha: head.clone(),
+            })
+        )
+        .await,
+        Err(AppError::Forbidden)
+    ));
     for user in [reader, writer, administrator] {
         assert!(matches!(
             submissions::approve(

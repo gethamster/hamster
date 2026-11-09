@@ -34,8 +34,9 @@ its ports are shifted by N*1000 and its names end in -N.
   cargo dev [up] [--no-open]   Build and run everything; Ctrl-C stops it
   cargo dev login [--teammate] Print how to sign in (seeded account or a two-minute link)
   cargo dev status             Show ports and sandboxes
-  cargo dev github-app [--org ORG] [--origin URL]... [--local] [--name NAME]
-                               Create a GitHub App for the local stack and/or hosted Studio origins
+  cargo dev github-app [--org ORG] [--origin URL]... [--local] [--public] [--name NAME]
+                               Create a GitHub App for the local stack and/or hosted Studio origins;
+                               --public lets any GitHub account install it
   cargo dev reset              Delete all local data (asks first)
 ";
 

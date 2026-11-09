@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
 import type { Named } from './admin-types';
-import { SettingsSection, SettingsStatus } from '@/components/SettingsSection';
+import { SettingsSection } from '@/components/SettingsSection';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="settings-field">
@@ -26,9 +26,6 @@ export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: s
 }
 export function FormSection({ label, children, ...props }: ComponentPropsWithoutRef<'form'> & { label: string }) {
   return <SettingsSection label={label}><form {...props} className={formClass}>{children}</form></SettingsSection>;
-}
-export function Empty({ children }: { children: ReactNode }) {
-  return <SettingsStatus label={children} />;
 }
 export const formClass = 'card-surface settings-form-card';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();

@@ -69,14 +69,15 @@ def changed_images(paths):
     studio = json.loads((ROOT / '.dagger/studio.json').read_text())['source_paths']
     agent = json.loads((ROOT / '.dagger/agent.json').read_text())['source_paths']
     environment = ('sandboxes/environments', 'apps/agent', 'packages/identity',
-                   'packages/dependency-preparation/preparation.py',
-                   'apps/studio/server/examples/thread-minion')
+                   'packages/dependency-preparation/preparation.py')
     inputs = {
         'studio': studio,
         'agent': agent,
         'sandbox-access': ('packages/identity', 'packages/provider-library', 'packages/sandbox-access',
                            'packages/sandbox-credential-relay', 'apps/agent/extensions/sandbox-network-profile',
-                           'apps/agent/extensions/sandbox-placement-policy'),
+                           'apps/agent/extensions/sandbox-placement-policy',
+                           'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
+                           'apps/studio/server/examples/thread-minion/github-installation.profile.yaml'),
         'sandbox-preview': ('apps/studio/web', 'packages/identity', 'packages/sandbox-access/proto',
                             'packages/sandbox-preview'),
         'model-broker': ('packages/model-broker', 'apps/agent/extensions/model-federation'),

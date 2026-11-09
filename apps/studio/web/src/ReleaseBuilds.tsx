@@ -50,6 +50,13 @@ function BuildTimes({ build, finishedAt }: { build: ReleaseBuild; finishedAt?: n
   const text = `${shown.format(moment.at * 1000)}${moment.duration != null ? ` · ${formatDuration(moment.duration)}` : ''}`;
   return <time className="release-when" dateTime={new Date(moment.at * 1000).toISOString()} title={text}>{text}</time>;
 }
+// ponytail: per-browser convenience only; storage may be blocked, so every access is guarded.
+function remembered(projectId: string) {
+  try { return JSON.parse(localStorage.getItem(`studio:releases:${projectId}:builds`) ?? '{}') as { repository?: string; statuses?: string[] }; } catch { return {}; }
+}
+function remember(projectId: string, patch: { repository?: string | null; statuses?: string[] }) {
+  try { localStorage.setItem(`studio:releases:${projectId}:builds`, JSON.stringify({ ...remembered(projectId), ...patch })); } catch { /* storage unavailable */ }
+}
 function editable(config: ReleaseConfiguration | null, canCreate = false): BuildSettings | null {
   if (!config && canCreate) return { mode: 'disabled', recipe: 'release.json', platform: 'linux/amd64', requiredChecks: ['test'], expectedRevision: 0, environment: '' };
   return config ? {
@@ -67,7 +74,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [statuses, setStatuses] = useState<string[]>([]);
+  const [statuses, setStatuses] = useState<string[]>(() => remembered(projectId).statuses ?? []);
   const alive = useRef(true);
   const dirtyState = useRef(false);
   const pending = useRef(false);
@@ -137,6 +144,12 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     } catch (failure) { if (alive.current) setError((failure as Error).message); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
+  useEffect(() => { remember(projectId, { statuses }); }, [projectId, statuses]);
+  useEffect(() => {
+    if (repository) { remember(projectId, { repository }); return; }
+    const stored = remembered(projectId).repository;
+    if (!selected && stored && data?.repositories?.some(item => item.repositoryId === stored)) navigateReleases(projectId, { view: 'builds', build: null, repository: stored });
+  }, [projectId, repository, selected, data]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
   const close = () => { setNotice(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
@@ -167,6 +180,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     </> : <>
       {(data?.repositories?.length ?? 0) > 1 && <PillPicker ariaLabel="Repository" value={repository ?? ''} onChange={id => {
         setData(null); setForm(null); setDetails({}); setSettingsOpen(false);
+        remember(projectId, { repository: id || null });
         navigateReleases(projectId, { view: 'builds', build: null, repository: id || null });
       }} options={[{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))]} />}
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[

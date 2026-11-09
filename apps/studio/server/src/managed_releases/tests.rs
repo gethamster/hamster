@@ -26,7 +26,6 @@ async fn postgres_managed_releases_authorizes_scope_without_delivery_runtime() -
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };

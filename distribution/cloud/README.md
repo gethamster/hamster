@@ -61,23 +61,40 @@ setting for a new chosen organization; it is not synthetic user creation.
 values or model credentials.
 
 Optional GitHub App settings let organizations connect GitHub repositories to
-projects and members link their GitHub accounts. Create the App with
-`cargo dev github-app --origin https://<studio host> --org <github org>` and copy
+projects and members link their GitHub accounts. For one Studio, create the App
+with `cargo dev github-app --origin https://<studio host> --org <github org>` (add
+`--public` when Studios for other GitHub accounts install it) and copy
 its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
-as a mounted `*_FILE`). All five are set together or not at all. The tenant
+as a mounted `*_FILE`). All five are set together or not at all. When one App
+serves many Studios under a shared domain, create it instead with
+`cargo dev github-app --origin https://<domain> --public --org <github org>`: the
+command registers `<origin>/api/v1/github/callback` for each `--origin`, so the
+App's one callback is `https://<domain>/api/v1/github/callback`, not any Studio's
+host. Set `STUDIO_GITHUB_CALLBACK_URL` to that exact callback in every Studio:
+Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
+for an App created with the Studio hosts instead) and prefixes each flow's `state`
+with its host label, and that callback redirects the browser to
+`https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
+matching on a domain that also serves previews or other application code. The tenant
 workspace also needs the `github-user` and `github-installation` provider
-profiles from `apps/studio/server/examples/thread-minion/` imported, as for the
-other profiles. With normal sandboxes (`SYSTEM_SANDBOX_RUNTIME_MODE=dual`), import
-these and `claude-subscription` into both gateways: Studio may write providers of
-these types but not read or import their profiles, so it cannot copy them between
-gateways. Without them, saving such a provider writes the primary gateway and
-then fails on the normal one; import the profiles, then save again: the retry
-replaces the primary provider in place and completes (`dual_tests.rs`).
+profiles from `apps/studio/server/examples/thread-minion/`. Sandbox access imports
+them when it enrolls the workspace, into every gateway it enrolls (both with normal
+sandboxes, `SYSTEM_SANDBOX_RUNTIME_MODE=dual`), and only when the workspace lacks
+them; Studio may write providers of these types but not read or import their
+profiles. A workspace enrolled by an earlier Access build gets them at its next
+enrollment (`PUT /v1/tenants/{id}/workspace`; for hosted tenants, a tenant-manager
+reconcile), so re-enroll it after upgrading Access.
+`claude-subscription` and the other profiles remain an operator import; with
+normal sandboxes, import `claude-subscription` into both gateways. Without a
+profile, saving such a provider writes the primary gateway and then fails on the
+normal one; once the profile is present, save again: the retry replaces the
+primary provider in place and completes (`dual_tests.rs`).
 
-The gateway imports a profile only when its id is missing, so updating the example
-does not change an installed one. Installations that followed the release steps of
+The gateway imports a profile only when its id is missing, and enrollment never
+updates a stored one, so updating the example does not change an installed one.
+Installations that followed the release steps of
 #804 (Before/After screenshots) re-imported `github-user` with an
 `uploads.github.com:443` read-write endpoint and added `uploads.github.com:443` to
 the hosted thread network ceiling (`hosted_network.operator_ceiling.tcp_allow`) for

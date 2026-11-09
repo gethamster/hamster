@@ -2016,6 +2016,26 @@ struct RecoveryFinish {
     login_token: String,
     email_code: Option<String>,
 }
+/// A completed recovery proves the member's address, as an invitation does: its reset code
+/// was emailed there or issued by an identity administrator. An invitation link carries its
+/// own email code; a recovery link does not, and an invitation's email code can expire before
+/// its reset code is used. Either way the address is verified with a code issued now, since
+/// an unverified address is refused by services that require one (Our Git).
+async fn verify_recovered_email(
+    z: &ZitadelClient,
+    id: &str,
+    email_code: Option<String>,
+) -> AppResult<()> {
+    if let Some(code) = email_code
+        && super::email_verification::verify_code(z, id, &code)
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    super::email_verification::verify_with_issued_code(z, id).await?;
+    Ok(())
+}
 async fn recovery_finish(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -2025,14 +2045,7 @@ async fn recovery_finish(
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
     z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
-    if let Some(code) = i.email_code {
-        z.request(
-            HttpMethod::POST,
-            &format!("/v2/users/{id}/email/verify"),
-            Some(json!({"verificationCode":code})),
-        )
-        .await?;
-    }
+    verify_recovered_email(&z, &id, i.email_code).await?;
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
     let result = complete(
         &s,
@@ -2594,5 +2607,106 @@ mod creation_tests {
                 Err(AppError::Unauthorized)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_email_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    /// A Zitadel holding one member whose email is VERIFIED; it records each user call.
+    async fn member(
+        verified: bool,
+    ) -> (
+        ZitadelClient,
+        Arc<Mutex<Vec<String>>>,
+        tempfile::NamedTempFile,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(format!("{method} {} {body}", uri.path()));
+                match (method.as_str(), uri.path()) {
+                    ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})).into_response(),
+                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
+                    ("POST", "/v2/users/member/email/verify") if body.contains("expired") => (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is expired"}))).into_response(),
+                    _ => Json(json!({})).into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut credential = tempfile::NamedTempFile::new().unwrap();
+        writeln!(credential, "disposable-mock-token-no-provider-authority").unwrap();
+        let z = ZitadelClient::new(IdentityConfig {
+            api_url: format!("http://{address}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "fixture".into(),
+            client_secret_file: None,
+            org_id: "fixture".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })
+        .unwrap();
+        (z, calls, credential)
+    }
+
+    #[tokio::test]
+    async fn a_recovery_verifies_an_unverified_email_with_a_fresh_code() {
+        let (z, calls, _credential) = member(false).await;
+        verify_recovered_email(&z, "member", None).await.unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[1].starts_with("POST /v2/users/member/email/resend")
+                && calls[1].contains("returnCode")
+        );
+        assert!(
+            calls[2].starts_with("POST /v2/users/member/email/verify")
+                && calls[2].contains("issued-email-code")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_verified_email_is_left_alone_and_an_invitation_uses_its_own_code() {
+        let (z, calls, _credential) = member(true).await;
+        verify_recovered_email(&z, "member", None).await.unwrap();
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec!["GET /v2/users/member ".to_string()]
+        );
+        calls.lock().unwrap().clear();
+        verify_recovered_email(&z, "member", Some("invitation-email-code".into()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].starts_with("POST /v2/users/member/email/verify")
+                && calls[0].contains("invitation-email-code")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_invitation_email_code_falls_back_to_a_fresh_code() {
+        let (z, calls, _credential) = member(false).await;
+        verify_recovered_email(&z, "member", Some("expired-invitation-code".into()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        assert!(
+            calls[3].starts_with("POST /v2/users/member/email/verify")
+                && calls[3].contains("issued-email-code")
+        );
     }
 }

@@ -49,7 +49,8 @@ impl Pending {
         let task = tokio::spawn(async move {
             match step {
                 Step::Start => {
-                    placement.start(&authority, &name, &sandbox).await?;
+                    super::placement::start(placement.as_ref(), &authority, &name, &sandbox)
+                        .await?;
                     Ok(None)
                 }
                 Step::Stop => match placement.stop(&authority, &name, &sandbox).await {

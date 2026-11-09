@@ -850,7 +850,7 @@ impl Card {
         Self::ALL.into_iter().find(|card| card.name() == name)
     }
 
-    /// The card's own name, a noun as the journey names it (`JOURNEY` in
+    /// The card's own name, a noun as the index names its surface (`SURFACES` in
     /// `web/src/mcp-apps-index.mjs`): a result's `_meta` carries it for the view, which heads a
     /// fullscreen card with it.
     pub fn title(self) -> &'static str {

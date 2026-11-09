@@ -119,11 +119,12 @@ subscribed are not sent; only ones published afterwards are.
    names the proposal and what it asks, and ends with the Studio link. The payload carries facts only:
    `documentId`, `title`, `proposedBy`, `canDecide`, `studioUrl` and `readWith`, and no
    instruction. Dots tells you in text, as you approved: the title, who proposed it, what it
-   asks, and the Studio link, so you can decide in the chat, and offers to open it. It calls `show_decision` (the card) only when you
-   ask it to open the proposal. A Dot can wake without the event's data
+   asks, and the Studio link, so you can decide in the chat. A Dot can wake without the event's data
    (openai/codex#50714); the event's description names `read knowledge?standing=proposed`,
    which lists what is waiting.
-3. Ask Dots to open it, then accept it on the card (or in Studio). Each client reports `accepted`. Propose another
+3. Accept it in the chat, with your reason, or in Studio. A card asked for in a dot does not
+   render (observed with every app, 2026-11-05); `show_decision` renders the card in a Work chat
+   or a Chat. Each client reports `accepted`. Propose another
    and reject it: `rejected`. A proposal that leaves the knowledge graph, or that the
    connection can no longer read, is reported as `withdrawn` with no title.
 4. A member who may not decide (an invited Editor) hears none of these.

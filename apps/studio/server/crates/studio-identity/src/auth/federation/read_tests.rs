@@ -77,7 +77,6 @@ async fn app(pool: PgPool, mode: Mode) -> anyhow::Result<Router> {
         local_container: false,
         agent_oauth_clients: vec![],
         harness_service_secret: None,
-        design_index_organizations: vec![],
     };
     let state = AppState {
         pool: pool.clone(),

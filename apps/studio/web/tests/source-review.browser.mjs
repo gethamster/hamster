@@ -11,10 +11,14 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
-const submitted = [], approvals = [], imports = [];
+const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
 let change = available;
+const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
+let held = {...available,id:'thread:thread-2',title:'Clarify the README',branch:'threads/thread-2',headSha:'f'.repeat(40),threadId:'thread-2',state:'held',canReview:false,canReject:true,
+  blockers:['This thread conflicts with the current main in README.md. Ask the thread to merge main, resolve the conflicts and push again, or reject the change.'],
+  files:[{path:'README.md',status:'modified',additions:1,deletions:1,patch:heldPatch}]};
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance:true,
@@ -22,7 +26,7 @@ await page.route('**/auth/session', route => reply(route, {
   projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source', route => reply(route, {
-  provider:'our_git',ourGitAvailable:true,ourGitRepositories:[{repositoryId:'repo-1',fullName:'fixture/repo',baseBranch:'main'}],repositories:[{repositoryId:'repo-1'}],
+  provider:'our_git',ourGitAvailable:true,ourGitRepositories:[{repositoryId:'repo-1',fullName:'fixture/repo',baseBranch:'main'}],repositories:[{repositoryId:'repo-1',fullName:'fixture/repo',defaultBranch:'main'}],
 }));
 await page.route('**/projects/project-1/releases', route => reply(route, {available:false,configuration:null,builds:[]}));
 await page.route('**/releases/changes**', route => {
@@ -33,13 +37,21 @@ await page.route('**/releases/changes**', route => {
     change={...available,id:'submission:submission-1',state:'pending',canReview:false,canApprove:true};
     return reply(route,change);
   }
+  if (path.endsWith('/reject')) {
+    rejections.push(route.request().postDataJSON());
+    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
+    if(rejections.length===1)return reply(route,{error:'Reject response was interrupted. Retry this rejection.'},503);
+    held={...held,id:'submission:rejected-1',state:'rejected',canReject:false,blockers:[],files:undefined,diff:undefined};
+    return reply(route,held);
+  }
+  if (path.includes('/thread%3Athread-2') || path.includes('/thread:thread-2') || path.includes('/submission:rejected-1')) return reply(route,held);
   if (path.endsWith('/approve')) {
     approvals.push(route.request().postDataJSON());
     if(approvals.length===1)return reply(route,{error:'Merge response was interrupted. Retry this approval.'},503);
     change={...change,state:'merged',mergeSha:'e'.repeat(40),canApprove:false};
     return reply(route,change);
   }
-  return reply(route,path.endsWith('/changes')?{changes:[change]}:change);
+  return reply(route,path.endsWith('/changes')?{changes:[change,held]}:change);
 });
 await page.route('**/source/our-git/imports/current', route => reply(route, imported));
 await page.route('**/source/our-git/imports', route => {
@@ -60,7 +72,7 @@ try {
   await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
   assert.equal(submitted.length,0,'opening the discovered diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
-  await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
+  await page.getByRole('button',{name:'Accept',exact:true}).click();
   const approve=page.getByRole('button',{name:'Approve and merge',exact:true});
   await approve.waitFor();
   assert.match(page.url(),/change=submission%3Asubmission-1/);
@@ -75,6 +87,34 @@ try {
   assert.deepEqual(approvals[0],approvals[1],'uncertain source approval reuses the same operation and reviewed head');
   assert.equal(approvals[0].headSha,available.headSha);
   assert.equal(approvals[0].baseSha,available.baseSha);
+  await page.getByRole('button',{name:'Close review',exact:true}).click();
+  // A held change shows only its own diff and why it is held; a Write Git member can reject it.
+  await page.getByRole('button',{name:/Clarify the README/}).click();
+  await page.getByText(held.blockers[0],{exact:true}).waitFor();
+  await page.getByLabel('Diff for README.md',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  const confirmation=page.getByRole('region',{name:'Reject Clarify the README',exact:true});
+  await confirmation.getByText('Reject Clarify the README? Studio records the rejection and deletes threads/thread-2. Its unmerged commits are discarded.',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'Cancel','Cancel takes focus');
+  await page.keyboard.press('Escape');
+  assert.equal(await confirmation.count(),0);
+  assert.equal(rejections.length,0,'cancelling rejects nothing');
+  await page.screenshot({path:'/tmp/source-review-held.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  await page.screenshot({path:'/tmp/source-review-reject-confirm.png',fullPage:true,animations:'disabled'});
+  await page.getByRole('button',{name:'Reject change',exact:true}).click();
+  await page.getByRole('alert').filter({hasText:'Reject response was interrupted'}).waitFor();
+  await page.getByRole('button',{name:'Reject',exact:true}).click();
+  await page.getByRole('button',{name:'Reject change',exact:true}).click();
+  await page.getByLabel('Change review').getByText('Rejected',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),0);
+  assert.match(page.url(),/change=submission%3Arejected-1/);
+  assert.equal(rejections.length,2);
+  assert.deepEqual(rejections[0],rejections[1],'an uncertain rejection retries the same operation');
+  assert.equal(rejections[0].headSha,'f'.repeat(40));
+  await page.getByText('Rejected. Studio retired threads/thread-2.',{exact:true}).waitFor();
+  await page.screenshot({path:'/tmp/source-review-rejected.png',fullPage:true,animations:'disabled'});
   await page.getByRole('button',{name:'Close review',exact:true}).click();
   await page.getByRole('button',{name:'Review imported source',exact:true}).click();
   await page.getByRole('button',{name:'Review imported revision',exact:true}).click();

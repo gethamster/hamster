@@ -76,7 +76,6 @@ async fn main() -> anyhow::Result<()> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_STUDIO_SERVICE_SECRET")?),
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };

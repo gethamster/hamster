@@ -8,27 +8,21 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground [a]:hover:bg-[var(--action-hover)]",
         secondary:
           "bg-secondary text-secondary-foreground [a]:hover:bg-accent",
         destructive:
           "bg-[var(--destructive-surface)] text-destructive [a]:hover:bg-[var(--hover-solid)]",
-        outline:
-          "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
-        ghost:
-          "hover:bg-muted hover:text-muted-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
       },
     },
     defaultVariants: {
-      variant: "default",
+      variant: "secondary",
     },
   }
 )
 
 function Badge({
   className,
-  variant = "default",
+  variant = "secondary",
   render,
   ...props
 }: useRender.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {

@@ -228,16 +228,17 @@ sign-in wall instead of Studio Settings, the browser was not signed in to this t
 
 ## providers
 
-A member connects their own Claude or Codex subscription here. Open `authorizationUrl`,
+A member connects their own Claude, Codex or Cursor subscription here. Open `authorizationUrl`,
 then paste the short code back. Use `codex` when they say they use Codex or have no
-Claude. A reply of done is not proof: read the attempt. A URL or a sentence is not a
+Claude, and `cursor` when they say they use Cursor. Cursor has no code to paste
+(`codeEntry` is false): read the attempt after they sign in. A reply of done is not proof: read the attempt. A URL or a sentence is not a
 code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| update | `providers/subscription` | `claude` or `codex` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
+| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl` and `codeEntry`. |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
 

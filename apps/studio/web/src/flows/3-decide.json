@@ -1,0 +1,227 @@
+{
+  "id": "decide",
+  "title": "Decide without a meeting",
+  "story": "Jordan proposes the Frankfurt hold in Grok Bot, and Marcus decides it in ChatGPT.",
+  "done": {
+    "given": "Jordan can propose but not decide, and Marcus can decide",
+    "when": "Jordan proposes the Frankfurt hold from Grok Bot",
+    "then": "the hold is accepted with Marcus's receipt, and Jordan is told",
+    "falsifier": "Jordan, or anyone without approve, can accept it, or Jordan is never told"
+  },
+  "steps": [
+    {
+      "title": "Jordan proposes the Frankfurt hold",
+      "who": "Jordan",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "I am Jordan Kim. Using my existing Hamster connection labelled jordan (Tessera), propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\"."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll check the Jordan connection and prepare the proposal with Marcus as the decision-maker."
+            },
+            {
+              "from": "bot",
+              "text": "Hamster’s `jordan` connection returned “Model request denied or unavailable,” so the proposal wasn’t created. The requested title and Marcus’s decision authority were included; nothing was accepted or changed."
+            },
+            {
+              "from": "person",
+              "text": "Save it directly as a proposal with that exact title and text instead of drafting."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll check how to save the proposal directly with your exact title and wording."
+            },
+            {
+              "from": "bot",
+              "text": "I’m saving it directly as a proposal, with Marcus deciding and no drafting step."
+            },
+            {
+              "from": "bot",
+              "text": "Saved directly as a proposal: [Hold EU-Frankfurt at the 25% step through Resolve week](<link>).\nThe text says “Marcus decides.” His account couldn’t be resolved, so he isn’t assigned as the approver. The proposal remains unaccepted."
+            }
+          ]
+        }
+      ],
+      "given": "Jordan holds the Editor role on the Tessera project (View, Comment, Edit, Create work), and his Grok Bot is connected to Tessera with his own Hamster account, labelled jordan",
+      "when": "he tells Grok Bot \"I am Jordan Kim. Using my existing Hamster connection labelled jordan (Tessera), propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\".\"",
+      "then": "Grok Bot reports \"Model request denied or unavailable\" and creates nothing; asked to save it directly, it saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" as a proposal, not accepted, with \"Marcus decides.\" in the text and Marcus not assigned as approver",
+      "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
+      "friction": "The draft fails with \"Model request denied or unavailable.\", Jordan has to ask a second time for a direct save, and Marcus is never assigned because \"His account couldn't be resolved\"; the proposal should save on the first ask with its decider set."
+    },
+    {
+      "title": "Marcus hears a decision is waiting",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Jordan Kim’s new proposal, “Hold EU-Frankfurt at the 25% step through Resolve week,” is waiting for your decision. [View in Studio](<link>)"
+            },
+            {
+              "from": "bot",
+              "text": "I can open the decision card here on request."
+            }
+          ]
+        }
+      ],
+      "given": "Marcus asked his ChatGPT Work chat to watch Tessera for decisions waiting on him, and ChatGPT replied \"The watch is active for Tessera.\"",
+      "when": "Jordan saves the proposal",
+      "then": "Marcus's Work chat says Jordan Kim's new proposal, \"Hold EU-Frankfurt at the 25% step through Resolve week\", is waiting for his decision, links View in Studio and offers to open the decision card on request",
+      "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
+      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, a chat he hasn't asked to watch hears nothing, and asking \"What decisions are waiting on me?\" instead lists every open proposal, his own included, with no Workspace decisions sidebar entry; ChatGPT should offer the watch at connect and the list should hold only what waits on him."
+    },
+    {
+      "title": "Marcus accepts it on the card",
+      "who": "Marcus",
+      "bot": "ChatGPT",
+      "screens": [
+        {
+          "card": "decision/proposal",
+          "data": {
+            "document.title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+            "document.rationale": "",
+            "links.outgoing": [],
+            "proposedBy.at": "2026-11-09T22:24:14Z"
+          }
+        },
+        {
+          "card": "decision/accepted",
+          "data": {
+            "document.title": "Hold EU-Frankfurt at the 25% step through Resolve week",
+            "document.rationale": "",
+            "links.outgoing": [],
+            "links.backlinks": [],
+            "receipts.0.actor": "Marcus Rodriguez",
+            "receipts.0.at": "2026-11-09T22:30:12Z",
+            "receipts.0.channel": "mcp-app",
+            "receipts.0.rationale": ""
+          }
+        }
+      ],
+      "given": "Marcus holds approve, and ChatGPT opened Jordan's proposal as a decision card with a Proposal pill and Accept and Reject, on \"Open the decision card.\" after its notice, or on \"Open the Hold EU-Frankfurt at the 25% step through Resolve week proposal so I can decide it.\" after he asked \"What decisions are waiting on me?\"",
+      "when": "Marcus presses Accept",
+      "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
+      "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
+      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected."
+    },
+    {
+      "title": "Jordan asks whether it was accepted",
+      "who": "Jordan",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Was my Hold EU-Frankfurt proposal decided, and by whom?"
+            },
+            {
+              "from": "bot",
+              "text": "I’ll check the proposal’s current status and decision record."
+            },
+            {
+              "from": "bot",
+              "text": "Yes—[your proposal](<link>) was accepted by **Marcus** today at 5:30 PM EST. The decision record contains no rationale."
+            }
+          ]
+        }
+      ],
+      "given": "Marcus accepted the proposal, Jordan's Grok Bot has no updates set up, and his chat showed nothing new in four minutes left alone",
+      "when": "Jordan asks Grok Bot \"Was my Hold EU-Frankfurt proposal decided, and by whom?\"",
+      "then": "Grok Bot says the proposal was accepted by Marcus today at 5:30 PM EST, with no rationale recorded",
+      "falsifier": "Grok Bot says it is still open, or names anyone but Marcus as the decider",
+      "friction": "Nothing arrives unless Jordan asks: left alone for four minutes, his chat showed nothing, and only his question brought the answer."
+    },
+    {
+      "title": "Anyone can find what was decided",
+      "who": "Priya",
+      "bot": "Claude",
+      "screens": [
+        {
+          "card": "search/results",
+          "data": {
+            "query": "Frankfurt cutover rollback",
+            "decisions": [
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000102",
+                "path": "decisions/02.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000102"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000103",
+                "path": "decisions/03.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000103"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000104",
+                "path": "decisions/04.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000104"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000105",
+                "path": "decisions/05.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000105"
+              }
+            ]
+          }
+        },
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "**The rule on record: every cutover step names its rollback before it runs.** That’s an accepted decision, signed off by Lena today (Nov 9), with no rationale recorded."
+            },
+            {
+              "from": "bot",
+              "text": "Two things to know:\n- **Nothing Frankfurt-specific on rollback.** The decision is a general cutover rule, not a Frankfurt rollback plan. It doesn’t say what the rollback for any given step is, only that each step must name one before it runs.\n- **The related Frankfurt decision is about pacing.** An accepted decision says to hold EU-Frankfurt at the 25% step through Resolve week. A near-duplicate of it is still sitting as a proposal."
+            },
+            {
+              "from": "bot",
+              "text": "The rollback rule exists as four identically worded accepted records (prefixed [Claude], [Grok], [ChatGPT], and [Grok web r2]). I opened the [Claude] one in full; the others I only saw as search summaries."
+            },
+            {
+              "from": "bot",
+              "text": "Sources:\n- [Cutover steps name their rollback](<link>)\n- [Pause EU-Frankfurt rollout during Resolve week](<link>)\n- [Hold EU-Frankfurt at the 25% step through Resolve week](<link>) (proposed)"
+            }
+          ]
+        }
+      ],
+      "given": "the Frankfurt hold is accepted, and Priya's Claude has the Tessera connector with no tool allowed yet",
+      "when": "Priya asks Claude \"Use the Tessera connector. What did we decide about rollback for the Frankfurt cutover?\"",
+      "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio and Show more, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
+      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
+      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the card shows the same rule in three rows, with a fourth behind Show more, because each bot saved its own copy."
+    }
+  ]
+}

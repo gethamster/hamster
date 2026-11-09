@@ -545,21 +545,6 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     }
 }
 
-/// For a connection with cards: a thread that delivered or whose change moved also gets
-/// `showWith`, the `show_thread` call for its card, the only place a chat shows its
-/// walkthrough images. The summary stays the message for the person and does not name the call.
-pub fn with_card(event: &str, change: &str, data: &mut Value) {
-    if event != super::THREAD_UPDATED
-        || !matches!(
-            change,
-            "completed" | "submitted" | "approved" | "merged" | "held"
-        )
-    {
-        return;
-    }
-    data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
-}
-
 /// Ends the message with the place to open the rest. A change uses its own Studio link;
 /// anything else uses the payload's. The link is Studio's, so it does not make `summary`
 /// untrusted on its own.
@@ -1482,39 +1467,6 @@ mod tests {
         );
     }
 
-    /// On a connection with cards, a delivered thread, or one whose change moved, is shown on
-    /// its card; other changes, and decisions, keep their plain facts.
-    #[test]
-    fn a_delivered_thread_event_offers_its_card() {
-        let (me, thread) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        for change in ["completed", "submitted", "approved", "merged", "held"] {
-            let mut data = json!({"threadId": thread, "questions": []});
-            describe(super::super::THREAD_UPDATED, change, &mut data, me);
-            with_card(super::super::THREAD_UPDATED, change, &mut data);
-            assert_eq!(
-                data["showWith"],
-                json!({"tool":"show_thread","arguments":{"thread_id":thread}}),
-                "{change}"
-            );
-            assert!(
-                !data["summary"].as_str().unwrap().contains("showWith"),
-                "{change}"
-            );
-            assert_eq!(data["readWith"]["tool"], "read", "{change}");
-        }
-        for (event, change) in [
-            (super::super::THREAD_UPDATED, "progress"),
-            (super::super::THREAD_UPDATED, "failed"),
-            (super::super::DECISION_REQUESTED, "requested"),
-        ] {
-            let mut data = json!({"threadId": thread, "documentId": thread, "questions": []});
-            describe(event, change, &mut data, me);
-            let before = data.clone();
-            with_card(event, change, &mut data);
-            assert_eq!(data, before, "{event} {change}");
-        }
-    }
-
     /// A thread whose change couldn't be read keeps the change it last recorded, so the
     /// thread's own events still go out and the change is neither gone nor news again.
     #[test]
@@ -1862,50 +1814,6 @@ mod tests {
         );
     }
 
-    /// The event text the journey in Studio's MCP Apps index shows for each step, built by `describe`: a change
-    /// here fails until `web/src/mcp-apps/event-summaries.json` matches. Regenerate it with
-    /// `STUDIO_WRITE_JOURNEY=1 cargo test journey_event_summaries`.
-    #[test]
-    fn journey_event_summaries_match_the_web_copy() {
-        let actor = uuid::Uuid::new_v4();
-        let steps = [
-            (super::super::DISCOVERY_UPDATED, "progress", json!({})),
-            (super::super::DECISION_REQUESTED, "requested", json!({})),
-            (super::super::DECISION_REQUESTED, "accepted", json!({})),
-            (super::super::THREAD_UPDATED, "started", json!({})),
-            (
-                super::super::THREAD_UPDATED,
-                "question",
-                json!({"questions":[{"id":"q1","respondentId":actor}]}),
-            ),
-            (super::super::THREAD_UPDATED, "completed", json!({})),
-            (
-                super::super::THREAD_UPDATED,
-                "submitted",
-                json!({"sourceChange":{"canApprove":true}}),
-            ),
-            (super::super::THREAD_UPDATED, "merged", json!({})),
-        ];
-        let built: serde_json::Map<String, Value> = steps
-            .into_iter()
-            .map(|(event, change, mut data)| {
-                describe(event, change, &mut data, actor);
-                (format!("{event} {change}"), data["summary"].clone())
-            })
-            .collect();
-        let built = format!("{}\n", serde_json::to_string_pretty(&built).unwrap());
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../web/src/mcp-apps/event-summaries.json");
-        if std::env::var_os("STUDIO_WRITE_JOURNEY").is_some() {
-            std::fs::write(&path, &built).unwrap();
-        }
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap_or_default(),
-            built,
-            "regenerate with STUDIO_WRITE_JOURNEY=1"
-        );
-    }
-
     /// A person can decide, or understand what they were told, from the message. The Studio link
     /// is how they open the rest; the message does not tell the model what to call.
     #[test]
@@ -2032,7 +1940,8 @@ mod tests {
         }
     }
 
-    /// Nothing tells a member their change was released: the journey's Released step is a gap until an event does.
+    /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
+    /// `web/src/flows/5-ship.json` stays a missing screen.
     #[test]
     fn no_event_announces_a_release() {
         let names = super::super::OFFERS.map(|offer| offer.name);

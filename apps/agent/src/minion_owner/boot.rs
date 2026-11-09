@@ -66,6 +66,9 @@ impl Binding {
     pub fn sandbox_id(&self) -> &str {
         &self.sandbox_id
     }
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
     /// The thread a minion binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()

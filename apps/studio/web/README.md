@@ -44,19 +44,15 @@ validation in the owning API, while presenting pending, unavailable, and denied
 states accurately. A local UI test does not prove sign-in, tenant isolation,
 model execution, sandbox execution, or a completed release.
 
-## MCP Apps index
+## Flows and components (`#dev/components`)
 
-`#dev/components` shows the MCP Apps journey across channels: every card is drawn
-by the real view bundle in an in-page MCP Apps host from the fixtures in
-`src/mcp-apps/fixtures` (the card harness serves the same files). Clicking a card
-opens its surface's states in place;
-`#dev/components?surface=…&state=…&mode=…&theme=…&width=…` links to one,
-and `?view=rules` shows the house rules. `src/mcp-apps-index.mjs` is the one
-registry of surfaces, states, the journey, rules and deviations. The view must be
-built (`npm run build`) for Studio to serve it.
+`#dev/components` shows the user journeys from `src/flows` (Gherkin journeys, one JSON file per flow) as lanes on
+one canvas, each under its Gherkin Feature with a "Copy as Gherkin" `.feature`, and steps through each screen by
+screen: real cards drawn by the real view bundle in an in-page MCP Apps host from the fixtures in
+`src/mcp-apps/fixtures` (the card harness serves the same files), real Studio components, chats, wireframes and
+missing screens. Components shows Studio's ready web components, what each bot can do, the cards' vocabulary and
+every card state. `?flow=…&step=…`, `?view=web` and `?view=mcp` link to a view. `src/mcp-apps-index.mjs` is the
+registry of surfaces, states and words; the house rules are in `src/mcp-apps/AGENTS.md`. The view must be built
+(`npm run build`) for Studio to serve it, and `npm run test:dev-components` renders every flow step in Chrome.
 
-Only members of an organization listed in the server's
-`STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids) see it;
-unset, nobody does, and a malformed list stops the server at startup. The list
-only hides the page and is no access control: the page's bundle is public and
-carries fixtures only.
+Any signed-in person can open it by its link; no navigation leads to it.

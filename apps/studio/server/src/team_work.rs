@@ -15,6 +15,7 @@ pub(crate) mod attention;
 pub mod capacity;
 mod code_checkpoint;
 mod completion;
+pub(crate) mod delivery_archive;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
@@ -1575,14 +1576,15 @@ async fn withdraw_if_stopped(
     delivery: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
-    let stopped: bool =
-        sqlx::query_scalar("SELECT state='stopped' FROM team_work WHERE thread_id=$1 FOR UPDATE")
-            .bind(thread)
-            .fetch_one(&mut **tx)
-            .await?;
-    if stopped {
-        sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='stopped' WHERE id=$1 AND state<>'delivered'")
+    // An archived project's thread never runs again (`delivery_archive`).
+    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN 'stopped' WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    if let Some(code) = ended {
+        sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id=$1 AND state<>'delivered'")
             .bind(delivery)
+            .bind(code)
             .execute(&mut **tx)
             .await?;
     }

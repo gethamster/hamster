@@ -87,7 +87,7 @@ pub(crate) async fn coding_subscriptions<'a>(
         return Ok(Default::default());
     }
     let (orgs, actors): (Vec<Uuid>, Vec<Uuid>) = sandboxes.iter().copied().unzip();
-    Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex'))"))
+    Ok(sqlx::query_as(&format!("SELECT sandbox.org,sandbox.actor FROM unnest($2::uuid[],$3::uuid[]) sandbox(org,actor) WHERE EXISTS(SELECT 1 FROM provider_connections WHERE {SANDBOX_CONNECTIONS} AND method='subscription' AND library_id IN ('claude-code','codex','cursor'))"))
         .bind(tenant).bind(orgs).bind(actors).fetch_all(executor).await?.into_iter().collect())
 }
 /// Personal credentials override the same slot only in that person's private thread.

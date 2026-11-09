@@ -48,6 +48,10 @@ impl tonic::server::UnaryService<wire::Get> for Get {
     type Future = Pin<Box<dyn Future<Output = Result<Response<Self::Response>, Status>> + Send>>;
     fn call(&mut self, request: Request<wire::Get>) -> Self::Future {
         Box::pin(async move {
+            // The gateway hides a sandbox the caller may no longer reach as missing.
+            if request.get_ref().name == "hidden" {
+                return Err(Status::not_found("sandbox not found"));
+            }
             assert_eq!(request.get_ref().name, "target");
             Ok(Response::new(wire::SandboxResponse {
                 sandbox: Some(wire::Sandbox {
@@ -93,8 +97,11 @@ impl tonic::server::UnaryService<wire::Delete> for Delete {
 }
 const REQUEST_ID: &str = "ab75b0b3-e354-45f8-b88e-e1f9140d6358";
 
-#[tokio::test]
-async fn delete_preserves_request_identity_and_received_status() {
+async fn adapter() -> (
+    SandboxAccess,
+    system_identity::test_util::IdentityFixture,
+    tokio::task::JoinHandle<()>,
+) {
     let identity = system_identity::test_util::IdentityFixture::start().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -116,12 +123,22 @@ async fn delete_preserves_request_identity_and_received_status() {
     )
     .await
     .unwrap();
-    let authority = Authority {
+    (adapter, identity, server)
+}
+
+fn authority() -> Authority {
+    Authority {
         runtime: Runtime::Docker,
         actor: "actor".into(),
         organization: "org".into(),
         conversation: "conversation".into(),
-    };
+    }
+}
+
+#[tokio::test]
+async fn delete_preserves_request_identity_and_received_status() {
+    let (adapter, _identity, server) = adapter().await;
+    let authority = authority();
     let error = adapter
         .delete_with_request(&authority, "target", "target-id", REQUEST_ID)
         .await
@@ -130,5 +147,27 @@ async fn delete_preserves_request_identity_and_received_status() {
         error.downcast_ref::<Status>().unwrap().code(),
         tonic::Code::FailedPrecondition
     );
+    server.abort();
+}
+
+/// A sandbox the gateway no longer shows the owner (an archived project's, once its
+/// access is gone) is stopped and released without any call that names its identity.
+#[tokio::test]
+async fn a_sandbox_the_gateway_no_longer_shows_converges_without_retrying() {
+    let (adapter, _identity, server) = adapter().await;
+    let authority = authority();
+    let stopped = adapter
+        .stop(&authority, "hidden", "hidden-id")
+        .await
+        .unwrap();
+    assert_eq!(stopped.phase, super::placement::Phase::Stopped);
+    adapter
+        .release_absent_providers(&authority, "hidden", "hidden-id", &[], None)
+        .await
+        .unwrap();
+    adapter
+        .delete(&authority, "hidden", "hidden-id")
+        .await
+        .unwrap();
     server.abort();
 }

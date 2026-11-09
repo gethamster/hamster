@@ -84,6 +84,13 @@ COMPILED_MARKDOWN_FILES = frozenset({
     'packages/sandbox-access/README.md',
 })
 
+# Provider profiles sandbox-access compiles in (src/fixed_profiles.rs) and imports
+# at enrollment. A change to them runs its tests as well as Studio's.
+SANDBOX_ACCESS_PROFILES = frozenset({
+    'apps/studio/server/examples/thread-minion/github-user.profile.yaml',
+    'apps/studio/server/examples/thread-minion/github-installation.profile.yaml',
+})
+
 # Agent files Studio's tests read to pin Studio's copies: the delivery branch name
 # (instructions.md). A change to them runs Studio's tests as well as the agent's. The
 # test that reads it is team_work.rs (delivery_branch), under apps/studio/server/src; it
@@ -175,7 +182,8 @@ def affected(path):
             jobs.add('studio_runtime')
     if under(path, 'packages/dependency-preparation'):
         jobs.update(('agent_runtime', 'studio_runtime', 'system_runtime'))
-    if under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay'):
+    if (under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay')
+            or path in SANDBOX_ACCESS_PROFILES):
         jobs.add('sandbox_access')
     if under(path, 'packages/sandbox-credential-relay'):
         jobs.update(('studio_runtime', 'studio_database'))

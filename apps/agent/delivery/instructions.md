@@ -43,7 +43,9 @@ paste or paraphrase their content) and asks the session to run the
 repository's own tests (`node --test` for /sandbox/app), or, when it has none, its
 own build or check command, named in the task.
 For each Our Git repository, ask the session to commit on its checked-out
-`threads/<thread-id>` branch and push that branch to origin. For each GitHub
+`threads/<thread-id>` branch and push that branch to origin; Studio may merge the
+base branch into that branch to keep it current, so if a push is rejected as not
+a fast-forward, pull the branch (merge, never force-push) and push again. For each GitHub
 repository, ask it to create a `system/<first 8 characters of the thread id>-<short slug>`
 branch from that checkout's `origin/HEAD`, commit, push to origin, and open a
 pull request with `gh pr create --base "$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')"`.

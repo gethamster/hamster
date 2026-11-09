@@ -12,6 +12,7 @@ impl GitHubApp {
             private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
             api,
             web: String::new(),
+            callback: None,
             http: reqwest::Client::new(),
         }
     }

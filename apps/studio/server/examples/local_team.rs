@@ -89,7 +89,6 @@ async fn main() -> anyhow::Result<()> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(std::env::var("ADAM_STUDIO_SERVICE_SECRET")?),
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
@@ -210,6 +209,13 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
+    // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
+    // branches current with their base branch.
+    tokio::spawn(studio::source::run(state.clone()));
+    // As `studio serve`: verify invited members' addresses still left unverified.
+    tokio::spawn(studio::auth::email_verification::heal_at_startup(
+        state.clone(),
+    ));
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     axum::serve(listener, studio::router(state))

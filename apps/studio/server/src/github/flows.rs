@@ -34,11 +34,8 @@ fn random_state() -> AppResult<String> {
     Ok(hex::encode(bytes))
 }
 
-fn redirect_uri(state: &AppState) -> String {
-    format!(
-        "{}/api/v1/github/callback",
-        state.config.public_origin.trim_end_matches('/')
-    )
+fn redirect_uri(app: &GitHubApp, state: &AppState) -> String {
+    app.redirect_uri(&state.config.public_origin)
 }
 
 fn no_store(value: Value) -> Response {
@@ -62,24 +59,52 @@ async fn member_organization(state: &AppState, member: Uuid) -> AppResult<Uuid> 
 
 async fn start(
     state: &AppState,
+    app: &GitHubApp,
     member: Uuid,
     org: Option<Uuid>,
     installation: Option<i64>,
 ) -> AppResult<String> {
-    let flow = random_state()?;
+    let flow = app.flow_state(&state.config.public_origin, &random_state()?)?;
+    record_flow(&state.pool, &flow, member, org, installation).await?;
+    Ok(flow)
+}
+
+/// Store a flow for one member; only its hash is kept.
+async fn record_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+    org: Option<Uuid>,
+    installation: Option<i64>,
+) -> AppResult<()> {
     sqlx::query("DELETE FROM github_flows WHERE expires_at < now()")
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
     sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,installation_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+make_interval(mins=>$6))")
-        .bind(hash(&flow))
+        .bind(hash(flow))
         .bind(member)
         .bind(org)
         .bind(if org.is_some() { "install" } else { "link" })
         .bind(installation)
         .bind(FLOW_MINUTES as i32)
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
-    Ok(flow)
+    Ok(())
+}
+
+/// Consume a flow: once, unexpired, and only by the member who started it.
+async fn take_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+) -> AppResult<(Option<Uuid>, Option<i64>)> {
+    let row = sqlx::query("DELETE FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND expires_at>now() RETURNING org_id,installation_id")
+        .bind(hash(flow))
+        .bind(member)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(AppError::LoginExpired)?;
+    Ok((row.get("org_id"), row.get("installation_id")))
 }
 
 pub(super) async fn account(
@@ -101,9 +126,9 @@ pub(super) async fn account(
 
 pub(super) async fn link(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     let app = GitHubApp::configured()?;
-    let flow = start(&state, user.user_id, None, None).await?;
+    let flow = start(&state, app, user.user_id, None, None).await?;
     Ok(no_store(
-        json!({"redirectUrl": app.authorize_url(&flow, &redirect_uri(&state))}),
+        json!({"redirectUrl": app.authorize_url(&flow, &redirect_uri(app, &state))}),
     ))
 }
 
@@ -195,10 +220,10 @@ pub(super) async fn install(
 pub(crate) async fn begin_install(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
     let app = GitHubApp::configured()?;
     state.authz.check(member, org, org, "manage_org").await?;
-    let flow = start(state, member, Some(org), None).await?;
+    let flow = start(state, app, member, Some(org), None).await?;
     Ok(json!({
         "installUrl": app.install_url(),
-        "redirectUrl": app.authorize_url(&flow, &redirect_uri(state)),
+        "redirectUrl": app.authorize_url(&flow, &redirect_uri(app, state)),
         "expiresInMinutes": FLOW_MINUTES,
     }))
 }
@@ -290,27 +315,19 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
     let app = GitHubApp::configured()?;
     let flow = input.state.ok_or(AppError::LoginExpired)?;
     // One use, bound to the signed-in member who started it.
-    let row = sqlx::query("DELETE FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND expires_at>now() RETURNING org_id,installation_id")
-        .bind(hash(&flow))
-        .bind(user.user_id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::LoginExpired)?;
-    let org: Option<Uuid> = row.get("org_id");
-    let installation = input
-        .installation_id
-        .or(row.get::<Option<i64>, _>("installation_id"));
+    let (org, stored_installation) = take_flow(&state.pool, &flow, user.user_id).await?;
+    let installation = input.installation_id.or(stored_installation);
     let Some(code) = input.code else {
         // An installation without user authorization: authenticate the member first.
         let Some(org) = org else {
             return Err(AppError::LoginExpired);
         };
-        let flow = start(state, user.user_id, Some(org), installation).await?;
+        let flow = start(state, app, user.user_id, Some(org), installation).await?;
         return Ok(Next::Authorize(
-            app.authorize_url(&flow, &redirect_uri(state)),
+            app.authorize_url(&flow, &redirect_uri(app, state)),
         ));
     };
-    let token = app.exchange(&code, &redirect_uri(state)).await?;
+    let token = app.exchange(&code, &redirect_uri(app, state)).await?;
     let github = app.user(&token.access_token).await?;
     let organization = match org {
         Some(org) => org,
@@ -395,3 +412,7 @@ async fn connect_installation(
     tx.commit().await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "flows_tests.rs"]
+mod tests;

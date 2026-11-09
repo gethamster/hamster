@@ -58,6 +58,10 @@ pub struct Record {
     pub execution_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_image_revision: Option<String>,
+    /// Digest of the delivered agent the current generation booted with; none for an
+    /// image that carries its own agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// Access's start image report for a sandbox, kept until Studio accepts

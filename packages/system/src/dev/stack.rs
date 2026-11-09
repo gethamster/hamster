@@ -345,10 +345,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     if let Some(url) = env::var_os("STUDIO_SANDBOX_PREVIEW_URL") {
         studio.env("STUDIO_SANDBOX_PREVIEW_URL", url);
     }
-    // Optional organizations whose members see the MCP Apps index (`#dev/components`).
-    if let Some(organizations) = env::var_os("STUDIO_DESIGN_INDEX_ORGANIZATIONS") {
-        studio.env("STUDIO_DESIGN_INDEX_ORGANIZATIONS", organizations);
-    }
     studio
 }
 

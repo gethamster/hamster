@@ -127,13 +127,17 @@ pub(crate) async fn admission_ready(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<bool> {
-    let phase: Option<String> = sqlx::query_scalar(
-        "SELECT phase FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
+    let row: Option<(String, bool)> = sqlx::query_as(
+        "SELECT e.phase,p.archived_at IS NOT NULL FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e",
     )
     .bind(thread)
     .fetch_optional(&mut **tx)
     .await?;
-    match phase.as_deref() {
+    // An archived project's thread is never woken; its messages are withdrawn.
+    if row.as_ref().is_some_and(|(_, archived)| *archived) {
+        return Ok(false);
+    }
+    match row.map(|(phase, _)| phase).as_deref() {
         None | Some("active") => Ok(true),
         Some("suspended") => {
             sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1")
@@ -418,7 +422,7 @@ const BACKSTOP_SKIPPED: &str = "thread.idle_backstop_skipped";
 /// draft file, edited no draft (every draft save reports one), so its draft is the
 /// one its thread last stopped with, as after a member's wake, which runs no turn.
 /// NULL when there is neither.
-const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
+pub(super) const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
 
 /// A preview used within this defers its thread's suspension.
 const USE_WINDOW: &str = "10 minutes";
@@ -743,8 +747,12 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     let mut tx = state.pool.begin().await?;
     // A lost environment's updated_at is when the loss was accepted (nothing else
     // touches it until the next activation); a suspended one stopped at its suspension.
-    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,w.state AS work_state,p.delivery_variable_environment FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
+    let env = sqlx::query("SELECT e.phase,e.generation,e.sandbox_id,e.wake_requested_at IS NOT NULL AS wake_requested,e.lost_reason,CASE WHEN e.phase='lost' THEN e.updated_at ELSE COALESCE((SELECT max(s.stopped_at) FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation),e.updated_at) END AS lost_at,w.conversation_id,w.org_id,w.project_id,w.actor_id,w.grant_id,w.workspace_id,w.progress,w.state AS work_state,p.delivery_variable_environment,p.archived_at IS NOT NULL AS archived FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1 FOR UPDATE OF e")
         .bind(thread).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    // An archived project's thread only stops (`delivery_archive`).
+    if env.get::<bool, _>("archived") && matches!(action, "activate" | "ready") {
+        return Err(AppError::NotFound);
+    }
     let phase: String = env.get("phase");
     let current: i64 = env.get("generation");
     let prior_sandbox: Option<String> = env.get("sandbox_id");
@@ -972,12 +980,19 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     "Only an acknowledged generation can be recorded as stopped.".into(),
                 ));
             }
-            let checkpoint: String = sqlx::query_scalar("UPDATE team_delivery_suspensions SET stopped_at=now() WHERE thread_id=$1 AND generation=$2 RETURNING draft_checkpoint")
-                .bind(thread).bind(generation).fetch_one(&mut *tx).await?;
+            // An archive that found no recorded draft asked for no suspension
+            // (`delivery_archive`); the retained disk keeps the draft.
+            let checkpoint: Option<String> = sqlx::query_scalar("UPDATE team_delivery_suspensions SET stopped_at=now() WHERE thread_id=$1 AND generation=$2 RETURNING draft_checkpoint")
+                .bind(thread).bind(generation).fetch_optional(&mut *tx).await?;
+            if checkpoint.is_none() && !env.get::<bool, _>("archived") {
+                return Err(AppError::Conflict(
+                    "No suspension was requested for this generation.".into(),
+                ));
+            }
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.
-            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',to_jsonb($2::text)),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
+            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',COALESCE(to_jsonb($2::text),workspace_observation->'draftCheckpoint','null')),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
                 .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
         }
@@ -1149,10 +1164,12 @@ async fn replacement_continuation(
 /// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
 /// A stopped thread's environment is retired in any phase: nothing will run there; so
 /// is one Studio asked to retire (`retire_reason`, set by `idle_one` and
-/// `capacity::admit`), and a completed one whose retention ended.
+/// `capacity::admit`), and a completed one whose retention ended. An archived
+/// project's environment only stops, keeping its disk (`delivery_archive`).
+/// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT (e.phase='suspended' AND {})) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
         super::preview::RETAINED
     )
 }
@@ -1164,7 +1181,8 @@ pub(super) fn want() -> String {
 // ponytail: every live environment per poll; page by updated_at if a tenant
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    super::delivery_archive::reconcile(&state.pool).await?;
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()

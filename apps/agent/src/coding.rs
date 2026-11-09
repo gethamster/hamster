@@ -203,25 +203,18 @@ fn plain_endpoint(endpoint: &str) -> bool {
     })
 }
 
-/// Trace context for a coding process: its Studio thread, and for Claude Code,
-/// trace export tagged with the thread and coding attempt so its spans group with
-/// the thread's work. Empty unless the agent's environment (`vars`, normally
-/// `std::env::vars()`) names a plain OTLP endpoint, such as the one OpenShell's
-/// agent trace relay injects.
-fn trace_context(
-    harness: Harness,
-    thread: uuid::Uuid,
-    attempt: &str,
+/// The OTLP export settings of the agent's environment (`vars`, normally
+/// `std::env::vars()`), only when they name a plain OTLP endpoint, such as the one
+/// OpenShell's agent trace relay injects.
+fn plain_otlp(
     vars: impl IntoIterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
+) -> Option<std::collections::BTreeMap<String, String>> {
     let agent: std::collections::BTreeMap<String, String> = vars
         .into_iter()
         .filter(|(key, value)| !value.is_empty() && OTLP_EXPORT.contains(&key.as_str()))
         .collect();
-    let base = agent.get(OTLP_ENDPOINT);
-    let traces = agent.get(OTLP_TRACES_ENDPOINT);
-    if base.is_none() && traces.is_none() {
-        return Vec::new();
+    if !agent.contains_key(OTLP_ENDPOINT) && !agent.contains_key(OTLP_TRACES_ENDPOINT) {
+        return None;
     }
     for key in [OTLP_ENDPOINT, OTLP_TRACES_ENDPOINT] {
         if agent
@@ -230,11 +223,28 @@ fn trace_context(
         {
             tracing::warn!(
                 variable = key,
-                "coding sessions get no trace context: the OTLP endpoint is not a plain http(s) URL"
+                "coding sessions and validation commands get no trace context: the OTLP endpoint is not a plain http(s) URL"
             );
-            return Vec::new();
+            return None;
         }
     }
+    Some(agent)
+}
+
+/// Trace context for a coding process: its Studio thread, and for Claude Code,
+/// trace export tagged with the thread and coding attempt so its spans group with
+/// the thread's work. Empty unless [`plain_otlp`] finds a plain OTLP endpoint.
+fn trace_context(
+    harness: Harness,
+    thread: uuid::Uuid,
+    attempt: &str,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    let Some(agent) = plain_otlp(vars) else {
+        return Vec::new();
+    };
+    let base = agent.get(OTLP_ENDPOINT);
+    let traces = agent.get(OTLP_TRACES_ENDPOINT);
     let mut env = vec![("OSS_VERDICT_TRACE_THREAD".to_owned(), thread.to_string())];
     // Only Claude Code exports its own traces. Codex and Cursor would hand OTLP
     // settings to the commands they run, so instrumented repository code (tests of
@@ -291,6 +301,21 @@ fn attempt_trace(
     thread.map_or_else(Vec::new, |thread| {
         trace_context(attempt.harness, thread, &attempt.attempt_id, vars)
     })
+}
+
+/// The trace context for a validation command in `thread`: its Studio thread alone,
+/// by the rule a Codex or Cursor session gets it, since the command runs repository
+/// code too. A binding without a thread adds nothing.
+pub(crate) fn validation_trace(
+    thread: Option<uuid::Uuid>,
+    vars: impl IntoIterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    match thread {
+        Some(thread) if plain_otlp(vars).is_some() => {
+            vec![("OSS_VERDICT_TRACE_THREAD".to_owned(), thread.to_string())]
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn now() -> u64 {
@@ -1603,6 +1628,19 @@ mod tests {
             attempt_trace(&codex, thread, agent()),
             pairs(&[("OSS_VERDICT_TRACE_THREAD", THREAD)])
         );
+    }
+
+    #[test]
+    fn validation_commands_get_the_thread_by_the_coding_rule() {
+        let agent = |endpoint| pairs(&[(OTLP_ENDPOINT, endpoint), (OTLP_PROTOCOL, "grpc")]);
+        let thread = Some(THREAD.parse().unwrap());
+        assert_eq!(
+            validation_trace(thread, agent("http://192.0.0.8:4318")),
+            pairs(&[("OSS_VERDICT_TRACE_THREAD", THREAD)])
+        );
+        assert!(validation_trace(None, agent("http://192.0.0.8:4318")).is_empty());
+        assert!(validation_trace(thread, agent("http://user:secret@relay:4318")).is_empty());
+        assert!(validation_trace(thread, pairs(&[])).is_empty());
     }
 
     #[tokio::test]

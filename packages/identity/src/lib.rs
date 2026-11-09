@@ -35,7 +35,7 @@ pub const RUNTIME_CAPABILITIES: &[&str] = &[
 ];
 
 /// Port the thread agent serves on inside its sandbox. The sandbox entry
-/// (`apps/studio/server/examples/thread-minion/entry.sh`) spells it again in shell, in
+/// (`apps/agent/sandbox/entry.sh`) spells it again in shell, in
 /// the agent's `--bind`: change both together.
 pub const AGENT_PORT: u16 = 18785;
 /// The agent's System relay: a reserved guest-loopback endpoint inside the sandbox, never

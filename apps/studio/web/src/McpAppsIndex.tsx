@@ -1,150 +1,248 @@
-import { useEffect, useState } from "react";
-import { Link2, X } from "lucide-react";
-import { ClaudeGlyph, DotsGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
+import { MessageBubble } from "@/components/MessageBubble";
 import { PageContent } from "@/components/PageContent";
 import { PageHeader } from "@/components/PageHeader";
 import { PageShell } from "@/components/PageShell";
 import { PageTabs } from "@/components/PageTabs";
 import { SettingsSection } from "@/components/SettingsSection";
+import { StatusPill } from "@/components/StatusPill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { McpAppCard } from "./McpAppCard";
+import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
-  ANATOMY, AXES, DISCLOSURE, JOURNEY, LINEAR, OPEN_DECISIONS, RULES, SOURCES, SURFACES, TOKENS, VOCABULARY,
-  indexHash, parseIndexHash, type Axis, type IndexState, type IndexView, type Surface,
+  DONE_SCENARIO, SURFACES, VOCABULARY, gherkin,
+  indexHash, parseIndexHash, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
-import eventSummaries from "./mcp-apps/event-summaries.json?raw";
 
+/** Every flow file in src/flows, in file-name order; adding a file adds a flow. */
+const FLOWS = Object.entries(import.meta.glob<Flow>(["./flows/*.json", "!./flows/bots.json"], { eager: true, import: "default" }))
+  .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })).map(([, flow]) => flow);
+const BOTS = import.meta.glob<Bots>("./flows/bots.json", { eager: true, import: "default" })["./flows/bots.json"];
 /** A fullscreen card's frame height, the same for every state so the row lines up. */
 const FULL_HEIGHT = 640;
-const ruleById = new Map(RULES.map(rule => [rule.id, rule]));
-/** What each event says, generated from the server's summaries (`observe::tests::journey_event_summaries_match_the_web_copy`). */
-const EVENT_SUMMARIES = JSON.parse(eventSummaries) as Record<string, string>;
+/** A card's width: the inline default the hosts give it. */
+const CARD_WIDTH = 360;
+const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, ChatGPT: OpenAIGlyph };
 type SetView = (patch: Partial<IndexView>) => void;
 
-/** A fresh frame per display and theme, as a host would open the card; width only resizes it. */
-function Card({ surface, state, view }: { surface: Surface; state: IndexState; view: IndexView }) {
-  const mode = state.mode ?? view.mode;
-  return <McpAppCard key={`${surface.id}:${state.id}:${mode}:${view.theme}`} surface={surface} state={state} mode={mode}
-    theme={view.theme} width={Number(view.width)} fullHeight={FULL_HEIGHT} />;
+/** The page's own appearance (Studio's `.dark` on <html>), handed to the cards as a host hands them its theme. */
+function onPageTheme(change: () => void) {
+  const observer = new MutationObserver(change);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  return () => observer.disconnect();
+}
+const pageTheme = () => document.documentElement.classList.contains("dark") ? "dark" : "light";
+
+/** A fresh frame per theme, as a host would open the card; `set` puts a step's own copy over its fixture. */
+function Card({ surface, state, set }: { surface: Surface; state: IndexState; set?: Record<string, unknown> }) {
+  const mode = state.mode ?? "inline";
+  const theme = useSyncExternalStore(onPageTheme, pageTheme);
+  return <McpAppCard key={`${surface.id}:${state.id}:${mode}:${theme}`} surface={surface} state={state} mode={mode} theme={theme}
+    width={CARD_WIDTH} fullHeight={FULL_HEIGHT} set={set} />;
 }
 
-const AXIS_NAMES: Record<Axis, string> = { mode: "Display", theme: "Theme", width: "Width" };
-function Controls({ view, set, axes }: { view: IndexView; set: SetView; axes: Axis[] }) {
-  return <>{axes.map(axis => <PageTabs key={axis} ariaLabel={AXIS_NAMES[axis]} value={view[axis]} onChange={value => set({ [axis]: value } as Partial<IndexView>)}
-    items={AXES[axis].map(([value, label]) => ({ value, label }))} />)}</>;
+/** The bot's mark, named for screen readers. */
+function BotMark({ bot }: { bot: FlowStep["bot"] }) {
+  if (!bot) return null;
+  const Glyph = BOT_GLYPHS[bot];
+  return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
 }
 
-/** A channel's marks: the card hosts', the Dots mark, or the text agents'. The row's heading names it. */
-function Marks({ id }: { id: string }) {
-  if (id === "card") return <><OpenAIGlyph size={16} /><ClaudeGlyph size={16} /></>;
-  if (id === "dots") return <DotsGlyph size={16} />;
-  return <><GrokGlyph size={16} /><OpenAIGlyph size={16} /></>;
+/** `**…**` as bold, `` `…` `` as code and `[…](…)` as a link's words, as the bot wrote them. */
+const inline = (text: string) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[[^\]]+\]\([^)]*\))/).map((part, index) =>
+  part.startsWith("**") && part.endsWith("**") && part.length > 4 ? <strong key={index}>{part.slice(2, -2)}</strong>
+  : /^`[^`]+`$/.test(part) ? <code key={index}>{part.slice(1, -1)}</code>
+  : /^\[[^\]]+\]\([^)]*\)$/.test(part) ? <u key={index}>{part.slice(1, part.indexOf("]"))}</u>
+  : part);
+
+/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list and "- " as a
+ * bulleted one, bold, code and links inline, and the host's own choice buttons under it, labelled as the host labels them. */
+function ChatText({ turn }: { turn: ChatTurn }) {
+  const blocks: { list: "" | "ol" | "ul"; lines: string[] }[] = [];
+  for (const line of turn.text.split("\n")) {
+    const numbered = /^\d+\.\s+(.*)$/.exec(line), bulleted = /^-\s+(.*)$/.exec(line);
+    const list = numbered ? "ol" : bulleted ? "ul" : "", text = (numbered ?? bulleted)?.[1] ?? line;
+    const last = blocks.at(-1);
+    if (last && last.list === list) last.lines.push(text);
+    else blocks.push({ list, lines: [text] });
+  }
+  return <>
+    {blocks.map((block, index) => block.list === "ol"
+      ? <ol key={index} className="mcp-index-chat-list">{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ol>
+      : block.list === "ul"
+      ? <ul key={index} className="mcp-index-chat-list" data-bullets>{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ul>
+      : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
+    {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
+  </>;
 }
 
-/** The user journey: steps left to right, one row per channel. A card cell opens its surface below. */
-function Journey({ view, set }: { view: IndexView; set: SetView }) {
-  const inline = { ...view, mode: "inline", width: "360" } as const;
-  return <div className="mcp-index-scroll mcp-index-journey-scroll">
-    <div className="mcp-index-journey" style={{ gridTemplateColumns: `max-content repeat(${JOURNEY.steps.length}, 200px)` }}>
-      <span className="mcp-index-corner" />
-      {JOURNEY.steps.map(step => <h2 key={step} className="mcp-index-step">{step}</h2>)}
-      {JOURNEY.rows.flatMap(row => [
-        <h2 key={row.name} className="mcp-index-marks" aria-label={row.name} title={row.note ? `${row.name}: ${row.note}` : row.name}><Marks id={row.id} /></h2>,
-        ...row.cells.map((cell, index) => {
-          const key = `${row.name}:${index}`;
-          if (!cell) return <span key={key} className="mcp-index-line" />;
-          if ("event" in cell) return <p key={key} className="mcp-index-bubble" title={cell.event}>{cell.event.split(" ")[0]} · {EVENT_SUMMARIES[cell.event]}</p>;
-          if ("text" in cell) return <p key={key} className="mcp-index-bubble" title={cell.observed}>{cell.text}</p>;
-          if ("gap" in cell) return <p key={key} className="mcp-index-gap" title={cell.test}>{cell.gap}</p>;
-          const [id, stateId] = cell.card.split("/");
-          const surface = SURFACES.find(item => item.id === id)!;
-          const state = surface.states.find(item => item.id === stateId)!;
-          return <button key={key} type="button" className="mcp-index-journey-card" aria-label={`${surface.name}: ${state.label}`} onClick={() => set({ surface: id, state: stateId })}>
-            <Card surface={surface} state={state} view={inline} />
-          </button>;
-        }),
-      ])}
-    </div>
+/** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
+ * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
+function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
+  if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
+  if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
+    <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
+  if ("missing" in screen) return <p className="mcp-index-missing">{screen.missing}</p>;
+  if ("wireframe" in screen) {
+    const { title, pill, elements, actions } = screen.wireframe;
+    return <div className="mcp-index-page"><div className="mcp-index-wireframe">
+      {title && <div className="mcp-index-wireframe-heading"><strong>{title}</strong>{pill && <StatusPill>{pill}</StatusPill>}</div>}
+      {elements.map((element, index) => <p key={index}>{element}</p>)}
+      <div className="mcp-index-wireframe-actions">{actions.map((action, index) => <span key={index} className="mcp-index-wireframe-button">{action}</span>)}</div>
+    </div></div>;
+  }
+  const [id, stateId] = screen.card.split("/");
+  const surface = SURFACES.find(item => item.id === id)!;
+  return <Card surface={surface} state={surface.states.find(item => item.id === stateId)!} set={screen.data} />;
+}
+
+/** Whether a screen is in the person's bot (chat, cards, what's missing) rather than a page in the browser. */
+const inBot = (screen: StepScreen) => !("web" in screen) && !("wireframe" in screen);
+
+/** A step's screens grouped by where the person sees them: everything in the bot is one conversation in one frame; a
+ * page in the browser is a frame of its own. */
+function frames(step: FlowStep) {
+  return step.screens.reduce<StepScreen[][]>((all, screen) => {
+    const last = all.at(-1);
+    if (last && inBot(screen) && inBot(last[0])) last.push(screen);
+    else all.push([screen]);
+    return all;
+  }, []);
+}
+
+/** Where a frame is: Studio, or the page a wireframe names. A bot's frame has its mark in the gutter instead. */
+function PageLabel({ screen }: { screen: StepScreen }) {
+  if ("web" in screen) return <figcaption>Studio</figcaption>;
+  if ("wireframe" in screen) return <figcaption>{screen.wireframe.page}</figcaption>;
+  return null;
+}
+
+/** A Gherkin scenario: its name, Given / When / Then in the keyword column and the falsifier as a `# Falsifier:`
+ * comment, nothing else. A flow's own scenario opens with its Feature, the flow's heading, and the story; a step's
+ * name is its heading. */
+function Scenario({ name, scenario, feature, heading = false, compact = false }: {
+  name: string; scenario: Flow["done"]; feature?: { flow: Flow; headingId: string }; heading?: boolean; compact?: boolean;
+}) {
+  return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
+    {feature && <><dt>Feature:</dt>
+      <dd className="mcp-index-flow-heading"><h2 id={feature.headingId}>{feature.flow.title}</h2><CopyGherkin flow={feature.flow} /></dd>
+      <dd className="mcp-index-description">{feature.flow.story}</dd></>}
+    <dt>Scenario:</dt><dd>{heading ? <h3>{name}</h3> : name}</dd>
+    <dt>Given</dt><dd>{scenario.given}</dd>
+    <dt>When</dt><dd>{scenario.when}</dd>
+    <dt>Then</dt><dd>{scenario.then}</dd>
+    <dd className="mcp-index-comment"># Falsifier: {scenario.falsifier}</dd>
+  </dl>;
+}
+
+/** Copies a flow as a Gherkin `.feature`, the text an agent is handed to make pass. */
+function CopyGherkin({ flow }: { flow: Flow }) {
+  const [copied, setCopied] = useState<"" | "Copied" | "Couldn’t copy">("");
+  const copy = () => void navigator.clipboard.writeText(gherkin(flow)).then(() => setCopied("Copied"), () => setCopied("Couldn’t copy"));
+  return <Button variant="ghost" size="sm" onClick={copy} onBlur={() => setCopied("")}><Copy />{copied || "Copy as Gherkin"}</Button>;
+}
+
+/** A flow's statement, the truth the whole journey must make true: its Feature, headed by the flow's title, with its
+ * own scenario. On a step, only the title, story and outcome stay, as context for the step's own scenario. */
+function Statement({ flow, headingId, brief = false }: { flow: Flow; headingId: string; brief?: boolean }) {
+  if (!brief) return <Scenario name={DONE_SCENARIO} scenario={flow.done} feature={{ flow, headingId }} compact />;
+  return <div className="mcp-index-statement">
+    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><CopyGherkin flow={flow} /></div>
+    <p className="mcp-index-story">{flow.story}</p>
+    <p className="mcp-index-done">Done when: {flow.done.then}</p>
   </div>;
 }
 
-/** The open surface: every state as one row of real cards, the linked one marked, with its own display and width. */
-function SurfacePanel({ surface, view, set }: { surface: Surface; view: IndexView; set: SetView }) {
-  useEffect(() => { document.querySelector(".mcp-index-panel [data-selected]")?.scrollIntoView({ block: "nearest", inline: "center" }); }, [surface.id, view.state]);
-  return <section className="mcp-index-panel" aria-label={surface.name}>
-    <div className="mcp-index-toolbar">
-      <h2>{surface.name}</h2>
-      <Controls view={view} set={set} axes={["mode", "width"]} />
-      <Button variant="ghost" size="icon-sm" aria-label="Close" onClick={() => set({ surface: "", state: "" })}><X /></Button>
+/** Every flow on one canvas: its statement, then a lane of its steps' screens, small, left to right, scrolling inside
+ * the lane. A step opens the step-through. */
+function FlowsCanvas({ set }: { set: SetView }) {
+  return <div className="mcp-index-canvas">{FLOWS.map(flow => <section key={flow.id} aria-labelledby={`flow-${flow.id}`}>
+    <Statement flow={flow} headingId={`flow-${flow.id}`} />
+    <ol className="mcp-index-lane" aria-label={`${flow.title} steps`}>{flow.steps.map((step, index) => <li key={step.title}>
+      <div className="mcp-index-tile"><div className="mcp-index-thumb" inert>{step.screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />)}</div></div>
+      <button type="button" className="mcp-index-thumb-open" aria-label={`${flow.title}, step ${index + 1}: ${step.title}`} onClick={() => set({ flow: flow.id, step: index + 1 })} />
+      <p className="mcp-index-caption"><span className="mcp-index-step-number">{index + 1}</span>{step.title}</p>
+      {index < flow.steps.length - 1 && <ChevronRight className="mcp-index-arrow" size={14} aria-hidden />}
+    </li>)}</ol>
+  </section>)}</div>;
+}
+
+/** One flow, one step at a time, with the flow's statement and the step arrows pinned above: each step's screens at
+ * their real size beside its title and scenario. The arrows or the arrow keys move between steps. */
+function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
+  const flow = FLOWS.find(item => item.id === view.flow)!;
+  const step = flow.steps[view.step - 1];
+  const go = (to: number) => { if (to >= 1 && to <= flow.steps.length) set({ step: to }); };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || (event.target as HTMLElement).closest("input, textarea, [contenteditable]")) return;
+      if (event.key === "ArrowLeft") go(view.step - 1);
+      if (event.key === "ArrowRight") go(view.step + 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  return <section className="mcp-index-flow" aria-labelledby="mcp-index-flow-title">
+    <Button variant="ghost" size="sm" onClick={() => set({ flow: "", step: 1 })}><ChevronLeft />All flows</Button>
+    <div className="mcp-index-pinned">
+      <Statement flow={flow} headingId="mcp-index-flow-title" brief />
+      <div className="mcp-index-stepper">
+        <Button variant="ghost" size="icon-sm" aria-label="Previous step" disabled={view.step === 1} onClick={() => go(view.step - 1)}><ChevronLeft /></Button>
+        <span>{view.step} of {flow.steps.length}</span>
+        <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step === flow.steps.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
+      </div>
     </div>
-    <div className="mcp-index-scroll mcp-index-states">
-      {surface.states.map(state => <figure key={state.id} data-selected={state.id === view.state || undefined}>
-        <figcaption><button type="button" aria-current={state.id === view.state || undefined} onClick={() => set({ state: state.id })}>{state.label}</button></figcaption>
-        <Card surface={surface} state={state} view={view} />
-      </figure>)}
-    </div>
+    <article className="mcp-index-step" aria-label={step.title}>
+      <div className="mcp-index-screens">{frames(step).map((screens, index) => {
+        const body = screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />);
+        return inBot(screens[0])
+          ? <figure key={index} className="mcp-index-surface" data-mark><BotMark bot={step.bot} /><div className="mcp-index-surface-body">{body}</div></figure>
+          : <figure key={index} className="mcp-index-surface"><PageLabel screen={screens[0]} />{body}</figure>;
+      })}</div>
+      <div className="mcp-index-step-text">
+        <Scenario name={step.title} scenario={step} heading />
+        {step.friction && <p className="mcp-index-friction"><span>Friction</span> {step.friction}</p>}
+      </div>
+    </article>
   </section>;
 }
 
-/** The house rules: each surface's job and actions, the card's anatomy, what inline holds, one vocabulary, each rule
- * with its reason and source, Linear's principles they draw on, and what's still undecided. */
-function Rules({ set }: { set: SetView }) {
-  const linear = new Map(LINEAR.map(item => [item.id, item]));
-  const open = SURFACES.flatMap(surface => (surface.deviates ?? []).map(item => ({ surface, ...item })));
-  return <div className="mcp-index-sections">
-    <SettingsSection label="Surfaces">
-      <Table><TableHeader><TableRow><TableHead>Surface</TableHead><TableHead>Job</TableHead><TableHead>Actions by state</TableHead></TableRow></TableHeader>
-        <TableBody>{SURFACES.map(surface => <TableRow key={surface.id}><TableCell>{surface.name}</TableCell><TableCell>{surface.job}</TableCell>
-          <TableCell>{surface.actions.map(([when, actions]) => `${when}: ${actions}`).join(" · ")}</TableCell></TableRow>)}</TableBody>
-      </Table>
-    </SettingsSection>
-    <SettingsSection label="Card anatomy" description="Every inline card fills these slots in this order and leaves out what it doesn’t need.">
-      <Table><TableHeader><TableRow><TableHead>Slot</TableHead><TableHead>Holds</TableHead><TableHead>Never</TableHead></TableRow></TableHeader>
-        <TableBody>{ANATOMY.map(slot => <TableRow key={slot.slot}><TableCell>{slot.slot}</TableCell><TableCell>{slot.holds}</TableCell><TableCell>{slot.never}</TableCell></TableRow>)}</TableBody>
-      </Table>
-    </SettingsSection>
-    <SettingsSection label="Inline and fullscreen" description={`From ${DISCLOSURE.source}.`}>
-      <Table><TableHeader><TableRow><TableHead>Inline</TableHead><TableHead>Fullscreen</TableHead></TableRow></TableHeader>
-        <TableBody>{DISCLOSURE.fullscreen.map((item, index) => <TableRow key={item}><TableCell>{DISCLOSURE.inline[index] ?? ""}</TableCell><TableCell>{item}</TableCell></TableRow>)}</TableBody>
-      </Table>
-    </SettingsSection>
-    <SettingsSection label="Vocabulary" description={`One word for one thing, from ${SOURCES.words}.`}>
-      <Table><TableHeader><TableRow><TableHead>Kind</TableHead><TableHead>Word</TableHead><TableHead>Means</TableHead><TableHead>Cards</TableHead></TableRow></TableHeader>
-        <TableBody>{VOCABULARY.map(item => <TableRow key={item.word}><TableCell>{item.kind}</TableCell><TableCell>{item.word}</TableCell><TableCell>{item.meaning}</TableCell><TableCell>{item.where}</TableCell></TableRow>)}</TableBody>
-      </Table>
-    </SettingsSection>
-    <SettingsSection label="Rules">
-      <Table><TableHeader><TableRow><TableHead>Rule</TableHead><TableHead>Why</TableHead><TableHead>Source</TableHead></TableRow></TableHeader>
-        <TableBody>{RULES.map(rule => <TableRow key={rule.id}>
-          <TableCell>{rule.rule}</TableCell>
-          <TableCell>{rule.why}</TableCell>
-          <TableCell>{rule.source}{rule.linear && <> · <a href={linear.get(rule.linear)?.url}>Linear</a></>}</TableCell>
-        </TableRow>)}</TableBody>
-      </Table>
-    </SettingsSection>
-    <SettingsSection label="Spacing and type" description={`Every card shares these, from ${SOURCES.css}.`}>
-      <Table><TableBody>{TOKENS.map(item => <TableRow key={item.use}><TableCell>{item.use}</TableCell><TableCell><code>{item.token}</code></TableCell></TableRow>)}</TableBody></Table>
-    </SettingsSection>
-    <SettingsSection label="From Linear" description="Linear’s public writing on information architecture, kept to what applies to a chat card.">
-      <Table><TableBody>{LINEAR.map(item => <TableRow key={item.id}><TableCell>{item.rule}</TableCell><TableCell><a href={item.url}>“{item.quote}”</a></TableCell></TableRow>)}</TableBody></Table>
-    </SettingsSection>
-    <SettingsSection label="Open decisions" description="The house hasn’t decided these; the cards do what’s described today.">
-      <Table><TableBody>{OPEN_DECISIONS.map(item => <TableRow key={item.id}><TableCell>{item.question}</TableCell><TableCell>{item.today}</TableCell></TableRow>)}</TableBody></Table>
-    </SettingsSection>
-    <SettingsSection label="Deviations" description="Where today’s cards break a rule. Candidates to fix, not fixed here.">
-      <Table><TableBody>{open.map(item => <TableRow key={`${item.surface.id}:${item.state ?? ""}:${item.rule}`}>
-        <TableCell><button type="button" className="mcp-index-link" onClick={() => set({ rules: false, surface: item.surface.id, state: item.state ?? item.surface.states[0].id })}>
-          {item.surface.name}{item.state && ` · ${item.surface.states.find(state => state.id === item.state)?.label}`}</button></TableCell>
-        <TableCell>{ruleById.get(item.rule)?.rule} {item.note}</TableCell>
-      </TableRow>)}</TableBody></Table>
-    </SettingsSection>
+/** What each bot can do with Studio; a cell's evidence is its tooltip. */
+function BotsTable() {
+  return <Table surface="plain" className="mcp-index-bots"><TableHeader><TableRow><TableHead>Bot</TableHead>{BOTS.capabilities.map(item => <TableHead key={item.id}>{item.label}</TableHead>)}</TableRow></TableHeader>
+    <TableBody>{BOTS.bots.map(bot => <TableRow key={bot.name}><TableCell>{bot.name}</TableCell>
+      {BOTS.capabilities.map(item => <TableCell key={item.id} title={bot.has[item.id].note}>{bot.has[item.id].value}</TableCell>)}</TableRow>)}</TableBody>
+  </Table>;
+}
+
+/** The cards' words as the pills and buttons that say them, each with what it means. */
+function Vocabulary() {
+  return <dl className="mcp-index-vocabulary">{VOCABULARY.map(item => <div key={item.meaning}>
+    <dt>{item.pills?.map(word => <StatusPill key={word}>{word}</StatusPill>)}
+      {item.buttons?.map((word, index) => <Button key={word} size="sm" variant={index === 0 && !item.outline ? "default" : "outline"} disabled={item.busy}>{word}</Button>)}</dt>
+    <dd>{item.meaning}</dd>
+  </div>)}</dl>;
+}
+
+/** Components → MCP: what each bot can do, the cards' words, then every card surface in each state it can be in, with
+ * a name each. */
+function McpCanvas() {
+  return <div className="mcp-index-sections-wide">
+    <BotsTable />
+    <SettingsSection label="Vocabulary"><Vocabulary /></SettingsSection>
+    <div className="mcp-index-states">{SURFACES.flatMap(surface => surface.states.map(state => <figure key={`${surface.id}/${state.id}`}>
+      <figcaption>{surface.name} · {state.label}</figcaption>
+      <Card surface={surface} state={state} />
+    </figure>))}</div>
   </div>;
 }
 
-/** Studio's index of its MCP Apps cards at `#dev/components`: the user journey across channels, any surface's states
- * opened in place, and the house rules. Every view is a link to share. */
+/** Studio's index at `#dev/components`: the user journeys on a canvas, stepped through one screen at a time (Flows),
+ * and Studio's ready web components and MCP cards on canvases of their own (Components). Every view is a link. */
 export function McpAppsIndex() {
   const [view, setView] = useState(() => parseIndexHash(window.location.hash));
   useEffect(() => {
@@ -152,25 +250,22 @@ export function McpAppsIndex() {
     window.addEventListener("hashchange", route);
     return () => window.removeEventListener("hashchange", route);
   }, []);
-  const [copied, setCopied] = useState<"" | "Link copied" | "Couldn’t copy">("");
   if (!view) return null;
-  const surface = SURFACES.find(item => item.id === view.surface);
+  const flow = FLOWS.find(item => item.id === view.flow);
   const set: SetView = patch => {
     const next = { ...view, ...patch };
     setView(next);
     history.replaceState(history.state, "", indexHash(next));
   };
-  const copy = () => void navigator.clipboard.writeText(window.location.href).then(() => setCopied("Link copied"), () => setCopied("Couldn’t copy"));
   return <div className="app-shell"><PageShell screenKey="mcp-apps-index"><PageContent width="full" spacing="responsive">
-    <PageHeader title="MCP app cards" actions={<>
-      {!view.rules && <Controls view={view} set={set} axes={["theme"]} />}
-      <Button variant="ghost" aria-pressed={view.rules} onClick={() => set({ rules: !view.rules })}>Rules</Button>
-      <Button variant="ghost" onClick={copy} onBlur={() => setCopied("")}><Link2 />{copied || "Copy link"}</Button>
-      <Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>
-    </>} />
-    {view.rules ? <Rules set={set} /> : <>
-      <Journey view={view} set={set} />
-      {surface && <SurfacePanel surface={surface} view={view} set={set} />}
-    </>}
+    <PageHeader title="Flows and components" actions={<Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>} />
+    <PageTabs variant="tabs" ariaLabel="Index" value={view.tab} onChange={tab => set({ tab })}
+      items={[{ value: "flows", label: "Flows" }, { value: "components", label: "Components" }]}>
+      {view.tab === "flows" ? flow ? <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} set={set} />
+        : <FlowsCanvas set={set} /> : <div className="mcp-index-components">
+        <PageTabs ariaLabel="Components" value={view.sub} onChange={sub => set({ sub })} items={[{ value: "web", label: "Web" }, { value: "mcp", label: "MCP" }]} />
+        {view.sub === "web" ? <WebCanvas /> : <McpCanvas />}
+      </div>}
+    </PageTabs>
   </PageContent></PageShell></div>;
 }

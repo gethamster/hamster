@@ -2,7 +2,7 @@
 
 Follow the [Studio notes](../../../AGENTS.md) first. These notes cover the MCP Apps view (`View.tsx`, `bridge.ts`,
 `cards/`), its copy and shaping (`../mcp-apps-cards.mjs`), and the index page that shows them
-(`../McpAppsIndex.tsx`, `../mcp-apps-index.mjs`). Server paths below are relative to
+(`../McpAppsIndex.tsx`, `../McpAppsIndexWeb.tsx`, `../mcp-apps-index.mjs`, `../flows`). Server paths below are relative to
 `apps/studio/server/src/system_mcp/`, or to `apps/studio/server/src/` for `team_work.rs`, `integrations/` and
 `source/`.
 
@@ -13,8 +13,11 @@ capture to a merged change. A task here is usually "update this flow". Judge it 
 and valuable where the person meets it, in their host, at that moment. Prefer small, real, key screens shown in
 context over new surfaces, and keep one step per screen.
 
-The journey's steps and channels are in `JOURNEY` in [`../mcp-apps-index.mjs`](../mcp-apps-index.mjs). Read it before
-changing a step; it says what each channel gets at each step and which gaps are known.
+The user journeys are Gherkin (BDD) journeys, stored as JSON in [`../flows`](../flows/README.md), one file per
+flow: each step with the bot it's seen in, its screens (a real card, a Studio web screen, a chat, a wireframe or
+what's missing), its Given / When / Then with a `# Falsifier:` comment, and any friction. The page renders each flow
+as a Gherkin Feature and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`). Read the flow before
+changing a step.
 
 ## What each host actually gets
 
@@ -29,14 +32,13 @@ pins), then its configured provider, then its registered name (`registered_kind`
   `applyHostContext` in [`bridge.ts`](bridge.ts) maps onto Studio's tokens (`HOST_TOKENS`). Host fonts are observed
   not to reproduce outside the host, so a card only looks final inside a real host. Only the widget domain
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
-- **dots (OpenAI's always-on agents in ChatGPT, including Work chat): MCP Events as text, a card when offered.**
+- **dots and Work chat (where ChatGPT hears MCP Events): MCP Events as text.**
   Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
   `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). When a
   person must decide, or is being told an outcome, that summary names the work and quotes the question, proposal
-  or change, then the Studio link. On a
-  connection with cards, a thread that delivered or whose change moved also names its card call (`showWith`,
-  `events/observe.rs` `with_card`), and a decision's card opens only when the person asks (`events/settings.rs`
-  `WATCH_INSTRUCTIONS`). An event itself carries no images.
+  or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
+  `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
+  with every app. An event itself carries no images.
 - **Grok Bot and Codex: tool text.** The model reads the tool result (JSON text, plus a plain next-step line for a
   thread, `server.rs` `with_walkthrough`) and writes its own reply. Codex registers by name and is never pinned
   (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too. Unpinned hosts
@@ -67,13 +69,37 @@ pins), then its configured provider, then its registered name (`registered_kind`
   [`../mcp-apps-cards.mjs`](../mcp-apps-cards.mjs); reuse a word there before adding one.
 - **The index shows our bare card and never imitates host chrome.** Host chrome (titles, expand, the fullscreen
   frame) and fonts are drawn by ChatGPT and Claude, differ per host and change without us, so the index sends the
-  view no host styling and draws no frame (`../McpAppCard.tsx`). The real host look is checked in the hosts.
+  view no host styling and draws no host frame around a card (`../McpAppCard.tsx`); a flow step's bordered frame only
+  says where the person is. The real host look is checked in the hosts.
 - **The index is no host check.** It runs the view same-origin in Studio, not in a host's sandbox under the
   resource's CSP, so it can't catch a CSP or sandbox problem; the card harness and the live hosts do.
 
+## House rules
+
+Every card follows these. `#dev/components` shows every card state and the real pills and buttons.
+
+- Match Studio; never invent a new look. Hosts supply only color and font.
+- Host chrome and fonts come from ChatGPT and Claude.
+- The status pill sits beside the title, on its first line.
+- Pills and affordances carry the information, not prose.
+- Expand is a small icon button at the top right, on the title's first line, never in the button row.
+- At most two actions inline, primary first; Capture's question options allow three (see Decisions).
+- One filled primary; any other action is outline.
+- Buttons are pills; chips and tags are not.
+- One relation chip inline; the rest fold into +N.
+- The person is a byline at the end of the action row, not a chip.
+- Inline holds four or five data points in three blocks, with no nested scroll and no drill-in; more is fullscreen.
+- One block gap (`--space-3`) between stacked blocks and `--space-4` card padding.
+- The title follows the host's type; two weights inline; no underline at rest.
+- One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
+- Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
+- Images live in the card as widget-only data, never as a URL for the model.
+- No fake affordances, empty containers or helper text that repeats the heading.
+- Targets at least 24px for a pointer and 44px on touch.
+
 ## Known gaps
 
-Each is real today; say so in the journey rather than hiding it.
+Each is real today; say so on the flow screen it affects rather than hiding it.
 
 - **Notified when released:** no release event exists. `OFFERS` in `events/mod.rs` covers discovery, threads and
   decisions only.
@@ -93,15 +119,16 @@ Each is real today; say so in the journey rather than hiding it.
   instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
 - **A change that moves while unreadable is announced late:** the thread keeps the last change it read, so the
   move is news only once it can be read again (test `observe::tests::an_unreadable_change_keeps_the_last_one`).
-- **dots get no images:** an event is text only, so a delivered walkthrough is seen only by opening the card. No
-  event fires before a change is submitted (test `observe::tests::a_thread_change_is_news_once_submitted`).
+- **dots get no images:** an event is text only, so a delivered walkthrough is seen on the thread's card in a Work
+  chat or a Chat, or in Studio. No event fires before a change is submitted (test
+  `observe::tests::a_thread_change_is_news_once_submitted`).
 
-## Keeping the journey true
+## Keeping the flows true
 
-The journey (`../mcp-apps-index.mjs` JOURNEY) is the per-step source of truth; a behaviour change updates it in the same change.
-`apps/studio/scripts/check.sh` fails when it drifts: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), dots text is generated from the real event summaries into `event-summaries.json` (`observe::tests::journey_event_summaries_match_the_web_copy`; regenerate with `STUDIO_WRITE_JOURNEY=1 cargo test --manifest-path apps/studio/server/Cargo.toml journey_event_summaries`), and each gap cell names the server test that proves it, which the web tests check exists.
+The flow files (`../flows`) are the per-step source of truth; a behaviour change updates them in the same change. Each step's Gherkin scenario is the instruction an agent is handed: make it pass ("Copy as Gherkin" on the page gives the whole `.feature`). Swap a wireframe or missing screen for the real one once it exists.
+`apps/studio/scripts/check.sh` fails when they drift: card fixtures must carry the required fields of the server's card output schemas (`mcp_apps::tests::index_fixtures_fit_their_card_schemas`), and the web tests check every flow file's shape, its cards and the copy put over them, its web screens, and each scenario's one When and one falsifier. After a page change, run `npm --prefix apps/studio/web run test:dev-components`.
 
-Link to the journey data from docs and reviews; never copy its cell text, which goes stale.
+Link to the flow files from docs and reviews; never copy their text, which goes stale.
 
 ## Writing here
 
@@ -114,7 +141,7 @@ Link to the journey data from docs and reviews; never copy its cell text, which 
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
   descriptions end by saying card hosts show a card, since unpinned card hosts read the same text. Listed titles are
-  short actions; a card's own `title` is the journey's noun, and `open_decisions` keeps its organization title for
-  the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests` `PREVIEW_CHARS`). The
-  server instructions carry only what no description can. Rerun the golden prompts
+  short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
+  organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
+  `PREVIEW_CHARS`). The server instructions carry only what no description can. Rerun the golden prompts
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Golden prompts) after each change.

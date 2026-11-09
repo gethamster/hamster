@@ -278,6 +278,36 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The gateway's hint on a start refused because the sandbox is in an Error
+/// phase it only restarts after a stop (a failed main process restarts directly).
+const STOP_BEFORE_START: &str = "stop the sandbox before retrying start";
+
+/// Whether the provider refused a start until the sandbox is stopped.
+pub fn start_needs_stop(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
+        && format!("{error:#}").contains(STOP_BEFORE_START)
+}
+
+/// Starts the exact recorded environment. A sandbox whose container exited into
+/// an Error phase is refused a start until it is stopped, so stop it, keeping its
+/// files, and start it again instead of retrying the refused start forever.
+pub async fn start(
+    placement: &dyn Placement,
+    authority: &Authority,
+    name: &str,
+    id: &str,
+) -> Result<()> {
+    match placement.start(authority, name, id).await {
+        Err(error) if start_needs_stop(&error) => {
+            placement.stop(authority, name, id).await?;
+            placement.start(authority, name, id).await
+        }
+        started => started,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

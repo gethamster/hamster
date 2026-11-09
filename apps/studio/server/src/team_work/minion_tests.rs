@@ -3,6 +3,8 @@
 use super::*;
 use sqlx::PgPool;
 
+#[path = "minion_tests/archived.rs"]
+mod archived;
 #[path = "minion_tests/model.rs"]
 mod model;
 #[path = "minion_tests/preview.rs"]
@@ -121,7 +123,6 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: Some(SECRET.into()),
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };
@@ -1720,6 +1721,106 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { stopped_thread(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    archived::archived_threads(&state, pool, org, actor, grant).await?;
+    archived_workspace(&state, pool, org, project, chief, actor).await?;
+    Ok(())
+}
+
+/// Archived work stops through the same owner handshake and cannot wake again.
+async fn archived_workspace(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    chief: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    let before: (i64, Option<String>) =
+        sqlx::query_as("SELECT generation,sandbox_id FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_ready","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    assert_eq!(desired_of(state, project).await?, wants("stop", "idle"));
+    let retained: (i64, Option<String>) =
+        sqlx::query_as("SELECT generation,sandbox_id FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(retained, before, "archiving retains the physical workspace");
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_workspace_bindings WHERE project_id=$1 AND state='active'",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(active, 0);
+    assert!(matches!(
+        crate::team_work::workspace::route(state, chief).await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(
+        lifecycle_action(
+            state,
+            &json!({"action":"workspace_activate","projectId":project,"generation":before.0+1,
+            "sandboxId":"replacement","sandboxName":"tw-replacement",
+            "routeUrl":"http://127.0.0.1:18820/sandboxes/tw-replacement/"})
+        )
+        .await
+        .is_err()
+    );
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_acknowledge","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_stopped","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    assert_eq!(desired_of(state, project).await?, None);
+    assert!(
+        lifecycle_action(
+            state,
+            &json!({"action":"workspace_ensure","projectId":project})
+        )
+        .await
+        .is_err()
+    );
+    // A pre-existing archive with no placement never allocates a new sandbox.
+    let empty = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Archived','archived',now())")
+        .bind(empty).bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(empty).bind(org).bind(actor).execute(pool).await?;
+    crate::team_work::workspace::ensure_all(state).await?;
+    let absent: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1)")
+            .bind(empty)
+            .fetch_one(pool)
+            .await?;
+    assert!(absent);
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2)")
+        .bind(empty)
+        .bind(org)
+        .execute(pool)
+        .await?;
+    assert_eq!(desired_of(state, empty).await?, None);
+    let phase: String = sqlx::query_scalar("SELECT phase FROM team_workspaces WHERE project_id=$1")
+        .bind(empty)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(phase, "suspended");
     Ok(())
 }
 

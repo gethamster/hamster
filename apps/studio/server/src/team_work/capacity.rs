@@ -174,7 +174,7 @@ pub(super) async fn queued(conn: &mut sqlx::PgConnection) -> AppResult<HashSet<U
     let Some(budget) = budget()? else {
         return Ok(HashSet::new());
     };
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.sandbox_id,{} AS want,{SINCE} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase<>'retired'", super::minion::want()))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.sandbox_id,{} AS want,{SINCE} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired'", super::minion::want()))
         .fetch_all(&mut *conn)
         .await?;
     let slots: Vec<Slot> = rows.iter().map(Slot::of).collect();

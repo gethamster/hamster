@@ -249,7 +249,6 @@ async fn postgres_project_admin_cannot_read_system_release_tracks() -> anyhow::R
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };

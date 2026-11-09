@@ -153,7 +153,6 @@ async fn postgres_attachments_upload_link_render_and_reach_the_agent() -> anyhow
                 local_container: false,
                 agent_oauth_clients: vec![],
                 harness_service_secret: None,
-                design_index_organizations: vec![],
             }),
         };
         let mut tx = pool.begin().await?;

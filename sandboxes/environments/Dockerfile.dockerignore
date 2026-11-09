@@ -6,8 +6,6 @@
 !packages/identity
 !packages/dependency-preparation/preparation.py
 !apps/agent
-!apps/studio/server/examples/thread-minion/entry.sh
-!apps/studio/server/examples/thread-minion/app
 **/.git
 **/target
 **/.adam

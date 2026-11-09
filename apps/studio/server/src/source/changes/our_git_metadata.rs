@@ -297,7 +297,37 @@ impl Graph {
         Ok(())
     }
 
+    /// Every commit known to be reachable from `start`, including `start` and commits whose
+    /// own parents are not yet known.
+    fn known_ancestry(&self, start: &str) -> HashSet<String> {
+        let mut seen = HashSet::new();
+        let mut pending = vec![start];
+        while let Some(sha) = pending.pop() {
+            if !seen.insert(sha.to_owned()) {
+                continue;
+            }
+            if let Some(parents) = self.parents.get(sha) {
+                pending.extend(parents.iter().map(String::as_str));
+            }
+        }
+        seen
+    }
+
+    #[cfg(test)]
     fn reaches(&self, start: &str, target: &str) -> AppResult<Reach> {
+        self.reaches_except(start, target, &HashSet::new())
+    }
+
+    /// Whether `target` is reachable from `start`. A commit in `beside` (other than `target`)
+    /// is not followed: callers pass proper ancestors of `target`, through which `target`
+    /// can't be reached in an acyclic history. That keeps a proof of non-ancestry to the
+    /// commits two branches don't share, instead of their whole history.
+    fn reaches_except(
+        &self,
+        start: &str,
+        target: &str,
+        beside: &HashSet<String>,
+    ) -> AppResult<Reach> {
         let mut found = false;
         let mut missing = BTreeSet::new();
         let mut visited = HashSet::new();
@@ -310,6 +340,10 @@ impl Graph {
                 continue;
             }
             if visited.contains(sha) {
+                continue;
+            }
+            if sha != start && sha != target && beside.contains(sha) {
+                visited.insert(sha);
                 continue;
             }
             if !active.insert(sha) {
@@ -362,8 +396,14 @@ async fn compare(
             if resolved.contains_key(id) {
                 continue;
             }
-            let merged = graph.reaches(&base, head)?;
-            let ahead = graph.reaches(head, &base)?;
+            // A held thread shares most history with the base; proving neither contains
+            // the other only needs the commits after their shared ancestry.
+            let mut below_base = graph.known_ancestry(&base);
+            below_base.remove(&base);
+            let mut below_head = graph.known_ancestry(head);
+            below_head.remove(head);
+            let merged = graph.reaches_except(&base, head, &below_head)?;
+            let ahead = graph.reaches_except(head, &base, &below_base)?;
             let state = if merged.found {
                 Some(State::Merged)
             } else if ahead.found {
