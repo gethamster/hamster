@@ -20,7 +20,10 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod browse;
+mod installation;
 mod signal_releases;
+
+pub use installation::start as start_installation_project;
 
 pub fn router() -> Router<AppState> {
     Router::new()
