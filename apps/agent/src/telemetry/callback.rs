@@ -118,7 +118,14 @@ impl SpanProcessor for CallbackProcessor {
                     return None;
                 }
                 let value = match &attribute.value {
-                    AttributeValue::String(value) => json!({"stringValue":value.as_str()}),
+                    AttributeValue::String(value) => {
+                        let text = if diagnostic_key(key) {
+                            diagnostic(value.as_str(), diagnostic_limit(key))
+                        } else {
+                            value.to_string()
+                        };
+                        json!({"stringValue":text})
+                    }
                     AttributeValue::Bool(value) => json!({"boolValue":value}),
                     AttributeValue::I64(value) => json!({"intValue":value.to_string()}),
                     AttributeValue::F64(value) if value.is_finite() => json!({"doubleValue":value}),
@@ -139,11 +146,43 @@ impl SpanProcessor for CallbackProcessor {
             })
             .unwrap_or("discovery");
         attributes.push(json!({"key":"agent.role","value":{"stringValue":role}}));
-        let code = match span.status {
+        let mut messages = Vec::new();
+        for event in span.events.iter().filter(|event| event.name == "exception") {
+            for attribute in &event.attributes {
+                let key = attribute.key.as_str();
+                if !diagnostic_key(key) {
+                    continue;
+                }
+                if let AttributeValue::String(value) = &attribute.value {
+                    let value = diagnostic(value.as_str(), diagnostic_limit(key));
+                    if key == "exception.message" {
+                        messages.push(value);
+                    } else if !attributes.iter().any(|a| a["key"] == key) {
+                        attributes.push(json!({"key":key,"value":{"stringValue":value}}));
+                    }
+                }
+            }
+        }
+        let code = match &span.status {
             Status::Ok => 1,
-            Status::Error { .. } => 2,
+            Status::Error { description } => {
+                if messages.is_empty() && !description.is_empty() {
+                    messages.push(diagnostic(description, 2048));
+                }
+                2
+            }
             _ => 0,
         };
+        if !messages.is_empty() {
+            attributes.retain(|a| a["key"] != "exception.message");
+            let message = diagnostic(&messages.join("; caused by: "), 2048);
+            attributes.push(json!({"key":"exception.message","value":{"stringValue":message}}));
+        }
+        if let Some(revision) = option_env!("GIT_SHA") {
+            if !attributes.iter().any(|a| a["key"] == "source.revision") {
+                attributes.push(json!({"key":"source.revision","value":{"stringValue":diagnostic(revision,128)}}));
+            }
+        }
         let sample = json!({"name":span.name,"traceId":span.span_context.trace_id().to_string(),
             "spanId":span.span_context.span_id().to_string(),"parentSpanId":span.parent_span_id.to_string(),
             "startTimeUnixNano":span.start_time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string(),
@@ -172,7 +211,8 @@ impl SpanProcessor for CallbackProcessor {
 }
 
 pub(super) fn metadata(key: &str) -> bool {
-    key.starts_with("gen_ai.usage.")
+    diagnostic_key(key)
+        || key.starts_with("gen_ai.usage.")
         || key.starts_with("agent.usage.")
         || matches!(
             key,
@@ -220,4 +260,93 @@ pub(super) fn metadata(key: &str) -> bool {
                 | "server.address"
                 | "http.response.status_code"
         )
+}
+
+fn diagnostic_key(key: &str) -> bool {
+    matches!(
+        key,
+        "exception.message"
+            | "exception.stacktrace"
+            | "exception.type"
+            | "error.type"
+            | "error.code"
+            | "code.filepath"
+            | "code.file.path"
+            | "code.function"
+            | "code.function.name"
+            | "code.lineno"
+            | "code.line.number"
+            | "source.revision"
+            | "service.version"
+    )
+}
+
+fn diagnostic_limit(key: &str) -> usize {
+    match key {
+        "exception.stacktrace" => 8192,
+        "exception.message" => 2048,
+        _ => 256,
+    }
+}
+
+/// Redact diagnostic text before it crosses the sandbox boundary. Studio applies
+/// its canonical error sanitizer again before either storage destination.
+fn diagnostic(value: &str, limit: usize) -> String {
+    let value = crate::redaction::text(value);
+    let mut quoted = None;
+    let mut unquoted = String::new();
+    for character in value.chars() {
+        if let Some(quote) = quoted {
+            if character == quote {
+                quoted = None;
+            }
+        } else if matches!(character, '\'' | '"') {
+            quoted = Some(character);
+            unquoted.push_str("[redacted]");
+        } else {
+            unquoted.push(character);
+        }
+    }
+    let mut hide_next = false;
+    let words = unquoted
+        .split_whitespace()
+        .map(|word| {
+            let lower = word.to_ascii_lowercase();
+            let sensitive = [
+                "token",
+                "password",
+                "secret",
+                "authorization",
+                "credential",
+                "api_key",
+                "apikey",
+                "access_key",
+                "private_key",
+            ]
+            .iter()
+            .any(|key| lower.contains(key));
+            let assigned = sensitive && (word.contains('=') || word.contains(':'));
+            let opaque = word.len() >= 48
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_+/=-".contains(&byte));
+            let uuid = word.len() >= 36
+                && word.bytes().filter(|byte| *byte == b'-').count() == 4
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-');
+            let hide = hide_next
+                || assigned
+                || opaque
+                || uuid
+                || word.contains("://")
+                || word.contains('@');
+            hide_next = lower == "bearer"
+                || sensitive && (!assigned || word.ends_with('=') || word.ends_with(':'))
+                || hide_next && matches!(word, "=" | ":");
+            if hide { "[redacted]" } else { word }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    words.chars().take(limit).collect()
 }

@@ -21,7 +21,10 @@ pub fn integration() -> adam::Export {
                     export_policy: vec![SpanExportPolicy {
                         span: Some(Arc::new(|_| SpanExportDecision::Redact {
                             inputs: true,
-                            outputs: true,
+                            // This destination has only CallbackProcessor, which projects
+                            // fixed metadata and sanitized exception fields before enqueue.
+                            // Keep exception descriptions available to that projection.
+                            outputs: false,
                         })),
                         ..Default::default()
                     }],

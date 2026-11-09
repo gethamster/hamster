@@ -55,6 +55,22 @@ pub(crate) fn native_agent(
         ) {
             continue;
         }
+        let diagnostic_limit = match key {
+            "exception.message" => Some(2048),
+            "error.type" | "error.code" | "exception.type" => Some(128),
+            "exception.stacktrace" => Some(8192),
+            "code.filepath" | "code.file.path" | "code.function" | "code.function.name"
+            | "source.revision" | "service.version" => Some(256),
+            _ => None,
+        };
+        if let Some(limit) = diagnostic_limit {
+            let text = attr["value"]["stringValue"]
+                .as_str()
+                .ok_or(AppError::Forbidden)?;
+            let text = crate::platform_telemetry::sanitize_error(text, limit);
+            attributes.push(json!({"key":key,"value":{"stringValue":text}}));
+            continue;
+        }
         if !(key.starts_with("gen_ai.usage.")
             || key.starts_with("agent.usage.")
             || matches!(
@@ -76,6 +92,8 @@ pub(crate) fn native_agent(
                     | "error.type"
                     | "error.code"
                     | "exception.type"
+                    | "code.lineno"
+                    | "code.line.number"
                     | "workflow.name"
                     | "workflow.id"
                     | "rpc.system"
@@ -189,17 +207,40 @@ pub(crate) fn native_agent(
             Duration::from_nanos((end - start).min(u128::from(u64::MAX)) as u64),
         );
         if failed {
-            crate::platform_telemetry::record_error(
+            let fallback = format!("Agent operation {name} failed ({error_code})");
+            let message = text_attribute("exception.message").unwrap_or(&fallback);
+            let location = text_attribute("code.filepath")
+                .or_else(|| text_attribute("code.file.path"))
+                .map(|file| {
+                    let line = attributes
+                        .iter()
+                        .find(|a| {
+                            matches!(a["key"].as_str(), Some("code.lineno" | "code.line.number"))
+                        })
+                        .and_then(|a| a["value"]["intValue"].as_str())
+                        .unwrap_or("?");
+                    let function = text_attribute("code.function")
+                        .or_else(|| text_attribute("code.function.name"))
+                        .unwrap_or("");
+                    format!("{file}:{line} {function}")
+                });
+            let stacktrace = text_attribute("exception.stacktrace").or(location.as_deref());
+            let source_revision =
+                text_attribute("source.revision").or_else(|| text_attribute("service.version"));
+            crate::platform_telemetry::record_error_details(
                 component,
                 operation,
                 error_code,
-                error_code,
-                &format!("Agent operation {name} failed ({error_code})"),
+                text_attribute("exception.type").unwrap_or(error_code),
+                message,
                 span["traceId"].as_str(),
+                stacktrace,
+                source_revision,
             );
         }
     }
-    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":if failed { 2 } else { code }}});
+    let status_message = text_attribute("exception.message").unwrap_or("").to_owned();
+    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":if failed { 2 } else { code },"message":status_message}});
     if hex("parentSpanId", 16) {
         safe["parentSpanId"] = span["parentSpanId"].clone();
     }

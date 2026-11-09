@@ -86,9 +86,35 @@ pub(crate) fn record_error(
     message: &str,
     trace_id: Option<&str>,
 ) {
-    let error = capture::error_record(
+    record_error_details(
+        component, operation, error_code, error_type, message, trace_id, None, None,
+    );
+}
+
+pub(crate) fn sanitize_error(message: &str, limit: usize) -> String {
+    capture::sanitized(message, limit)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_error_details(
+    component: &str,
+    operation: &str,
+    error_code: &str,
+    error_type: &str,
+    message: &str,
+    trace_id: Option<&str>,
+    stacktrace: Option<&str>,
+    source_revision: Option<&str>,
+) {
+    let mut error = capture::error_record(
         component, operation, error_code, error_type, message, trace_id,
     );
+    error.stacktrace = stacktrace
+        .map(|value| sanitize_error(value, 8192))
+        .filter(|value| !value.is_empty());
+    if let Some(revision) = source_revision {
+        error.source_revision = Some(capture::identifier(revision, 128));
+    }
     let start = minute_at(error.first_seen);
     if let Some(window) = CAPTURE
         .lock()
