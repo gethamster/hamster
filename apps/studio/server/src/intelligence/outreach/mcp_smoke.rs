@@ -271,6 +271,17 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         tx.commit().await?;
     }
 
+    // An unrelated conversation/access update must not invalidate a routed
+    // question: its live route still rechecks the actual permissions and sources.
+    let unrelated_changes = if !agent_proof {
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        1
+    } else {
+        0
+    };
     // Charlie never reads the conversation, only the routed question.
     assert!(
         crate::integrations::conversations::load(&state, charlie, conversation, "read")
@@ -436,8 +447,8 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
     );
     assert_eq!(
         revision(pool.clone()).await?,
-        before,
-        "no organization-wide revision"
+        before + unrelated_changes,
+        "routing and answering do not change the organization-wide revision"
     );
 
     // Only the asker cancels; afterwards the teammate sees nothing of the ask.

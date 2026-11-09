@@ -125,7 +125,8 @@ pub async fn load(
 /// The access checks of `load` without a route to the agent: for reads Studio serves
 /// from its own records, which a starting, recovering or sleeping workspace must not
 /// hide. Never use the result to contact the agent.
-async fn authorized(
+/// Authorize persisted metadata without resolving or refreshing the runtime route.
+pub(crate) async fn authorized(
     state: &AppState,
     actor: Uuid,
     id: Uuid,

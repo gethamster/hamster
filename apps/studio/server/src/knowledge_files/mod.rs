@@ -4,6 +4,7 @@ pub(crate) mod acceptance;
 pub mod artifacts;
 pub(crate) mod context;
 mod create;
+pub(crate) mod decision_items;
 mod drafts;
 pub(crate) mod graph;
 #[cfg(test)]

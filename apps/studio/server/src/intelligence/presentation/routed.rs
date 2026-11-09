@@ -161,14 +161,20 @@ async fn private_routed(
     actor: Uuid,
     project: Uuid,
     id: Uuid,
+    refresh: bool,
 ) -> AppResult<(conversations::Conversation, ExecutionContext)> {
     let asker = outreach::private_asker(state, id, actor, project)
         .await?
         .ok_or(AppError::NotFound)?;
-    let conversation = conversations::load(state, asker, id, "read").await?;
-    let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
-    owner.conversation_id = Some(id);
-    capture_native_inputs(state, &owner, &conversation).await?;
+    let conversation = if refresh {
+        let conversation = conversations::load(state, asker, id, "read").await?;
+        let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
+        owner.conversation_id = Some(id);
+        capture_native_inputs(state, &owner, &conversation).await?;
+        conversation
+    } else {
+        conversations::authorized(state, asker, id, "read").await?
+    };
     let context = private_respondent_context(state, actor, &conversation).await?;
     Ok((conversation, context))
 }
@@ -182,7 +188,27 @@ pub(crate) async fn routed_requests(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    routed_requests_with(state, actor, project, id, true).await
+}
+
+/// Read persisted routed questions with live authorization, without contacting their agent.
+pub(crate) async fn stored_routed_requests(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    routed_requests_with(state, actor, project, id, false).await
+}
+
+async fn routed_requests_with(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+    refresh: bool,
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id, refresh).await?;
     let rows = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
         .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
     let mut requests = vec![];
@@ -215,7 +241,7 @@ pub(crate) async fn routed_replies(
     id: Uuid,
     answers: &[RoutedAnswer<'_>],
 ) -> AppResult<Vec<Value>> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    let (conversation, context) = private_routed(state, actor, project, id, true).await?;
     let mut results = Vec::new();
     for answer in answers {
         let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4 AND respondent_id=$5").bind(id).bind(conversation.org).bind(&conversation.session).bind(answer.request_id).bind(actor).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;

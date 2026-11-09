@@ -146,7 +146,9 @@ enum Effect {
 /// Every operation a route may run, classified. A new operation fails here until it is.
 fn effect(operation: &str) -> Effect {
     match operation {
-        "threads.list"
+        "collaboration.decisions"
+        | "collaboration.feature"
+        | "threads.list"
         | "team.get"
         | "chief.get"
         | "chief.waiting"
@@ -457,6 +459,20 @@ fn the_ontology_and_the_routes_match_both_ways() {
 #[test]
 fn each_path_and_verb_runs_its_studio_operation() {
     let cases: Vec<(Verb, String, Option<&str>, &str, Value)> = vec![
+        (
+            Verb::Read,
+            format!("features/{D}"),
+            None,
+            "collaboration.feature",
+            json!({"id":D}),
+        ),
+        (
+            Verb::Read,
+            "decisions?group=mine&limit=2".into(),
+            None,
+            "collaboration.decisions",
+            json!({"group":"mine","limit":2}),
+        ),
         (
             Verb::Read,
             "threads".into(),
@@ -908,16 +924,13 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
     assert_eq!(nowhere["code"], "not_found");
     assert_eq!(nowhere["ontology"], section("threads"));
 
-    for entity in ["projects", "decisions", "conversations", "inbox"] {
+    for entity in ["projects", "conversations", "inbox"] {
         let unknown = refused(Verb::Read, entity, None);
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
-        assert!(
-            unknown["message"]
-                .as_str()
-                .unwrap()
-                .ends_with("Paths start with discovery, threads, knowledge or memory.")
-        );
+        assert!(unknown["message"].as_str().unwrap().ends_with(
+            "Paths start with discovery, threads, features, decisions, knowledge or memory."
+        ));
     }
 }
 

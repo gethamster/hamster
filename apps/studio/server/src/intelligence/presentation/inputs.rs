@@ -321,7 +321,6 @@ async fn input_reason_in_connection(
     let audience: Vec<Uuid> = row.get("audience");
     if conversation.session.as_deref() != Some(row.get::<String, _>("session_id").as_str())
         || conversation.thread.unwrap_or(conversation.id) != target
-        || row.get::<i64, _>("policy_revision") != context.policy_revision
     {
         return Ok(Some("The session or authority changed."));
     }
@@ -334,6 +333,13 @@ async fn input_reason_in_connection(
         crate::intelligence::outreach::names_route(&row.get::<Value, _>("native_request"))
             && crate::intelligence::outreach::private_route_live_in_tx(state, conn, row.get("id"))
                 .await?;
+    // A routed teammate question survives unrelated authorization changes, such
+    // as creating another conversation. Its live route rechecks both members,
+    // connections and sources; the checks below still bind the exact question.
+    // Other inputs retain their original review-authority revision requirement.
+    if !private && row.get::<i64, _>("policy_revision") != context.policy_revision {
+        return Ok(Some("The session or authority changed."));
+    }
     for actor in audience.iter().filter(|_| !private) {
         match state
             .authz
@@ -787,7 +793,7 @@ async fn dispatch_reply(
 
 #[path = "routed.rs"]
 mod routed;
-pub(crate) use routed::{RoutedAnswer, routed_replies, routed_requests};
+pub(crate) use routed::{RoutedAnswer, routed_replies, routed_requests, stored_routed_requests};
 
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
@@ -841,6 +847,22 @@ pub(crate) async fn channel_reply(
 }
 
 /// The harness's unresolved input requests for a conversation, exactly as it emitted them.
+/// Read already recorded questions without routing, synchronizing or resuming the agent.
+pub(crate) async fn stored_channel_requests(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let conversation = conversations::authorized(state, actor, id, "read").await?;
+    if conversation.session.is_none() {
+        return Err(AppError::Unavailable(
+            "Recorded questions await recovery of their Discovery session.".into(),
+        ));
+    }
+    Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
+        .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
 pub(crate) async fn channel_requests(
     state: &AppState,
     actor: Uuid,
