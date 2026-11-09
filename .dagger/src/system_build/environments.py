@@ -112,15 +112,16 @@ def layer_plan(text):
 
 async def kata_layer(source_inputs, platform):
     """The verified Kata source and its layer plan, with each copied file resolved."""
-    revision = json.loads(await source_inputs.file('kata.json').contents())
-    commit = revision.get('commit_sha', '')
+    # Releases exports the frozen revision as the verified bundle's HEAD.
+    checkout_container = (dag.container(platform=dagger.Platform(platform)).from_(GIT_IMAGE)
+                          .with_file('/inputs/kata.bundle', source_inputs.file('kata.bundle'))
+                          .with_exec(['sh', '-ec', 'git clone --quiet /inputs/kata.bundle /kata'
+                                      ' && test -z "$(git -C /kata status --porcelain)"'
+                                      ' && git -C /kata rev-parse --verify "HEAD^{commit}"'
+                                      ' && rm -rf /kata/.git']))
+    commit = (await checkout_container.stdout()).strip()
     require(re.fullmatch('[a-f0-9]{40}', commit), 'Kata source input requires its exact commit')
-    checkout = (dag.container(platform=dagger.Platform(platform)).from_(GIT_IMAGE)
-                .with_file('/inputs/kata.bundle', source_inputs.file('kata.bundle'))
-                .with_exec(['sh', '-ec', 'git clone --quiet /inputs/kata.bundle /kata'
-                            ' && test "$(git -C /kata rev-parse HEAD)" = "$1"'
-                            ' && test -z "$(git -C /kata status --porcelain)" && rm -rf /kata/.git', 'checkout', commit])
-                .directory('/kata'))
+    checkout = checkout_container.directory('/kata')
     steps, files = layer_plan(await checkout.file(KATA_LAYER).contents())
     # Any valid base satisfies the unused final stage while only a helper stage is built.
     stage_arguments = [dagger.BuildArg(name='BASE', value=GIT_IMAGE)]
