@@ -31,7 +31,7 @@
       "when": "she clicks Onboard your agent",
       "then": "\"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" is on her clipboard and the page says \"Prompt copied\"",
       "falsifier": "the clipboard holds anything else, or nothing confirms the copy",
-      "friction": "The button shows unnamed Claude, ChatGPT and Cursor marks and no Grok Bot mark; naming any agent that can fetch a link tells Lena hers works too."
+      "friction": "The page names Claude, ChatGPT and Cursor but not Grok Bot; naming any agent that can fetch a link tells Lena hers works too."
     },
     {
       "title": "Paste it into Grok Bot",
