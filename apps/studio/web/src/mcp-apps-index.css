@@ -378,10 +378,11 @@
 .mcp-index-sections-wide .settings-section-header {
   padding-inline: 0;
 }
-/* Vocabulary: each word as the pill or buttons that say it, its meaning muted beside it at one fixed offset. */
+/* Vocabulary: each word as the pill or buttons that say it, every group on one line in one shared column, its
+   meaning muted beside it. */
 .mcp-index-vocabulary {
   display: grid;
-  grid-template-columns: 12.5rem minmax(0, 1fr);
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   gap: var(--space-3) var(--space-6);
   margin: 0;
