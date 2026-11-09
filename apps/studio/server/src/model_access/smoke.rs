@@ -85,7 +85,6 @@ pub(crate) async fn seed(pool: PgPool) -> anyhow::Result<(AppState, Router, Stri
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
-            design_index_organizations: vec![],
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
     };

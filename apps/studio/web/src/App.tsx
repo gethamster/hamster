@@ -83,9 +83,7 @@ export default function App() {
     return () => window.removeEventListener("hashchange", route);
   }, []);
   if (emails) return <EmailConfirmations />;
-  // The MCP Apps index is shown only to the installation's own team: without the session's grant the link opens the
-  // workspace, as any unknown link does. This only hides the page, it is no access control: the chunk is public (fixtures only).
-  if (designIndex && session.designIndex) return <Suspense><McpAppsIndex /></Suspense>;
+  if (designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
   return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;

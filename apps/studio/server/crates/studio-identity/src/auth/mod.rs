@@ -558,34 +558,10 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,
     };
-    let design_index = design_index(&state.config.design_index_organizations, &organizations);
     Ok(response(
         StatusCode::OK,
-        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"designIndex":design_index,"federationMode":state.config.federation.mode}),
+        json!({"user":{"id":row.get::<Uuid,_>("id"),"name":row.get::<String,_>("name"),"email":row.get::<Option<String>,_>("email")},"csrfToken":row.get::<String,_>("csrf_token"),"organizations":organizations,"projects":projects,"canManageInstance":manages_instance,"federationMode":state.config.federation.mode}),
     ))
-}
-/// The installation's `STUDIO_DESIGN_INDEX_ORGANIZATIONS`, a JSON array of organization ids, read once at startup.
-/// Unset or empty, the list is empty; anything else that is not such an array stops startup.
-pub(crate) fn design_index_organizations(value: Option<&str>) -> anyhow::Result<Vec<Uuid>> {
-    match value {
-        None | Some("") => Ok(Vec::new()),
-        Some(value) => serde_json::from_str(value).map_err(|error| {
-            anyhow::anyhow!(
-                "STUDIO_DESIGN_INDEX_ORGANIZATIONS must be a JSON array of organization ids: {error}"
-            )
-        }),
-    }
-}
-/// Whether the person sees Studio's MCP Apps index (`#dev/components`): a member of an organization in `listed`, the
-/// installation's design index organizations. An empty list shows it to nobody, so an installation shows it only to
-/// the team that configures it, never to its customers.
-fn design_index(listed: &[Uuid], organizations: &[Value]) -> bool {
-    organizations.iter().any(|organization| {
-        organization["id"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .is_some_and(|id| listed.contains(&id))
-    })
 }
 async fn logout(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     sqlx::query("DELETE FROM browser_sessions WHERE id=$1 AND user_id=$2")
@@ -792,40 +768,6 @@ mod tests {
             "/oauth/authorize?client_id=dcr_x".to_owned(),
         ] {
             assert!(!ok(&rejected), "{rejected}");
-        }
-    }
-
-    #[test]
-    fn design_index_needs_membership_in_a_listed_organization() {
-        let team = "0193c1a2-7b4e-7c3d-9f00-1234567890ab";
-        let member = [serde_json::json!({"id": team, "canManageOrganization": false})];
-        let listed = super::design_index_organizations(Some(&format!(r#"["{team}"]"#))).unwrap();
-        assert_eq!(listed, [super::Uuid::parse_str(team).unwrap()]);
-        assert!(super::design_index(&listed, &member));
-        let customer = [serde_json::json!({"id": "0193c1a2-7b4e-7c3d-9f00-000000000000"})];
-        assert!(!super::design_index(&listed, &customer));
-        for unset in [None, Some(""), Some("[]")] {
-            let listed = super::design_index_organizations(unset).unwrap();
-            assert!(listed.is_empty(), "{unset:?}");
-            assert!(!super::design_index(&listed, &member), "{unset:?}");
-        }
-    }
-
-    #[test]
-    fn a_malformed_design_index_list_stops_startup() {
-        for malformed in [
-            "not json",
-            r#"["not-a-uuid"]"#,
-            r#"["0193c1a2-7b4e-7c3d-9f00-1234567890ab",]"#,
-            "{}",
-        ] {
-            let error = super::design_index_organizations(Some(malformed)).unwrap_err();
-            assert!(
-                error.to_string().starts_with(
-                    "STUDIO_DESIGN_INDEX_ORGANIZATIONS must be a JSON array of organization ids: "
-                ),
-                "{malformed}: {error}"
-            );
         }
     }
 }

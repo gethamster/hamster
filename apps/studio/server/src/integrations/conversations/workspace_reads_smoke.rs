@@ -34,7 +34,6 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
                 local_container: false,
                 agent_oauth_clients: vec![],
                 harness_service_secret: None,
-                design_index_organizations: vec![],
             }),
         };
         let mut tx = pool.begin().await?;

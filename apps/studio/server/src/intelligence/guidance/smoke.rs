@@ -31,7 +31,6 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         local_container: false,
         agent_oauth_clients: vec![],
         harness_service_secret: None,
-        design_index_organizations: vec![],
     };
     let state = AppState {
         pool: pool.clone(),

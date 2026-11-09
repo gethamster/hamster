@@ -214,7 +214,6 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
         local_container: false,
         agent_oauth_clients: vec![],
         harness_service_secret: Some(secret.clone()),
-        design_index_organizations: vec![],
     };
     let state = AppState {
         pool: pool.clone(),

@@ -37,7 +37,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             local_container: false,
             agent_oauth_clients: vec![],
             harness_service_secret: None,
-            design_index_organizations: vec![],
         }),
     };
     let (actor, teammate, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

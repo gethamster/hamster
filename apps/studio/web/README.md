@@ -55,8 +55,4 @@ and `?view=rules` shows the house rules. `src/mcp-apps-index.mjs` is the one
 registry of surfaces, states, the journey, rules and deviations. The view must be
 built (`npm run build`) for Studio to serve it.
 
-Only members of an organization listed in the server's
-`STUDIO_DESIGN_INDEX_ORGANIZATIONS` (a JSON array of organization ids) see it;
-unset, nobody does, and a malformed list stops the server at startup. The list
-only hides the page and is no access control: the page's bundle is public and
-carries fixtures only.
+Any signed-in person can open it by its link; no navigation leads to it.
