@@ -51,24 +51,24 @@
       "name": "Claude",
       "has": {
         "cards": {
-          "value": "Yes",
-          "note": "claude.ai’s callback pins Claude, so it gets the card tools with their routing and card actions (registration.rs)."
+          "value": "Not seen for saves; card tools listed",
+          "note": "Live run: saving a rule rendered plain text with a link and a “Used [Claude] Jeremiah’s Dev ›” chip, not a card, while the connector lists the Interactive card tools (Capture to Studio, Find decisions, Get guidance, Workspace decisions, Open decision, Show threads)."
         },
         "approve": {
-          "value": "Yes on claude.ai",
-          "note": "claude.ai’s callback pins Claude, so its cards carry Accept and Reject."
+          "value": "App-only tools listed; not run",
+          "note": "Live run: the connector lists Approve change, Ask for changes, Decide and Submit change as app-only tools, and none was used."
         },
         "events": {
-          "value": "No",
-          "note": "Claude has no MCP Events subscription."
+          "value": "Via webhook; Claude offers it",
+          "note": "Live run: after reading “/”, Claude said updates in this chat were off and offered, unprompted, to turn them on through a webhook."
         },
         "fullscreen": {
           "value": "Yes on claude.ai",
           "note": "Expand opens the card full screen on claude.ai."
         },
         "signup": {
-          "value": "Yes",
-          "note": "Claude registers with its client metadata document."
+          "value": "Yes; you add the connector yourself",
+          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay."
         }
       }
     },
