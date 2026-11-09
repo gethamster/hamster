@@ -1133,12 +1133,6 @@ pub(crate) async fn native(
                 "comment",
             )
             .await?;
-        let pending: Option<Uuid> = sqlx::query_scalar("SELECT id FROM team_questions WHERE thread_id=$1 AND answer IS NULL AND operation_id<>$2").bind(thread).bind(op).fetch_optional(&mut *tx).await?;
-        if pending.is_some() {
-            return Err(AppError::Conflict(
-                "Resolve the pending question first.".into(),
-            ));
-        }
         if let Some(old) = sqlx::query("SELECT question,respondent_id FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent { return Err(AppError::Conflict("Question identity changed.".into())); }
         } else {

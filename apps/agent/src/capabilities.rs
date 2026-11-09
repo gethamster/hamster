@@ -415,7 +415,7 @@ pub async fn native_tools(
         "team_question",
         "team.question",
         Collaboration,
-        "Record a durable clarification for a permitted teammate using their returned member ID. Then finish this turn and wait. Their attributed answer will continue this same session; an answer is not acceptance."
+        "Record a durable clarification for a permitted teammate using their returned member ID. Record independent questions for their respective respondents before finishing this turn to wait. Each attributed answer continues this same session and leaves the other questions pending; an answer is not acceptance."
     );
     tool!(
         crate::knowledge_files::Input,

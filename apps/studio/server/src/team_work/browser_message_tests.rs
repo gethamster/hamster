@@ -311,18 +311,55 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         conversation_id: Some(conversation),
         ..chief.clone()
     };
-    native(
-        &state,
-        &delivery,
-        "team.question",
-        json!({"operationId":"pending-choice","respondentId":owner,"question":"Which format?"}),
-    )
-    .await?;
+    for (operation, respondent, question) in [
+        ("product-question", owner, "CSV or JSON?"),
+        ("integration-question", commenter, "Which filename prefix?"),
+    ] {
+        let args = json!({"operationId":operation,"respondentId":respondent,"question":question});
+        native(&state, &delivery, "team.question", args.clone()).await?;
+        native(&state, &delivery, "team.question", args).await?;
+    }
     let pending = read_pending_questions(&state, thread).await?;
-    let steer = json!({"threadId":thread,"operationId":"keep-moving","message":"Continue independent implementation while this question remains pending."});
+    let questions = pending["questions"].as_array().unwrap();
+    assert_eq!(
+        questions.len(),
+        2,
+        "Independent questions coexist without retry duplicates"
+    );
+    let first = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(owner))
+        .unwrap()["id"]
+        .clone();
+    let second = questions
+        .iter()
+        .find(|q| q["respondentId"] == json!(commenter))
+        .unwrap()["id"]
+        .clone();
+    let steer = json!({"threadId":thread,"operationId":"question-access-update","message":"The integration respondent can now read this thread. Keep both questions pending until their own answers arrive."});
     message_native(&state, &chief, &steer).await?;
     message_native(&state, &chief, &steer).await?;
     assert_eq!(read_pending_questions(&state, thread).await?, pending);
+    let owner_grant = agent_access::active_grant(&state, grant).await?;
+    let answer =
+        json!({"threadId":thread,"questionId":first,"operationId":"answer-product","answer":"CSV"});
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    external(&state, &owner_grant, "team.answer", &answer).await?;
+    assert!(matches!(external(&state, &owner_grant, "team.answer", &json!({"threadId":thread,"questionId":second,"operationId":"wrong-respondent","answer":"cart"})).await, Err(AppError::Forbidden)));
+    let pending = read_pending_questions(&state, thread).await?;
+    assert_eq!(pending["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pending["questions"][0]["id"], second,
+        "One answer leaves the other respondent's question pending"
+    );
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND question_id=$2",
+    )
+    .bind(thread)
+    .bind(first.as_str().unwrap().parse::<Uuid>()?)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(answers, 1, "Answer retry queues only one continuation");
     for invalid in [
         ExecutionContext {
             project_id: Some(Uuid::new_v4()),
@@ -344,8 +381,14 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     }
     let stopped = stop_native(&state, &chief, &stop).await?;
     assert_eq!(stopped["state"], "stopped");
-    assert_eq!(stopped["questions"][0]["state"], "withdrawn");
-    assert!(stopped["questions"][0]["answer"].is_null());
+    let withdrawn = stopped["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["id"] == second)
+        .unwrap();
+    assert_eq!(withdrawn["state"], "withdrawn");
+    assert!(withdrawn["answer"].is_null());
     assert_eq!(
         read_pending_questions(&state, thread).await?["questions"],
         json!([])
