@@ -23,6 +23,9 @@ pub struct Options {
     pub origins: Vec<String>,
     /// Create the App under this GitHub organization instead of the signed-in user.
     pub organization: Option<String>,
+    /// Let any GitHub account install the App, as Studios hosted for other
+    /// accounts need; otherwise only its owner can.
+    pub public: bool,
     pub name: String,
 }
 
@@ -63,6 +66,7 @@ impl Options {
             name: value("--name").unwrap_or_else(|| format!("System {host} {suffix}")),
             origins,
             organization: value("--org"),
+            public: args.contains(&"--public"),
         })
     }
 
@@ -97,7 +101,7 @@ pub fn manifest(options: &Options) -> Value {
         // One App may serve several Studios, so installing never redirects to
         // one of them; each Studio connects installations through OAuth.
         "request_oauth_on_install": false,
-        "public": false,
+        "public": options.public,
         // No webhook: System polls nothing and receives no events. GitHub rejects a
         // manifest whose hook URL is not on the public Internet, even an inactive one,
         // so a local-only App (`--local`, origin localhost) failed to create.
@@ -284,6 +288,13 @@ mod tests {
             json!({"contents": "write", "pull_requests": "write", "metadata": "read", "checks": "read", "statuses": "read"})
         );
         assert!(Options::parse(&[], local.clone()).unwrap().includes(&local));
+        assert_eq!(manifest["public"], false);
+        let public = Options::parse(
+            &["--origin", "https://studio.example.test", "--public"],
+            local.clone(),
+        )
+        .unwrap();
+        assert_eq!(super::manifest(&public)["public"], true);
         assert!(Options::parse(&["--origin", "http://studio.example.test"], local).is_err());
     }
 }

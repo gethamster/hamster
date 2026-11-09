@@ -62,7 +62,8 @@ values or model credentials.
 
 Optional GitHub App settings let organizations connect GitHub repositories to
 projects and members link their GitHub accounts. Create the App with
-`cargo dev github-app --origin https://<studio host> --org <github org>` and copy
+`cargo dev github-app --origin https://<studio host> --org <github org>` (add
+`--public` when Studios for other GitHub accounts install it) and copy
 its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
