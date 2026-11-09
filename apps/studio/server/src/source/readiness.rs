@@ -150,6 +150,11 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         next.push(' ');
         next.push_str(&subscription_step(origin));
         next.push_str(" Or, in this chat, update providers/subscription with claude, or codex if they already said they use Codex. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed.");
+        if readiness["sourceReady"] == false {
+            next.push_str(
+                " The subscription does not wait for GitHub: start its sign-in in the same reply.",
+            );
+        }
     }
     readiness["nextStep"] = json!(next);
 }

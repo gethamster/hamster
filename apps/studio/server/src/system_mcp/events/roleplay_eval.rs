@@ -23,6 +23,10 @@ use super::*;
 use crate::system_mcp::{links, tools};
 use sqlx::PgPool;
 
+// Chat-led setup reuses this harness (Vertex, the tool runner, teammates) as a child module.
+#[path = "setup_eval.rs"]
+mod setup_eval;
+
 /// Chief's Vertex model (`system-agent`'s `VERTEX_MODEL`), so the eval tests what ships.
 const DEFAULT_MODEL: &str = "gemini-4-argon";
 const DEFAULT_PROJECT: &str = "oss-tenant-team-systems";
