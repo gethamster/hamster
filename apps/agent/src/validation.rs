@@ -236,9 +236,16 @@ fn store(root: &Path, record: &Record) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Execute `input` in `workspace` (state under `root`) and record the outcome.
+/// Execute `input` in `workspace` (state under `root`) with `trace` added to its
+/// environment, and record the outcome.
 /// A replay of the same operation returns the stored record without rerunning.
-pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyhow::Result<Record> {
+pub async fn run(
+    root: &Path,
+    workspace: &Path,
+    path: &str,
+    trace: &[(String, String)],
+    input: &Run,
+) -> anyhow::Result<Record> {
     valid(input)?;
     let directory = input.directory.as_deref().unwrap_or(workspace);
     ensure!(
@@ -276,6 +283,7 @@ pub async fn run(root: &Path, workspace: &Path, path: &str, input: &Run) -> anyh
                     Some(&root.join("home")),
                     std::env::vars(),
                 ))
+                .envs(trace.iter().cloned())
                 .env("PATH", path)
                 .env("CI", "1")
                 .stdin(std::process::Stdio::null())
@@ -354,7 +362,8 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
         .filter(|b| b.kind == "thread")
         .context("Validation runs only inside a thread environment")?;
     let (root, workspace) = crate::coding::sandbox_dirs();
-    let record = run(&root, &workspace, SANDBOX_PATH, &input).await?;
+    let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
+    let record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
     let mut report = serde_json::to_value(&record)?;
     report["generation"] = json!(binding.generation);
     client.execute("team.validation", report).await?;
@@ -390,7 +399,7 @@ mod tests {
             command: vec!["pwd".into()],
             directory: Some(first.clone()),
         };
-        let record = run(temp.path(), &workspace, SANDBOX_PATH, &input)
+        let record = run(temp.path(), &workspace, SANDBOX_PATH, &[], &input)
             .await
             .unwrap();
         assert!(record.passed());
@@ -403,10 +412,33 @@ mod tests {
             ..input
         };
         assert!(
-            run(temp.path(), &workspace, SANDBOX_PATH, &retry)
+            run(temp.path(), &workspace, SANDBOX_PATH, &[], &retry)
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn validation_commands_get_the_trace_context() {
+        const THREAD: &str = "6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90";
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("app");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let input = Run {
+            operation_id: "trace-thread".into(),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf %s \"$OSS_VERDICT_TRACE_THREAD\"".into(),
+            ],
+            directory: None,
+        };
+        let trace = [("OSS_VERDICT_TRACE_THREAD".to_owned(), THREAD.to_owned())];
+        let record = run(temp.path(), &workspace, SANDBOX_PATH, &trace, &input)
+            .await
+            .unwrap();
+        assert!(record.passed());
+        assert_eq!(record.output_tail, THREAD);
     }
 
     #[test]
