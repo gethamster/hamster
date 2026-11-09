@@ -74,7 +74,7 @@ pins), then its configured provider, then its registered name (`registered_kind`
 
 ## House rules
 
-Every card follows these. `#dev/components` shows them as an annotated card and the real pills and buttons.
+Every card follows these. `#dev/components` shows every card state and the real pills and buttons.
 
 - Match Studio; never invent a new look. Hosts supply only color and font.
 - Host chrome and fonts come from ChatGPT and Claude.

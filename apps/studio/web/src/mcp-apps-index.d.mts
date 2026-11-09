@@ -17,7 +17,6 @@ export type Surface = {
   states: IndexState[];
 };
 
-export const ANATOMY: { part: string; selector: string }[];
 export const VOCABULARY: { pills?: string[]; buttons?: string[]; outline?: boolean; busy?: boolean; meaning: string }[];
 export const SURFACES: Surface[];
 

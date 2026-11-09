@@ -374,50 +374,6 @@
   height: calc(2 * var(--space-12));
 }
 
-/* Anatomy: a real card at full size with numbered markers on its parts, the legend beside it. */
-.mcp-index-anatomy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-8);
-}
-/* A gutter left of the card holds the markers, two to a line, so they never cover the card. */
-.mcp-index-anatomy-card {
-  position: relative;
-  padding-left: var(--space-12);
-}
-.mcp-index-marker {
-  display: inline-grid;
-  place-items: center;
-  width: var(--space-5);
-  height: var(--space-5);
-  border-radius: var(--radius-pill);
-  background: var(--foreground);
-  color: var(--background);
-  font-size: var(--text-meta);
-  line-height: 1;
-  font-weight: var(--weight-medium);
-  font-variant-numeric: tabular-nums;
-}
-.mcp-index-anatomy-card > .mcp-index-marker {
-  position: absolute;
-  translate: 0 -50%;
-  pointer-events: none;
-}
-.mcp-index-legend {
-  display: grid;
-  gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--text-body);
-  line-height: var(--text-body--line-height);
-}
-.mcp-index-legend li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
 /* Vocabulary: each word as the pill or buttons that say it, its meaning muted beside it. */
 .mcp-index-vocabulary {
   display: grid;

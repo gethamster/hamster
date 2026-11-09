@@ -1,19 +1,8 @@
-// Studio's MCP Apps index: every card surface the view draws, each state it can be in, a card's anatomy and the
-// cards' words. The flows are data files in src/flows. The flows and the MCP canvas read this one
+// Studio's MCP Apps index: every card surface the view draws, each state it can be in, and the cards' words. The
+// flows are data files in src/flows. The flows and the MCP canvas read this one
 // registry, so a state is data handed to the real view, never a second copy of a card. Fixture names are files in
 // src/mcp-apps/fixtures, the results the card harness (tests/chatgpt-app.browser.mjs) serves too. The house rules
 // live in src/mcp-apps/AGENTS.md.
-
-/** A card's parts, numbered on a real proposal card: each part's name and where it is in the card's markup. */
-export const ANATOMY = [
-  { part: "Title", selector: ".mcp-apps-title" },
-  { part: "Status pill", selector: ".mcp-apps-pill-slot" },
-  { part: "Expand", selector: ".mcp-apps-heading-end button" },
-  { part: "Relation chip, +N", selector: ".mcp-apps-chip" },
-  { part: "Primary action", selector: ".mcp-apps-primary" },
-  { part: "Outline secondary", selector: ".mcp-apps-secondary" },
-  { part: "Byline", selector: ".mcp-apps-byline" },
-];
 
 /** One word for one thing across every card, drawn as the pill or buttons that say it. A group of buttons leads with
  * the filled primary unless `outline`; `busy` draws them mid-action. */

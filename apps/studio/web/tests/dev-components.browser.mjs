@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { ANATOMY, SURFACES } from '../src/mcp-apps-index.mjs';
+import { SURFACES } from '../src/mcp-apps-index.mjs';
 
 // The flow files, in the page's order.
 const flowsDir = new URL('../src/flows/', import.meta.url);
@@ -143,7 +143,6 @@ try {
   await page.getByRole('columnheader', { name: 'Can approve on a card', exact: true }).waitFor();
   const captions = await page.locator('.mcp-index-states figcaption').allTextContents();
   assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
-  await page.locator('.mcp-index-legend').getByText(ANATOMY.at(-1).part, { exact: true }).waitFor();
   await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
   assert.equal(await page.getByText(/Open decisions|Deviations|not fixed/).count(), 0);
   assert.match(page.url(), /view=mcp$/);

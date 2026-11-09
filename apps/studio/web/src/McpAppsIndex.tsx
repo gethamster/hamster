@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronLeft, ChevronRight, Link2 } from "lucide-react";
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from "@/components/brand-glyphs";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
-  ANATOMY, SURFACES, VOCABULARY,
+  SURFACES, VOCABULARY,
   indexHash, parseIndexHash, type Bots, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
@@ -187,42 +187,6 @@ function BotsTable() {
   </Table>;
 }
 
-/** A marker's place in the gutter left of the card: level with its part's first line, and a slot further along when
- * an earlier part shares that line. */
-const MARKER_STEP = 24;
-
-/** A real proposal card with its parts numbered in a gutter beside it, and a legend naming them. The numbers follow
- * the parts as the card lays out, read from the card's own markup, and never cover it. */
-function Anatomy() {
-  const surface = SURFACES.find(item => item.id === "decision")!;
-  const state = surface.states.find(item => item.id === "proposal")!;
-  const box = useRef<HTMLDivElement>(null);
-  const [marks, setMarks] = useState<{ top: number; left: number }[]>([]);
-  useEffect(() => {
-    let timer = 0;
-    const measure = () => {
-      const frame = box.current?.querySelector("iframe");
-      const parts = ANATOMY.map(part => frame?.contentDocument?.querySelector(part.selector)?.getBoundingClientRect());
-      if (frame && parts.every(Boolean)) {
-        const offset = frame.getBoundingClientRect().top - box.current!.getBoundingClientRect().top;
-        const lines = parts.map(rect => Math.round(offset + rect!.top + Math.min(rect!.height / 2, 12)));
-        const next = lines.map((top, index) => ({ top, left: lines.slice(0, index).filter(other => Math.abs(other - top) < 12).length * MARKER_STEP }));
-        setMarks(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
-      }
-      timer = window.setTimeout(measure, 500);
-    };
-    measure();
-    return () => window.clearTimeout(timer);
-  }, []);
-  return <div className="mcp-index-anatomy">
-    <div ref={box} className="mcp-index-anatomy-card">
-      <Card surface={surface} state={state} />
-      {marks.map((mark, index) => <span key={index} className="mcp-index-marker" aria-hidden style={{ top: mark.top, left: mark.left }}>{index + 1}</span>)}
-    </div>
-    <ol className="mcp-index-legend">{ANATOMY.map((part, index) => <li key={part.part}><span className="mcp-index-marker">{index + 1}</span><span>{part.part}</span></li>)}</ol>
-  </div>;
-}
-
 /** The cards' words as the pills and buttons that say them, each with what it means. */
 function Vocabulary() {
   return <dl className="mcp-index-vocabulary">{VOCABULARY.map(item => <div key={item.meaning}>
@@ -232,12 +196,11 @@ function Vocabulary() {
   </div>)}</dl>;
 }
 
-/** Components → MCP: what each bot can do, a card's anatomy, the cards' words, then every card surface in each state
- * it can be in, with a name each. */
+/** Components → MCP: what each bot can do, the cards' words, then every card surface in each state it can be in, with
+ * a name each. */
 function McpCanvas() {
   return <div className="mcp-index-sections-wide">
     <BotsTable />
-    <SettingsSection label="Anatomy"><Anatomy /></SettingsSection>
     <SettingsSection label="Vocabulary"><Vocabulary /></SettingsSection>
     <div className="mcp-index-states">{SURFACES.flatMap(surface => surface.states.map(state => <figure key={`${surface.id}/${state.id}`}>
       <figcaption>{surface.name} · {state.label}</figcaption>
