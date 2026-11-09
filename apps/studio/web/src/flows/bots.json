@@ -26,15 +26,15 @@
       "name": "Grok Bot",
       "has": {
         "cards": {
-          "value": "Unknown",
+          "value": "Unproven: depends on pinning",
           "note": "Pinning unproven: depends on which callback Grok Bot registers."
         },
         "approve": {
-          "value": "Unknown",
+          "value": "Unproven: needs pinning",
           "note": "Card actions need a pinned host; whether Grok Bot pins is unproven. Never run."
         },
         "events": {
-          "value": "Yes",
+          "value": "Via a webhook routine; unverified",
           "note": "Through a Studio-configured webhook on a Grok routine. Local runbook only; its pass box is unticked."
         },
         "fullscreen": {
@@ -42,7 +42,7 @@
           "note": "No cards."
         },
         "signup": {
-          "value": "Yes in docs",
+          "value": "Documented; never run",
           "note": "Registers dynamically; consent pages call it “Cursor”, marked Unverified. Which callback it registers is unproven. Never run."
         }
       }
@@ -67,7 +67,7 @@
           "note": "Shown on claude.ai against a local Studio."
         },
         "signup": {
-          "value": "Yes in docs",
+          "value": "Documented; never run",
           "note": "Client metadata document. Never run."
         }
       }
@@ -84,16 +84,16 @@
           "note": "PR #106 in harveyfullstack/hello-world-nextjs merged on 2026-11-07 at 18:14 UTC by the instance’s GitHub app (app/system-jeremiah-tryhamster). No record shows who approved it or that it was done from ChatGPT."
         },
         "events": {
-          "value": "Partly",
-          "note": "Dots and Work chat hear MCP Events as text, once asked to watch; a decision’s card renders in a Work chat or a Chat. Proven locally only; a plain Chat hears none. Event-started Work chat runs rendered no card, in four live runs against a local Studio."
+          "value": "Text in watched dots and Work chats",
+          "note": "Dots and Work chats hear MCP Events as text once asked to watch; a plain Chat hears none. A decision’s card renders in a Work chat or a Chat, but event-started Work chat runs rendered no card in four live runs against a local Studio."
         },
         "fullscreen": {
           "value": "Yes",
           "note": "The extension’s full-screen view."
         },
         "signup": {
-          "value": "Partly",
-          "note": "OAuth works for both. ChatGPT gets only information pages instead of Checkout; Codex’s client metadata is not ChatGPT, so it gets the real Checkout link."
+          "value": "Yes; ChatGPT gets no card link",
+          "note": "oss-dashboard cmd/dashboard/src/agent/clients.rs:198-208: ChatGPT’s “plugin guidelines forbid checkout links and plan lists”, so ChatGPT gets information pages instead of the save-card link and the person saves the card elsewhere. “Codex … redirects to loopback, so it is not ChatGPT”: it gets the real Checkout link."
         }
       }
     },
@@ -101,11 +101,11 @@
       "name": "Cursor",
       "has": {
         "cards": {
-          "value": "Unknown",
-          "note": "In CARD_KINDS and pinned only by its web callback; the IDE uses loopback."
+          "value": "Web agents only",
+          "note": "In CARD_KINDS, pinned only by Cursor’s web callback (registration.rs); the IDE registers a loopback callback, which never pins."
         },
         "approve": {
-          "value": "Unknown",
+          "value": "Web agents only, in code",
           "note": "Web agents only, in code."
         },
         "events": {
@@ -113,11 +113,11 @@
           "note": "No MCP Events; its automations take plain webhooks."
         },
         "fullscreen": {
-          "value": "Unknown",
-          "note": "Not known."
+          "value": "Untested",
+          "note": "No run has opened a card full screen in Cursor."
         },
         "signup": {
-          "value": "Yes in docs",
+          "value": "Documented; never run",
           "note": "Dynamic registration. Never run."
         }
       }
