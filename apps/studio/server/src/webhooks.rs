@@ -251,62 +251,98 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
-        if body.len() > MAX_BODY {
-            return Err(PostError::new(
-                Failure::Refused,
-                anyhow!("event body exceeds 256 KiB"),
-            ));
-        }
-        let url = self
-            .check_url(url)
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let client = self
-            .pinned(&url)
-            .await
-            .map_err(|error| PostError::new(Failure::Refused, error))?;
-        let timestamp = chrono::Utc::now().timestamp();
-        let mut request = client
-            .post(url)
-            .header("content-type", "application/json")
-            .header("webhook-id", id)
-            .header("webhook-timestamp", timestamp.to_string())
-            .header("webhook-signature", secret.sign(id, timestamp, body));
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let mut response = request
-            .body(body.to_vec())
-            .send()
-            .await
-            .map_err(PostError::transport)?;
-        let status = response.status().as_u16();
-        match status {
-            410 | 413 => Ok(Outcome::Rejected(status)),
-            200..=299 => {
-                let mut read = Vec::new();
-                while let Some(chunk) = response.chunk().await.map_err(|error| {
-                    let failure = if error.is_timeout() {
-                        Failure::Timeout
-                    } else {
-                        Failure::Response
-                    };
-                    PostError::new(failure, error)
-                })? {
-                    if read.len() + chunk.len() > MAX_RESPONSE {
-                        return Err(PostError::new(
-                            Failure::Response,
-                            anyhow!("callback response is too large"),
-                        ));
-                    }
-                    read.extend_from_slice(&chunk);
-                }
-                Ok(Outcome::Delivered(read))
+        let observation = headers
+            .iter()
+            .any(|(name, _)| *name == crate::system_mcp::events::SUBSCRIPTION_HEADER)
+            .then(|| crate::system_mcp::telemetry::Trace::new("outbound", "events/delivery"));
+        let result = async {
+            if body.len() > MAX_BODY {
+                return Err(PostError::new(
+                    Failure::Refused,
+                    anyhow!("event body exceeds 256 KiB"),
+                ));
             }
-            _ => Err(PostError::new(
-                Failure::Status(status),
-                anyhow!("callback answered {status}"),
-            )),
+            let url = self
+                .check_url(url)
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let client = self
+                .pinned(&url)
+                .await
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let timestamp = chrono::Utc::now().timestamp();
+            let mut request = client
+                .post(url)
+                .header("content-type", "application/json")
+                .header("webhook-id", id)
+                .header("webhook-timestamp", timestamp.to_string())
+                .header("webhook-signature", secret.sign(id, timestamp, body));
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            let mut response = request
+                .body(body.to_vec())
+                .send()
+                .await
+                .map_err(PostError::transport)?;
+            let status = response.status().as_u16();
+            match status {
+                410 | 413 => Ok(Outcome::Rejected(status)),
+                200..=299 => {
+                    let mut read = Vec::new();
+                    while let Some(chunk) = response.chunk().await.map_err(|error| {
+                        let failure = if error.is_timeout() {
+                            Failure::Timeout
+                        } else {
+                            Failure::Response
+                        };
+                        PostError::new(failure, error)
+                    })? {
+                        if read.len() + chunk.len() > MAX_RESPONSE {
+                            return Err(PostError::new(
+                                Failure::Response,
+                                anyhow!("callback response is too large"),
+                            ));
+                        }
+                        read.extend_from_slice(&chunk);
+                    }
+                    Ok(Outcome::Delivered(read))
+                }
+                _ => Err(PostError::new(
+                    Failure::Status(status),
+                    anyhow!("callback answered {status}"),
+                )),
+            }
         }
+        .await;
+        if let Some(trace) = observation {
+            match &result {
+                Ok(Outcome::Delivered(_)) => {}
+                Ok(Outcome::Rejected(status)) => trace.failure(
+                    "rejected",
+                    "http",
+                    &status.to_string(),
+                    "MCP event receiver rejected delivery",
+                ),
+                Err(error) => {
+                    let code = match error.failure {
+                        Failure::Timeout => "timeout",
+                        Failure::Tls => "tls",
+                        Failure::Connect => "connect",
+                        Failure::Refused => "refused",
+                        Failure::Response => "response",
+                        Failure::Status(_) => "http_status",
+                    };
+                    trace.failure(
+                        "provider_error",
+                        "transport",
+                        code,
+                        error.failure.describe(),
+                    );
+                }
+            }
+            trace.finish(true);
+        }
+        result
     }
 
     /// A client that connects only to a vetted address of the URL's host.
@@ -351,6 +387,9 @@ impl Sender {
         let mut last = Failure::Connect;
         for (attempt, wait) in waits.enumerate() {
             tokio::time::sleep(wait).await;
+            if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
+                trace.attribute("mcp.retry_count", serde_json::json!(attempt));
+            }
             match self.post(url, id, secret, headers, body).await {
                 Ok(Outcome::Delivered(_)) => return Delivery::Delivered,
                 Ok(Outcome::Rejected(410)) => return Delivery::Gone,

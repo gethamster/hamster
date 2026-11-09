@@ -618,15 +618,34 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     if let Some(value) = &subscription.auth_header {
         headers.push(("authorization", value.as_str()));
     }
-    let outcome = sender
-        .deliver(
+    let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
+    observation.attribute("mcp.event.type", json!(subscription.event));
+    observation.attribute("mcp.subscription.id", json!(subscription.id));
+    let outcome = observation
+        .scope(sender.deliver(
             &subscription.url,
             &event.id,
             &secret,
             &headers,
             event.body.as_bytes(),
-        )
+        ))
         .await;
+    match &outcome {
+        Delivery::Delivered | Delivery::Gone => {}
+        Delivery::TooLarge => observation.failure(
+            "rejected",
+            "http",
+            "413",
+            "MCP event receiver refused the event size",
+        ),
+        Delivery::Failed(failure) => observation.failure(
+            "provider_error",
+            "transport",
+            "delivery_failed",
+            failure.describe(),
+        ),
+    }
+    observation.finish(true);
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),

@@ -37,6 +37,7 @@ mod mcp_apps;
 mod server;
 pub(crate) mod setup;
 mod source;
+pub(crate) mod telemetry;
 mod tools;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
@@ -61,6 +62,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         // Inside authentication: only verified requests are buffered for the rewrite.
         .route_layer(middleware::from_fn(capabilities::rewrite_results))
         .route_layer(middleware::from_fn_with_state(state, authorize))
+        .route_layer(middleware::from_fn(telemetry::observe))
         .route(METADATA_PATH, get(metadata))
         // RFC 9728 places `/mcp`'s metadata at METADATA_PATH; some clients probe the root.
         .route(ROOT_METADATA_PATH, get(metadata))
@@ -112,10 +114,20 @@ async fn authorize(State(state): State<AppState>, mut request: Request, next: Ne
         )
             .into_response();
     }
-    let (grant, guard) = match authenticate(&state, request.headers()).await {
+    let started = std::time::Instant::now();
+    let authenticated = authenticate(&state, request.headers()).await;
+    if let Some(trace) = telemetry::Trace::current() {
+        trace.duration("mcp.authentication.duration_ms", started.elapsed());
+    }
+    let (grant, guard) = match authenticated {
         Ok(access) => access,
         Err(response) => return *response,
     };
+    if let Some(trace) = telemetry::Trace::current() {
+        trace.attribute("app.organization_id", json!(grant.org_id.to_string()));
+        trace.attribute("app.project_id", json!(grant.project_id.to_string()));
+        trace.attribute("mcp.connection.id", json!(grant.id.to_string()));
+    }
     request.extensions_mut().insert(Access {
         grant,
         guard: Arc::new(tokio::sync::Mutex::new(Some(guard))),

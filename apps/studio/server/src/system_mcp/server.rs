@@ -124,15 +124,28 @@ impl SystemMcp {
         let token = context.meta.get_progress_token();
         let wait = hold(fixed, token.is_some());
         let peer = context.peer.clone();
+        let observation = super::telemetry::Trace::from_context(context);
         let report = |elapsed: Duration, activity: Option<String>| {
-            let (token, peer) = (token.clone(), peer.clone());
+            let (token, peer, observation) = (token.clone(), peer.clone(), observation.clone());
             async move {
                 if let Some(token) = token {
                     let message = activity.unwrap_or_else(|| "Chief is working.".to_owned());
                     let progress = ProgressNotificationParam::new(token, elapsed.as_secs_f64())
                         .with_message(message);
+                    let started = std::time::Instant::now();
                     if let Err(error) = peer.notify_progress(progress).await {
+                        if let Some(trace) = &observation {
+                            trace.failure(
+                                "cancelled",
+                                "transport",
+                                "progress_delivery",
+                                "MCP progress notification could not be delivered",
+                            );
+                        }
                         tracing::debug!(%error, "System MCP progress notification not sent");
+                    }
+                    if let Some(trace) = observation {
+                        trace.duration("mcp.progress_delivery.duration_ms", started.elapsed());
                     }
                 }
             }
@@ -796,49 +809,63 @@ impl ServerHandler for SystemMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
-        let result = match tools::Verb::parse(&request.name) {
-            Some(verb) => {
-                let access = access(&context).ok_or_else(unavailable)?;
-                self.path(verb, &arguments, access, &context).await?
-            }
-            None if request.name == feedback::NAME => {
-                let access = access(&context).ok_or_else(unavailable)?;
-                self.feedback(&arguments, access, &context).await?
-            }
-            None if request.name == mcp_apps::DECIDE => {
-                let access = access(&context).ok_or_else(unknown)?;
-                match self.gate(access, mcp_apps::decides, &request.name).await {
-                    Ok(_) => self.decide(&arguments, access).await?,
-                    Err(refusal) => refusal?,
+        let dispatch_started = std::time::Instant::now();
+        let observation = super::telemetry::Trace::from_context(&context);
+        let result = async {
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
+            let result = match tools::Verb::parse(&request.name) {
+                Some(verb) => {
+                    let access = access(&context).ok_or_else(unavailable)?;
+                    self.path(verb, &arguments, access, &context).await?
                 }
-            }
-            None => {
-                let access = access(&context).ok_or_else(unknown)?;
-                if let Some(action) = mcp_apps::ChangeAction::parse(&request.name) {
+                None if request.name == feedback::NAME => {
+                    let access = access(&context).ok_or_else(unavailable)?;
+                    self.feedback(&arguments, access, &context).await?
+                }
+                None if request.name == mcp_apps::DECIDE => {
+                    let access = access(&context).ok_or_else(unknown)?;
                     match self.gate(access, mcp_apps::decides, &request.name).await {
-                        Ok(_) => self.change(action, &arguments, access).await?,
-                        Err(refusal) => refusal?,
-                    }
-                } else {
-                    let card = mcp_apps::Card::parse(&request.name).ok_or_else(unknown)?;
-                    match self.gate(access, mcp_apps::cards, &request.name).await {
-                        Ok(host) => self.card(card, &host, &arguments, access, &context).await?,
+                        Ok(_) => self.decide(&arguments, access).await?,
                         Err(refusal) => refusal?,
                     }
                 }
+                None => {
+                    let access = access(&context).ok_or_else(unknown)?;
+                    if let Some(action) = mcp_apps::ChangeAction::parse(&request.name) {
+                        match self.gate(access, mcp_apps::decides, &request.name).await {
+                            Ok(_) => self.change(action, &arguments, access).await?,
+                            Err(refusal) => refusal?,
+                        }
+                    } else {
+                        let card = mcp_apps::Card::parse(&request.name).ok_or_else(unknown)?;
+                        match self.gate(access, mcp_apps::cards, &request.name).await {
+                            Ok(host) => {
+                                self.card(card, &host, &arguments, access, &context).await?
+                            }
+                            Err(refusal) => refusal?,
+                        }
+                    }
+                }
+            };
+            if let Some(trace) = &observation {
+                trace.result(&result);
             }
-        };
-        let modern = context
-            .protocol_version()
-            .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
-        let result = tools::for_era(result, modern);
-        let result: CallToolResult = serde_json::from_value(result).map_err(|error| {
-            tracing::error!(%error, "System MCP tool result did not serialize");
-            ErrorData::internal_error("The server could not complete this tool call.", None)
-        })?;
-        Ok(result.into())
+            let modern = context
+                .protocol_version()
+                .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
+            let result = tools::for_era(result, modern);
+            let result: CallToolResult = serde_json::from_value(result).map_err(|error| {
+                tracing::error!(%error, "System MCP tool result did not serialize");
+                ErrorData::internal_error("The server could not complete this tool call.", None)
+            })?;
+            Ok(result.into())
+        }
+        .await;
+        if let Some(trace) = observation {
+            trace.duration("mcp.dispatch.duration_ms", dispatch_started.elapsed());
+        }
+        result
     }
 
     async fn list_resources(
