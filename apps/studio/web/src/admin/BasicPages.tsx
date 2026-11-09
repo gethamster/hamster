@@ -5,7 +5,8 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
-import { Choice, Empty, FormActions, NameField, formClass, formValue } from './AdminControls';
+import { SettingsStatus } from '@/components/SettingsSection';
+import { Choice, FormActions, NameField, formClass, formValue } from './AdminControls';
 import { pageTitles, type PageProps } from './admin-types';
 
 type BasicPage = 'units' | 'projects';
@@ -32,12 +33,12 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
       </fieldset>
     </form>}
     {page === 'units' && <>
-      {!data.units.length && <Empty>No business units yet.</Empty>}
+      {!data.units.length && <SettingsStatus label="No business units yet." />}
       <DividedList card>{data.units.map(unit => <DetailRow key={unit.id} icon={<Building2 size={16} />} title={unit.name} meta={`Within ${unitName(unit.parent_id)}`} />)}</DividedList>
     </>}
     {page === 'projects' && <>
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Repository connections could not be loaded.</p>}
-      {!data.projects.length && <Empty>No projects yet.</Empty>}
+      {!data.projects.length && <SettingsStatus label="No projects yet." />}
       {/* As in the create form, the repository control appears only when there is a repository to pick. */}
       <DividedList card>{data.projects.map(project => <DetailRow key={project.id} icon={<Folder size={16} />} title={project.name} meta={<>{unitName(project.unit_id)}{project.repositoryName ? ` · ${project.repositoryName}` : !project.executionConfigured && !data.repositoriesUnavailable && !(data.repositories || []).length ? ' · No repositories' : ''}</>} actions={!project.executionConfigured && (data.repositories || []).length > 0 && <Button size="sm" variant="secondary" disabled={busy} aria-label={connecting === project.id ? undefined : `Connect a repository to ${project.name}`} onClick={() => setConnecting(connecting === project.id ? null : project.id)}>{connecting === project.id ? 'Cancel' : 'Connect repository'}</Button>}>
         {connecting === project.id && <form className={formClass} onSubmit={async event => { event.preventDefault(); const values = new FormData(event.currentTarget); if (await mutate(`${base}/projects/${project.id}/connection`, { repositoryId: formValue(values, 'repository') })) setConnecting(null); }}><fieldset disabled={busy} className="grid gap-3"><Choice label="Repository" name="repository" items={data.repositories || []} /><FormActions busy={busy} label="Connect repository" /></fieldset></form>}

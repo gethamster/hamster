@@ -8,9 +8,9 @@ import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
-import { SettingsRow } from '@/components/SettingsSection';
+import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { Choice, Empty, Field, FormActions, formClass, formValue } from './AdminControls';
+import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type PageProps, type Resource } from './admin-types';
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
@@ -89,7 +89,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
   }) : [];
   return <>
     <PanelContentHeader title="Access" actions={current && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
-    {!selected && <Empty>{data.projects.length ? 'Open a project to manage its access.' : 'No projects available'}</Empty>}
+    {!selected && <SettingsStatus label={data.projects.length ? 'Open a project to manage its access.' : 'No projects available'} />}
     {loading && <LoadingPulse label="Loading access…" />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
@@ -123,7 +123,7 @@ export function AccessPage({ data, base, busy, mutate, projectId }: PageProps & 
           <FormActions busy={busy} label="Save access" />
         </fieldset>
       </form>}
-      {!current.grants.length && <Empty>No direct or inherited assignments.</Empty>}
+      {!current.grants.length && <SettingsStatus label="No direct or inherited assignments." />}
       <DividedList card>{current.grants.map(grant => {
         const subject = grant.subjectName || (grant.subject_type === 'user' ? data.members.find(member => member.id === grant.subject_id)?.name : data.groups.find(group => group.id === grant.subject_id)?.name) || (grant.subject_type === 'group' ? 'Removed group' : 'Removed person');
         const scope = grant.scopeName || resources.find(resource => resource.id === grant.resource_id)?.name || 'Parent resource';

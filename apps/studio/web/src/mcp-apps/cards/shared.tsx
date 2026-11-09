@@ -155,10 +155,6 @@ export function DecisionListRow({ decision, canDecide, onOpen }: { decision: Dec
   />;
 }
 
-export function Empty({ message }: { message: string }) {
-  return <EmptyList message={message} />;
-}
-
 export function ErrorState({ card }: { card: ErrorCard }) {
   return <EmptyList role="alert" message={card.hint ? `${card.message} ${card.hint}` : card.message} />;
 }

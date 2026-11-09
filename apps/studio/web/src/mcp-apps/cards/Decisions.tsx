@@ -4,7 +4,8 @@ import { STANDING_GROUPS } from "../../knowledge.mjs";
 import { CARD_WORDS, cardModel, decisionContext, refreshedRow, type Card, type DecisionCard, type DecisionRow, type DecisionsCard, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { DecisionDetail } from "./Decision";
-import { Actions, CardFrame, DecisionListRow, Empty, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
+import { EmptyList } from "@/components/EmptyList";
+import { Actions, CardFrame, DecisionListRow, ErrorState, Rows, Section, Skeleton, studioAction, studioLabel, useRowLimit } from "./shared";
 import { ThreadRows } from "./Thread";
 
 const THREAD_ROWS = 5;
@@ -18,7 +19,7 @@ function groups(decisions: DecisionRow[]) {
 }
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
-  if (!rows.length) return <Empty message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
+  if (!rows.length) return <EmptyList message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
   const row = (decision: DecisionRow) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} onOpen={onOpen} />;
   if (card.mode === "find") return <Rows>{rows.map(row)}</Rows>;
   return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(row)}</Rows></Section>)}</>;
@@ -63,7 +64,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
         : threads.kind === "threads" && threads.threads.length ? <ThreadRows card={threads} limit={THREAD_ROWS} />
-        : <Empty message="No delivery threads yet." />}
+        : <EmptyList message="No delivery threads yet." />}
     </Section>
   </CardFrame>;
 }

@@ -3,7 +3,8 @@ import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
-import { Empty, Field, formClass } from './admin/AdminControls';
+import { Field, formClass } from './admin/AdminControls';
+import { SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
@@ -153,12 +154,12 @@ export function AccountSecurity() {
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },
     ]}>
     {tab === 'accounts' && providers === null && <LoadStatus error={providersError}>Loading connected accounts…</LoadStatus>}
-    {tab === 'accounts' && providers?.length === 0 && <Empty>No sign-in providers configured.</Empty>}
+    {tab === 'accounts' && providers?.length === 0 && <SettingsStatus label="No sign-in providers configured." />}
     {tab === 'accounts' && providers && providers.length > 0 && <DividedList as="div" card aria-label="Connected accounts">
       {providers.map(provider => <SettingsRow key={provider.id} label={provider.name} control={<Button variant="secondary" disabled={busy || provider.connected} onClick={() => void connectProvider(provider)}>{provider.connected ? `${provider.name} connected` : `Connect ${provider.name}`}</Button>} />)}
     </DividedList>}
     {tab === 'passkeys' && passkeys === null && <LoadStatus error={passkeysError}>Loading passkeys…</LoadStatus>}
-    {tab === 'passkeys' && passkeys?.length === 0 && <Empty>No passkeys.</Empty>}
+    {tab === 'passkeys' && passkeys?.length === 0 && <SettingsStatus label="No passkeys." />}
     {tab === 'passkeys' && passkeys && <DividedList card aria-label="Passkeys">{passkeys.map(passkey => <DetailRow key={passkey.id} icon={<KeyRound size={16} aria-hidden="true" />} title={passkey.name || defaultPasskeyName} />)}</DividedList>}
     {tab === 'passkeys' && <section className="grid gap-3" aria-label="Add a passkey">
       <div className={formClass}><Field label="Name"><Input placeholder={defaultPasskeyName} value={passkeyName} onChange={e => setPasskeyName(e.target.value)} maxLength={100} disabled={busy} /></Field></div>

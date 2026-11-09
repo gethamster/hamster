@@ -4,9 +4,6 @@
 .person-details { display: grid; gap: var(--space-1); flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .person-details strong { font-weight: var(--weight-medium); }
 .person-details > span { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
-.people-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
-.people-heading h2 { margin: 0; font: var(--font-section-heading); }
-.people-heading .panel-add-action { margin: 0; }
 /* "Add person" search popover, laid out like the "Send to thread" search menu (thread-navigation.css). */
 .action-menu.people-picker {
   display: flex;

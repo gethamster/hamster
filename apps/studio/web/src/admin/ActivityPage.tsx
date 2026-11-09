@@ -2,7 +2,7 @@ import { History } from 'lucide-react';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
-import { Empty } from './AdminControls';
+import { SettingsStatus } from '@/components/SettingsSection';
 import type { AdminData } from './admin-types';
 const labels: Record<string, string> = {
   'unit.create': 'Created business unit', 'project.create': 'Created project', 'project.connect': 'Connected repository',
@@ -18,7 +18,7 @@ const labels: Record<string, string> = {
 };
 export function ActivityPage({ data }: { data: AdminData }) {
   return <><PanelContentHeader title="Activity" />
-    {!data.audit.length && <Empty>No recent activity.</Empty>}
+    {!data.audit.length && <SettingsStatus label="No recent activity." />}
     <DividedList card>{data.audit.map(event => <DetailRow key={event.id} icon={<History size={16} />} title={labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}
       meta={<>{event.actorName && <span>{event.actorName}{event.targetName ? ` · ${event.targetName}` : ''} · </span>}<time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time></>} />)}</DividedList>
   </>;
