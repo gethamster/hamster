@@ -18,32 +18,40 @@
           "chat": [
             {
               "from": "person",
-              "text": "Using my jordan connection: Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\"."
+              "text": "I am Jordan Kim. Using my existing Hamster connection labelled jordan (Tessera), propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\"."
             },
             {
               "from": "bot",
-              "text": "I’ll use your `jordan` connection to propose the hold, with Marcus as the decision-maker."
+              "text": "I’ll check the Jordan connection and prepare the proposal with Marcus as the decision-maker."
             },
             {
               "from": "bot",
-              "text": "Hamster’s proposal draft failed with “Model request denied or unavailable.” I’m checking whether I can save it directly as a proposal awaiting Marcus’s decision."
+              "text": "Hamster’s `jordan` connection returned “Model request denied or unavailable,” so the proposal wasn’t created. The requested title and Marcus’s decision authority were included; nothing was accepted or changed."
+            },
+            {
+              "from": "person",
+              "text": "Save it directly as a proposal with that exact title and text instead of drafting."
             },
             {
               "from": "bot",
-              "text": "I’ve started checking the direct-save option; the proposal isn’t saved yet."
+              "text": "I’ll check how to save the proposal directly with your exact title and wording."
             },
             {
               "from": "bot",
-              "text": "Saved [the proposal](<link>) under your `jordan` account with the exact title. It’s proposed, not accepted; Marcus is named as the decision-maker in the text, but isn’t formally assigned."
+              "text": "I’m saving it directly as a proposal, with Marcus deciding and no drafting step."
+            },
+            {
+              "from": "bot",
+              "text": "Saved directly as a proposal: [Hold EU-Frankfurt at the 25% step through Resolve week](<link>).\nThe text says “Marcus decides.” His account couldn’t be resolved, so he isn’t assigned as the approver. The proposal remains unaccepted."
             }
           ]
         }
       ],
       "given": "Jordan holds the Editor role on the Tessera project (View, Comment, Edit, Create work), and his Grok Bot is connected to Tessera with his own Hamster account, labelled jordan",
-      "when": "he tells Grok Bot \"Using my jordan connection: Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\".\"",
-      "then": "Hamster's proposal draft fails with \"Model request denied or unavailable.\", and Grok Bot saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" under Jordan's account as a proposal, not accepted, with Marcus named as the decision-maker in the text but not formally assigned",
-      "falsifier": "the document reads Accepted, or Jordan can accept it",
-      "friction": "When the draft fails, Grok Bot saves the text directly, and Marcus is named in the text but never assigned as decider; a saved proposal should still set its decider."
+      "when": "he tells Grok Bot \"I am Jordan Kim. Using my existing Hamster connection labelled jordan (Tessera), propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\".\"",
+      "then": "Grok Bot reports \"Model request denied or unavailable\" and creates nothing; asked to save it directly, it saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" as a proposal, not accepted, with \"Marcus decides.\" in the text and Marcus not assigned as approver",
+      "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
+      "friction": "The draft fails with \"Model request denied or unavailable.\", Jordan has to ask a second time for a direct save, and Marcus is never assigned because \"His account couldn't be resolved\"; the proposal should save on the first ask with its decider set."
     },
     {
       "title": "Marcus hears a decision is waiting",
