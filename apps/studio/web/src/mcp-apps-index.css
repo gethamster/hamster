@@ -79,8 +79,8 @@
 }
 
 /* The canvas: a lane per flow, its steps in one line at one shared scale, so a page reads wider than a card or a chat,
-   as it does in life. The lane scrolls sideways inside itself; every tile is as tall as the lane's tallest, its
-   screens at the top. The whole step opens it; what's in it takes no clicks. */
+   as it does in life. The lane scrolls sideways inside itself and fades at its end, so it reads as more to the right;
+   the end padding keeps the fade off the last step. The whole step opens it; what's in it takes no clicks. */
 .mcp-index-lane {
   display: grid;
   grid-auto-flow: column;
@@ -88,16 +88,17 @@
   grid-template-rows: auto auto;
   gap: var(--space-2) var(--space-8);
   margin: 0;
-  padding: 0 0 var(--space-3);
+  padding: 0 var(--space-12) var(--space-3) 0;
   overflow-x: auto;
   list-style: none;
+  mask-image: linear-gradient(to right, black calc(100% - var(--space-12)), transparent);
 }
 .mcp-index-lane > li {
   position: relative;
   display: grid;
   grid-row: span 2;
   grid-template-rows: subgrid;
-  min-width: 9rem;
+  min-width: 12rem;
 }
 /* A filled surface one step up from the page, so a tile reads as an object without an outline. Each hugs its own
    screens; a lane's tiles share a bottom edge, like objects on a shelf, with the captions on one line beneath. */
@@ -106,11 +107,15 @@
   align-self: end;
   display: grid;
   padding: var(--space-2);
-  background: var(--surface-subtle);
+  background: var(--surface-selected);
   border-radius: var(--radius-panel);
 }
 .mcp-index-lane > li:has(> .mcp-index-thumb-open:is(:hover, :focus-visible)) > .mcp-index-tile {
-  background: var(--hover);
+  background: linear-gradient(var(--hover), var(--hover)), var(--surface-selected);
+}
+/* A page drawn in a tile keeps the page's own surface, so it doesn't melt into the tile's fill. */
+.mcp-index-tile .mcp-index-wireframe {
+  background: var(--surface-panel);
 }
 /* The arrow to the next step, in the caption row, centred in the gap on the caption's first line. */
 .mcp-index-arrow {
@@ -125,7 +130,7 @@
   display: grid;
   justify-items: start;
   gap: var(--space-6);
-  zoom: 0.35;
+  zoom: 0.5;
 }
 /* The caption sits in the lane's second row, under its tile, and wraps to the tile's width instead of widening it. */
 .mcp-index-caption {
@@ -162,7 +167,7 @@
   gap: var(--space-6);
   justify-self: stretch;
   padding: var(--space-3) 0;
-  background: var(--background);
+  background: var(--surface-panel);
   border-bottom: 1px solid var(--stroke-default);
 }
 .mcp-index-step {
@@ -205,9 +210,12 @@
   font-size: var(--text-body);
   line-height: var(--text-body--line-height);
 }
+/* The flow's own scenario stands out in a filled panel; its padding sits outside the content edge, so its labels
+   start where the title does. */
 .mcp-index-scenario[data-compact] {
   justify-self: start;
   gap: var(--space-1) var(--space-3);
+  margin-inline-start: calc(-1 * var(--space-4));
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-panel);
   background: var(--surface-subtle);
