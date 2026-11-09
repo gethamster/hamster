@@ -122,6 +122,46 @@ fn private_transport_keeps_the_canonical_binding_scoped() {
     );
 }
 
+#[test]
+fn installations_served_under_a_path_reach_their_api() {
+    let binding = RepositoryBinding {
+        provider: crate::source::Provider::OurGit,
+        repository_id: Uuid::new_v4().to_string(),
+        full_name: "owner/repo".into(),
+        base_branch: "main".into(),
+        remote: Some("https://source.example/git/owner/repo.git".into()),
+    };
+    assert_eq!(
+        api_base(&binding, None, None).unwrap().as_str(),
+        "https://source.example/git/owner/repo/api/"
+    );
+    // The private transport serves the same repositories from its own root.
+    for canonical in ["https://source.example/git/", "https://source.example/git"] {
+        assert_eq!(
+            api_base(&binding, Some(canonical), Some("http://127.0.0.1:17460/"))
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:17460/owner/repo/api/"
+        );
+    }
+    // A remote outside the configured base keeps its own transport.
+    assert_eq!(
+        api_base(
+            &binding,
+            Some("https://source.example/other/"),
+            Some("http://127.0.0.1:17460/")
+        )
+        .unwrap()
+        .as_str(),
+        "https://source.example/git/owner/repo/api/"
+    );
+    let named_elsewhere = RepositoryBinding {
+        remote: Some("https://source.example/git/owner/other.git".into()),
+        ..binding
+    };
+    assert!(api_base(&named_elsewhere, None, None).is_err());
+}
+
 #[derive(Clone, Default)]
 struct Fixture {
     refs: Arc<Mutex<Vec<(String, String)>>>,

@@ -47,7 +47,7 @@ pub(super) fn installation_base() -> AppResult<url::Url> {
         .ok_or_else(|| AppError::Unavailable("Invalid Our Git installation URL.".into()))
 }
 
-fn parse_installation_base(configured: &str) -> Option<url::Url> {
+pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
     let mut base = url::Url::parse(configured).ok()?;
     if !base.path().ends_with('/') {
         let path = format!("{}/", base.path());
