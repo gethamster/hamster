@@ -100,7 +100,7 @@ pub(crate) async fn with_subscription(
 fn subscription_step(origin: &str) -> String {
     format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
 }
-const SUBSCRIPTION_STEP: &str = "To run a coding session, connect your own Claude Code or Codex subscription in Studio Settings → Providers";
+const SUBSCRIPTION_STEP: &str = "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
@@ -149,7 +149,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(&subscription_step(origin));
-        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex if they already said they use Codex. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed.");
+        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex if they already said they use Codex. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more than these two.");
         if readiness["sourceReady"] == false {
             next.push_str(
                 " The subscription does not wait for GitHub: start its sign-in in the same reply.",

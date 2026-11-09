@@ -22,10 +22,33 @@ function buildFacts(build: ReleaseBuild) {
   const config = build.configuration;
   return [config?.recipe, config?.platform, config?.environment].filter(Boolean).join(' · ');
 }
-function finished(at?: number) {
-  if (!at) return '';
-  const date = new Date(at * 1000);
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function unix(value?: number | null) { return typeof value === 'number' && Number.isFinite(value) ? value : null; }
+function formatDuration(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  if (total < 60) return `${total}s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rem = minutes % 60;
+  if (hours < 48) return rem ? `${hours}h ${rem}m` : `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const hr = hours % 24;
+  return hr ? `${days}d ${hr}h` : `${days}d`;
+}
+function statusMoment(build: ReleaseBuild, finishedAt?: number | null) {
+  const now = Math.floor(Date.now() / 1000);
+  const started = unix(build.started_at);
+  const finished = unix(build.finished_at) ?? unix(finishedAt);
+  if (finished != null && build.state !== 'running' && build.state !== 'queued') return { at: finished, duration: started == null ? null : finished - started };
+  if (build.state === 'running' && started != null) return { at: started, duration: now - started };
+  return null;
+}
+function BuildTimes({ build, finishedAt }: { build: ReleaseBuild; finishedAt?: number | null }) {
+  const moment = statusMoment(build, finishedAt);
+  if (!moment) return null;
+  const shown = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const text = `${shown.format(moment.at * 1000)}${moment.duration != null ? ` · ${formatDuration(moment.duration)}` : ''}`;
+  return <time className="release-when" dateTime={new Date(moment.at * 1000).toISOString()} title={text}>{text}</time>;
 }
 function editable(config: ReleaseConfiguration | null, canCreate = false): BuildSettings | null {
   if (!config && canCreate) return { mode: 'disabled', recipe: 'release.json', platform: 'linux/amd64', requiredChecks: ['test'], expectedRevision: 0, environment: '' };
@@ -139,7 +162,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button>{dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(editable(data?.configuration ?? null, !!data?.source)); setChecks(data?.configuration?.requiredChecks.join(', ') ?? 'test'); }}>Discard changes</Button>}</div>
     </form>}
     </> : selected ? <>
-      <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail?.result?.completed_at ? <span>{finished(detail.result.completed_at)}</span> : null}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
+      <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
       {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !error && <LoadingPulse label="Loading build…" />}
     </> : <>
       {(data?.repositories?.length ?? 0) > 1 && <PillPicker ariaLabel="Repository" value={repository ?? ''} onChange={id => {
@@ -155,9 +178,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
       {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
-      {!!builds.length && <Table aria-label="Build history" className="release-table" surface="plain"><TableHeader><TableRow><TableHead>Build</TableHead><TableHead>Status</TableHead><TableHead>Branch</TableHead><TableHead>Commit</TableHead><TableHead>User</TableHead></TableRow></TableHeader><TableBody>{builds.map(build => <TableRow key={build.id} onClick={() => navigateReleases(projectId, { build: build.id })}>
+      {!!builds.length && <Table aria-label="Build history" className="release-table" surface="plain"><TableHeader><TableRow><TableHead>Build</TableHead><TableHead>Status</TableHead><TableHead>Time</TableHead><TableHead>Branch</TableHead><TableHead>Commit</TableHead><TableHead>User</TableHead></TableRow></TableHeader><TableBody>{builds.map(build => <TableRow key={build.id} onClick={() => navigateReleases(projectId, { build: build.id })}>
         <TableCell><Button variant="ghost" className="release-table-title" onClick={event => { event.stopPropagation(); navigateReleases(projectId, { build: build.id }); }}><Package size={16} /><span>{buildTitle(build)}</span></Button>{!!build.change?.files?.length && <div className="release-table-meta">{build.change.files.slice(0, 2).join(', ')}{build.change.files.length > 2 ? ` · ${build.change.files.length - 2} more` : ''}</div>}</TableCell>
         <TableCell><Badge variant={build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[build.state]}</Badge></TableCell>
+        <TableCell><BuildTimes build={build} /></TableCell>
         <TableCell><span className="release-branch">{build.source.branch_ref.replace('refs/heads/', '')}</span></TableCell><TableCell><code title={build.source.commit_sha}>{build.source.commit_sha.slice(0, 12)}</code></TableCell><TableCell>{build.change?.author}</TableCell>
       </TableRow>)}</TableBody></Table>}
       {data?.available && (data.configuration || data.source) && builds.length === 0 && <EmptyList message={(data.builds?.length ?? 0) > 0 ? 'No builds match your filters.' : configuration?.mode === 'disabled' ? 'Builds are off.' : 'No builds yet.'} />}

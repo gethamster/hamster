@@ -148,52 +148,68 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
     }
     let summary = summary(step, ok, detail);
     let sender = Sender::default();
-    for (url, ids, studio, secret, authorization) in receivers {
-        let Ok(secret) = Secret::parse(&secret) else {
-            continue;
-        };
-        let event = format!("evt_setup_{}", Uuid::new_v4().simple());
-        let body = json!({
-            "eventId": event,
-            "name": super::events::SETUP_UPDATED,
-            "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "data": {
-                "step": step,
-                "ok": ok,
-                "detail": detail,
-                "summary": summary,
-                "readWith": {"tool": "read", "arguments": {"path": "source"}},
-            }
-        })
-        .to_string();
-        let mut headers = Vec::new();
-        if !studio {
-            headers.push((super::events::SUBSCRIPTION_HEADER, ids[0].as_str()));
+    // Concurrently: a dead receiver's retries must not hold back a live one.
+    futures::future::join_all(
+        receivers
+            .into_iter()
+            .map(|receiver| deliver(state, &sender, receiver, step, ok, detail, &summary)),
+    )
+    .await;
+}
+
+async fn deliver(
+    state: &AppState,
+    sender: &Sender,
+    (url, ids, studio, secret, authorization): Receiver,
+    step: &str,
+    ok: bool,
+    detail: &str,
+    summary: &str,
+) {
+    let Ok(secret) = Secret::parse(&secret) else {
+        return;
+    };
+    let event = format!("evt_setup_{}", Uuid::new_v4().simple());
+    let body = json!({
+        "eventId": event,
+        "name": super::events::SETUP_UPDATED,
+        "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "data": {
+            "step": step,
+            "ok": ok,
+            "detail": detail,
+            "summary": summary,
+            "readWith": {"tool": "read", "arguments": {"path": "source"}},
         }
-        if let Some(value) = authorization.as_deref() {
-            headers.push(("authorization", value));
-        }
-        let error = match sender
-            .deliver(&url, &event, &secret, &headers, body.as_bytes())
-            .await
+    })
+    .to_string();
+    let mut headers = Vec::new();
+    if !studio {
+        headers.push((super::events::SUBSCRIPTION_HEADER, ids[0].as_str()));
+    }
+    if let Some(value) = authorization.as_deref() {
+        headers.push(("authorization", value));
+    }
+    let error = match sender
+        .deliver(&url, &event, &secret, &headers, body.as_bytes())
+        .await
+    {
+        Delivery::Delivered => None,
+        Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
+        Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
+        Delivery::Failed(failure) => Some(format!(
+            "Not delivered after retries. {}",
+            failure.describe()
+        )),
+    };
+    if let Some(error) = &error {
+        tracing::warn!(%error, "setup webhook was not delivered");
+    }
+    for id in &ids {
+        if let Err(failure) =
+            super::events::store::delivered(&state.pool, id, error.as_deref()).await
         {
-            Delivery::Delivered => None,
-            Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
-            Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
-            Delivery::Failed(failure) => Some(format!(
-                "Not delivered after retries. {}",
-                failure.describe()
-            )),
-        };
-        if let Some(error) = &error {
-            tracing::warn!(%error, "setup webhook was not delivered");
-        }
-        for id in &ids {
-            if let Err(failure) =
-                super::events::store::delivered(&state.pool, id, error.as_deref()).await
-            {
-                tracing::warn!(error = %failure, "setup webhook outcome not recorded");
-            }
+            tracing::warn!(error = %failure, "setup webhook outcome not recorded");
         }
     }
 }
