@@ -61,16 +61,21 @@ setting for a new chosen organization; it is not synthetic user creation.
 values or model credentials.
 
 Optional GitHub App settings let organizations connect GitHub repositories to
-projects and members link their GitHub accounts. Create the App with
-`cargo dev github-app --origin https://<studio host> --org <github org>` (add
+projects and members link their GitHub accounts. For one Studio, create the App
+with `cargo dev github-app --origin https://<studio host> --org <github org>` (add
 `--public` when Studios for other GitHub accounts install it) and copy
 its `studio.env` into the Secret: `STUDIO_GITHUB_APP_ID`,
 `STUDIO_GITHUB_APP_SLUG`, `STUDIO_GITHUB_CLIENT_ID`,
 `STUDIO_GITHUB_CLIENT_SECRET` and `STUDIO_GITHUB_PRIVATE_KEY` (the PEM, inline or
 as a mounted `*_FILE`). All five are set together or not at all. When one App
-serves many Studios under a shared domain, set `STUDIO_GITHUB_CALLBACK_URL` to the
-App's one exact callback: Studio then sends it as `redirect_uri` and prefixes each
-flow's `state` with its host label, and that callback redirects the browser to
+serves many Studios under a shared domain, create it instead with
+`cargo dev github-app --origin https://<domain> --public --org <github org>`: the
+command registers `<origin>/api/v1/github/callback` for each `--origin`, so the
+App's one callback is `https://<domain>/api/v1/github/callback`, not any Studio's
+host. Set `STUDIO_GITHUB_CALLBACK_URL` to that exact callback in every Studio:
+Studio then sends it as `redirect_uri` (GitHub answers `redirect_uri_mismatch`
+for an App created with the Studio hosts instead) and prefixes each flow's `state`
+with its host label, and that callback redirects the browser to
 `https://<label>.<domain>/api/v1/github/callback`. Never enable wildcard callback
 matching on a domain that also serves previews or other application code. The tenant
 workspace also needs the `github-user` and `github-installation` provider
