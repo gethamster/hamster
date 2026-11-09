@@ -94,6 +94,8 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
         studio_db::migrate(&pool).await?;
         studio_db::prepare(&pool, studio_db::MigrateMode::Verify).await?;
         assert_eq!(retained_snapshot_records(&pool).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
+        let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NOT NULL").fetch_one(&pool).await?;
+        assert_eq!(archived, 0, "the upgrade archives no retained project");
         let after_receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<114 ORDER BY version").fetch_all(&pool).await?;
         assert_eq!(receipts, after_receipts, "historical migration receipts remain unchanged");
         let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM project_dependency_preparations").fetch_one(&pool).await?;
@@ -105,6 +107,10 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
     schema.drop().await?;
     outcome
 }
+
+/// Columns later migrations added to a compared table. The modeled previous schema lacks
+/// them, so they are left out of the row JSON; each is asserted separately where it matters.
+const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[("projects", "archived_at")];
 
 async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(String, String)>> {
     let mut records = Vec::new();
@@ -127,9 +133,15 @@ async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(S
         "audit_events",
     ] {
         // The identifiers are a fixed allowlist; row JSON compares every stored field.
+        let added: Vec<&str> = ADDED_AFTER_PREVIOUS_SCHEMA
+            .iter()
+            .filter(|(owner, _)| *owner == table)
+            .map(|(_, column)| *column)
+            .collect();
         let rows: Vec<String> = sqlx::query_scalar(&format!(
-            "SELECT to_jsonb(record)::text FROM {table} AS record ORDER BY to_jsonb(record)::text"
+            "SELECT (to_jsonb(record) - $1::text[])::text FROM {table} AS record ORDER BY (to_jsonb(record) - $1::text[])::text"
         ))
+        .bind(added)
         .fetch_all(pool)
         .await?;
         records.extend(rows.into_iter().map(|row| (table.to_owned(), row)));
