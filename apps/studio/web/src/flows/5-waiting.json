@@ -59,7 +59,7 @@
       "who": "Sarah",
       "screens": [
         {
-          "web": "knowledge-document-activity",
+          "web": "knowledge-document",
           "data": {
             "revision": "explainer-3",
             "head": "explainer-3",
@@ -106,8 +106,9 @@
       ],
       "given": "Sarah accepted the explainer-spend proposal on the card",
       "when": "she presses Open in Studio",
-      "then": "Studio opens that document at the accepted revision, on its activity, showing Sarah's acceptance",
-      "falsifier": "Studio opens another revision, or shows the proposal as still open"
+      "then": "Studio opens that document, and Sarah's acceptance is listed in its Activity section",
+      "falsifier": "Studio opens another document, or shows the proposal as still open",
+      "friction": "The receipt is one tab away: Studio opens the document itself, and Sarah's acceptance shows only under Activity."
     }
   ]
 }

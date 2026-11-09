@@ -44,9 +44,6 @@ const nothing = () => {};
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} />,
-  /** The same document opened on its Activity, where the decision's receipt shows. */
-  "knowledge-document-activity": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
-    rationale="" setRationale={nothing} pending={false} open={nothing} decide={async () => {}} initialSection="activity" />,
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];

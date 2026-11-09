@@ -18,14 +18,12 @@ type View = "document" | "activity" | "people" | "links" | "review";
 const DocumentIdIcon = createLucideIcon("DocumentId", [
   ["path", { d: "M5 6v12M2 6h6M2 18h6M12 6v12h3a6 6 0 0 0 0-12z", key: "id" }],
 ]);
-export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide, active = true, initialSection = "document" }: {
+export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide, active = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
   rationale: string; setRationale: (value: string) => void; pending: boolean;
   open: (id: string, revision?: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
-  /** The section it opens on; Studio opens the document itself. */
-  initialSection?: "document" | "activity";
 }) {
-  const [requestedSection, setSection] = useState<View>(initialSection);
+  const [requestedSection, setSection] = useState<View>("document");
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [copied]);
   const feedback = useActionFeedback();
