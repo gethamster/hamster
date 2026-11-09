@@ -77,17 +77,20 @@ struct Owner {
     checked_provider_bindings: HashMap<String, (i64, i64, Vec<String>)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
-    /// When each environment was first seen not serving (starting, or its agent
-    /// not answering); this is bounded by STARTUP_WINDOW.
+    /// When each environment was first seen not serving once placed on a node
+    /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
+    /// When each environment was first seen waiting for a node; this is bounded by
+    /// CAPACITY_WINDOW.
+    unschedulable_since: HashMap<String, Instant>,
     /// Losses counted against each environment's current sandbox, with the ID of the
     /// sandbox they were counted against, so a replacement starts again from none.
     /// Recovery escalates on them (see `InPlace::after`). The one counting rule, which
     /// `Owner::lose` applies:
     /// - `Loss::Counted` is evidence this sandbox cannot serve: its agent never answered
     ///   a readiness wait, or stayed unanswered or in a non-serving phase beyond
-    ///   STARTUP_WINDOW, or the owner's own commands in it kept failing beyond that
-    ///   window (`exec_failed`).
+    ///   STARTUP_WINDOW, or waited for a node beyond CAPACITY_WINDOW, or the owner's
+    ///   own commands in it kept failing beyond STARTUP_WINDOW (`exec_failed`).
     /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
     ///   (its leftover boot is cleared), a generation no boot of this process runs, a
     ///   changed image or grant, or a sandbox stopped, deleting or gone.
@@ -250,6 +253,9 @@ impl InPlace {
 
 /// A sandbox that has not served within this window is not serving.
 const STARTUP_WINDOW: Duration = Duration::from_secs(180);
+/// A sandbox waiting for a node, as while its node pool scales up, is not serving
+/// after this window. Its startup window opens once a node takes it.
+const CAPACITY_WINDOW: Duration = Duration::from_secs(600);
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
 /// Where the owner uploads a generation's boot; the entry consumes it into `current/`.
@@ -407,6 +413,7 @@ impl Owner {
             routes,
             next_check: HashMap::new(),
             starting_since: HashMap::new(),
+            unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
             backoff: backoff::Backoff::default(),
@@ -938,7 +945,7 @@ impl Owner {
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 // Stuck in another phase: a provider restart keeps its files; one that
                 // does not come back is deleted (its key is already revoked).
-                Presence::Starting(_) | Presence::Failed(_) => {
+                Presence::Starting(_) | Presence::Unschedulable | Presence::Failed(_) => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
                     let restarted = async {
@@ -964,7 +971,9 @@ impl Owner {
                             // Delete only what the provider confirms is still stuck: an
                             // unanswered restart (for example a 429) is retried instead.
                             match self.presence(&prior).await {
-                                Presence::Starting(_) | Presence::Failed(_) => {
+                                Presence::Starting(_)
+                                | Presence::Unschedulable
+                                | Presence::Failed(_) => {
                                     // A provider that refuses to delete a stuck sandbox
                                     // (for example a pending driver operation) must not
                                     // block recovery: its key is revoked, and the
@@ -1567,7 +1576,10 @@ impl Owner {
             "error": format!("{error:#}").chars().take(200).collect::<String>()}),
         );
         match presence {
-            Presence::Missing(_) | Presence::Failed(_) | Presence::Starting(_) => Ok(()),
+            Presence::Missing(_)
+            | Presence::Failed(_)
+            | Presence::Starting(_)
+            | Presence::Unschedulable => Ok(()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -1924,12 +1936,16 @@ impl Owner {
             return false;
         }
         let observed = self.presence(&record).await;
-        // An unanswered lookup says nothing about the sandbox: keep the window.
+        // An unanswered lookup says nothing about the sandbox: keep the windows. The
+        // startup window opens once a node takes the sandbox.
         if !matches!(
             observed,
             Presence::Starting(_) | Presence::Failed(_) | Presence::Ready | Presence::Unknown(_)
         ) {
             self.starting_since.remove(key);
+        }
+        if !matches!(observed, Presence::Unschedulable | Presence::Unknown(_)) {
+            self.unschedulable_since.remove(key);
         }
         match observed {
             Presence::Deleting => {
@@ -1950,7 +1966,14 @@ impl Owner {
                 false
             }
             Presence::Starting(phase) | Presence::Failed(phase) => {
-                self.not_serving(key, &record, generation, &format!("sandbox stayed {phase}"))
+                let state = format!("sandbox stayed {phase}");
+                self.not_serving(key, &record, generation, &state, false)
+                    .await;
+                false
+            }
+            Presence::Unschedulable => {
+                let state = "sandbox stayed unschedulable";
+                self.not_serving(key, &record, generation, state, true)
                     .await;
                 false
             }
@@ -2002,32 +2025,46 @@ impl Owner {
                         "generation": generation}));
                     return false;
                 }
-                self.not_serving(key, &record, generation, "agent did not answer")
+                self.not_serving(key, &record, generation, "agent did not answer", false)
                     .await;
                 false
             }
         }
     }
 
-    /// A sandbox that exists but does not serve gets STARTUP_WINDOW to recover,
-    /// then is reported lost. Recovery decides whether the same sandbox can serve.
-    async fn not_serving(&mut self, key: &str, record: &Record, generation: i64, state: &str) {
-        let since = match self.starting_since.get(key) {
-            Some(since) => *since,
-            None => {
-                // Journal the window once; rechecks every five seconds add nothing.
-                self.store
-                    .record(json!({"event": "not_serving", "subject": key,
-                    "generation": generation, "state": state}));
-                *self
-                    .starting_since
-                    .entry(key.to_owned())
-                    .or_insert_with(Instant::now)
-            }
+    /// A sandbox that exists but does not serve gets CAPACITY_WINDOW while it waits
+    /// for a node, then STARTUP_WINDOW to recover, then is reported lost. Recovery
+    /// decides whether the same sandbox can serve.
+    async fn not_serving(
+        &mut self,
+        key: &str,
+        record: &Record,
+        generation: i64,
+        state: &str,
+        unschedulable: bool,
+    ) {
+        let (since, window, name) = if unschedulable {
+            (&mut self.unschedulable_since, CAPACITY_WINDOW, "capacity")
+        } else {
+            (&mut self.starting_since, STARTUP_WINDOW, "startup")
         };
-        if since.elapsed() >= STARTUP_WINDOW {
-            self.starting_since.remove(key);
-            let reason = format!("{state} beyond the startup window");
+        let opened = !since.contains_key(key);
+        let expired = since
+            .entry(key.to_owned())
+            .or_insert_with(Instant::now)
+            .elapsed()
+            >= window;
+        if expired {
+            since.remove(key);
+        }
+        // Journal the window once; rechecks every five seconds add nothing.
+        if opened {
+            self.store
+                .record(json!({"event": "not_serving", "subject": key,
+                "generation": generation, "state": state}));
+        }
+        if expired {
+            let reason = format!("{state} beyond the {name} window");
             self.lose(key, record, generation, &reason, Loss::Counted)
                 .await;
         }

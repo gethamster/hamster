@@ -92,14 +92,31 @@ struct PlacementCreate {
     request_id: String,
 }
 
-/// Only the identity and phase of a placed sandbox. Its full native policy is not
-/// the runtime client's network-only policy shape, so the spec is never decoded.
+/// Only the identity, phase and scheduling state of a placed sandbox. Its full
+/// native policy is not the runtime client's network-only policy shape, so the
+/// spec is never decoded.
 #[derive(Clone, PartialEq, Message)]
 struct Placed {
     #[prost(message, optional, tag = "1")]
     metadata: Option<wire::Meta>,
     #[prost(message, optional, tag = "3")]
-    status: Option<wire::Status>,
+    status: Option<PlacedStatus>,
+}
+#[derive(Clone, PartialEq, Message)]
+struct PlacedStatus {
+    #[prost(message, repeated, tag = "5")]
+    conditions: Vec<Condition>,
+    #[prost(int32, tag = "6")]
+    phase: i32,
+}
+#[derive(Clone, PartialEq, Message)]
+struct Condition {
+    #[prost(string, tag = "1")]
+    r#type: String,
+    #[prost(string, tag = "2")]
+    status: String,
+    #[prost(string, tag = "3")]
+    reason: String,
 }
 #[derive(Clone, PartialEq, Message)]
 struct PlacedResponse {
@@ -289,6 +306,45 @@ fn phase(value: i32) -> Phase {
         7 => Phase::Stopped,
         8 => Phase::Starting,
         _ => Phase::Other,
+    }
+}
+
+/// Kubernetes reports a pod no node can take as `PodScheduled=False` with reason
+/// `Unschedulable`; the sandbox controller mirrors it onto the sandbox.
+fn unschedulable(conditions: &[Condition]) -> bool {
+    conditions.iter().any(|condition| {
+        condition.r#type == "PodScheduled"
+            && condition.status == "False"
+            && condition.reason == "Unschedulable"
+    })
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::{Condition, unschedulable};
+
+    fn condition(r#type: &str, status: &str, reason: &str) -> Condition {
+        Condition {
+            r#type: r#type.into(),
+            status: status.into(),
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_pod_no_node_can_take_is_unschedulable() {
+        assert!(unschedulable(&[
+            condition("Ready", "False", "DependenciesNotReady"),
+            condition("PodScheduled", "False", "Unschedulable"),
+        ]));
+        for other in [
+            condition("PodScheduled", "True", "PodScheduled"),
+            condition("PodScheduled", "False", "SchedulingGated"),
+            condition("Ready", "False", "Unschedulable"),
+        ] {
+            assert!(!unschedulable(&[other]));
+        }
+        assert!(!unschedulable(&[]));
     }
 }
 
@@ -500,9 +556,11 @@ impl Placement for SandboxAccess {
             .filter(|meta| meta.name == name)
             .map(|meta| meta.id.clone())
             .context("OpenShell sandbox identity missing")?;
+        let status = found.status.unwrap_or_default();
         Ok(Some(Sandbox {
             id,
-            phase: phase(found.status.map_or(0, |status| status.phase)),
+            phase: phase(status.phase),
+            unschedulable: unschedulable(&status.conditions),
         }))
     }
 
@@ -562,6 +620,7 @@ impl Placement for SandboxAccess {
             Sandbox {
                 id,
                 phase: Phase::Ready,
+                unschedulable: false,
             },
             start_image,
         ))

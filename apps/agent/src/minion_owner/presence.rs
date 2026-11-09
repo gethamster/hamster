@@ -13,6 +13,9 @@ pub enum Presence {
     Stopped,
     /// The sandbox exists but is still starting or in a provider-specific phase.
     Starting(String),
+    /// The sandbox exists but waits for a node to take it, as while its node pool
+    /// scales up.
+    Unschedulable,
     /// The exact recorded sandbox reached the provider's terminal Error phase
     /// (for example, the runtime stopped it); it never serves again.
     Failed(String),
@@ -37,6 +40,7 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
             Phase::Ready => Presence::Ready,
             Phase::Stopped => Presence::Stopped,
             Phase::Failed => Presence::Failed(format!("{:?}", Phase::Failed)),
+            _ if sandbox.unschedulable => Presence::Unschedulable,
             other => Presence::Starting(format!("{other:?}")),
         },
         Ok(None) => Presence::Missing("provider confirmed the sandbox is missing"),
@@ -52,6 +56,7 @@ mod tests {
         Ok(Some(Sandbox {
             id: id.into(),
             phase,
+            unschedulable: false,
         }))
     }
 
@@ -110,5 +115,23 @@ mod tests {
             classify(None, sandbox("a", Phase::Failed)),
             Presence::Failed("Failed".into())
         );
+    }
+
+    #[test]
+    fn a_sandbox_without_a_node_waits_for_one() {
+        let unplaced = |phase| {
+            classify(
+                Some("a"),
+                Ok(Some(Sandbox {
+                    id: "a".into(),
+                    phase,
+                    unschedulable: true,
+                })),
+            )
+        };
+        assert_eq!(unplaced(Phase::Provisioning), Presence::Unschedulable);
+        assert_eq!(unplaced(Phase::Starting), Presence::Unschedulable);
+        assert_eq!(unplaced(Phase::Ready), Presence::Ready);
+        assert_eq!(unplaced(Phase::Failed), Presence::Failed("Failed".into()));
     }
 }
