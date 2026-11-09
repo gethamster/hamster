@@ -1,12 +1,12 @@
 {
   "id": "sign-up",
   "title": "Sign up from Grok Bot",
-  "story": "Lena onboards Grok Bot from tryhamster.dev and saves Tessera's first team rule.",
+  "story": "Lena onboards Grok Bot from tryhamster.dev until Tessera can deliver.",
   "done": {
     "given": "Lena has no Hamster account, only Grok Bot",
-    "when": "she pastes the onboard prompt from tryhamster.dev into Grok Bot and saves a team rule",
-    "then": "Lena has her own Tessera instance, her bot is connected to it, and her first team rule is accepted in her name",
-    "falsifier": "the instance isn't ready, her bot can't reach it, or the rule's receipt names anyone but Lena"
+    "when": "she pastes the onboard prompt from tryhamster.dev into Grok Bot and follows it",
+    "then": "Lena has her own Tessera instance, her Grok Bot is connected to it in her name, and Tessera's GitHub repository and her own Claude subscription are connected, so she can deliver",
+    "falsifier": "the instance isn't ready, her bot can't read \"/\" on it, read source isn't ready for her, or the connection acts as anyone but Lena"
   },
   "steps": [
     {
@@ -328,7 +328,7 @@
       "when": "she creates the Tessera project and presses Connect agent",
       "then": "Grok Bot reads \"/\" and says Tessera is connected and workspace access is verified, and that code delivery still needs an operator to configure the GitHub App",
       "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
-      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio."
+      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio; and another project needs another connection, while the consent page offers only existing projects, so one connection should switch projects."
     },
     {
       "title": "Turn on updates in this chat",
@@ -389,6 +389,40 @@
       "then": "Grok Bot creates its own \"Studio updates\" routine, and Studio says \"Test event accepted by api2.cursor.sh. Studio will send events here.\"",
       "falsifier": "the test event fails, or the routine gets no events after she saves its URL and key",
       "friction": "Grok Bot offers updates only after Lena asks, and then she has to paste the routine's URL and key into Studio herself; Grok Bot should offer updates unasked and connect its own routine."
+    },
+    {
+      "title": "Connect Tessera's GitHub repository",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Code delivery still needs an operator to configure this installation’s GitHub App."
+            }
+          ]
+        }
+      ],
+      "given": "Lena's Grok Bot is connected to Tessera with Studio updates on, Lena holds manage_org, and Studio's GitHub App is configured on the installation",
+      "when": "she installs the GitHub App on tesseralabs from the link Grok Bot sends, then opens the connect link it sends next",
+      "then": "Studio tells her chat that GitHub is connected, and Grok Bot saves tesseralabs/tessera-app at its default branch without asking and says so",
+      "falsifier": "Grok Bot sends her to Studio settings to pick the repository, or reports GitHub connected before read source shows githubConnected true",
+      "friction": "Every hosted tenant but one lacks Studio's GitHub App, so today Grok Bot says \"Code delivery still needs an operator to configure this installation's GitHub App.\"; the tenant manager should give every hosted Studio the platform App."
+    },
+    {
+      "title": "Connect Lena's own Claude subscription",
+      "who": "Lena",
+      "bot": "Grok Bot",
+      "screens": [
+        {
+          "missing": "Grok Bot connects Lena's own Claude subscription and says Tessera can deliver once read source is ready."
+        }
+      ],
+      "given": "Tessera's GitHub repository is selected, and Lena has a Claude subscription that isn't connected to Tessera",
+      "when": "she opens the Claude sign-in link Grok Bot sends and pastes back the code the page shows",
+      "then": "read source shows codingSubscription and ready true, and Grok Bot says she can deliver and waits for what to build",
+      "falsifier": "Grok Bot says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery"
     },
     {
       "title": "Save Tessera's first rule",
