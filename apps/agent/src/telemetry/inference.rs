@@ -109,7 +109,7 @@ impl Observation {
             first_byte: None,
             ended: false,
             callback: crate::minion::active()
-                .then(|| crate::budgets::scope().ok().map(|(client, _)| client))
+                .then(super::callback::client)
                 .flatten(),
             started: Instant::now(),
             timestamp: SystemTime::now()

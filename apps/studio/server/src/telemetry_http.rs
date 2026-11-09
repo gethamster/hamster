@@ -10,6 +10,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
+mod agent;
+pub(crate) use agent::native_agent;
+
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 
@@ -37,6 +40,10 @@ fn inference_exporter() -> Option<&'static mpsc::Sender<Value>> {
 
 pub(crate) fn export_system(body: Value) -> bool {
     exporter().is_some_and(|sender| sender.try_send(body).is_ok())
+}
+
+pub(crate) fn export_inference(body: Value) -> bool {
+    inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
 }
 
 fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {

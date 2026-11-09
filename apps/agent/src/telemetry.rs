@@ -13,6 +13,22 @@ use std::{
 /// Called by the compiled instrumentation slot, using the normal Adam lifecycle.
 pub fn integration() -> adam::Export {
     let configure = || -> anyhow::Result<adam::Export> {
+        if crate::minion::active() {
+            return Ok(otel_integration(
+                "signals",
+                OtelIntegrationOptions {
+                    span_processors: vec![Arc::new(callback::CallbackProcessor::new()?)],
+                    export_policy: vec![SpanExportPolicy {
+                        span: Some(Arc::new(|_| SpanExportDecision::Redact {
+                            inputs: true,
+                            outputs: true,
+                        })),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ));
+        }
         let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT")?;
         let parsed = url::Url::parse(&endpoint)?;
         anyhow::ensure!(
@@ -63,3 +79,5 @@ pub fn integration() -> adam::Export {
 }
 
 pub(crate) mod inference;
+
+mod callback;

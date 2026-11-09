@@ -12,6 +12,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 system-identity = { path = "../../packages/identity" }
 libc = "0.2"
+opentelemetry = "0.31"
+opentelemetry_sdk = { version = "0.31", features = ["trace"] }
 bytes = "1"
 hmac = "0.12"
 prost = "0.14"
