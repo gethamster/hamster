@@ -20,7 +20,7 @@ pub const INTERVAL_SECONDS: u64 = 300;
 const IDLE_MINUTES: i64 = 15;
 /// An unreconciled delivery older than this is not in flight: its response was lost long
 /// ago, and leaving it would pin the conversation to a retained owner indefinitely.
-const UNCERTAIN_MINUTES: i64 = 60;
+pub(crate) const UNCERTAIN_MINUTES: i32 = 60;
 /// Recorded on the ended session generation.
 const REASON: &str = "owner_retired";
 
@@ -104,7 +104,7 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
         .bind(&route.runtime_url)
         .bind(&route.revision)
         .bind(IDLE_MINUTES as i32)
-        .bind(UNCERTAIN_MINUTES as i32)
+        .bind(UNCERTAIN_MINUTES)
         .fetch_all(&mut *tx)
         .await?;
         for row in &rows {

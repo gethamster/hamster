@@ -1,6 +1,9 @@
 //! Move Foundry's repositories into two fresh projects while retaining the old
 //! projects as the authorization boundary for their archived work.
-use crate::{authz::Authorization, managed_releases::client::Client};
+use crate::{
+    authz::Authorization, integrations::current_owner::UNCERTAIN_MINUTES,
+    managed_releases::client::Client,
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, TryStreamExt, stream};
 use serde::{Deserialize, Serialize};
@@ -215,6 +218,8 @@ async fn studio_blockers(tx: &mut PgConnection, plan: &Plan) -> Result<Vec<Strin
         .iter()
         .map(|project| project.id)
         .collect();
+    // Keep expired legacy reservations with their archived conversations. With
+    // no session or transcript, these have no live delivery left to reconcile.
     Ok(sqlx::query_scalar(
         "SELECT label FROM (
             SELECT 'Thread delivery '||w.thread_id::text AS label
@@ -230,13 +235,25 @@ async fn studio_blockers(tx: &mut PgConnection, plan: &Plan) -> Result<Vec<Strin
               WHERE c.project_id=ANY($1) AND n.state='submitted'
             UNION SELECT 'Chief turn '||op.operation_id FROM backend_operations op
               JOIN agent_conversations c ON c.id=op.resource_id
-              WHERE c.project_id=ANY($1) AND op.action='agent_message' AND op.state IN ('dispatching','unknown')
+              WHERE c.project_id=ANY($1) AND op.action='agent_message' AND (
+                  op.state='dispatching'
+                  OR (op.state='pending' AND op.request->>'browserAdmission'='true')
+                  OR (op.state='unknown' AND NOT (
+                      op.request->>'browserAdmission' IS DISTINCT FROM 'true'
+                      AND op.updated_at<=now()-make_interval(mins=>$2)
+                      AND (op.lease_until IS NULL OR op.lease_until<=now())
+                      AND c.harness_session_id IS NULL
+                      AND NOT EXISTS(SELECT 1 FROM conversation_sessions s
+                                     WHERE s.conversation_id=c.id AND s.state='active')
+                      AND NOT EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=c.id)
+                  ))
+              )
             UNION SELECT 'Our Git merge '||id::text FROM source_submissions
               WHERE project_id=ANY($1) AND state='approved'
             UNION SELECT 'GitHub merge '||id::text FROM source_review_operations
               WHERE project_id=ANY($1) AND stage IN ('pending','reviewed')
         ) blockers ORDER BY label",
-    ).bind(ids).fetch_all(&mut *tx).await?)
+    ).bind(ids).bind(UNCERTAIN_MINUTES).fetch_all(&mut *tx).await?)
 }
 
 async fn release_blockers(plan: &Plan) -> Result<Vec<String>> {
@@ -489,6 +506,20 @@ mod tests {
             assert_eq!(plan["blockers"], json!([]));
             assert_eq!(plan["plan"]["retainedProject"], json!(extra));
             assert_eq!(plan["plan"]["archivedProjects"].as_array().unwrap().len(), 14);
+            let chief = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                .bind(chief).bind(org).bind(old_projects[0]).bind(actor).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,'chief','system-agent')")
+                .bind(chief).bind(org).bind(old_projects[0]).bind(actor).execute(&pool).await?;
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state,updated_at) VALUES
+                ($1,$2,$3,'legacy','agent_message','legacy','{}','unknown',now()-interval '3 days'),
+                ($1,$2,$3,'browser','agent_message','browser','{\"browserAdmission\":true}','pending',now()-interval '3 days')")
+                .bind(org).bind(chief).bind(actor).execute(&pool).await?;
+            let blocked = run(&pool, org, actor, Some(extra), None).await?;
+            assert_eq!(blocked["blockers"], json!(["Chief turn browser"]));
+            assert!(run(&pool, org, actor, Some(extra), blocked["confirmation"].as_str()).await.is_err());
+            sqlx::query("UPDATE backend_operations SET state='rejected' WHERE resource_id=$1 AND operation_id='browser'")
+                .bind(chief).execute(&pool).await?;
             assert!(run(&pool, org, actor, Some(extra), Some("not-the-receipt")).await.is_err());
             let active: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NULL")
                 .fetch_one(&pool).await?;
@@ -498,6 +529,9 @@ mod tests {
             assert!(run(&pool, org, actor, None, Some(digest)).await.is_err());
             let applied = run(&pool, org, actor, Some(extra), Some(digest)).await?;
             assert_eq!(run(&pool, org, actor, Some(extra), Some(digest)).await?, applied);
+            let old_operation: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE resource_id=$1 AND operation_id='legacy'")
+                .bind(chief).fetch_one(&pool).await?;
+            assert_eq!(old_operation, "unknown");
             let active: Vec<String> = sqlx::query_scalar("SELECT name FROM projects WHERE archived_at IS NULL ORDER BY name")
                 .fetch_all(&pool).await?;
             assert_eq!(active, ["Platform", "Platform Operations", "System"]);
