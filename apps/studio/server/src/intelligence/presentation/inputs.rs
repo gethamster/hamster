@@ -336,8 +336,16 @@ async fn input_reason_in_connection(
     // A routed teammate question survives unrelated authorization changes, such
     // as creating another conversation. Its live route rechecks both members,
     // connections and sources; the checks below still bind the exact question.
-    // Other inputs retain their original review-authority revision requirement.
-    if !private && row.get::<i64, _>("policy_revision") != context.policy_revision {
+    // Ordinary questions may use freshly checked owner authority after an
+    // unrelated policy change. Source, audience and target checks still apply.
+    // Artifact approvals retain their original review-authority revision.
+    let captured_policy: i64 = row.get("policy_revision");
+    if !private
+        && captured_policy != context.policy_revision
+        && (captured_policy >= context.policy_revision
+            || !current_question_review(conn, context, conversation, &row.get("native_request"))
+                .await?)
+    {
         return Ok(Some("The session or authority changed."));
     }
     for actor in audience.iter().filter(|_| !private) {
@@ -966,4 +974,30 @@ mod tests {
             &json!({"maxTokens":100,"tokenBudget":200,"command":"echo hello"})
         ));
     }
+}
+
+/// Ordinary questions return a person's answer, not an artifact approval or grant.
+/// Recheck the owning session and current policy; the caller still checks the
+/// exact target, source versions, audience, respondent and comment permission.
+async fn current_question_review(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    request: &Value,
+) -> AppResult<bool> {
+    if request["kind"] != "question"
+        || request["action"]["kind"] != "tool-call"
+        || request["action"]["toolName"] != "ask_question"
+        || conversation.application_id != "system-agent"
+        || conversation.native_external_grant.is_some()
+        || context.external_grant_id.is_some()
+        || context.conversation_id != Some(conversation.id)
+        || context.organization_id != conversation.org
+    {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
+        .bind(conversation.id).bind(context.organization_id).bind(context.actor_id)
+        .bind(&conversation.session).bind(&conversation.application_revision)
+        .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }

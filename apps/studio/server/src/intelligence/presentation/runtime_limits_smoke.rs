@@ -257,6 +257,16 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         input_reason_in_connection(state, &mut tx, &stale, &conversation, &row).await?,
         Some("The session or authority changed.")
     );
+    // An ordinary owner question survives unrelated policy changes too, while
+    // approval requests and stale contexts retain their review boundary.
+    let question = json!({"requestId":"ordinary-question","kind":"question","prompt":"Ask the teammate?","action":{"kind":"tool-call","toolName":"ask_question","callId":"ordinary-question","input":{}},"allowFreeform":true});
+    assert!(current_question_review(&mut tx, &context, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &stale, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &other, &conversation, &question).await?);
+    assert!(!current_question_review(&mut tx, &external, &conversation, &question).await?);
+    let mut approval = question.clone();
+    approval["kind"] = json!("approval");
+    assert!(!current_question_review(&mut tx, &context, &conversation, &approval).await?);
     let mut audience = context.clone();
     audience.audience.push(outsider);
     assert!(
@@ -324,6 +334,28 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         "A captured review never auto-refreshes its policy"
     );
     assert_eq!(later[0]["policyRevision"], context.policy_revision);
+    let mut current = browser_context(state, actor, org, Some(target)).await?;
+    current.conversation_id = Some(id);
+    let mut tx = state.pool.begin().await?;
+    let ordinary_row = sqlx::query("SELECT (jsonb_populate_record(NULL::intelligence_native_inputs,to_jsonb(i)||jsonb_build_object('native_request',$2::jsonb,'source_snapshot',$3::jsonb))).* FROM intelligence_native_inputs i WHERE conversation_id=$1")
+        .bind(id).bind(&question)
+        .bind(json!([{"sourceId":source,"sourceVersion":1}]))
+        .fetch_one(&mut *tx).await?;
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &current, &conversation, &ordinary_row).await?,
+        None,
+        "The original owner can answer an unchanged question after unrelated policy changes"
+    );
+    sqlx::query("UPDATE resources SET version=version+1 WHERE id=$1")
+        .bind(source)
+        .execute(&mut *tx)
+        .await?;
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &current, &conversation, &ordinary_row).await?,
+        Some("A source changed or is no longer accessible."),
+        "Question answers still require the exact reviewed source versions"
+    );
+    tx.rollback().await?;
     unsafe {
         match prior {
             Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),
