@@ -76,8 +76,8 @@
       "name": "ChatGPT / Codex",
       "has": {
         "cards": {
-          "value": "Not seen in live run (own badges and status widget)",
-          "note": "Live run: ChatGPT drew its own status widget and an “Accepted” badge in plain chat, and no Hamster card rendered."
+          "value": "Yes; a decision card rendered and Accept worked",
+          "note": "Round 2 live run: in a Work chat, asking to open a waiting decision rendered its card with a Proposal pill and Accept and Reject; Accept turned it to Accepted guidance with Open in Studio, and Studio recorded it “from a card in chat”. A rule save in round 1 rendered no card, and ChatGPT’s text under the card said “the card didn’t render here”."
         },
         "approve": {
           "value": "Yes",
