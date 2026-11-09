@@ -35,7 +35,7 @@
         },
         "events": {
           "value": "Via its own webhook routine; you paste the URL and key",
-          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later."
+          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later. Round 2: asked for updates on decided proposals, it created a routine that checks hourly on weekdays instead, and no message came unasked."
         },
         "fullscreen": {
           "value": "No",
@@ -84,8 +84,8 @@
           "note": "ChatGPT’s callback pins it, so its cards carry Accept and Reject on a proposal and Submit for review and Approve and merge on a change. Live run: the plugin’s settings page says “These private tools can't render their widgets: approve_change, ask_for_changes, decide_proposal, submit_change”."
         },
         "events": {
-          "value": "Offered unprompted (monitoring)",
-          "note": "Live run: after connecting, ChatGPT asked unprompted, “Do you want me to set up monitoring for decisions, Discovery and delivery threads?”"
+          "value": "Watches when asked",
+          "note": "Round 1 live run: after connecting, ChatGPT asked unprompted, “Do you want me to set up monitoring for decisions, Discovery and delivery threads?” Round 2: ChatGPT didn’t offer; asked to watch in a Work chat, it posted “Hamster flagged … for your decision” with a View in Studio link once a proposal arrived."
         },
         "fullscreen": {
           "value": "Yes",
