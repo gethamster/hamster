@@ -196,7 +196,7 @@ pub(crate) fn native_agent(
             );
         }
     }
-    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":code}});
+    let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":if failed { 2 } else { code }}});
     if hex("parentSpanId", 16) {
         safe["parentSpanId"] = span["parentSpanId"].clone();
     }
