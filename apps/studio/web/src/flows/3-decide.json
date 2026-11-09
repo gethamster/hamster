@@ -93,25 +93,8 @@
       "given": "Jordan's Grok Bot has its own \"Studio updates\" webhook routine connected for the Tessera project",
       "when": "Marcus accepts the Frankfurt hold",
       "then": "within 60 seconds Jordan's Grok Bot says the Frankfurt hold was accepted by Marcus",
-      "falsifier": "no message within 60 seconds, the message names the wrong decider, or a member outside the project is told"
-    },
-    {
-      "title": "Anyone can find what was decided",
-      "who": "Priya",
-      "bot": "Claude",
-      "screens": [
-        {
-          "card": "search/results",
-          "data": {
-            "decisions.1.standing": "accepted",
-            "decisions.1.proposedBy": null
-          }
-        }
-      ],
-      "given": "the Frankfurt hold is accepted",
-      "when": "Priya asks Claude \"What did we decide about rollback for the Frankfurt cutover?\"",
-      "then": "her card lists the Frankfurt hold as accepted and the rollback rule, with no Discovery ask created",
-      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row"
+      "falsifier": "no message within 60 seconds, the message names the wrong decider, or a member outside the project is told",
+      "friction": "Jordan had to ask Grok Bot for updates, answer its \"Would you like Tessera updates in this chat?\" with Yes, keep me updated, and paste its routine's webhook URL and key into Studio himself; Grok Bot should offer updates and connect its own routine."
     }
   ]
 }
