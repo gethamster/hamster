@@ -339,15 +339,22 @@
 .mcp-index-bots {
   max-width: 64rem;
 }
-.mcp-index-states,
-.mcp-web-canvas {
+.mcp-index-states {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--space-8) var(--space-6);
 }
+/* The web pieces fill the row, as many 22rem columns as fit, so no width leaves a dead right edge. */
 .mcp-web-canvas {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr));
+  align-items: start;
+  gap: var(--space-8) var(--space-6);
   padding: 0 0 var(--space-8);
+}
+.mcp-web-canvas figure {
+  min-width: 0;
 }
 /* Components: the Web and MCP pills on the same edge as the Flows and Components tabs, with no stacked margins. */
 .mcp-index-components {
@@ -357,9 +364,6 @@
 }
 .mcp-index-components > .page-tabs {
   margin: 0;
-}
-.mcp-web-canvas figure {
-  width: 22rem;
 }
 .mcp-index-states figure,
 .mcp-web-canvas figure {

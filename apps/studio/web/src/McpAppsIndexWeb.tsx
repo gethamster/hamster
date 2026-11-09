@@ -1,28 +1,39 @@
 import { useState, type ReactNode } from "react";
-import { CircleCheck, FileText } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
+import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
+import { useActionFeedback } from "@/components/ActionFeedback";
+import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
 import { ChatComposer } from "@/components/ChatComposer";
+import { ConfirmInline } from "@/components/ConfirmInline";
 import { DetailRow } from "@/components/DetailRow";
 import { DividedList } from "@/components/DividedList";
 import { EmptyList } from "@/components/EmptyList";
 import { EvidenceDisclosure } from "@/components/EvidenceDisclosure";
+import { FileList } from "@/components/FileList";
+import { ListDisplay, cardViews } from "@/components/ListDisplay";
 import { ListRow } from "@/components/ListRow";
+import { ListToolbar } from "@/components/ListToolbar";
 import { LoadingPulse } from "@/components/LoadingPulse";
 import { MessageBubble } from "@/components/MessageBubble";
 import { PageHeader } from "@/components/PageHeader";
 import { PageTabs } from "@/components/PageTabs";
+import { PanelActions } from "@/components/PanelActions";
+import { PanelAddAction } from "@/components/PanelAddAction";
 import { PanelContentHeader } from "@/components/PanelContentHeader";
-import { PeopleList } from "@/components/PeopleList";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { PillPicker } from "@/components/PillPicker";
 import { SearchInput } from "@/components/SearchInput";
 import { SettingsRow, SettingsSection } from "@/components/SettingsSection";
 import { StatusPill } from "@/components/StatusPill";
+import { SubmitField } from "@/components/SubmitField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { KnowledgeDocument } from "./KnowledgeDocument";
+import { MarkdownView } from "./MarkdownView";
 import type { DocumentView } from "./knowledge-types";
 import "./knowledge.css";
 
@@ -36,6 +47,12 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
 };
 
 const TABS = [{ value: "open", label: "Open" }, { value: "done", label: "Done" }];
+const POLICY = [{ value: "auto", label: "Automatic" }, { value: "hold", label: "Hold" }];
+const ROLLOUT = "## Rollout\n- Hold **EU-Frankfurt** at 25%\n- Dry run [done](https://tessera.tryhamster.dev)\n\n```sh\nhamster release hold\n```\n\n| Region | Share |\n|---|---|\n| EU-Frankfurt | 25% |";
+const FILES = [
+  { id: "plan", title: "cutover-plan.md", subtitle: "Priya Sharma · 2h ago", type: "Doc", status: "Working" },
+  { id: "walkthrough", title: "walkthrough.mp4", subtitle: "Marcus Rodriguez · yesterday", type: "Video", status: "Done" },
+];
 
 /** The live pieces that keep their own state, as the page that uses them would. */
 function Tabs({ variant }: { variant: "segmented" | "tabs" }) {
@@ -50,25 +67,77 @@ function Composer() {
   const [value, setValue] = useState("");
   return <ChatComposer label="Message" value={value} onSubmit={() => setValue("")} textareaProps={{ placeholder: "Ask Chief…", onChange: event => setValue(event.target.value) }} />;
 }
-function Picker() {
-  const [value, setValue] = useState("auto");
-  return <PillPicker ariaLabel="Release policy" value={value} onChange={setValue} options={[{ value: "auto", label: "Automatic" }, { value: "hold", label: "Hold" }]} />;
+function Picker({ variant }: { variant?: "field" | "ghost" }) {
+  const [value, setValue] = useState(variant === "field" ? "" : "auto");
+  return <PillPicker ariaLabel="Release policy" variant={variant} placeholder="Choose a policy" value={value} onChange={setValue} options={POLICY} />;
+}
+function Feedback() {
+  const say = useActionFeedback();
+  return <Button variant="outline" onClick={() => say("Link copied")}>Show feedback</Button>;
+}
+function AddAction() {
+  const [open, setOpen] = useState(false);
+  return <div className="mcp-web-row">
+    <PanelAddAction label="Add variable" open={open} onToggle={() => setOpen(!open)} />
+    <PanelAddAction compact label="Add variable" open={false} onToggle={nothing} />
+  </div>;
+}
+function Toolbar() {
+  const [statuses, setStatuses] = useState<string[]>([]);
+  const [scope, setScope] = useState("open");
+  const [view, setView] = useState("list");
+  return <ListToolbar search={<Search />}
+    filters={[{ ariaLabel: "Status", singularLabel: "Status", pluralLabel: "Statuses", values: statuses, onChange: setStatuses, options: [{ value: "open", label: "Open" }, { value: "held", label: "Held" }] }]}
+    tabs={{ ariaLabel: "Scope", value: scope, onChange: setScope, items: TABS }}
+    actions={<ListDisplay view={view} onView={setView} views={cardViews} />} />;
+}
+function Submit() {
+  const [value, setValue] = useState("");
+  return <div className="mcp-web-stack">
+    <SubmitField label="Job instruction" submitLabel="Run" placeholder="Describe the job…" value={value} onChange={setValue} onSubmit={() => setValue("")} />
+    <SubmitField label="Job instruction" submitLabel="Run" value="Rerun the Frankfurt smoke checks" onChange={nothing} onSubmit={nothing} disabled />
+  </div>;
+}
+function ActionMenu() {
+  return <Menu.Root>
+    <Menu.Trigger render={<Button variant="outline" size="sm" />}>Thread actions</Menu.Trigger>
+    <ActionMenuContent label="Thread actions" side="bottom" error="Couldn’t archive the thread">
+      <Menu.Item className="action-menu-item">Rename</Menu.Item>
+      <Menu.Separator className="action-menu-separator" />
+      <Menu.Item className="action-menu-item">Archive</Menu.Item>
+    </ActionMenuContent>
+  </Menu.Root>;
 }
 
-/** Studio's ready web components, each rendered live with fixture props. */
+/** Studio's ready web components, each rendered live with fixture props, one figure per primitive. */
 const PIECES: [name: string, piece: ReactNode][] = [
-  ["Button", <div className="mcp-web-row">{(["default", "outline", "secondary", "ghost", "destructive", "link"] as const).map(variant =>
-    <Button key={variant} variant={variant}>{variant === "default" ? "Primary" : variant[0].toUpperCase() + variant.slice(1)}</Button>)}</div>],
-  ["StatusPill", <div className="mcp-web-row"><StatusPill>Working</StatusPill><StatusPill><CircleCheck size={14} />Verified</StatusPill></div>],
-  ["Badge", <div className="mcp-web-row">{(["default", "secondary", "outline", "destructive"] as const).map(variant => <Badge key={variant} variant={variant}>{variant}</Badge>)}</div>],
-  ["Input", <Input placeholder="Project name" />],
+  ["Button", <div className="mcp-web-stack">
+    <div className="mcp-web-row">{(["default", "outline", "secondary", "ghost", "destructive", "link"] as const).map(variant =>
+      <Button key={variant} variant={variant}>{variant === "default" ? "Primary" : variant[0].toUpperCase() + variant.slice(1)}</Button>)}</div>
+    <div className="mcp-web-row">
+      <Button size="sm">Small</Button><Button>Default</Button><Button size="lg">Large</Button>
+      <Button size="icon-sm" variant="outline" aria-label="Add"><Plus /></Button><Button disabled>Disabled</Button>
+    </div>
+  </div>],
+  ["StatusPill", <div className="mcp-web-row">
+    <StatusPill>Working</StatusPill><StatusPill><CircleCheck size={14} />Verified</StatusPill>
+    <Badge variant="secondary">Installed</Badge><Badge variant="destructive">Held</Badge>
+  </div>],
+  ["Input", <div className="mcp-web-stack">
+    <Input placeholder="Project name" /><Input defaultValue="tessera" disabled /><Input defaultValue="Tessera Labs!" aria-invalid />
+  </div>],
   ["SearchInput", <Search />],
-  ["PillPicker", <Picker />],
+  ["PillPicker", <div className="mcp-web-stack"><Picker /><Picker variant="field" /><Picker variant="ghost" /></div>],
   ["ChatComposer", <Composer />],
+  ["SubmitField", <Submit />],
   ["PageHeader", <PageHeader title="Threads" count={12} actions={<Button size="sm">New thread</Button>} />],
   ["PageTabs", <div className="mcp-web-stack"><Tabs variant="segmented" /><Tabs variant="tabs" /></div>],
+  ["ListToolbar", <Toolbar />],
   ["PanelContentHeader", <PanelContentHeader title="History" actions={<Button size="sm" variant="ghost">Show all</Button>} />],
+  ["PanelActions", <PanelActions items={[{ label: "Document", icon: FileText, active: true, onClick: nothing }, { label: "History", icon: History, onClick: nothing }, { label: "Share", icon: Share2, disabled: true, onClick: nothing }]} />],
+  ["PanelAddAction", <AddAction />],
   ["BackButton", <BackButton label="Back to threads" onClick={nothing} />],
+  ["ActionMenuContent", <ActionMenu />],
   ["ListRow", <div>
     <ListRow icon={<FileText size={16} />} title="Frankfurt region label" subtitle="Priya Sharma · 2h ago" trailing="Working" onClick={nothing} />
     <ListRow icon={<FileText size={16} />} title="Frankfurt cutover dry run" subtitle="Marcus Rodriguez · yesterday" trailing="Done" onClick={nothing} />
@@ -77,21 +146,35 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <DetailRow icon={<CircleCheck size={16} />} title="Checks passed" meta="3 files +29 −3" actions={<Button size="sm" variant="outline">Open</Button>} />
     <DetailRow icon={<FileText size={16} />} title="Walkthrough" meta="3 screenshots" />
   </DividedList>],
-  ["SettingsSection and SettingsRow", <SettingsSection label="Release"><DividedList card><SettingsRow label="Release policy" control={<Picker />} /></DividedList></SettingsSection>],
+  ["ConfirmInline", <DividedList card><DetailRow icon={<KeyRound size={16} />} title="DEPLOY_KEY" meta="Secret"
+    panel={<ConfirmInline label="Delete DEPLOY_KEY" message="Delete DEPLOY_KEY? You cannot undo this." confirmLabel="Delete" onConfirm={nothing} onCancel={nothing} />} /></DividedList>],
+  ["FileList", <div className="mcp-web-stack">
+    <FileList view="list" files={FILES} onOpen={nothing} /><FileList view="grid" files={FILES} onOpen={nothing} /><FileList view="table" selectedId="plan" files={FILES} onOpen={nothing} />
+  </div>],
+  ["Settings", <div className="mcp-web-stack">
+    <SettingsSection label="Release"><DividedList card><SettingsRow label="Release policy" control={<Picker />} /></DividedList></SettingsSection>
+    <form className={formClass} onSubmit={event => event.preventDefault()}>
+      <Field label="Name"><Input defaultValue="Tessera" /></Field>
+      <Choice label="Region" empty="No region" items={[{ id: "eu", name: "EU-Frankfurt" }, { id: "us", name: "US-East" }]} />
+      <FormActions busy={false} />
+    </form>
+  </div>],
   ["Table", <Table surface="plain"><TableHeader><TableRow><TableHead>Person</TableHead><TableHead>Role</TableHead></TableRow></TableHeader>
     <TableBody><TableRow><TableCell>Marcus Rodriguez</TableCell><TableCell>Approver</TableCell></TableRow><TableRow><TableCell>Jordan Kim</TableCell><TableCell>Editor</TableCell></TableRow></TableBody></Table>],
+  ["MarkdownView", <div className="mcp-web-stack"><MarkdownView content={ROLLOUT} frontmatter={false} /><MarkdownView content={ROLLOUT} frontmatter={false} compact /></div>],
   ["EvidenceDisclosure", <EvidenceDisclosure label="Evidence"><p>Smoke checks passed on production.</p></EvidenceDisclosure>],
-  ["EmptyList", <EmptyList message="No threads yet" action={{ label: "New thread", onClick: nothing }} />],
+  ["EmptyList", <div className="mcp-web-stack">
+    <EmptyList message="No threads yet" action={{ label: "New thread", onClick: nothing }} />
+    <EmptyList message="Couldn’t load threads" role="alert" action={{ label: "Try again", onClick: nothing }} />
+  </div>],
   ["LoadingPulse", <div className="mcp-web-loading"><LoadingPulse label="Loading threads" /></div>],
+  ["useActionFeedback", <Feedback />],
   ["MessageBubble", <div className="mcp-web-stack">
     <MessageBubble author="Jordan Kim">Holding. Ceiling lands by Friday.</MessageBubble>
     <MessageBubble author="You" outgoing>Good, keep the rollback on the thread.</MessageBubble>
     <MessageBubble author="Chief" assistant>I’ll hold EU-Frankfurt at 25% through Resolve week.</MessageBubble>
   </div>],
-  ["PersonAvatar and PeopleList", <div className="mcp-web-stack">
-    <div className="mcp-web-row"><PersonAvatar name="Lena Okafor" /><PersonAvatar name="Priya Sharma" /></div>
-    <PeopleList people={[{ id: "sarah", name: "Sarah Chen", detail: "Owner" }, { id: "marcus", name: "Marcus Rodriguez", detail: "Approver" }]} />
-  </div>],
+  ["PersonAvatar", <div className="mcp-web-row"><PersonAvatar name="Lena Okafor" /><PersonAvatar name="Priya Sharma" /><PersonAvatar name="Marcus Rodriguez" /></div>],
 ];
 
 /** Components → Web: Studio's ready web components on one canvas, each with its name. */
