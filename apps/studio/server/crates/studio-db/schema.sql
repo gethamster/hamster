@@ -2472,7 +2472,8 @@ CREATE TABLE public.source_submissions (
     merge_sha text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+    rejected_by uuid,
+    rejected_at timestamp with time zone
 );
 
 --
@@ -4456,6 +4457,13 @@ ALTER TABLE ONLY public.source_review_operations
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text, 'rejected'::text]))) NOT VALID;
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7042,6 +7050,13 @@ ALTER TABLE ONLY public.source_submissions
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_rejected_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_rejected_by_fkey FOREIGN KEY (rejected_by) REFERENCES public.users(id) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

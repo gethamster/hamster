@@ -242,7 +242,7 @@ try {
  assert.equal(importedApprovals[0].commitSha,initial);
  await page.getByRole('button',{name:'Close imported source review',exact:true}).click();
  await page.getByRole('button',{name:/Prepare a source revision/}).click();
- await page.getByRole('button',{name:'Prepare approval',exact:true}).click();
+ await page.getByRole('button',{name:'Accept',exact:true}).click();
  await page.getByRole('button',{name:'Approve and merge',exact:true}).waitFor();
  assert.equal(preparedHead,advanced);
  assert.match(page.url(),/change=submission%3Aprepared/);

@@ -269,6 +269,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         },
         can_review: true,
         can_approve: write && state == "pending" && blockers.is_empty(),
+        can_reject: false,
         blockers,
         checks: Vec::new(),
         files: None,

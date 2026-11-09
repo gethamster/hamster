@@ -18,6 +18,14 @@ mod accepted;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 mod our_git;
+mod rejection;
+pub(super) use rejection::reject;
+
+/// One pass of the Source worker that brings settled delivery threads up to date with their
+/// base branch when they don't conflict.
+pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
+    our_git::reconcile::pass(state).await
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +52,8 @@ pub(super) struct Change {
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
+    #[serde(default)]
+    can_reject: bool,
     checks: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
@@ -114,6 +124,7 @@ impl Permissions {
             return Change {
                 can_review: false,
                 can_approve: false,
+                can_reject: false,
                 ..change
             };
         }
@@ -123,6 +134,7 @@ impl Permissions {
         Change {
             can_review: change.can_review && self.write,
             can_approve: change.can_approve && self.merge,
+            can_reject: change.can_reject && self.write,
             ..change
         }
     }
@@ -840,6 +852,7 @@ mod tests {
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,
+            can_reject: false,
             checks: Vec::new(),
             files: Some(files.clone()),
             diff: Some("secret patch".into()),

@@ -26,7 +26,7 @@ and suspended membership apply to Git as they do to other project operations.
 | Permission | Operations |
 | --- | --- |
 | Read Git | Clone, fetch, browse repository content, and read Source changes |
-| Write Git | Push branches permitted by the Git host and submit changes for review |
+| Write Git | Push branches permitted by the Git host, and accept or reject thread changes in Releases |
 | Merge Git | Push fast-forward updates to the repository's base branch and approve reviewed Source changes or imported revisions |
 
 Grant Read Git alongside Write Git and Merge Git when a person needs the full
@@ -193,21 +193,63 @@ needs under `/sandbox/repos`. Each checkout uses its repository’s base branch
 and has a local `threads/<thread UUID>` branch. Chief can inspect connected
 repositories through its read-only research tools.
 
-Push the Thread branch in each changed repository, then submit the exact commit
-in Releases. The API is `POST .../source/our-git/submissions` with
-`operationId`, `threadId`, `repositoryId`, and `headSha`. A single-repository
-Thread can omit `repositoryId`.
-Source verifies the advertised head and that it includes the current base, and
-freezes the base, head, and tree. `GET` on the same collection lists submissions;
-`GET .../submissions/{id}` shows the frozen diff. Approve with
+Push the Thread branch in each changed repository. A fresh checkout starts the
+branch from the current base branch; a resumed Thread tracks its pushed branch.
+
+**Releases → Changes** lists each Thread branch with only its own changes: the
+file list, line counts, and patch compare its head with the merge base of the
+branch and the current base branch, never with the base branch's tip, so commits
+that reached the base after the Thread started do not appear as removals. This
+applies to held changes too.
+
+**Accept** submits the exact head for review. The API is
+`POST .../source/our-git/submissions` with `operationId`, `threadId`,
+`repositoryId`, and `headSha` (Releases uses
+`POST .../releases/changes/{id}/review`). A single-repository Thread can omit
+`repositoryId`. Source verifies the advertised head and that it includes the
+current base, and freezes the base, head, and tree. `GET` on the same collection
+lists submissions; `GET .../submissions/{id}` shows the frozen diff. Approve with
 `POST .../submissions/{id}/approve` and the exact `headSha`. Reading requires
-Read Git, submission requires Write Git, and approval requires Merge Git on
+Read Git, accepting requires Write Git, and approval requires Merge Git on
 the project. A delivery push does not approve itself.
+
+**Reject** (`POST .../releases/changes/{id}/reject` with `operationId` and the
+exact `headSha`) is available to any member with Write Git for a Thread change
+that is available, held, or awaiting approval. Studio records the rejection on
+`source_submissions` (state `rejected`, `rejected_by`, `rejected_at`) with a
+`source.reject` audit event, removes the change from the open list (it appears
+under Completed as Rejected), and deletes the Thread branch only while it still
+points at the rejected head. Retrying the same operation returns the same
+rejection. A change that is approved or already in the base branch cannot be
+rejected, and nothing merged is deleted. If the branch cannot be deleted, the
+rejection stands and retrying it deletes the branch.
+
+### Keeping Thread branches current
+
+The base branch can move while a Thread works. Every 30 seconds, Studio's
+persistent Source worker checks the 20 most recently updated Our Git Threads of
+each active project whose turn has settled (no queued, running, or waiting work).
+For a Thread branch that no longer contains the base, it merges the base into the
+branch with `git merge-tree`. If there is no conflict, it creates a deterministic
+merge commit (first parent the Thread head, second the base, authored by the
+Source principal and dated at the later of the two) and fast-forwards
+`threads/<thread>` to it with a lease on the old head. The Git host refuses
+force-pushes on every branch, so Studio merges rather than rebasing the Thread's
+commits. The coding session pulls the updated branch before its next push.
+
+A pending or held submission of that head is frozen again at the new base, head,
+and tree and returns to **Awaiting approval**; an approval of the earlier head
+does not carry over. An approved submission is left to the merge worker. Only a
+real conflict leaves the change held: its review names the conflicting paths and
+the next step (ask the Thread to merge the base branch and resolve them, or
+reject the change). Studio retries a conflicting Thread once its head or the base
+moves.
 
 Studio's persistent Source worker records a deterministic merge identity before
 pushing. It checks the expected base atomically and leaves changed inputs held
 for reconciliation. A restart or uncertain push retries the same identity; an
-already applied merge is recorded without pushing again. Finalized commit and
+already applied merge is recorded without pushing again, including when the base
+has moved past it since. Finalized commit and
 tree evidence goes into the Source merged-revision ledger even when managed
 Releases is disabled. For Studio-managed Our Git releases, the private
 `POST /internal/managed-releases/{tenant}/{project}/source-approval` readback must
