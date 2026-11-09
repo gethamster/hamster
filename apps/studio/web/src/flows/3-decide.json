@@ -51,7 +51,12 @@
       "when": "he tells Grok Bot \"I am Jordan Kim. Using my existing Hamster connection labelled jordan (Tessera), propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides. Title it \"Hold EU-Frankfurt at the 25% step through Resolve week\".\"",
       "then": "Grok Bot reports \"Model request denied or unavailable\" and creates nothing; asked to save it directly, it saves \"Hold EU-Frankfurt at the 25% step through Resolve week\" as a proposal, not accepted, with \"Marcus decides.\" in the text and Marcus not assigned as approver",
       "falsifier": "the document reads Accepted, two proposals are created, or Jordan can accept it",
-      "friction": "The draft fails with \"Model request denied or unavailable.\", Jordan has to ask a second time for a direct save, and Marcus is never assigned because \"His account couldn't be resolved\"; the proposal should save on the first ask with its decider set."
+      "friction": "The draft fails with \"Model request denied or unavailable.\", Jordan has to ask a second time for a direct save, and Marcus is never assigned because \"His account couldn't be resolved\"; the proposal should save on the first ask with its decider set.",
+      "captures": {
+        "grok": {
+          "ranBy": "Jordan's own account"
+        }
+      }
     },
     {
       "title": "Marcus hears a decision is waiting",
@@ -75,7 +80,13 @@
       "when": "Jordan saves the proposal",
       "then": "Marcus's Work chat says Jordan Kim's new proposal, \"Hold EU-Frankfurt at the 25% step through Resolve week\", is waiting for his decision, links View in Studio and offers to open the decision card on request",
       "falsifier": "no message arrives, two messages arrive, or a member who isn't a decider is told it waits for them",
-      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, a chat he hasn't asked to watch hears nothing, and asking \"What decisions are waiting on me?\" instead lists every open proposal, his own included, with no Workspace decisions sidebar entry; ChatGPT should offer the watch at connect and the list should hold only what waits on him."
+      "friction": "ChatGPT didn't offer to watch for decisions; Marcus had to ask, a chat he hasn't asked to watch hears nothing, and asking \"What decisions are waiting on me?\" instead lists every open proposal, his own included, with no Workspace decisions sidebar entry; ChatGPT should offer the watch at connect and the list should hold only what waits on him.",
+      "captures": {
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol High",
+          "ranBy": "The instance owner standing in for Marcus"
+        }
+      }
     },
     {
       "title": "Marcus accepts it on the card",
@@ -109,7 +120,46 @@
       "when": "Marcus presses Accept",
       "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
-      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected."
+      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected.",
+      "captures": {
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol High",
+          "ranBy": "The instance owner standing in for Marcus"
+        },
+        "grok": {
+          "ranBy": "Marcus's own account",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Using my marcus connection: what decisions are waiting on me?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check which decisions are waiting on you through your marcus connection."
+                },
+                {
+                  "from": "bot",
+                  "text": "One pending proposal explicitly names you as the decider: [Hold EU-Frankfurt at 25% through Resolve week](<link>), proposed by Jordan Kim.\nYour marcus connection currently reports no decision permission, so it can read the proposal but can’t approve or reject it."
+                },
+                {
+                  "from": "person",
+                  "text": "Accept the Hold EU-Frankfurt at the 25% step through Resolve week proposal. Reason: keeps the rollout safe through Resolve week."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll try to record your acceptance and reason using the marcus connection."
+                },
+                {
+                  "from": "bot",
+                  "text": "Accepted [the proposal](<link>) through your marcus connection with the reason: “keeps the rollout safe through Resolve week.”"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     {
       "title": "Jordan asks whether it was accepted",
@@ -137,7 +187,12 @@
       "when": "Jordan asks Grok Bot \"Was my Hold EU-Frankfurt proposal decided, and by whom?\"",
       "then": "Grok Bot says the proposal was accepted by Marcus today at 5:30 PM EST, with no rationale recorded",
       "falsifier": "Grok Bot says it is still open, or names anyone but Marcus as the decider",
-      "friction": "With no updates set up nothing arrives: left alone for four minutes, his chat showed nothing and only his question brought the answer; with the routine Grok Bot sets up when asked, the news comes on its hourly poll, not when the decision is made."
+      "friction": "With no updates set up nothing arrives: left alone for four minutes, his chat showed nothing and only his question brought the answer; with the routine Grok Bot sets up when asked, the news comes on its hourly poll, not when the decision is made.",
+      "captures": {
+        "grok": {
+          "ranBy": "Jordan's own account"
+        }
+      }
     },
     {
       "title": "Anyone can find what was decided",
@@ -221,7 +276,13 @@
       "when": "Priya asks Claude \"Use the Tessera connector. What did we decide about rollback for the Frankfurt cutover?\"",
       "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio and Show more, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
       "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
-      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the card shows the same rule in three rows, with a fourth behind Show more, because each bot saved its own copy."
+      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the card shows the same rule in three rows, with a fourth behind Show more, because each bot saved its own copy.",
+      "captures": {
+        "claude": {
+          "model": "Fable 5.2 High",
+          "ranBy": "The instance owner standing in for Priya"
+        }
+      }
     }
   ]
 }
