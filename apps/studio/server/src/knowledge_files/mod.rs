@@ -612,6 +612,39 @@ pub async fn execute_native(
     }
 }
 
+/// Native history reads use the same project, file and audience authority as
+/// knowledge reads; a published file need not also be linked to a thread.
+pub(crate) async fn native_history(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    file: Uuid,
+    revision: Option<Uuid>,
+) -> AppResult<Value> {
+    let args = json!({"id":file,"revision":revision});
+    let found = execute_native(state, context, "knowledge.get", &args).await?;
+    if let Some(revision) = revision {
+        let content = found["document"]["content"]
+            .as_str()
+            .ok_or(AppError::NotFound)?;
+        let body = okf::split(content)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| content.to_owned());
+        return Ok(
+            json!({"id":revision,"revision":revision,"documentId":file,"body":body,"content":content}),
+        );
+    }
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let mut history = studio::history(state, project, file, &Storage::configured()?).await?;
+    // Preserve the context endpoint's revision shape while reusing the owning
+    // history implementation, including its bounded publication window.
+    for entry in history.as_array_mut().ok_or(AppError::NotFound)? {
+        entry["id"] = entry["revision"].clone();
+        entry["createdAt"] = entry["at"].clone();
+    }
+    execute_native(state, context, "knowledge.get", &args).await?;
+    Ok(history)
+}
+
 /// Explicit storage injection lets live tests use the same publication boundary.
 pub async fn execute_with_storage(
     state: &AppState,
