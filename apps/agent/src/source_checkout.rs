@@ -257,13 +257,36 @@ async fn configure_checkout(directory: &Path, remote: &str, key: &str, base: &st
     Ok(())
 }
 
+/// One checkout at a time per sandbox. Each Our Git checkout prepares a provider
+/// profile and polls until the owner attaches it, all through the sandbox's few
+/// relay workers; parallel checkouts saturate them and later calls time out.
+static CHECKOUTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A relay or proxy that gave up before Studio answered (502-504). Checkout is
+/// idempotent, so the same request is retried instead of failing the tool call.
+fn transient(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|error| matches!(error.status.as_u16(), 502..=504))
+}
+
 pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
     let binding = minion::binding()?.context("This tool requires a Thread sandbox")?;
     let thread = binding.thread_id.context("Missing Thread ID")?;
     let args = serde_json::to_value(input)?;
+    let _serial = CHECKOUTS.lock().await;
+    let mut transient_retries = 0;
     // The existing owner reconciles provider attachment and publishes its receipt.
     for _ in 0..30 {
-        let result = client.execute("team.source.checkout", args.clone()).await?;
+        let result = match client.execute("team.source.checkout", args.clone()).await {
+            Ok(result) => result,
+            Err(error) if transient(&error) && transient_retries < 5 => {
+                transient_retries += 1;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if result["pending"] == true {
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
@@ -438,6 +461,25 @@ pub fn restore(args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_relay_timeouts_are_retried() {
+        let error = |status: u16| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "team.source.checkout".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+            }
+            .into()
+        };
+        for status in [502, 503, 504] {
+            assert!(super::transient(&error(status)), "{status}");
+        }
+        for status in [400, 403, 404, 409, 500] {
+            assert!(!super::transient(&error(status)), "{status}");
+        }
+        assert!(!super::transient(&anyhow::anyhow!("network")));
+    }
+
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
