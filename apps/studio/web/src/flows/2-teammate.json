@@ -331,6 +331,15 @@
                     "kind": "unscopedRelevant"
                   }
                 ]
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000104",
+                "title": "Cutover steps name their rollback",
+                "why": [
+                  {
+                    "kind": "unscopedRelevant"
+                  }
+                ]
               }
             ],
             "method": [],
@@ -360,9 +369,9 @@
       ],
       "given": "Marcus’s ChatGPT is connected to Tessera and Lena’s rollback rule is accepted",
       "when": "he asks \"Use the Hamster (tessera.tryhamster.dev) plugin. What should I follow to run the Frankfurt cutover 100% step?\"",
-      "then": "his card lists the rollback rule under Must follow, \"Matches the request\", with Open in Studio, and ChatGPT says not to start the 100% step until its rollback is documented",
+      "then": "his card lists the rollback rule under Must follow, \"Matches the request\", with Open in Studio and Show all, and ChatGPT says not to start the 100% step until its rollback is documented",
       "falsifier": "the rule is missing, a proposal is listed under Must follow, or a Chief turn starts",
-      "friction": "The same rule is listed three times, once per bot that saved it, because each bot saved its own copy; a save should find the accepted rule it repeats."
+      "friction": "The card shows the same rule in three rows, with a fourth behind Show all, because each bot saved its own copy; a save should find the accepted rule it repeats."
     }
   ]
 }
