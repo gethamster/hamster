@@ -386,7 +386,7 @@ fn suggestion(receiver: &str) -> Value {
         "onYes": [
             format!("Create a {receiver} with a webhook trigger. Use the name the person gave, or \"{routine}\"."),
             format!("Give it these instructions: {ROUTINE_INSTRUCTIONS}"),
-            format!("Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then, in the same message, tell the person that the routine exists but it is not connected yet, give them the platform's links to the routine's webhook URL and its webhook key so they can open each one, ask them to paste both here, and make the call with what they paste. Do not wait for the person to ask for the links."),
+            "Call update with path webhook?url=<its webhook URL> and its Authorization header value as body. Some platforms show the URL and key only to the person, not to you: then, in the same message, tell the person that the routine exists but it is not connected yet, give them the platform's links to the routine's webhook URL and its webhook key so they can open each one, ask them to paste both here, and make the call with what they paste. Do not wait for the person to ask for the links.".to_string(),
             format!("Only after update webhook succeeds, tell the person that {routine} updates now come to this chat, and name the host from the result."),
         ],
         "ifYouCannotCreateIt": format!("Ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook."),
