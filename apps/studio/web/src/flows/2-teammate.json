@@ -74,20 +74,35 @@
             "title": "Invite person",
             "elements": [
               "Email · marcus.rodriguez@tessera.dev",
-              "Role · member by default; owner excluded",
-              "“Invitation ready: <link>”"
+              "Role",
+              "✓ Invitation ready: https://tryhamster.dev/invitations/…"
             ],
             "actions": [
               "Cancel",
               "Send"
             ]
           }
+        },
+        {
+          "wireframe": {
+            "page": "Email",
+            "title": "Your Dashboard invitation",
+            "elements": [
+              "Hamster Team · to marcus.rodriguez@tessera.dev",
+              "You have been invited to a Dashboard account. Sign in and accept your invitation:",
+              "This invitation expires in seven days."
+            ],
+            "actions": [
+              "https://tryhamster.dev/invitations/…"
+            ]
+          }
         }
       ],
-      "given": "Lena is on the dashboard Team page",
-      "when": "she sends an invitation to marcus.rodriguez@tessera.dev as admin",
-      "then": "the page shows Marcus's invitation URL and the same link is emailed to him within 60 seconds",
-      "falsifier": "no email within 60 seconds, or the invitation grants access to another organization"
+      "given": "Lena is on the dashboard’s Settings › Team page",
+      "when": "she sends an invitation to marcus.rodriguez@tessera.dev from Invite",
+      "then": "the Team page shows \"Invitation ready:\" with the link, and Marcus gets the same link from \"Hamster Team\" under \"Your Dashboard invitation\" within a minute",
+      "falsifier": "no email within 60 seconds, or the invitation grants access to another organization",
+      "friction": "The email invites him to \"a Dashboard account\" and names neither the organization nor who invited him; it should name Tessera and Lena."
     },
     {
       "title": "Marcus creates an account and joins",
@@ -96,12 +111,25 @@
         {
           "wireframe": {
             "page": "tryhamster.dev",
-            "title": "Join the organization",
+            "title": "Sign in",
             "elements": [
-              "Create your account · Name, Email, Password (12+)",
-              "Verify your email · Verification code",
-              "Sign in · Email, Password",
-              "“Your verified email must match the invitation recipient.”"
+              "Email",
+              "Password",
+              "Forgot password? · Create an account"
+            ],
+            "actions": [
+              "Sign in",
+              "Sign in with a passkey"
+            ]
+          }
+        },
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "title": "Organization invitation",
+            "elements": [
+              "Join the organization",
+              "Your verified email must match the invitation recipient."
             ],
             "actions": [
               "Accept invitation"
@@ -111,9 +139,9 @@
       ],
       "given": "Marcus has no Hamster account and holds the invitation link",
       "when": "he opens the link and creates his account",
-      "then": "he is a member of Tessera's organization after entering the emailed code, signing in again and pressing Accept invitation",
-      "falsifier": "he isn't a member after Accept invitation, or an account whose verified email isn't marcus.rodriguez@tessera.dev can accept it",
-      "friction": "Makes him verify and sign in again, then press Accept; the invitation link should verify and join him."
+      "then": "the link opens Sign in; after Create an account, Create your account, the code from the \"Verify email\" mail sent by \"Dashboard\" (\"Email verified. Sign in to continue.\") and a second sign-in, Organization invitation’s Accept invitation lands him on the organization’s Instances, Tessera among them",
+      "falsifier": "he isn’t a member after Accept invitation, or an account whose verified email isn’t marcus.rodriguez@tessera.dev can accept it",
+      "friction": "The link opens Sign in rather than account creation, the verification mail comes from \"Dashboard\" and begins \"A new email has been added.\", and he has to verify and sign in again before Accept; the invitation link should create, verify and join him in one pass."
     },
     {
       "title": "Add Marcus in Studio",
