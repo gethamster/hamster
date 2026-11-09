@@ -26,7 +26,8 @@ Run the affected component's existing checks. `./scripts/check.sh` exposes the a
 Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To also share compiled dependencies across checkouts within a fixed disk budget, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md).
 
 For application development, follow [Studio's local guide](apps/studio/docs/local.md)
-and the [native agent guide](apps/agent/README.md). Current deployments use an
+and the [native agent guide](apps/agent/README.md). Foundry push setup is in
+[local development](apps/cli/README.md#local-development). Current deployments use an
 operator-selected host or tenant catalog with its matching artifacts and private
 configuration. See [deployment profiles](docs/deployment-profiles.md) and
 [local operations](docs/local.md).

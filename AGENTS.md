@@ -57,7 +57,8 @@ not every contributor edit.
 ## Relevant checks and local guidance
 
 Use the affected component’s existing check commands; `scripts/check.sh` is the
-aggregate local check. Foundry is the canonical Git upstream, and Dagger/Releases
+aggregate local check. Foundry is the canonical Git upstream
+([push setup](apps/cli/README.md#local-development)), and Dagger/Releases
 own build and release execution. GitHub remains a supported customer Source
 provider; GitHub Actions is not the contributor build path. Do not run all components locally for an unrelated bounded fix or
 guidance-only change. Preserve required CI and use its results without duplicate
