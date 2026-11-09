@@ -1090,6 +1090,36 @@ async fn linked_document_permissions(
     audience.audience = vec![w.owner, w.b.actor_id];
     let shared = execute_native(&w.state, &audience, "knowledge.get", &json!({"id":secret})).await;
     assert!(matches!(shared, Err(AppError::NotFound)), "{shared:?}");
+    let revision = w.head().await?;
+    for kind in ["document_revisions", "document_revision"] {
+        let history = crate::intelligence::workspace::execute(
+            &w.state,
+            &audience,
+            "workspace.context",
+            json!({"kind":kind,"id":public,"revision":revision}),
+        )
+        .await?;
+        if kind == "document_revisions" {
+            assert!(!history.as_array().unwrap().is_empty());
+            assert_eq!(history[0]["id"], history[0]["revision"]);
+        } else {
+            assert!(
+                history["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("publicneedle")
+            );
+            assert_eq!(history["documentId"], json!(public));
+        }
+        let private = crate::intelligence::workspace::execute(
+            &w.state,
+            &audience,
+            "workspace.context",
+            json!({"kind":kind,"id":secret,"revision":revision}),
+        )
+        .await;
+        assert!(matches!(private, Err(AppError::NotFound)), "{private:?}");
+    }
     let restored = execute_native(
         &w.state,
         member_context,
