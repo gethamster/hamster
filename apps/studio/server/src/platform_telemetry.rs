@@ -214,7 +214,11 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         .build()
         .ok()?;
     Some(tokio::spawn(async move {
-        let mut last_preference = Some(preference);
+        let mut last_preference = if preference.enabled {
+            Some(preference)
+        } else {
+            None
+        };
         loop {
             if run(&pool, &settings, &client, &mut last_preference)
                 .await
@@ -241,6 +245,15 @@ async fn run(
 ) -> Result<()> {
     let mut connection = pool.acquire().await?;
     connection.close_on_drop();
+    if let Some(modified) = last_preference
+        .as_ref()
+        .and_then(|preference| preference.modified)
+    {
+        sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start < $1")
+            .bind(DateTime::<Utc>::from(modified))
+            .execute(&mut *connection)
+            .await?;
+    }
     refresh_release().await;
     let mut enrolled = false;
     let mut retry = Instant::now();
