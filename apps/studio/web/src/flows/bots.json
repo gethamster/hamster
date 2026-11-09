@@ -21,6 +21,33 @@
       "label": "Can sign up via the account MCP"
     }
   ],
+  "platforms": [
+    {
+      "id": "chatgpt",
+      "label": "ChatGPT",
+      "bot": "ChatGPT"
+    },
+    {
+      "id": "chatgpt-work",
+      "label": "ChatGPT Work",
+      "bot": "ChatGPT"
+    },
+    {
+      "id": "chatgpt-dots",
+      "label": "ChatGPT dots",
+      "bot": "ChatGPT"
+    },
+    {
+      "id": "grok",
+      "label": "Grok Bot",
+      "bot": "Grok Bot"
+    },
+    {
+      "id": "claude",
+      "label": "Claude",
+      "bot": "Claude"
+    }
+  ],
   "bots": [
     {
       "name": "Grok Bot",

@@ -14,7 +14,7 @@ import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
   DONE_SCENARIO, SURFACES, VOCABULARY, gherkin,
-  indexHash, parseIndexHash, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
+  indexHash, parseIndexHash, type Bot, type Bots, type Capture, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type Platform, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
 
@@ -27,6 +27,8 @@ const FULL_HEIGHT = 640;
 /** A card's width: the inline default the hosts give it. */
 const CARD_WIDTH = 360;
 const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, ChatGPT: OpenAIGlyph };
+/** Where a bot is used, in bots.json's order: the switch offers each after "As cast". */
+const PLATFORMS = BOTS.platforms;
 type SetView = (patch: Partial<IndexView>) => void;
 
 /** The page's own appearance (Studio's `.dark` on <html>), handed to the cards as a host hands them its theme. */
@@ -82,10 +84,10 @@ function ChatText({ turn }: { turn: ChatTurn }) {
 
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
-function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
+function ScreenBody({ step, screen, bot = step.bot }: { step: FlowStep; screen: StepScreen; bot?: Bot }) {
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
+    <MessageBubble key={index} author={turn.from === "person" ? step.who : bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
   if ("missing" in screen) return <p className="mcp-index-missing">{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;
@@ -105,13 +107,38 @@ const inBot = (screen: StepScreen) => !("web" in screen) && !("wireframe" in scr
 
 /** A step's screens grouped by where the person sees them: everything in the bot is one conversation in one frame; a
  * page in the browser is a frame of its own. */
-function frames(step: FlowStep) {
-  return step.screens.reduce<StepScreen[][]>((all, screen) => {
+function frames(screens: StepScreen[]) {
+  return screens.reduce<StepScreen[][]>((all, screen) => {
     const last = all.at(-1);
     if (last && inBot(screen) && inBot(last[0])) last.push(screen);
     else all.push([screen]);
     return all;
   }, []);
+}
+
+/** What a step shows on a platform: as cast, its own screens; on a platform, a step where a bot acts shows that
+ * platform's capture, or says it hasn't been run there, and a step in a browser or Studio stays as it is. */
+function shown(step: FlowStep, platform?: Platform): { screens: StepScreen[]; bot?: Bot; capture?: Capture } {
+  if (!platform || !step.bot) return { screens: step.screens, bot: step.bot };
+  const capture = step.captures?.[platform.id];
+  if (!capture) return { screens: [{ missing: `This step hasn't been run on ${platform.label}.` }], bot: platform.bot };
+  return { screens: capture.screens ?? step.screens, bot: platform.bot, capture };
+}
+
+/** A quiet label on a flow whose people use different bots, naming them in step order. */
+function Shared({ flow }: { flow: Flow }) {
+  const bots = [...new Set(flow.steps.flatMap(step => step.bot ? [step.bot] : []))];
+  if (bots.length < 2) return null;
+  return <span className="mcp-index-shared">Shared across {bots.slice(0, -1).join(", ")} and {bots.at(-1)}</span>;
+}
+
+/** Flips every flow between its cast and each platform's live runs. */
+function PlatformSwitch({ value, set }: { value: string; set: SetView }) {
+  return <PageTabs ariaLabel="Platform" value={value} onChange={platform => set({ platform })}
+    items={[{ value: "", label: "As cast" }, ...PLATFORMS.map(platform => {
+      const Glyph = BOT_GLYPHS[platform.bot];
+      return { value: platform.id, label: <><Glyph size={14} aria-hidden />{platform.label}</> };
+    })]} />;
 }
 
 /** Where a frame is: Studio, or the page a wireframe names. A bot's frame has its mark in the gutter instead. */
@@ -129,7 +156,7 @@ function Scenario({ name, scenario, feature, heading = false, compact = false }:
 }) {
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
     {feature && <><dt>Feature:</dt>
-      <dd className="mcp-index-flow-heading"><h2 id={feature.headingId}>{feature.flow.title}</h2><CopyGherkin flow={feature.flow} /></dd>
+      <dd className="mcp-index-flow-heading"><h2 id={feature.headingId}>{feature.flow.title}</h2><CopyGherkin flow={feature.flow} /><Shared flow={feature.flow} /></dd>
       <dd className="mcp-index-description">{feature.flow.story}</dd></>}
     <dt>Scenario:</dt><dd>{heading ? <h3>{name}</h3> : name}</dd>
     <dt>Given</dt><dd>{scenario.given}</dd>
@@ -151,31 +178,39 @@ function CopyGherkin({ flow }: { flow: Flow }) {
 function Statement({ flow, headingId, brief = false }: { flow: Flow; headingId: string; brief?: boolean }) {
   if (!brief) return <Scenario name={DONE_SCENARIO} scenario={flow.done} feature={{ flow, headingId }} compact />;
   return <div className="mcp-index-statement">
-    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><CopyGherkin flow={flow} /></div>
+    <div className="mcp-index-flow-heading"><h2 id={headingId}>{flow.title}</h2><CopyGherkin flow={flow} /><Shared flow={flow} /></div>
     <p className="mcp-index-story">{flow.story}</p>
     <p className="mcp-index-done">Done when: {flow.done.then}</p>
   </div>;
 }
 
-/** Every flow on one canvas: its statement, then a lane of its steps' screens, small, left to right, scrolling inside
- * the lane. A step opens the step-through. */
-function FlowsCanvas({ set }: { set: SetView }) {
-  return <div className="mcp-index-canvas">{FLOWS.map(flow => <section key={flow.id} aria-labelledby={`flow-${flow.id}`}>
-    <Statement flow={flow} headingId={`flow-${flow.id}`} />
-    <ol className="mcp-index-lane" aria-label={`${flow.title} steps`}>{flow.steps.map((step, index) => <li key={step.title}>
-      <div className="mcp-index-tile"><div className="mcp-index-thumb" inert>{step.screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />)}</div></div>
-      <button type="button" className="mcp-index-thumb-open" aria-label={`${flow.title}, step ${index + 1}: ${step.title}`} onClick={() => set({ flow: flow.id, step: index + 1 })} />
-      <p className="mcp-index-caption"><span className="mcp-index-step-number">{index + 1}</span>{step.title}</p>
-      {index < flow.steps.length - 1 && <ChevronRight className="mcp-index-arrow" size={14} aria-hidden />}
-    </li>)}</ol>
-  </section>)}</div>;
+/** Every flow on one canvas, as cast or as run on one platform: its statement, then a lane of its steps' screens,
+ * small, left to right, scrolling inside the lane, each captioned with the bot it happens in. A step opens the
+ * step-through. */
+function FlowsCanvas({ platform, set }: { platform?: Platform; set: SetView }) {
+  return <div className="mcp-index-canvas">
+    <PlatformSwitch value={platform?.id ?? ""} set={set} />
+    {FLOWS.map(flow => <section key={flow.id} aria-labelledby={`flow-${flow.id}`}>
+      <Statement flow={flow} headingId={`flow-${flow.id}`} />
+      <ol className="mcp-index-lane" aria-label={`${flow.title} steps`}>{flow.steps.map((step, index) => {
+        const { screens, bot } = shown(step, platform);
+        return <li key={step.title}>
+          <div className="mcp-index-tile"><div className="mcp-index-thumb" inert>{screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} bot={bot} />)}</div></div>
+          <button type="button" className="mcp-index-thumb-open" aria-label={`${flow.title}, step ${index + 1}: ${step.title}`} onClick={() => set({ flow: flow.id, step: index + 1 })} />
+          <p className="mcp-index-caption"><span className="mcp-index-step-number">{index + 1}</span><BotMark bot={bot} />{step.title}</p>
+          {index < flow.steps.length - 1 && <ChevronRight className="mcp-index-arrow" size={14} aria-hidden />}
+        </li>;
+      })}</ol>
+    </section>)}
+  </div>;
 }
 
 /** One flow, one step at a time, with the flow's statement and the step arrows pinned above: each step's screens at
  * their real size beside its title and scenario. The arrows or the arrow keys move between steps. */
-function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
+function StepThrough({ view, platform, set }: { view: IndexView; platform?: Platform; set: SetView }) {
   const flow = FLOWS.find(item => item.id === view.flow)!;
   const step = flow.steps[view.step - 1];
+  const { screens, bot, capture } = shown(step, platform);
   const go = (to: number) => { if (to >= 1 && to <= flow.steps.length) set({ step: to }); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -196,15 +231,17 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
         <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step === flow.steps.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
       </div>
     </div>
+    <PlatformSwitch value={platform?.id ?? ""} set={set} />
     <article className="mcp-index-step" aria-label={step.title}>
-      <div className="mcp-index-screens">{frames(step).map((screens, index) => {
-        const body = screens.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} />);
-        return inBot(screens[0])
-          ? <figure key={index} className="mcp-index-surface" data-mark><BotMark bot={step.bot} /><div className="mcp-index-surface-body">{body}</div></figure>
-          : <figure key={index} className="mcp-index-surface"><PageLabel screen={screens[0]} />{body}</figure>;
+      <div className="mcp-index-screens">{frames(screens).map((group, index) => {
+        const body = group.map((screen, at) => <ScreenBody key={at} step={step} screen={screen} bot={bot} />);
+        return inBot(group[0])
+          ? <figure key={index} className="mcp-index-surface" data-mark><BotMark bot={bot} /><div className="mcp-index-surface-body">{body}</div></figure>
+          : <figure key={index} className="mcp-index-surface"><PageLabel screen={group[0]} />{body}</figure>;
       })}</div>
       <div className="mcp-index-step-text">
         <Scenario name={step.title} scenario={step} heading />
+        {platform && capture && <p className="mcp-index-capture">Run on {platform.label}{capture.model && ` · ${capture.model}`} · {capture.ranBy}</p>}
         {step.friction && <p className="mcp-index-friction"><span>Friction</span> {step.friction}</p>}
       </div>
     </article>
@@ -252,6 +289,7 @@ export function McpAppsIndex() {
   }, []);
   if (!view) return null;
   const flow = FLOWS.find(item => item.id === view.flow);
+  const platform = PLATFORMS.find(item => item.id === view.platform);
   const set: SetView = patch => {
     const next = { ...view, ...patch };
     setView(next);
@@ -261,8 +299,8 @@ export function McpAppsIndex() {
     <PageHeader title="Flows and components" actions={<Button variant="ghost" onClick={() => { window.location.hash = ""; }}>Back to workspace</Button>} />
     <PageTabs variant="tabs" ariaLabel="Index" value={view.tab} onChange={tab => set({ tab })}
       items={[{ value: "flows", label: "Flows" }, { value: "components", label: "Components" }]}>
-      {view.tab === "flows" ? flow ? <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} set={set} />
-        : <FlowsCanvas set={set} /> : <div className="mcp-index-components">
+      {view.tab === "flows" ? flow ? <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} platform={platform} set={set} />
+        : <FlowsCanvas platform={platform} set={set} /> : <div className="mcp-index-components">
         <PageTabs ariaLabel="Components" value={view.sub} onChange={sub => set({ sub })} items={[{ value: "web", label: "Web" }, { value: "mcp", label: "MCP" }]} />
         {view.sub === "web" ? <WebCanvas /> : <McpCanvas />}
       </div>}

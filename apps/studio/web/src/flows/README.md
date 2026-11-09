@@ -1,6 +1,6 @@
 # Flows
 
-The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the bot capability table. The page reads every file here, so adding or editing a flow needs no code.
+The user journeys `#dev/components` shows, one JSON file per flow, named `<order>-<id>.json`. `bots.json` is the bot capability table and the list of platforms each bot is used on (`platforms`: `{ id, label, bot }`, ChatGPT three times, as a normal chat, Work and dots). The page reads every file here, so adding or editing a flow needs no code.
 
 Each flow is a Gherkin (BDD) journey, stored as JSON fields: a Feature (the flow's `title`, with its `story` as the description), then Given-When-Then scenarios. A scenario is `{ given, when, then, falsifier }`: the starting state, the one action, the observable outcome, and what would prove it false, which the copied `.feature` carries as a `# Falsifier:` comment. The page renders every flow as Gherkin and copies it as a `.feature` (`gherkin` in `../mcp-apps-index.mjs`); `npm test` checks that each copies as valid Gherkin.
 
@@ -10,7 +10,7 @@ A flow is `{ id, title, story, done, steps }`:
 - `story` is one line: who does what, and where.
 - `done` is the scenario the whole flow must make true. The canvas shows it above the flow's steps; the step-through pins its Then as "Done when".
 
-A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction? }`:
+A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction?, captures? }`:
 
 - `bot` is `Grok Bot`, `Claude` or `ChatGPT`. Leave it out when the person is in a browser.
 - `who` names the person taking the step; their chat turns carry it as their accessible name.
@@ -22,6 +22,9 @@ A step is `{ title, who, bot?, screens, given, when, then, falsifier, friction? 
   - `{ "missing": "The one sentence that must be true." }`.
 - `given`, `when`, `then` and `falsifier` are the step's one scenario, one line each.
 - `friction` is one sentence naming a real gap in the journey and its fix. Leave it out otherwise. It is our note on the journey, shown under the scenario and never in the copied Gherkin.
+- `captures` holds the step as run live on each platform, keyed by a platform `id` from `bots.json`: `{ screens?, model?, ranBy }`. `screens` are what that run showed, by the same rules as the step's own; leave them out when the step's own screens are that run. `model` is the model label the platform showed, when the capture shows one. `ranBy` says who ran it: the persona's own account, or the instance owner standing in. Only a step a bot acts in has captures.
+
+The page's platform switch shows the flows as cast, or each step a bot acts in as run on one platform: its capture, or a note that it hasn't been run there. Steps in a browser or Studio stay as cast. A flow whose people use more than one bot says so beside its title. The copied Gherkin is always the flow as cast.
 
 A step that has been run live shows what the run observed, verbatim: the bot's words, the card or page text, and its Given, When and Then. A step not yet run live is derived from the code, and a live run replaces it once it reaches that step. `bots.json` records what each host did in the latest live run.
 

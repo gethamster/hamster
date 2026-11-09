@@ -12,12 +12,15 @@ const FILES = readdirSync(new URL("./flows/", import.meta.url)).filter(name => n
 const FLOWS = FILES.map(flowFile);
 const BOTS = flowFile("bots.json");
 
-test("Flows is the default and shows every flow; a link restores a flow's step or a Components canvas", () => {
-  assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1 });
-  for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?view=web", "#dev/components?view=mcp"]) {
+test("Flows is the default and shows every flow; a link restores a flow's step, its platform or a Components canvas", () => {
+  assert.deepEqual(parseIndexHash("#dev/components"), { tab: "flows", sub: "web", flow: "", step: 1, platform: "" });
+  for (const hash of ["#dev/components", "#dev/components?flow=ship", "#dev/components?flow=ship&step=4", "#dev/components?platform=claude",
+    "#dev/components?flow=decide&step=3&platform=chatgpt-work", "#dev/components?view=web", "#dev/components?view=mcp"]) {
     assert.equal(indexHash(parseIndexHash(hash)), hash);
   }
-  assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1 });
+  assert.deepEqual(parseIndexHash("#dev/components?view=mcp"), { tab: "components", sub: "mcp", flow: "", step: 1, platform: "" });
+  // Moving between steps keeps the platform.
+  assert.equal(indexHash({ ...parseIndexHash("#dev/components?flow=decide&platform=grok"), step: 2 }), "#dev/components?flow=decide&step=2&platform=grok");
 });
 
 test("unknown values fall back instead of breaking the page", () => {
@@ -38,7 +41,7 @@ test("every flow file is a story, a done-when and its steps, named for its order
     for (const part of ["given", "when", "then", "falsifier"]) assert.ok(flow.done[part]?.trim(), `${flow.id}: done ${part}`);
     for (const step of flow.steps) {
       // A step is its screens and one scenario: Given, one When, Then and one falsifier.
-      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction"].includes(key));
+      const extra = Object.keys(step).filter(key => !["title", "who", "bot", "screens", "given", "when", "then", "falsifier", "friction", "captures"].includes(key));
       assert.deepEqual(extra, [], `${flow.id}: ${step.title}`);
     }
   }
@@ -66,28 +69,56 @@ test("every state's fixtures exist", () => {
   }
 });
 
-test("every step's screens resolve: a real card and the copy put over it, a Studio web screen, a chat, a wireframe or what's missing", () => {
+test("every step's screens resolve, as cast and as captured: a real card and the copy put over it, a Studio web screen, a chat, a wireframe or what's missing", () => {
   // The web screens are components (McpAppsIndexWeb.tsx WEB_SCREENS); a step names one by its key.
   const webScreens = readFileSync(new URL("./McpAppsIndexWeb.tsx", import.meta.url), "utf8");
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
-      const where = `${flow.id}: ${step.title}`;
-      assert.ok(step.screens.length >= 1 && step.screens.length <= 2, `${where}: one screen, or two stacked`);
-      for (const screen of step.screens) {
-        assert.equal(["card", "web", "chat", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
-        if (screen.card) {
-          const [surfaceId, stateId] = screen.card.split("/");
-          const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
-          assert.ok(state, `${where}: ${screen.card}`);
-          // The card puts the copy over its fixture by path, and refuses a path that names nothing.
-          assert.doesNotThrow(() => putOver(fixture(state.result).structuredContent, screen.data ?? {}, state.result), where);
+      const shows = [[`${flow.id}: ${step.title}`, step.screens],
+        ...Object.entries(step.captures ?? {}).filter(([, capture]) => capture.screens).map(([id, capture]) => [`${flow.id}: ${step.title} on ${id}`, capture.screens])];
+      for (const [where, screens] of shows) {
+        assert.ok(screens.length >= 1 && screens.length <= 2, `${where}: one screen, or two stacked`);
+        for (const screen of screens) {
+          assert.equal(["card", "web", "chat", "wireframe", "missing"].filter(key => key in screen).length, 1, `${where} shows one thing`);
+          if (screen.card) {
+            const [surfaceId, stateId] = screen.card.split("/");
+            const state = SURFACES.find(item => item.id === surfaceId)?.states.find(item => item.id === stateId);
+            assert.ok(state, `${where}: ${screen.card}`);
+            // The card puts the copy over its fixture by path, and refuses a path that names nothing.
+            assert.doesNotThrow(() => putOver(fixture(state.result).structuredContent, screen.data ?? {}, state.result), where);
+          }
+          if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
+          if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
+          if (screen.wireframe) assert.ok(screen.wireframe.page && typeof screen.wireframe.title === "string" && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
+          if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
+          // A bot's own screens need the bot.
+          if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);
         }
-        if (screen.web) assert.ok(webScreens.includes(`"${screen.web}": data =>`), `${where}: no web screen ${screen.web}`);
-        if (screen.chat) assert.ok(screen.chat.length && screen.chat.every(turn => ["person", "bot"].includes(turn.from) && turn.text), where);
-        if (screen.wireframe) assert.ok(screen.wireframe.page && typeof screen.wireframe.title === "string" && screen.wireframe.elements.length && screen.wireframe.actions.length, where);
-        if ("missing" in screen) assert.match(screen.missing, /^[A-Z“].+\.$/, `${where}: say what must be true, in one sentence`);
-        // A bot's own screens need the bot.
-        if (screen.card || screen.chat) assert.ok(step.bot, `${where}: name the bot`);
+      }
+    }
+  }
+});
+
+test("a step's captures are live runs on the platforms bots.json lists, each saying who ran it", () => {
+  const ids = BOTS.platforms.map(platform => platform.id);
+  assert.equal(new Set(ids).size, ids.length, "one entry per platform");
+  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "ChatGPT"].includes(platform.bot), platform.id);
+  for (const flow of FLOWS) {
+    for (const step of flow.steps) {
+      if (!step.captures) continue;
+      const where = `${flow.id}: ${step.title}`;
+      // Only a step in a bot runs on a platform; a page in a browser or Studio is the same everywhere.
+      assert.ok(step.bot, `${where}: captures on a step no bot acts in`);
+      for (const [id, capture] of Object.entries(step.captures)) {
+        const platform = BOTS.platforms.find(item => item.id === id);
+        assert.ok(platform, `${where}: no platform ${id}`);
+        assert.deepEqual(Object.keys(capture).filter(key => !["screens", "model", "ranBy"].includes(key)), [], `${where} on ${id}`);
+        assert.ok(typeof capture.ranBy === "string" && capture.ranBy.trim(), `${where} on ${id}: say who ran it`);
+        assert.ok(capture.model === undefined || (typeof capture.model === "string" && capture.model.trim()), `${where} on ${id}: model`);
+        // A capture without screens is the step's own screens, so it can only be in the step's own bot.
+        if (!capture.screens) assert.equal(platform.bot, step.bot, `${where} on ${id}: its own screens are a ${step.bot} run`);
+        // Not seen is the page's own note, never a capture.
+        assert.ok(!capture.screens?.some(screen => "missing" in screen), `${where} on ${id}: a capture holds what was seen`);
       }
     }
   }
@@ -114,6 +145,8 @@ test("each flow copies as a valid Gherkin feature: a Feature, then scenarios of 
     assert.deepEqual(names, [DONE_SCENARIO, ...flow.steps.map(step => step.title)], flow.id);
     // Friction is our note on the journey, never part of the Gherkin an agent is handed.
     for (const step of flow.steps) assert.ok(!step.friction || !gherkin(flow).includes(step.friction), `${flow.id}: ${step.title}: friction in the Gherkin`);
+    // The Gherkin is the flow as cast, the same whichever platform the page shows.
+    assert.equal(gherkin(flow), gherkin({ ...flow, steps: flow.steps.map(({ captures, ...step }) => step) }), `${flow.id}: captures in the Gherkin`);
   }
 });
 

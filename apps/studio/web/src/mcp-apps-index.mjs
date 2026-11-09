@@ -115,7 +115,9 @@ export const SURFACES = [
 /**
  * The view a hash names, or null when the hash isn't the index's. The Flows tab is the default and shows every flow;
  * `?flow=…&step=…` steps through one (the step counted from 1; the page falls back to every flow for an id no file
- * has, and to step 1 past the last). `?view=web` and `?view=mcp` are the Components tab's two canvases.
+ * has, and to step 1 past the last), and `platform=…` shows the flows as run on one platform (the page falls back to
+ * the flows as cast for an id bots.json doesn't list). `?view=web` and `?view=mcp` are the Components tab's two
+ * canvases.
  */
 export function parseIndexHash(hash) {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -124,16 +126,19 @@ export function parseIndexHash(hash) {
   const named = params.get("view");
   const step = Number(params.get("step"));
   return { tab: named === "web" || named === "mcp" ? "components" : "flows", sub: named === "mcp" ? "mcp" : "web",
-    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1 };
+    flow: params.get("flow") ?? "", step: Number.isInteger(step) && step >= 1 ? step : 1, platform: params.get("platform") ?? "" };
 }
 
 /** The hash for a view, leaving out every default, so a shared link is as short as it can be. */
 export function indexHash(view) {
   const params = new URLSearchParams();
   if (view.tab === "components") params.set("view", view.sub);
-  else if (view.flow) {
-    params.set("flow", view.flow);
-    if (view.step !== 1) params.set("step", String(view.step));
+  else {
+    if (view.flow) {
+      params.set("flow", view.flow);
+      if (view.step !== 1) params.set("step", String(view.step));
+    }
+    if (view.platform) params.set("platform", view.platform);
   }
   const query = params.toString();
   return `#dev/components${query ? `?${query}` : ""}`;

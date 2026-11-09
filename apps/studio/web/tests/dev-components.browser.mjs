@@ -137,6 +137,42 @@ try {
   }
   console.log('PASS: every step’s screens render: cards, Studio web screens, chats, wireframes and missing screens');
 
+  // The platform switch: every step a bot acts in shows that platform's capture or says it hasn't been run there, a
+  // step in a browser or Studio stays as cast, and the choice stays in the link as the steps move.
+  const BOTS = JSON.parse(readFileSync(new URL('bots.json', flowsDir), 'utf8'));
+  const firstLine = screens => screens.find(screen => screen.chat)?.chat[0].text.replace(/\*\*|`/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1');
+  for (const each of FLOWS) {
+    const bots = new Set(each.steps.map(step => step.bot).filter(Boolean));
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
+    const shared = page.getByRole('region', { name: each.title, exact: true }).locator('.mcp-index-shared');
+    assert.equal(await shared.count(), bots.size > 1 ? 1 : 0, `${each.id}: shared across bots`);
+  }
+  for (const platform of BOTS.platforms) {
+    const each = FLOWS.find(item => item.id === 'decide');
+    await page.goto(`${server.resolvedUrls.local[0]}#dev/components?flow=${each.id}`);
+    const region = page.getByRole('region', { name: each.title, exact: true });
+    await region.getByRole('button', { name: platform.label, exact: true }).click();
+    assert.equal(await region.getByRole('button', { name: platform.label, exact: true }).getAttribute('aria-pressed'), 'true');
+    for (const [index, step] of each.steps.entries()) {
+      if (index) await page.keyboard.press('ArrowRight');
+      assert.match(page.url(), new RegExp(`platform=${platform.id}$`), `${each.id} ${index + 1}: the platform stays`);
+      const article = region.getByRole('article', { name: step.title, exact: true });
+      await article.waitFor();
+      const capture = step.captures?.[platform.id];
+      const note = article.getByText(`This step hasn't been run on ${platform.label}.`, { exact: true });
+      if (!step.bot) assert.equal(await note.count(), 0, `${each.id}: ${step.title} has no bot`);
+      else if (!capture) await note.waitFor();
+      else {
+        const line = firstLine(capture.screens ?? step.screens);
+        if (line) await article.getByText(line, { exact: true }).first().waitFor();
+        await article.getByText(new RegExp(`^Run on ${platform.label}`)).waitFor();
+      }
+    }
+  }
+  await page.getByRole('button', { name: 'As cast', exact: true }).click();
+  assert.doesNotMatch(page.url(), /platform=/);
+  console.log('PASS: the platform switch shows each platform’s capture or that it wasn’t run there, and keeps the choice in the link');
+
   await page.getByRole('button', { name: 'All flows', exact: true }).click();
   await page.getByRole('region', { name: FLOWS[0].title, exact: true }).waitFor();
   assert.match(page.url(), /#dev\/components$/);

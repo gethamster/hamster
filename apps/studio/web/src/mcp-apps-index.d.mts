@@ -22,8 +22,10 @@ export const SURFACES: Surface[];
 
 /** The shape of src/flows/*.json (one flow per file) and src/flows/bots.json; see src/flows/README.md. */
 export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
+/** A place a bot is used: ChatGPT has three (a normal chat, Work, dots), the others one each. */
+export type Platform = { id: string; label: string; bot: Bot };
 /** `name` may cover more than one bot on the same layer ("ChatGPT / Codex"); `note` is the evidence. */
-export type Bots = { capabilities: { id: string; label: string }[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
+export type Bots = { capabilities: { id: string; label: string }[]; platforms: Platform[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
 /** A page outside Studio, or not built yet: where it lives, its title ("" when it shows none), its fields and lines,
  * and its buttons. */
 export type Wireframe = { page: string; title: string; pill?: string; elements: string[]; actions: string[] };
@@ -35,6 +37,9 @@ export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[
 export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
 /** A Gherkin scenario: the starting state, the one action, the observable outcome, and what would prove it false. */
 export type Scenario = { given: string; when: string; then: string; falsifier: string };
+/** One live run of a step on one platform: its screens as captured (none when the step's own screens are that run),
+ * the model label the platform showed, when the capture shows one, and who ran it. */
+export type Capture = { screens?: StepScreen[]; model?: string; ranBy: string };
 export type FlowStep = Scenario & {
   title: string;
   who: string;
@@ -44,6 +49,8 @@ export type FlowStep = Scenario & {
   screens: StepScreen[];
   /** A real gap, in one sentence: the problem and the fix. */
   friction?: string;
+  /** The step as run live on each platform, by platform id. */
+  captures?: Record<string, Capture>;
 };
 /** A flow as a Gherkin Feature: the story in one line, the scenario the whole flow must make true (`done`), then a
  * scenario per step. */
@@ -56,6 +63,8 @@ export type IndexView = {
   sub: "web" | "mcp";
   flow: string;
   step: number;
+  /** A platform id, or "" for the flows as cast. */
+  platform: string;
 };
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;
