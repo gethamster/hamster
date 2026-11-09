@@ -347,6 +347,18 @@
             },
             {
               "from": "bot",
+              "text": "**Would you like Tessera updates in this chat?**",
+              "options": [
+                "A  Yes, keep me updated",
+                "B  Not now"
+              ]
+            },
+            {
+              "from": "person",
+              "text": "Yes, keep me updated"
+            },
+            {
+              "from": "bot",
               "text": "Created routine ⏱ Studio updates"
             },
             {
@@ -373,10 +385,10 @@
         }
       ],
       "given": "Lena's Grok Bot is connected with no webhook, and it hasn't offered updates",
-      "when": "she asks \"Can I get Hamster updates in this chat?\" and pastes the routine's webhook URL and key into Settings → Agents, then presses Test and save",
+      "when": "she asks \"Can I get Hamster updates in this chat?\", chooses Yes, keep me updated, and pastes the routine's webhook URL and key into Settings → Agents, then presses Test and save",
       "then": "Grok Bot creates its own \"Studio updates\" routine, and Studio says \"Test event accepted by api2.cursor.sh. Studio will send events here.\"",
       "falsifier": "the test event fails, or the routine gets no events after she saves its URL and key",
-      "friction": "Grok Bot doesn't offer updates, so Lena has to ask and then paste the routine's URL and key into Studio herself; Grok Bot should offer updates and connect its own routine."
+      "friction": "Grok Bot offers updates only after Lena asks, and then she has to paste the routine's URL and key into Studio herself; Grok Bot should offer updates unasked and connect its own routine."
     },
     {
       "title": "Save Tessera's first rule",
