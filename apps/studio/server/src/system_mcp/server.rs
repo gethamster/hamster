@@ -609,7 +609,7 @@ impl SystemMcp {
         }
     }
 
-    /// GitHub connect, a Claude or Codex sign-in, and creating a project: the member's own
+    /// GitHub connect, a Claude, Codex or Cursor sign-in, and creating a project: the member's own
     /// authority, audited as an agent operation (`setup.rs`).
     async fn setup(
         &self,

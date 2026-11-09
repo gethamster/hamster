@@ -160,7 +160,7 @@ async fn start(
     Ok(routes::response(open(state, user, request).await?))
 }
 
-/// Starts Claude or Codex sign-in for the member an agent grant already authenticated.
+/// Starts Claude, Codex or Cursor sign-in for the member an agent grant already authenticated.
 pub(crate) async fn start_for_member(
     state: &AppState,
     actor: Uuid,
@@ -169,7 +169,8 @@ pub(crate) async fn start_for_member(
     let (library_id, name) = match which.trim() {
         "claude" | "claude-code" => ("claude-code", "Claude"),
         "codex" => ("codex", "Codex"),
-        _ => return Err(AppError::Invalid("Say claude or codex.".into())),
+        "cursor" => ("cursor", "Cursor"),
+        _ => return Err(AppError::Invalid("Say claude, codex or cursor.".into())),
     };
     open(
         state.clone(),
@@ -612,7 +613,13 @@ async fn finish_native(
     };
     *phase = next;
     drop(phase);
-    if matches!(attempt.request.library_id.as_str(), "claude-code" | "codex") {
+    let provider = match attempt.request.library_id.as_str() {
+        "claude-code" => Some("Claude Code"),
+        "codex" => Some("Codex"),
+        "cursor" => Some("Cursor"),
+        _ => None,
+    };
+    if let Some(provider) = provider {
         crate::system_mcp::setup::notify(
             &state,
             attempt.user.user_id,
@@ -622,11 +629,6 @@ async fn finish_native(
         )
         .await;
         if ok {
-            let provider = if attempt.request.library_id == "codex" {
-                "Codex"
-            } else {
-                "Claude Code"
-            };
             crate::team_work::resume::after_subscription(&state, attempt.user.user_id, provider)
                 .await;
         }

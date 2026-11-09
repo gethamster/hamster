@@ -1,5 +1,5 @@
-//! Setup an agent can do itself: connect GitHub installations, start a Claude or Codex
-//! sign-in and take the pasted code, and create a project. Browser steps that Studio
+//! Setup an agent can do itself: connect GitHub installations, start a Claude, Codex or
+//! Cursor sign-in and take the pasted code, and create a project. Browser steps that Studio
 //! cannot finish post `setup.updated` to this member's agent webhook when one is connected.
 use crate::{
     AppState,
