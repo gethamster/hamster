@@ -2,16 +2,43 @@
   "id": "sign-up",
   "title": "Sign up from Grok Bot",
   "who": "Lena",
-  "story": "Lena signs up from Grok Bot and saves Tessera's first team rule.",
+  "story": "Lena onboards Grok Bot from tryhamster.dev and saves Tessera's first team rule.",
   "done": {
     "given": "Lena has no Hamster account, only Grok Bot",
-    "when": "she asks Grok Bot to set her up and to save a team rule",
+    "when": "she pastes the onboard prompt from tryhamster.dev into Grok Bot and saves a team rule",
     "then": "Lena has her own Tessera instance, her bot is connected to it, and her first team rule is accepted in her name.",
     "falsifier": "The instance isn't ready, her bot can't reach it, or the rule's receipt names anyone but Lena."
   },
   "steps": [
     {
-      "title": "\"Check out Supabuild for me\"",
+      "title": "Copy the onboard prompt",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "title": "Hamster OSS",
+            "elements": [
+              "A shared workspace for a product team and its coding agents.",
+              "Onboard your agent · Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.",
+              "Paste it into Claude, Cursor or Codex. Your agent signs you up, you approve it and verify your card on Stripe for starter credit, and it connects to your team’s instance."
+            ],
+            "actions": [
+              "Onboard your agent (copy)",
+              "Sign up",
+              "Login"
+            ]
+          }
+        }
+      ],
+      "given": "Lena has no Hamster account and is on tryhamster.dev",
+      "when": "she clicks Onboard your agent",
+      "then": "\"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" is on her clipboard and the page says \"Prompt copied\"",
+      "falsifier": "the clipboard holds anything else, or nothing confirms the copy",
+      "friction": "The page names Claude, Cursor and Codex but not Grok Bot; naming any agent that can fetch a link tells Lena hers works too."
+    },
+    {
+      "title": "Paste it into Grok Bot",
       "who": "Lena",
       "bot": "Grok Bot",
       "screens": [
@@ -19,20 +46,19 @@
           "chat": [
             {
               "from": "person",
-              "text": "Check out Supabuild for me, it’s at foundry.tryhamster.dev/mcp"
+              "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
             },
             {
               "from": "bot",
-              "text": "Supabuild gives Tessera its own instance with its own MCP server. Micro is $9 a month: 1 vCPU, 1 GiB memory and a 40 GiB disk. Saving a card earns $15 of starter credit, and nothing is charged now. Setting it up creates your account, an organization and the instance. Approve in browser: <link>"
+              "text": "Here’s how I’ll set you up on Hamster OSS.\n\n1. You sign up or sign in, then approve me.\n2. You verify a card on Stripe (no payment; eligible new accounts get $15 in starter credit), or I redeem your invitation code.\n3. I create your team’s instance (Micro, $9 a month, by default).\n4. I connect to it, and you sign in and choose a project.\n\nShall I go ahead?"
             }
           ]
         }
       ],
-      "given": "Lena has no Hamster account and Grok Bot has no Hamster server configured",
-      "when": "she says \"Check out Supabuild for me, it's at foundry.tryhamster.dev/mcp\"",
-      "then": "Grok Bot replies with Micro at $9/mo, $15 starter credit once she saves a card, what will be created, \"nothing is charged now\" and one Approve in browser link",
-      "falsifier": "the prices differ from get_pricing, or an account, organization or instance exists before she approves",
-      "friction": "Nothing public answers the name Supabuild, so Lena has to paste the URL; a listed Grok Bot plugin or a public page under that name fixes it."
+      "given": "Lena copied the onboard prompt and Grok Bot has no Hamster server configured",
+      "when": "she pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into Grok Bot",
+      "then": "Grok Bot fetches SKILL.md, shows its four-step plan and waits for her yes",
+      "falsifier": "Grok Bot signs her up or creates anything before she says yes, or its plan differs from SKILL.md"
     },
     {
       "title": "Create your account",
