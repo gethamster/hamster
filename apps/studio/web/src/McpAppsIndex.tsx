@@ -137,8 +137,8 @@ function FlowsCanvas({ set }: { set: SetView }) {
   </section>)}</div>;
 }
 
-/** One flow, one step at a time, with the flow's statement pinned above: each step's screens at their real size beside
- * its title and scenario. The arrows beside the title or the arrow keys move between steps. */
+/** One flow, one step at a time, with the flow's statement and the step arrows pinned above: each step's screens at
+ * their real size beside its title and scenario. The arrows or the arrow keys move between steps. */
 function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
   const flow = FLOWS.find(item => item.id === view.flow)!;
   const step = flow.steps[view.step - 1];
@@ -154,7 +154,14 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
   });
   return <section className="mcp-index-flow" aria-labelledby="mcp-index-flow-title">
     <Button variant="ghost" size="sm" onClick={() => set({ flow: "", step: 1 })}><ChevronLeft />All flows</Button>
-    <div className="mcp-index-pinned"><Statement flow={flow} headingId="mcp-index-flow-title" brief /></div>
+    <div className="mcp-index-pinned">
+      <Statement flow={flow} headingId="mcp-index-flow-title" brief />
+      <div className="mcp-index-stepper">
+        <Button variant="ghost" size="icon-sm" aria-label="Previous step" disabled={view.step === 1} onClick={() => go(view.step - 1)}><ChevronLeft /></Button>
+        <span>{view.step} of {flow.steps.length}</span>
+        <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step === flow.steps.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
+      </div>
+    </div>
     <article className="mcp-index-step" aria-label={step.title}>
       <div className="mcp-index-screens">{frames(step).map((screens, index) => {
         const mark = !("web" in screens[0]) && !("wireframe" in screens[0]) && !inChatMark(screens);
@@ -165,14 +172,7 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
         </figure>;
       })}</div>
       <div className="mcp-index-step-text">
-        <div className="mcp-index-step-heading">
-          <h3>{step.title}</h3>
-          <div className="mcp-index-stepper">
-            <Button variant="ghost" size="icon-sm" aria-label="Previous step" disabled={view.step === 1} onClick={() => go(view.step - 1)}><ChevronLeft /></Button>
-            <span>{view.step} of {flow.steps.length}</span>
-            <Button variant="ghost" size="icon-sm" aria-label="Next step" disabled={view.step === flow.steps.length} onClick={() => go(view.step + 1)}><ChevronRight /></Button>
-          </div>
-        </div>
+        <h3>{step.title}</h3>
         <Scenario scenario={step} friction={step.friction} />
       </div>
     </article>
@@ -235,10 +235,10 @@ export function McpAppsIndex() {
     <PageTabs variant="tabs" ariaLabel="Index" value={view.tab} onChange={tab => set({ tab })}
       items={[{ value: "flows", label: "Flows" }, { value: "components", label: "Components" }]}>
       {view.tab === "flows" ? flow ? <StepThrough view={{ ...view, step: view.step <= flow.steps.length ? view.step : 1 }} set={set} />
-        : <FlowsCanvas set={set} /> : <>
+        : <FlowsCanvas set={set} /> : <div className="mcp-index-components">
         <PageTabs ariaLabel="Components" value={view.sub} onChange={sub => set({ sub })} items={[{ value: "web", label: "Web" }, { value: "mcp", label: "MCP" }]} />
         {view.sub === "web" ? <WebCanvas /> : <McpCanvas />}
-      </>}
+      </div>}
     </PageTabs>
   </PageContent></PageShell></div>;
 }

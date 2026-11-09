@@ -149,12 +149,17 @@
   cursor: pointer;
 }
 
-/* The step-through: the flow's statement pinned while stepping; below it the step's screens at their real size, and
-   beside them from 1280 up (below them under it) the step's title, its place in the flow and its scenario. */
+/* The step-through: the flow's statement and the step arrows pinned while stepping, the arrows always in one place at
+   the bar's end; below it the step's screens at their real size, and beside them from 1280 up (below them under it)
+   the step's title and scenario. A Studio page takes the whole row, its scenario below. */
 .mcp-index-pinned {
   position: sticky;
   top: 0;
   z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-6);
   justify-self: stretch;
   padding: var(--space-3) 0;
   background: var(--background);
@@ -171,16 +176,14 @@
     align-items: start;
     column-gap: var(--space-8);
   }
+  .mcp-index-step:has(.mcp-index-web-screen) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .mcp-index-step-text {
+  justify-self: stretch;
   justify-items: stretch;
   gap: var(--space-4);
-}
-.mcp-index-step-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
 }
 .mcp-index-stepper {
   display: flex;
@@ -341,7 +344,16 @@
   gap: var(--space-8) var(--space-6);
 }
 .mcp-web-canvas {
-  padding: var(--space-4) 0 var(--space-8);
+  padding: 0 0 var(--space-8);
+}
+/* Components: the Web and MCP pills on the same edge as the Flows and Components tabs, with no stacked margins. */
+.mcp-index-components {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.mcp-index-components > .page-tabs {
+  margin: 0;
 }
 .mcp-web-canvas figure {
   width: 22rem;
