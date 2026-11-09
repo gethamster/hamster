@@ -191,7 +191,7 @@
       "when": "she ticks the terms and presses Approve",
       "then": "within 60 seconds Grok Bot's next account call runs as Lena instead of returning 401",
       "falsifier": "the call still returns 401, or an instance exists before funding",
-      "friction": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, and Grok asks for billing:pay beyond the four scopes SKILL.md names; name it Grok Bot, let Approve accept the terms and ask only for what setup needs."
+      "friction": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done."
     },
     {
       "title": "Save a card for the $15 credit",
