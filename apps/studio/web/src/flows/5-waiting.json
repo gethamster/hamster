@@ -3,7 +3,7 @@
   "title": "What's waiting on me in ChatGPT?",
   "story": "Sarah opens Workspace decisions in ChatGPT and decides one.",
   "done": {
-    "given": "three proposals wait on Sarah",
+    "given": "Sarah holds approve on Tessera with ChatGPT connected, and two proposals wait on her",
     "when": "she opens Workspace decisions in ChatGPT and decides one",
     "then": "the receipt names Sarah, and Studio shows the same state as the card",
     "falsifier": "the receipt names anyone else, or Studio disagrees with the card"
@@ -15,12 +15,17 @@
       "bot": "ChatGPT",
       "screens": [
         {
-          "card": "decisions/proposals"
+          "card": "decisions/proposals",
+          "data": {
+            "decisions.0.standing": "accepted",
+            "decisions.0.proposedBy": null,
+            "decisions.1.proposedBy.actor": "Jordan Kim"
+          }
         }
       ],
-      "given": "Sarah's ChatGPT is connected to Tessera and three proposals await a decider",
+      "given": "Sarah's ChatGPT is connected to Tessera and two proposals await a decider",
       "when": "she opens \"Workspace decisions\" from the sidebar",
-      "then": "the full-screen card lists the three proposals first and the decided ones after, with no Discovery ask created",
+      "then": "the card lists the proposals awaiting her decision, with no Discovery ask created",
       "falsifier": "a model turn runs first, a decided item is listed as waiting, or another project's item appears"
     },
     {
@@ -36,7 +41,10 @@
             "document.content": "---\nsupabuild:\n  status: proposed\n---\n# Per-tier cap on explainer spend\n\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n",
             "proposedBy.actor": "Marcus Rodriguez",
             "links.outgoing": [],
-            "document.appliesTo": []
+            "document.appliesTo": [],
+            "proposedBy.at": "2026-10-27T09:00:00Z",
+            "document.id": "7e55e7a0-5eed-4000-8000-000000000116",
+            "document.path": "decisions/16.md"
           }
         }
       ],
@@ -50,21 +58,21 @@
       "who": "Sarah",
       "screens": [
         {
-          "web": "knowledge-document",
+          "web": "knowledge-document-activity",
           "data": {
             "revision": "explainer-3",
             "head": "explainer-3",
             "canDecide": true,
             "canEdit": false,
             "document": {
-              "id": "explainer-spend",
-              "path": "decisions/per-tier-cap-on-explainer-spend.md",
+              "id": "7e55e7a0-5eed-4000-8000-000000000116",
+              "path": "decisions/16.md",
               "revision": "explainer-3",
               "type": "Decision",
               "title": "Per-tier cap on explainer spend",
               "standing": "accepted",
               "rationale": "Enterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.",
-              "content": "---\nsupabuild:\n  status: accepted\n---\n# Per-tier cap on explainer spend\n\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n"
+              "content": "---\nsupabuild:\n  status: accepted\n---\nEnterprise accounts are on contracts, so agree a monthly number with each of them and bill what goes over it.\n"
             },
             "links": {
               "outgoing": [],
@@ -74,9 +82,9 @@
             "history": [
               {
                 "revision": "explainer-2",
-                "path": "decisions/per-tier-cap-on-explainer-spend.md",
+                "path": "decisions/16.md",
                 "actor": "Marcus Rodriguez",
-                "at": "2026-11-09T09:00:00Z"
+                "at": "2026-10-27T09:00:00Z"
               }
             ],
             "receipts": [
@@ -97,7 +105,7 @@
       ],
       "given": "Sarah accepted the explainer-spend proposal on the card",
       "when": "she presses Open in Studio",
-      "then": "Studio opens that document at the accepted revision and names Sarah as the decider",
+      "then": "Studio opens that document at the accepted revision, on its activity, showing Sarah's acceptance",
       "falsifier": "Studio opens another revision, or shows the proposal as still open"
     }
   ]

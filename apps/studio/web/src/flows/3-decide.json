@@ -28,7 +28,7 @@
         }
       ],
       "given": "Jordan can propose but not approve on the Tessera project, and the rollback rule is accepted",
-      "when": "he tells Grok Bot \"Propose holding EU-Frankfurt at the 25% step through Resolve week; Marcus decides\"",
+      "when": "he tells Grok Bot \"Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides.\"",
       "then": "a read shows one Proposal with Marcus as decider, Jordan as proposer and a link to the rollback rule",
       "falsifier": "the document reads Accepted, a retry creates a second proposal, or Jordan can accept it"
     },
@@ -41,16 +41,16 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it? <Studio link>"
+              "text": "Jordan Kim proposed “Hold EU-Frankfurt at the 25% step through Resolve week” and it’s waiting for you to accept or reject it. Want to see it? <link>"
             }
           ]
         }
       ],
-      "given": "Marcus's ChatGPT Work chat watches Workspace decisions",
+      "given": "Marcus asked his ChatGPT Work chat to watch for decisions waiting on him",
       "when": "Jordan's proposal is published",
       "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
-      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them",
-      "friction": "Marcus only hears in a Work chat or dot he asked to watch; a plain ChatGPT chat can't subscribe."
+      "falsifier": "no message within 60 seconds, two messages, or a member who isn't a decider is told it waits for them",
+      "friction": "Marcus only hears in a Work chat or dot he asked to watch; a plain ChatGPT chat can't subscribe, so Studio should reach him another way, such as email."
     },
     {
       "title": "Marcus accepts it on the card",

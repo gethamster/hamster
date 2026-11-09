@@ -112,6 +112,8 @@ test("each flow copies as a valid Gherkin feature: a Feature, then scenarios of 
       names.push(name.slice("Scenario: ".length));
     }
     assert.deepEqual(names, [DONE_SCENARIO, ...flow.steps.map(step => step.title)], flow.id);
+    // Friction is our note on the journey, never part of the Gherkin an agent is handed.
+    for (const step of flow.steps) assert.ok(!step.friction || !gherkin(flow).includes(step.friction), `${flow.id}: ${step.title}: friction in the Gherkin`);
   }
 });
 

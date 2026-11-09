@@ -26,8 +26,8 @@
       "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
-      "falsifier": "no thread within 10 minutes, the plan's receipt names anyone but Priya, or a thread starts for a member without approve",
-      "friction": "Without approve, the card doesn't say why nothing started; name who can approve."
+      "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
+      "friction": "Without approve, the reply only says someone with approve must accept the drafted scope; name who can."
     },
     {
       "title": "Ready to look at",
@@ -42,13 +42,13 @@
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. The walkthrough shows “EU Central (Frankfurt)” with CET times on the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
           }
         }
       ],
       "given": "the thread delivered commit X",
       "when": "Priya opens the thread card",
-      "then": "the preview shows \"EU Central (Frankfurt)\" with CET/CEST times, and the walkthrough screenshots come from the thread's latest sandbox run",
+      "then": "the card shows the change as available, with its preview and walkthrough",
       "falsifier": "the preview doesn't load"
     },
     {
@@ -64,7 +64,7 @@
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. The walkthrough shows “EU Central (Frankfurt)” with CET times on the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
           }
         }
       ],
@@ -82,7 +82,7 @@
           "chat": [
             {
               "from": "bot",
-              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” is awaiting your approval."
+              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” is awaiting your approval: 3 files, +40 -2. Open in Studio: <link>"
             }
           ]
         },
@@ -94,13 +94,13 @@
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. The walkthrough shows “EU Central (Frankfurt)” with CET times on the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
           }
         }
       ],
       "given": "Marcus holds git_merge, Priya invited him to the thread, and his Work chat watches Tessera threads",
       "when": "Priya's change is submitted at commit X",
-      "then": "within 60 seconds his chat names it as awaiting his approval, and its card shows the preview and screenshots for commit X",
+      "then": "within 60 seconds his chat names it as awaiting his approval, and when he asks to see it, its card shows the preview and screenshots for commit X",
       "falsifier": "no message within 60 seconds, or any item comes from a commit other than X",
       "friction": "When Studio can't issue the card's approval, Approve becomes Review in Releases without saying why."
     },
@@ -117,7 +117,7 @@
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. The walkthrough shows “EU Central (Frankfurt)” with CET times on the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
           }
         }
       ],
@@ -128,8 +128,8 @@
     },
     {
       "title": "Deployed",
-      "who": "Priya and Marcus",
-      "bot": "Claude",
+      "who": "Marcus",
+      "bot": "ChatGPT",
       "screens": [
         {
           "missing": "A release event says “Deployed · <environment> · 9e8d7c6b5a4f”, and a read answers “Is it deployed?” the same way."
@@ -137,7 +137,7 @@
       ],
       "given": "Marcus merged the Frankfurt label change at commit Y",
       "when": "a deploy build for commit Y succeeds",
-      "then": "within 60 seconds of the deploy record Priya's and Marcus's bots say it is Deployed, with the commit and environment",
+      "then": "within 60 seconds of the deploy record Marcus's ChatGPT says it is Deployed, with the commit and environment, and Priya's Claude answers \"Is it deployed?\" the same way",
       "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask"
     }
   ]

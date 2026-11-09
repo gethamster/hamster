@@ -35,7 +35,7 @@ try {
     await row.getByText(flow.story, { exact: true }).waitFor();
     await row.getByText(`# Falsifier: ${flow.done.falsifier}`, { exact: true }).waitFor();
     await row.getByRole('button', { name: 'Copy as Gherkin', exact: true }).waitFor();
-    assert.equal(await row.getByRole('listitem').count(), flow.steps.length, flow.title);
+    assert.equal(await row.getByRole('list', { name: `${flow.title} steps`, exact: true }).locator(':scope > li').count(), flow.steps.length, flow.title);
   }
   console.log('PASS: the canvas shows every flow file as a lane, under its Gherkin Feature, with Copy as Gherkin');
 
@@ -120,7 +120,8 @@ try {
       const inBot = screen => !screen.web && !screen.wireframe;
       const frames = step.screens.filter((screen, at) => !(at && inBot(screen) && inBot(step.screens[at - 1]))).length;
       assert.equal(await article.locator('figure').count(), frames, `${each.id}: ${step.title}`);
-      assert.equal(await article.getByText('Friction', { exact: true }).count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
+      assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
+      assert.equal(await article.locator('.mcp-index-scenario').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the Gherkin`);
       await article.getByText(step.then, { exact: true }).waitFor();
       for (const screen of step.screens) {
         if (screen.chat) await article.getByText(screen.chat[0].text, { exact: true }).waitFor();

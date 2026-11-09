@@ -93,11 +93,11 @@ function PageLabel({ screen }: { screen: StepScreen }) {
   return null;
 }
 
-/** A Gherkin scenario: its name, Given / When / Then in the keyword column, the falsifier as a `# Falsifier:` comment,
- * and any friction under it. A flow's own scenario opens with its Feature, the flow's heading, and the story; a step's
+/** A Gherkin scenario: its name, Given / When / Then in the keyword column and the falsifier as a `# Falsifier:`
+ * comment, nothing else. A flow's own scenario opens with its Feature, the flow's heading, and the story; a step's
  * name is its heading. */
-function Scenario({ name, scenario, feature, friction, heading = false, compact = false }: {
-  name: string; scenario: Flow["done"]; feature?: { flow: Flow; headingId: string }; friction?: string; heading?: boolean; compact?: boolean;
+function Scenario({ name, scenario, feature, heading = false, compact = false }: {
+  name: string; scenario: Flow["done"]; feature?: { flow: Flow; headingId: string }; heading?: boolean; compact?: boolean;
 }) {
   return <dl className="mcp-index-scenario" data-compact={compact || undefined}>
     {feature && <><dt>Feature:</dt>
@@ -108,7 +108,6 @@ function Scenario({ name, scenario, feature, friction, heading = false, compact 
     <dt>When</dt><dd>{scenario.when}</dd>
     <dt>Then</dt><dd>{scenario.then}</dd>
     <dd className="mcp-index-comment"># Falsifier: {scenario.falsifier}</dd>
-    {friction && <><dt>Friction</dt><dd>{friction}</dd></>}
   </dl>;
 }
 
@@ -177,7 +176,8 @@ function StepThrough({ view, set }: { view: IndexView; set: SetView }) {
           : <figure key={index} className="mcp-index-surface"><PageLabel screen={screens[0]} />{body}</figure>;
       })}</div>
       <div className="mcp-index-step-text">
-        <Scenario name={step.title} scenario={step} friction={step.friction} heading />
+        <Scenario name={step.title} scenario={step} heading />
+        {step.friction && <p className="mcp-index-friction"><span>Friction</span> {step.friction}</p>}
       </div>
     </article>
   </section>;

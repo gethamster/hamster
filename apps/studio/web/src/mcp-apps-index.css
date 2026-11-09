@@ -190,6 +190,17 @@
   justify-items: stretch;
   gap: var(--space-4);
 }
+/* Friction is our note on the journey, not Gherkin: one line under the scenario, its label muted and inline. */
+.mcp-index-friction {
+  max-width: 48rem;
+  margin: 0;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+.mcp-index-friction span {
+  color: var(--text-muted);
+  font-weight: var(--weight-medium);
+}
 .mcp-index-stepper {
   display: flex;
   flex: none;
