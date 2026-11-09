@@ -209,6 +209,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
+    // As `studio serve`: verify invited members' addresses still left unverified.
+    tokio::spawn(studio::auth::email_verification::heal_at_startup(
+        state.clone(),
+    ));
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     axum::serve(listener, studio::router(state))

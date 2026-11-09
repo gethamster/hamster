@@ -2017,39 +2017,23 @@ struct RecoveryFinish {
     email_code: Option<String>,
 }
 /// A completed recovery proves the member's address, as an invitation does: its reset code
-/// was emailed there or issued by an organization admin. An invitation link carries its own
-/// email code; a recovery link does not, so an account whose password was first set from one
-/// keeps an unverified email, which services requiring a verified address (Our Git) refuse.
+/// was emailed there or issued by an identity administrator. An invitation link carries its
+/// own email code; a recovery link does not, and an invitation's email code can expire before
+/// its reset code is used. Either way the address is verified with a code issued now, since
+/// an unverified address is refused by services that require one (Our Git).
 async fn verify_recovered_email(
     z: &ZitadelClient,
     id: &str,
     email_code: Option<String>,
 ) -> AppResult<()> {
-    let code = match email_code {
-        Some(code) => code,
-        None => {
-            let user = z
-                .request(HttpMethod::GET, &format!("/v2/users/{id}"), None)
-                .await?;
-            if user.pointer("/user/human/email/isVerified") == Some(&Value::Bool(true)) {
-                return Ok(());
-            }
-            let issued = z
-                .request(
-                    HttpMethod::POST,
-                    &format!("/v2/users/{id}/email/resend"),
-                    Some(json!({"returnCode":{}})),
-                )
-                .await?;
-            value_string(&issued, "/verificationCode")?.to_owned()
-        }
-    };
-    z.request(
-        HttpMethod::POST,
-        &format!("/v2/users/{id}/email/verify"),
-        Some(json!({"verificationCode":code})),
-    )
-    .await?;
+    if let Some(code) = email_code
+        && super::email_verification::verify_code(z, id, &code)
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    super::email_verification::verify_with_issued_code(z, id).await?;
     Ok(())
 }
 async fn recovery_finish(
@@ -2647,9 +2631,10 @@ mod recovery_email_tests {
             async move {
                 seen.lock().unwrap().push(format!("{method} {} {body}", uri.path()));
                 match (method.as_str(), uri.path()) {
-                    ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})),
-                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})),
-                    _ => Json(json!({})),
+                    ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})).into_response(),
+                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
+                    ("POST", "/v2/users/member/email/verify") if body.contains("expired") => (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is expired"}))).into_response(),
+                    _ => Json(json!({})).into_response(),
                 }
             }
         });
@@ -2708,6 +2693,20 @@ mod recovery_email_tests {
         assert!(
             calls[0].starts_with("POST /v2/users/member/email/verify")
                 && calls[0].contains("invitation-email-code")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_invitation_email_code_falls_back_to_a_fresh_code() {
+        let (z, calls, _credential) = member(false).await;
+        verify_recovered_email(&z, "member", Some("expired-invitation-code".into()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        assert!(
+            calls[3].starts_with("POST /v2/users/member/email/verify")
+                && calls[3].contains("issued-email-code")
         );
     }
 }
