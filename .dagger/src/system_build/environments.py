@@ -129,8 +129,17 @@ async def kata_layer(source_inputs, platform):
                                           build_args=stage_arguments) for name in KATA_STAGES}
     resolved = {row['name']: (stages[row['stage']].file(row['path']) if row['stage'] else checkout.file(row['path']))
                 for row in files}
+    # Record each copied file's mode where it was produced: Releases retains artifact bytes
+    # but not modes, and the check and publication must apply the identical layer.
+    modes = {}
+    for row in files:
+        owner = stages[row['stage']] if row['stage'] else dag.container(platform=dagger.Platform(platform)).from_(
+            GIT_IMAGE).with_directory('/kata', checkout).with_workdir('/kata')
+        mode = (await owner.with_exec(['stat', '-c', '%a', row['path']]).stdout()).strip()
+        require(re.fullmatch('[0-7]{3,4}', mode), 'Kata layer file mode is unreadable: ' + row['path'])
+        modes[row['name']] = mode
     plan = {'schema_version': 1, 'source_commit': commit, 'layer': KATA_LAYER, 'steps': steps,
-            'files': [row['name'] for row in files]}
+            'files': [row['name'] for row in files], 'modes': modes}
     return plan, resolved
 
 
@@ -142,10 +151,9 @@ def apply_layer(image, plan, files):
         elif 'run' in step:
             image = image.with_exec(['/bin/sh', '-c', step['run']])
         elif 'copy' in step:
-            # Releases retains file bytes without executable modes. Docker only discovers an executable plugin.
-            target = step['target']
-            permissions = 0o755 if target == '/usr/libexec/docker/cli-plugins/docker-compose' else None
-            image = image.with_file(target, files[step['copy']], permissions=permissions)
+            # The mode recorded where the file was built, never the carrier's (retained
+            # artifacts drop modes; Docker ignores a plugin that is not executable).
+            image = image.with_file(step['target'], files[step['copy']], permissions=int(plan['modes'][step['copy']], 8))
         else:
             image = image.with_entrypoint(step['entrypoint'])
     return image.with_label(KATA_LABEL, plan['source_commit'])
@@ -196,6 +204,7 @@ async def publish(platform, artifacts, execution, registry_token, secret_version
     retained = {row['name'] for row in identity['artifacts']}
     plan = json.loads(await artifacts.file(KATA_PLAN).contents())
     require(plan.get('schema_version') == 1 and re.fullmatch(r'[a-f0-9]{40}', plan.get('source_commit', ''))
+            and isinstance(plan.get('modes'), dict) and set(plan['modes']) == set(plan['files'])
             and {name + '.oci.tar' for name in COMPONENTS} | {KATA_PLAN} | set(plan['files']) <= retained,
             'Publication requires the retained images and Kata layer')
     files = {name: artifacts.file(name) for name in plan['files']}
