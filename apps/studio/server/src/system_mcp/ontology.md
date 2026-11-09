@@ -231,8 +231,9 @@ sign-in wall instead of Studio Settings, the browser was not signed in to this t
 A member connects their own Claude or Codex subscription here. Open `authorizationUrl`,
 then paste the short code back. Use `codex` when they say they use Codex or have no
 Claude. A reply of done is not proof: read the attempt. A URL or a sentence is not a
-code. When the sign-in finishes, Studio posts `setup.updated`
-(`step` `codingSubscription`) to this connection's webhook. An API key does not count.
+code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
+`setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
+need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

@@ -6,7 +6,7 @@ use crate::{
     agent_access::Grant,
     authz::{ProjectInput, create_project_in_tx},
     error::{AppError, AppResult},
-    webhooks::{Secret, Sender},
+    webhooks::{Delivery, Secret, Sender},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -111,18 +111,22 @@ async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResul
     }))
 }
 
-/// Posts `setup.updated` to every Studio webhook this member's agent connections hold.
-/// Delivery is best-effort and does not change the webhook's recorded error: a receiver
-/// that only subscribed to other events still hears this one.
+/// One receiver URL: its subscription IDs, whether it is a Studio webhook, its secret and
+/// its Authorization value.
+type Receiver = (String, Vec<String>, bool, String, Option<String>);
+
+/// Posts `setup.updated` to every webhook this member's agent connections hold, with the
+/// same retries as other events, and records each outcome as that webhook's latest delivery
+/// (`read webhook`), so the agent can tell the person without being told it is done.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
     // when it subscribed to setup.updated, and then carries its subscription ID.
-    let rows: Vec<(Option<String>, String, String, Option<String>)> = match sqlx::query_as(
-        "SELECT DISTINCT ON (s.url) CASE WHEN s.origin='studio' THEN NULL ELSE s.id END, s.url, s.secret, s.auth_header \
+    let rows: Vec<(String, bool, String, String, Option<String>)> = match sqlx::query_as(
+        "SELECT s.id, s.origin='studio', s.url, s.secret, s.auth_header \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
          AND (s.origin='studio' OR s.event='setup.updated') \
-         AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC",
+         AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)
     .fetch_all(&state.pool)
@@ -134,22 +138,23 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
             return;
         }
     };
-    if rows.is_empty() {
-        return;
+    // One POST per receiver URL; a Studio webhook's rows (one per event) share it.
+    let mut receivers: Vec<Receiver> = Vec::new();
+    for (id, studio, url, secret, authorization) in rows {
+        match receivers.last_mut() {
+            Some(last) if last.0 == url => last.1.push(id),
+            _ => receivers.push((url, vec![id], studio, secret, authorization)),
+        }
     }
-    let summary = if ok {
-        format!("{step} succeeded.")
-    } else {
-        format!("{step} did not succeed: {detail}")
-    };
+    let summary = summary(step, ok, detail);
     let sender = Sender::default();
-    for (subscription, url, secret, authorization) in rows {
+    for (url, ids, studio, secret, authorization) in receivers {
         let Ok(secret) = Secret::parse(&secret) else {
             continue;
         };
-        let id = format!("evt_setup_{}", Uuid::new_v4().simple());
+        let event = format!("evt_setup_{}", Uuid::new_v4().simple());
         let body = json!({
-            "eventId": id,
+            "eventId": event,
             "name": super::events::SETUP_UPDATED,
             "timestamp": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             "data": {
@@ -162,17 +167,66 @@ pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail
         })
         .to_string();
         let mut headers = Vec::new();
-        if let Some(id) = subscription.as_deref() {
-            headers.push((super::events::SUBSCRIPTION_HEADER, id));
+        if !studio {
+            headers.push((super::events::SUBSCRIPTION_HEADER, ids[0].as_str()));
         }
         if let Some(value) = authorization.as_deref() {
             headers.push(("authorization", value));
         }
-        if let Err(error) = sender
-            .post(&url, &id, &secret, &headers, body.as_bytes())
+        let error = match sender
+            .deliver(&url, &event, &secret, &headers, body.as_bytes())
             .await
         {
+            Delivery::Delivered => None,
+            Delivery::Gone => Some("The receiver answered 410 Gone.".to_owned()),
+            Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),
+            Delivery::Failed(failure) => Some(format!(
+                "Not delivered after retries. {}",
+                failure.describe()
+            )),
+        };
+        if let Some(error) = &error {
             tracing::warn!(%error, "setup webhook was not delivered");
         }
+        for id in &ids {
+            if let Err(failure) =
+                super::events::store::delivered(&state.pool, id, error.as_deref()).await
+            {
+                tracing::warn!(error = %failure, "setup webhook outcome not recorded");
+            }
+        }
+    }
+}
+
+/// What the agent tells the person: the outcome in their words, not the step's code name.
+fn summary(step: &str, ok: bool, detail: &str) -> String {
+    let what = match step {
+        "github" => "GitHub",
+        "codingSubscription" => "Your coding subscription",
+        "repositories" => "The project's repositories",
+        other => other,
+    };
+    match (ok, step) {
+        (true, "repositories") => {
+            format!("{what} are chosen: {detail}. Read source for anything still missing.")
+        }
+        (true, _) => format!("{what} is connected. Read source for anything still missing."),
+        (false, _) => format!("{what} did not connect: {detail}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn summary_tells_the_person_the_outcome() {
+        assert_eq!(
+            super::summary("codingSubscription", true, "connected"),
+            "Your coding subscription is connected. Read source for anything still missing."
+        );
+        assert!(
+            super::summary("github", false, "Install the App first.")
+                .starts_with("GitHub did not connect: Install")
+        );
+        assert!(super::summary("repositories", true, "acme/web").contains("acme/web"));
     }
 }
