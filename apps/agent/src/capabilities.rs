@@ -85,6 +85,8 @@ pub fn capability_effect(capability: &str) -> Effect {
                 | "workspace.orient"
                 | "signals.inspect"
                 | "workspace.context"
+                | "collaboration.decisions"
+                | "collaboration.feature"
         )
     {
         Effect::Read
@@ -380,6 +382,20 @@ pub async fn native_tools(
             "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. Call for each repository you need."
         );
     }
+    tool!(
+        crate::knowledge_files::FeatureContext,
+        "feature_context",
+        "collaboration.feature",
+        Collaboration,
+        "Read one feature or scope document with applicable knowledge, recorded thread progress, bound guidance differences, decisions, questions and detail references. Use this to get up to speed without starting or steering work. Report missing, unavailable or truncated context and separate current guidance from implemented, validated or released behavior. Unlinked project questions are not known to concern this feature."
+    );
+    tool!(
+        crate::knowledge_files::DecisionOverview,
+        "decisions_list",
+        "collaboration.decisions",
+        Collaboration,
+        "Read outstanding decisions and questions in the current project: mine first, waitingOnOthers separately, and recent choices already made. Returns context, provenance, people and follow-up references with no work started or steered. Use this for 'what decisions are outstanding?' rather than assembling a separate research answer. Only information readable by the conversation's whole audience is returned. Use group, offset, limit and snapshot from nextRead to page; if the snapshot changed, refresh from the start."
+    );
     tool!(
         crate::knowledge_files::Status,
         "team_status",

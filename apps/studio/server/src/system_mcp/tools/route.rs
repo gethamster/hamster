@@ -166,7 +166,8 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 44] = [
+pub(super) static ROUTES: [Route; 46] = [
+    base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -388,6 +389,15 @@ pub(super) static ROUTES: [Route; 44] = [
             ],
             "knowledge.create",
         )
+    },
+    Route {
+        query: &[
+            Query::Text("group", "group"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+            Query::Text("snapshot", "snapshot"),
+        ],
+        ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
     },
     // Whether the project can start delivery, and what a person still has to connect.
     base(&[Seg::Lit("source")], "source.get"),
@@ -750,7 +760,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, knowledge or memory."
+                "No path {path} exists. Paths start with discovery, threads, features, decisions, knowledge or memory."
             ),
             r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],

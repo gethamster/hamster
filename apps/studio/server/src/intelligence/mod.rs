@@ -417,6 +417,8 @@ fn specialist_permits(name: &str, capability: &str) -> bool {
             | "knowledge.get"
             | "knowledge.neighbors"
             | "knowledge.context"
+            | "collaboration.decisions"
+            | "collaboration.feature"
             | "vocabulary.glossary"
             | "vocabulary.terms"
             | "vocabulary.term"
@@ -578,6 +580,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "knowledge.get",
         "knowledge.neighbors",
         "knowledge.context",
+        "collaboration.decisions",
+        "collaboration.feature",
         "vocabulary.glossary",
         "vocabulary.terms",
         "vocabulary.term",
@@ -846,6 +850,14 @@ pub async fn execute(
             | "vocabulary.status"
     ) {
         return crate::vocabulary::execute(state, context, capability, args).await;
+    }
+    if capability == "collaboration.feature" {
+        return crate::integrations::external_agents::features::read_native(state, context, &args)
+            .await;
+    }
+    if capability == "collaboration.decisions" {
+        return crate::integrations::external_agents::decisions::read_native(state, context, &args)
+            .await;
     }
     if capability.starts_with("knowledge.")
         || matches!(

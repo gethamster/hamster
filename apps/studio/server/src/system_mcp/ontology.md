@@ -112,6 +112,7 @@ doing the work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
+| read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
 | read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person reviews it; the text after the status names the next step from it. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. |
@@ -137,6 +138,30 @@ sessions. An organization admin can also connect GitHub from this chat with `upd
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories Studio's GitHub App can access, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. `notGranted` lists selected repositories GitHub no longer grants and `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's selected GitHub repositories with this list, from one account, at most 10, each branch checked to exist. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
+
+## decisions
+
+Read outstanding choices directly, without starting Discovery or Delivery. `mine`
+contains unresolved proposals and questions awaiting you, `waitingOnOthers` shows
+readable requests awaiting other people, and `recent` contains recorded choices.
+Assignment describes whose input is awaited; `canDecide` reports approval authority
+separately. Proposed documents of every type are included. Reference knowledge with
+an attributed outcome (`capture_id` and `source`) is recorded knowledge, not a
+proposal or evidence of formal approval. Vocabulary records are not decisions.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `decisions[?group=mine\|waitingOnOthers\|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]` | none | The three groups, each with `items`, `total`, `complete`, `offset` and `nextRead`; default 20 items per group. Items include stable identities, standing/state, context, rationale/options where present, named `waitingOn` members, and direct read references. Knowledge carries its reviewed revision and available provenance; content over 16000 characters is explicitly truncated. Follow a group's `nextRead` for more. If the visible state changed, pagination returns `conflict`: refresh the initial read instead of silently skipping items. `observedAt` and `knowledgeRevision` identify the recorded observation; questions are read without contacting Discovery. `complete: false` and `unavailable` identify an owner's recorded questions that await session recovery, without suppressing available choices. Group totals count readable items; an incomplete empty group does not establish that nobody is waiting. Unavailable questions may await you or others. No read starts or steers work. |
+
+
+Knowledge items also include `deliveryContext`: current recorded states for up to
+20 readable threads bound to scopes or features explicitly linked by the document.
+Each entry includes reported progress, result read references, recorded validation
+outcomes and a thread read/card reference. `complete: false` means more readable
+linked deliveries exist. A completed delivery does not resolve the decision or
+accept its working assumption. Progress may predate current state; use the result
+and validation references as evidence. Empty related work is not proof that no
+work exists. Private threads are omitted even when their scope is shared.
 
 ## knowledge
 

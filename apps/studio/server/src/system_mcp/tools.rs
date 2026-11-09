@@ -56,7 +56,7 @@ impl Verb {
                 "Search Studio by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Studio by path: delivery threads, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
+                r#"Read one item or list a collection in Studio by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
             }
             Verb::Create => {
                 "Create something new in Studio by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
@@ -293,6 +293,17 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"operationId":key(),"path":{"type":"string","minLength":4,"maxLength":512},"content":{"type":"string","minLength":1,"maxLength":1048576}}),
                 &["operationId", "path", "content"],
+            ),
+        ),
+        (
+            "collaboration.feature",
+            object(json!({"id":uuid()}), &["id"]),
+        ),
+        (
+            "collaboration.decisions",
+            object(
+                json!({"group":{"type":"string","enum":["mine","waitingOnOthers","recent"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[],
             ),
         ),
         (
@@ -860,6 +871,14 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "chief.waiting" => &["asks"],
+        "collaboration.feature" => &[
+            "feature",
+            "knowledgeContext",
+            "threads",
+            "attention",
+            "unlinkedProjectQuestions",
+        ],
+        "collaboration.decisions" => &["mine", "waitingOnOthers", "recent"],
         "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
             &THREAD_UNTRUSTED
         }

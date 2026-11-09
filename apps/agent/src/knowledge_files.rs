@@ -1373,3 +1373,26 @@ mod tests {
         );
     }
 }
+
+/// Read the same grouped decision overview available to external MCP clients.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionOverview {
+    /// mine, waitingOnOthers, or recent; omit to read all three groups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+}
+
+/// Read recorded feature context without starting or steering work.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FeatureContext {
+    /// Stable ID of the feature or scope document.
+    pub id: String,
+}

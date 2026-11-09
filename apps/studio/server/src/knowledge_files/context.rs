@@ -200,13 +200,28 @@ pub(super) async fn prepare(
         .chain(&selected.methods)
         .map(|r| r.0)
         .collect();
-    let (proposals, omitted_proposals) = ranked(
-        relevant
-            .iter()
-            .filter(|(id, _)| graph.status(*id) == Some(Status::Proposed)),
-        PROPOSALS,
-        |id, s| entry(&graph, id, Some(s), EXCERPT),
-    );
+    // Explicit scope and binding relationships remain relevant even when lexical
+    // ranking favors another document. Proposals are context, never guidance.
+    let mut proposals = Vec::new();
+    let mut proposal_ids = BTreeSet::new();
+    for (id, why) in selected
+        .scoped_proposals
+        .iter()
+        .chain(&selected.pending_constraints)
+    {
+        if proposal_ids.insert(*id) {
+            let mut value = entry(&graph, *id, None, EXCERPT);
+            value["why"] = json!([why]);
+            proposals.push(value);
+        }
+    }
+    for (id, score) in &relevant {
+        if graph.status(*id) == Some(Status::Proposed) && proposal_ids.insert(*id) {
+            proposals.push(entry(&graph, *id, Some(*score), EXCERPT));
+        }
+    }
+    let omitted_proposals = proposals.len().saturating_sub(PROPOSALS);
+    proposals.truncate(PROPOSALS);
     // Relevant accepted records that are not required are suggestions, labelled so.
     let (documents, omitted_documents) = ranked(
         relevant.iter().filter(|(id, _)| {

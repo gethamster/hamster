@@ -81,6 +81,41 @@ pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) ->
     }
     Ok(())
 }
+/// Pending delivery questions, using the thread's read authority without refreshing
+/// source state or execution. Used by the direct collaboration overview.
+pub(crate) async fn pending_questions(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+) -> AppResult<Value> {
+    authorize(state, grant, thread, "read").await?;
+    read_pending_questions(state, thread).await
+}
+
+pub(crate) async fn pending_questions_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "read", true).await?;
+    let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
+        .bind(thread).bind(context.organization_id).bind(context.project_id).fetch_one(&mut *tx).await?;
+    if !scoped {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    read_pending_questions(state, thread).await
+}
+
+async fn read_pending_questions(state: &AppState, thread: Uuid) -> AppResult<Value> {
+    let rows = sqlx::query("SELECT id,question,respondent_id FROM team_questions WHERE thread_id=$1 AND answer IS NULL ORDER BY id")
+        .bind(thread).fetch_all(&state.pool).await?;
+    Ok(
+        json!({"questions": rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id")})).collect::<Vec<_>>()}),
+    )
+}
+
 /// What a thread's detail already decided about its viewer and the thread's execution, so its
 /// status reuses that instead of reading the same evidence and questions again.
 pub(crate) struct ExecutionView<'a> {

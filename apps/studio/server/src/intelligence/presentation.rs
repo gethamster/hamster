@@ -20,6 +20,7 @@ pub(crate) use inputs::reduce_inputs;
 pub(crate) use inputs::runtime_limit_smoke;
 pub(crate) use inputs::{
     RoutedAnswer, channel_reply, channel_requests, eve_delivery, routed_replies, routed_requests,
+    stored_channel_requests, stored_routed_requests,
 };
 pub(crate) use runtime_limits::canonical as canonical_session_limit;
 use serde::Deserialize;

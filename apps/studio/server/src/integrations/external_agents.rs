@@ -235,6 +235,8 @@ async fn execute_observed(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
+        "collaboration.decisions" => decisions::read(state, grant, args).await,
+        "collaboration.feature" => features::read(state, grant, args).await,
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {
             crate::team_work::external(state, grant, operation, args).await
         }
@@ -398,6 +400,8 @@ async fn execute_observed(
 }
 
 mod chief;
+pub(crate) mod decisions;
+pub(crate) mod features;
 pub(crate) use chief::{
     ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
 };
