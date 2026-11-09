@@ -203,7 +203,8 @@ RUN set -eu; cd /x; \
 # works offline: pnpm's first run fetches and verifies its native binary, kept beside
 # its wrapper. A project's `packageManager` fetches its own version into COREPACK_HOME
 # (/sandbox/.corepack). The activation is a seed the thread entry copies into /sandbox
-# on first boot.
+# on first boot. Install Yarn from the npm registry so the build can use the
+# same pinned CLI bytes when Yarn's download host is unavailable.
 RUN set -eu; cd /x; \
     curl -fsSLo corepack.tgz "https://registry.npmjs.org/corepack/-/corepack-0.36.0.tgz"; \
     echo "4a2889b01859a9d0623c74c497a393dec012ad1aca21c61340cb15197c7a104fe033c5853306237885fc4edf11894e08bf627a2db4fc2a919f08eb01a51581ff  corepack.tgz" \
@@ -213,7 +214,7 @@ RUN set -eu; cd /x; \
     rm corepack.tgz; \
     corepack="/tools/node /usr/local/toolchains/node/lib/node_modules/corepack/dist/corepack.js"; \
     export COREPACK_HOME=/usr/local/share/system-minion/seed/.corepack COREPACK_ENABLE_DOWNLOAD_PROMPT=0; \
-    $corepack install -g \
+    COREPACK_NPM_REGISTRY=https://registry.npmjs.org $corepack install -g \
       pnpm@12.16.1+sha512.091d1dee7927575661b25dab3c2ae31cafc1c54d6b71ed6a6600cf0c1cb10434a447eae14015f1b23e2e6bedeed79df94a932e2164d2832280dce3fb32f656d1 \
       yarn@4.18.1+sha512.b2e1e7524f654f2749d32b4ebcb4622473cb5bcbc485df2007e12a154e50162a4d795526768bc5f5b8f81717bfd79deb2472813d86fb5ae2eb551fa9c872b08f; \
     PATH="/tools:$PATH" $corepack pnpm --version; \
