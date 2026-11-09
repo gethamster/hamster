@@ -55,7 +55,7 @@
           ]
         }
       ],
-      "given": "Marcus asked his ChatGPT Work chat to watch for decisions waiting on him",
+      "given": "After connecting, Marcus's ChatGPT offered unprompted to set up monitoring for decisions, Discovery and delivery threads, and he asked his ChatGPT Work chat to watch for decisions waiting on him",
       "when": "Jordan's proposal is published",
       "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
       "falsifier": "no message within 60 seconds, two messages, or a member who isn't a decider is told it waits for them",

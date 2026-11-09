@@ -26,7 +26,8 @@
       "given": "Sarah's ChatGPT is connected to Tessera and two proposals await a decider",
       "when": "she opens \"Workspace decisions\" from the sidebar",
       "then": "the card lists the proposals awaiting her decision, with no Discovery ask created",
-      "falsifier": "a model turn runs first, a decided item is listed as waiting, or another project's item appears"
+      "falsifier": "a model turn runs first, a decided item is listed as waiting, or another project's item appears",
+      "friction": "In a live run on chatgpt.com, no '<org> decisions' sidebar entry appeared for the connected Hamster OSS plugin."
     },
     {
       "title": "Decide one in place",
