@@ -1168,27 +1168,6 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    delegate_in(state, context, args, Visibility::Audience).await
-}
-
-/// Who can read a delegated thread.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Visibility {
-    /// Chief's rule: shared when the conversation has teammates, otherwise private.
-    Audience,
-    /// Every member who can read the project (work about the project itself, such
-    /// as its sandbox recipe).
-    Project,
-}
-
-/// [`delegate`] with an explicit thread visibility; the same grant, scope
-/// acceptance and binding rules apply.
-pub(crate) async fn delegate_in(
-    state: &AppState,
-    context: &ExecutionContext,
-    args: &Value,
-    visibility: Visibility,
-) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -1305,27 +1284,6 @@ pub(crate) async fn delegate_in(
         .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
     binding["references"] =
         json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
-    // A shared Discovery conversation must be able to read the delivery result
-    // with the same audience. Use the owning creation path's validated parent
-    // instead of creating a private thread that its teammates cannot read.
-    let parent = if visibility == Visibility::Project {
-        Some(grant.project_id)
-    } else if context
-        .audience
-        .iter()
-        .any(|actor| *actor != context.actor_id)
-    {
-        Some(
-            crate::intelligence::workspace::shared_creation_parent(
-                state,
-                context,
-                Some(grant.project_id),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -1338,7 +1296,7 @@ pub(crate) async fn delegate_in(
             operation_id: format!("delegate-thread:{op}"),
             attachment_ids: vec![],
         },
-        parent,
+        Some(grant.project_id),
     )
     .await?;
     let thread: Uuid = serde_json::from_value(created["id"].clone())
