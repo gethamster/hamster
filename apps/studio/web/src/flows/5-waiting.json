@@ -2,16 +2,16 @@
   "id": "waiting",
   "title": "What's waiting on me in ChatGPT?",
   "who": "Sarah",
-  "story": "Sarah opens Tessera decisions in ChatGPT and decides one.",
+  "story": "Sarah opens Workspace decisions in ChatGPT and decides one.",
   "done": {
     "given": "three proposals wait on Sarah",
-    "when": "she opens Tessera decisions in ChatGPT and decides one",
+    "when": "she opens Workspace decisions in ChatGPT and decides one",
     "then": "the receipt names Sarah, and Studio shows the same state as the card",
     "falsifier": "the receipt names anyone else, or Studio disagrees with the card"
   },
   "steps": [
     {
-      "title": "Open \"Tessera decisions\" from the sidebar",
+      "title": "Open \"Workspace decisions\" from the sidebar",
       "who": "Sarah",
       "bot": "ChatGPT",
       "screens": [
@@ -20,7 +20,7 @@
         }
       ],
       "given": "Sarah's ChatGPT is connected to Tessera and three proposals await a decider",
-      "when": "she opens \"Tessera decisions\" from the sidebar",
+      "when": "she opens \"Workspace decisions\" from the sidebar",
       "then": "the full-screen card lists the three proposals first and the decided ones after, with no Discovery ask created",
       "falsifier": "a model turn runs first, a decided item is listed as waiting, or another project's item appears"
     },

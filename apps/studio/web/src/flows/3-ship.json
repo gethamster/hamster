@@ -24,7 +24,7 @@
           }
         }
       ],
-      "given": "Priya holds approve on the Tessera project and no plan for the Frankfurt label exists",
+      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no plan for the Frankfurt label exists",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a plan accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the plan's receipt names anyone but Priya, or a thread starts for a member without approve",
@@ -47,10 +47,10 @@
           }
         }
       ],
-      "given": "the thread delivered commit X",
+      "given": "the thread delivered commit X from one sandbox run",
       "when": "Priya opens the thread card",
-      "then": "the preview shows \"EU Central (Frankfurt)\" with CET/CEST times, and the walkthrough screenshots come from commit X",
-      "falsifier": "the preview doesn't load, or any screenshot or the preview comes from a commit other than X"
+      "then": "the preview shows \"EU Central (Frankfurt)\" with CET/CEST times, and the walkthrough screenshots come from the run that built commit X",
+      "falsifier": "the preview doesn't load or comes from a commit other than X, or a screenshot comes from another run"
     },
     {
       "title": "Send it to Marcus",
@@ -69,7 +69,7 @@
           }
         }
       ],
-      "given": "Priya's card shows the Frankfurt label change available at commit X",
+      "given": "Priya's card shows the Frankfurt label change available at commit X on Tessera's Our Git repository",
       "when": "she presses Submit for review",
       "then": "a read shows the change submitted at head X with its tree frozen, and a retried press submits once",
       "falsifier": "the frozen head isn't X, a second submission exists, or a text-only bot can submit it"
@@ -101,9 +101,8 @@
       ],
       "given": "Marcus holds git_merge and his Work chat watches Tessera threads",
       "when": "Priya's change is submitted at commit X",
-      "then": "within 60 seconds his chat names it as awaiting his approval, and its card shows the preview, screenshots and \"Checks passed\" for commit X",
-      "falsifier": "no message within 60 seconds, any item comes from a commit other than X, or Approve shows while checks failed or can't be read",
-      "friction": "Approve disappears with no reason given; say what blocks it."
+      "then": "within 60 seconds his chat names it as awaiting his approval, and its card shows the preview and screenshots for commit X",
+      "falsifier": "no message within 60 seconds, any item comes from a commit other than X, or Approve shows while Studio reports a blocker"
     },
     {
       "title": "Merged",

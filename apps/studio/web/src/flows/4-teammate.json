@@ -48,7 +48,7 @@
             "elements": [
               "Email · marcus.rodriguez@tessera.dev",
               "Role · member by default; owner excluded",
-              "Then: “Invitation sent.”"
+              "Then: the invitation URL, to share"
             ],
             "actions": [
               "Cancel",
@@ -59,7 +59,7 @@
       ],
       "given": "Lena is on the dashboard Team page",
       "when": "she sends an invitation to marcus.rodriguez@tessera.dev as admin",
-      "then": "within 60 seconds Marcus receives an invitation link for Tessera's organization",
+      "then": "the page shows Marcus's invitation URL and the same link is emailed to him within 60 seconds",
       "falsifier": "no email within 60 seconds, or the invitation grants access to another organization"
     },
     {
@@ -107,7 +107,7 @@
           }
         }
       ],
-      "given": "Marcus is a member of Tessera's organization",
+      "given": "Marcus is a member of Tessera's organization; on a hosted instance, the dashboard's Grant access (admin) is what lets him sign in to Studio, as Content steward and Organization administrator",
       "when": "Lena invites marcus.rodriguez@tessera.dev to Studio",
       "then": "Marcus can sign in to tessera.tryhamster.dev without Lena entering his identity user ID",
       "falsifier": "the form requires an identity user ID, or Marcus gets a second account",
@@ -159,7 +159,7 @@
       ],
       "given": "Marcus is a Studio member with approve and git_merge",
       "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
-      "then": "his ChatGPT lists the Studio card tools and \"Tessera decisions\" in its sidebar",
+      "then": "his ChatGPT lists the Studio card tools and \"Workspace decisions\" in its sidebar",
       "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
       "friction": "Marcus types the MCP URL into ChatGPT himself; put it, with a copy button, in his invitation."
     },

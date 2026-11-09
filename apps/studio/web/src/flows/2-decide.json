@@ -47,11 +47,10 @@
           ]
         }
       ],
-      "given": "Marcus's ChatGPT Work chat watches Tessera decisions",
+      "given": "Marcus's ChatGPT Work chat watches the Tessera project's decisions",
       "when": "Jordan's proposal is published",
       "then": "within 60 seconds Marcus's chat names \"Hold EU-Frankfurt at the 25% step through Resolve week\" as waiting for him, with its Studio link",
-      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them",
-      "friction": "Marcus only hears in a Work chat he set up beforehand; offer the watch when he connects."
+      "falsifier": "no message within 60 seconds, two effective messages, or a member who isn't a decider is told it waits for them"
     },
     {
       "title": "Marcus accepts it on the card",
@@ -77,7 +76,7 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Marcus accepted “Hold EU-Frankfurt at the 25% step through Resolve week”. EU-Frankfurt stays at 25% until Friday Nov 13; the earliest 100% step is Tuesday Nov 17."
+              "text": "Marcus Rodriguez accepted “Hold EU-Frankfurt at the 25% step through Resolve week”."
             }
           ]
         }
