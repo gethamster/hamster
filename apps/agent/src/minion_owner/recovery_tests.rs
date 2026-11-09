@@ -68,6 +68,9 @@ struct Scripted {
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// The gateway refuses to start a sandbox in Error until it is stopped, as
+    /// after its container exited outside a failed main process.
+    error_needs_stop: Mutex<bool>,
 }
 
 impl Scripted {
@@ -240,6 +243,17 @@ impl Placement for Scripted {
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
             gate.notified().await;
+        }
+        let failed =
+            self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Failed));
+        if failed && *self.error_needs_stop.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(
+                    "sandbox must be Stopped, Suspended, Completed, or a failed main-process \
+                     Error to start (current phase: Error); stop the sandbox before retrying start",
+                ),
+            ));
         }
         if *self.start_fails.lock().unwrap() {
             self.set(name, id, Phase::Failed)?;
@@ -2877,6 +2891,61 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
         assert!(provisioned.is_err(), "{unanswered}");
         assert_eq!(h.placement.calls(), expected, "unanswered: {unanswered}");
     }
+}
+
+#[tokio::test]
+async fn a_workspace_in_an_error_that_refuses_start_is_stopped_and_started_in_place() {
+    // The container exited, so the gateway refuses a start until the sandbox stops.
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    standard_workspace(&mut h);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
+    h.owner.provision_workspace(&work).await.unwrap();
+    // This fixture refuses activation, after the sandbox is running again.
+    let _ = complete_workspace_steps(&mut h, &work).await;
+    assert_eq!(
+        h.placement.calls(),
+        ["start tw-project1", "stop tw-project1", "start tw-project1"]
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()["tw-project1"],
+        (SANDBOX.to_owned(), Phase::Ready)
+    );
+    assert_eq!(
+        h.owner.store.get(&workspace_key("project-1")).unwrap().name,
+        "tw-project1"
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_from_a_source_in_error_stops_it_and_moves_to_the_ready_target() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    let work = json!({"kind":"workspace","projectId":"project-1",
+        "organizationId":"org-1","generation":3});
+    // This fixture refuses activation, after the fully transferred target is committed.
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    let current = h.owner.store.get(&key).unwrap();
+    assert_eq!(current.name, "tw-project1-4");
+    assert!(current.promotion.is_none());
+    assert_eq!(current.workspace_image_revision.as_deref(), Some("image-2"));
+    let calls = h.placement.calls();
+    let stop = calls
+        .iter()
+        .position(|call| call == "stop tw-project1")
+        .unwrap();
+    assert_eq!(
+        &calls[stop - 1..=stop + 1],
+        ["start tw-project1", "stop tw-project1", "start tw-project1"]
+    );
+    assert!(
+        calls.contains(&"transfer tw-project1 tw-project1-4".to_owned()),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]

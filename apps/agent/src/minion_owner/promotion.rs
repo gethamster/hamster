@@ -301,14 +301,22 @@ impl Owner {
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        self.placement
-            .start(&target_authority, &intent.target_name, target_id)
-            .await?;
+        super::placement::start(
+            self.placement.as_ref(),
+            &target_authority,
+            &intent.target_name,
+            target_id,
+        )
+        .await?;
         // A retry may find the source main completed after quiescence. Start
         // that same generation; the retained freeze marker prevents replay.
-        self.placement
-            .start(&source_authority, &source.name, source_id)
-            .await?;
+        super::placement::start(
+            self.placement.as_ref(),
+            &source_authority,
+            &source.name,
+            source_id,
+        )
+        .await?;
         let definitions = format!("/tmp/system-image-{operation}");
         let transfer = async {
             if image_update {
@@ -372,9 +380,13 @@ impl Owner {
         if let Err(error) = transfer {
             // Source files and identity remain authoritative. A retry uses the same target.
             let recovery = async {
-                self.placement
-                    .start(&source_authority, &source.name, source_id)
-                    .await?;
+                super::placement::start(
+                    self.placement.as_ref(),
+                    &source_authority,
+                    &source.name,
+                    source_id,
+                )
+                .await?;
                 self.placement
                     .exec(
                         &source_authority,

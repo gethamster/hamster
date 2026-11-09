@@ -939,9 +939,13 @@ impl Owner {
                                 .stop(&authority, &prior.name, &sandbox)
                                 .await?;
                         }
-                        self.placement
-                            .start(&authority, &prior.name, &sandbox)
-                            .await?;
+                        placement::start(
+                            self.placement.as_ref(),
+                            &authority,
+                            &prior.name,
+                            &sandbox,
+                        )
+                        .await?;
                         self.store
                             .record(json!({"event": "restarted", "threadId": thread,
                             "sandboxId": sandbox, "generation": generation,
