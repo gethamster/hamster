@@ -512,16 +512,36 @@ async fn authorize_human(
         };
         targets.push((scope(&mut transaction, config, &target).await?, "git_read"));
     }
-    for ((org, resource, previous), action) in targets {
+    for (scopes, action) in targets {
+        if !permitted(state, &mut transaction, user, &scopes, action).await? {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(user)
+}
+
+/// Whether any project connecting the target grants the action. A repository
+/// connected to several projects is reachable through each of them, so connecting
+/// it elsewhere never removes access, and grants it only to that project's members.
+async fn permitted(
+    state: &AppState,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: Uuid,
+    scopes: &[(Uuid, Uuid, Option<Uuid>)],
+    action: &str,
+) -> Result<bool, StatusCode> {
+    for &(org, resource, previous) in scopes {
         match state
             .authz
-            .check_in_tx(&mut transaction, user, org, resource, action)
+            .check_in_tx(transaction, user, org, resource, action)
             .await
         {
             Ok(()) => {}
-            Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => {
-                return Err(StatusCode::FORBIDDEN);
-            }
+            Err(AppError::Forbidden | AppError::Unauthorized | AppError::NotFound) => continue,
             Err(error) => return Err(unavailable(error)),
         }
         if let Some(previous) = previous {
@@ -534,40 +554,44 @@ async fn authorize_human(
             .bind(user)
             .bind(previous)
             .bind(action)
-            .fetch_one(&mut *transaction)
+            .fetch_one(&mut **transaction)
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             if !allowed {
-                return Err(StatusCode::FORBIDDEN);
+                continue;
             }
         }
+        return Ok(true);
     }
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(user)
+    Ok(false)
 }
 
+/// Every active project connection of the target repository, or the organization
+/// itself for installation-wide requests.
 async fn scope(
     connection: &mut sqlx::PgConnection,
     config: &Config,
     target: &Target,
-) -> Result<(Uuid, Uuid, Option<Uuid>), StatusCode> {
+) -> Result<Vec<(Uuid, Uuid, Option<Uuid>)>, StatusCode> {
     if let Some(repository) = &target.repository {
-        let rows = sqlx::query("SELECT p.org_id,p.id,r.access_project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git'")
+        let rows = sqlx::query("SELECT p.org_id,p.id,r.access_project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id JOIN provider_connections c ON c.id=r.id AND c.org_id=p.org_id WHERE r.full_name=$1 AND c.state='active' AND c.library_id='our-git' ORDER BY r.created_at,r.id")
             .bind(repository).fetch_all(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if rows.len() != 1 {
+        if rows.is_empty() {
             return Err(StatusCode::FORBIDDEN);
         }
-        Ok((
-            rows[0].get("org_id"),
-            rows[0].get("id"),
-            rows[0].get("access_project_id"),
-        ))
+        Ok(rows
+            .iter()
+            .map(|row| {
+                (
+                    row.get("org_id"),
+                    row.get("id"),
+                    row.get("access_project_id"),
+                )
+            })
+            .collect())
     } else {
         let org = config.organization.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        Ok((org, org, None))
+        Ok(vec![(org, org, None)])
     }
 }
 

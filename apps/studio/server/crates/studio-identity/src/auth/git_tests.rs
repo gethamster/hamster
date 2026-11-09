@@ -347,6 +347,21 @@ async fn postgres_git_permissions_follow_project_grants_and_revocation() -> anyh
         unbound_config.organization = Some(org);
         assert_eq!(authorize_request(&state, &listing, &unbound_config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
         unbound_task.abort();
+        // Connecting the same repository to another project keeps every connecting
+        // project's members able to reach it, and grants nothing to anyone else.
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other project','other-project')").bind(other).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{\"name\":\"Other project\"}',$3)").bind(other).bind(org).bind(user).execute(&pool).await?;
+        let shared = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'git-test','our-git','token','git-test-shared','organization',$2,$3,'Git','git-provider-shared','git-profile-shared','{}','active')").bind(shared).bind(org).bind(user).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch) VALUES($1,$2,'team/app','main')").bind(shared).bind(other).execute(&pool).await?;
+        sqlx::query("DELETE FROM authz_grants WHERE resource_id=$1 AND subject_id=$2 AND effect='allow' AND id<>$3").bind(org).bind(user).bind(grant).execute(&pool).await?;
+        assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
+        assert!(authorize_request(&state, &write, &config, Some(&identity)).await.is_ok());
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(grant).execute(&pool).await?;
+        assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','manual')").bind(Uuid::new_v4()).bind(org).bind(other).bind(user).bind(role).execute(&pool).await?;
+        assert!(authorize_request(&state, &read, &config, Some(&identity)).await.is_ok());
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
         assert_eq!(authorize_request(&state, &read, &config, Some(&identity)).await, Err(StatusCode::FORBIDDEN));
         verifier_task.abort();

@@ -142,11 +142,13 @@ async fn audit_attempt(
         .acquire()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let (org, project, _) = scope(&mut connection, config, target).await?;
-    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'git.push.authorized',$4)")
-        .bind(org).bind(actor).bind(project)
-        .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"outcome":"authorized_attempt"}))
-        .execute(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // Every project connecting the repository sees the push in its own audit trail.
+    for (org, project, _) in scope(&mut connection, config, target).await? {
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'git.push.authorized',$4)")
+            .bind(org).bind(actor).bind(project)
+            .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"outcome":"authorized_attempt"}))
+            .execute(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    }
     Ok(())
 }
 
