@@ -293,7 +293,7 @@
       "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
       "then": "his ChatGPT lists the Studio card tools and \"Workspace decisions\" in its sidebar",
       "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
-      "friction": "Marcus types the MCP URL into ChatGPT himself; put it, with a copy button, in his invitation.",
+      "friction": "Marcus types the MCP URL into ChatGPT himself, so put it, with a copy button, in his invitation; and when a connection is revoked in Studio, Grok Bot showed only an Authorize card and \"This bot couldn't finish replying.\" without saying access was revoked, Authorize led back through the same consent page, and that page says the connection expires in 30 days while Settings › Agents shows no expiry date.",
       "bot": "ChatGPT"
     },
     {
