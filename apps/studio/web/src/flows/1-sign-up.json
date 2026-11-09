@@ -18,13 +18,11 @@
             "page": "tryhamster.dev",
             "title": "Hamster OSS",
             "elements": [
-              "A shared workspace for a product team and its coding agents.",
-              "Onboard your agent · Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.",
-              "Paste it into Claude, Cursor or Codex. Your agent signs you up, you approve it and verify your card on Stripe for starter credit, and it connects to your team’s instance."
+              "Hamster OSS is a shared workspace for a product team and its coding agents.",
+              "Onboard your agent · Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
             ],
             "actions": [
               "Onboard your agent (copy)",
-              "Sign up",
               "Login"
             ]
           }
@@ -34,7 +32,7 @@
       "when": "she clicks Onboard your agent",
       "then": "\"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" is on her clipboard and the page says \"Prompt copied\"",
       "falsifier": "the clipboard holds anything else, or nothing confirms the copy",
-      "friction": "The page names Claude, Cursor and Codex but not Grok Bot; naming any agent that can fetch a link tells Lena hers works too."
+      "friction": "The page names Claude, ChatGPT and Cursor but not Grok Bot; naming any agent that can fetch a link tells Lena hers works too."
     },
     {
       "title": "Paste it into Grok Bot",
@@ -83,7 +81,7 @@
       "when": "she registers with her name and lena.okafor@tessera.dev",
       "then": "within 60 seconds a verification code arrives and the page asks for it",
       "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request",
-      "friction": "Asks for a 12+ character password the emailed code already makes pointless."
+      "friction": "Asks for a 12+ character password as well as the emailed code."
     },
     {
       "title": "Verify your email, then sign in again",
@@ -107,8 +105,8 @@
       ],
       "given": "Lena registered and holds the emailed code",
       "when": "she opens the emailed link and presses Verify email",
-      "then": "the page says \"Email verified. Sign in to continue.\" and, once she signs in again, she lands on the consent page for Grok Bot's request",
-      "falsifier": "signing in loses Grok Bot's request, or the consent page is for a different request",
+      "then": "the page says “Email verified. Sign in to continue.”, and after she signs in she lands on the consent page for Grok Bot's request",
+      "falsifier": "the sign-in loses Grok Bot's request, or the consent page is for a different request",
       "friction": "Asks for the password again right after she made it; verifying should finish the sign-in."
     },
     {
@@ -136,7 +134,7 @@
       "given": "Lena is signed in and verified on the consent page for Grok Bot's request",
       "when": "she ticks the terms and presses Approve",
       "then": "within 60 seconds Grok Bot's next account call succeeds as Lena",
-      "falsifier": "the call still returns 401, an instance exists before funding, or a second Approve is not refused with \"This request was already decided.\"",
+      "falsifier": "the call still returns 401, or an instance exists before funding",
       "friction": "Shows Grok Bot as \"Cursor · Unverified\" with a separate terms checkbox; name it Grok Bot and let Approve accept the terms."
     },
     {
@@ -148,7 +146,7 @@
           "chat": [
             {
               "from": "bot",
-              "text": "To start the instance, save and verify a card. There’s no payment, and eligible accounts receive $15 starter credit: <link>"
+              "text": "To start the instance, save a card. It costs nothing now and can earn $15 of starter credit: <link>"
             }
           ]
         },
@@ -168,10 +166,10 @@
           }
         }
       ],
-      "given": "Grok Bot's first create_instance made \"Lena Okafor's organization\" with no funds and returned a save-card link",
+      "given": "Lena's organization has no funds and Grok Bot gave her the save-card link",
       "when": "she saves a card on the Stripe page",
       "then": "within 60 seconds Grok Bot reports $15 starter credit and that nothing was charged",
-      "falsifier": "her card is charged, the credit isn't $15, or the same card or person earns a second $15",
+      "falsifier": "her card is charged, the credit isn't $15, or a retry or a second card grants another $15",
       "friction": "Saving the card is a second browser visit; open Checkout straight after Approve."
     },
     {
@@ -211,9 +209,9 @@
             "page": "tessera.tryhamster.dev (Studio)",
             "title": "Connect Cursor",
             "elements": [
-              "Sign in · Continue with Hamster (when signed out)",
-              "“Unverified agent. This app registered itself; this installation has not verified its name.”",
-              "“You don’t have a project yet.” · Project name: Workspace, which Lena changes to Tessera",
+              "“Sign in to Studio to continue.” · Email, Password, Sign in with a passkey, Continue with Hamster (when signed out)",
+              "Unverified agent. This app registered itself; this installation has not verified its name.",
+              "“You don’t have a project yet.” · Project name: Workspace (pre-filled; Lena types Tessera)",
               "Project picker"
             ],
             "actions": [
@@ -223,9 +221,9 @@
           }
         }
       ],
-      "given": "tessera.tryhamster.dev is ready and Lena is its owner, signed in to the dashboard",
+      "given": "tessera.tryhamster.dev is ready and Lena, its owner, is signed in to the dashboard; on the instance she uses Continue with Hamster, since hosted instances refuse the email, password and passkey sign-ins",
       "when": "she approves Grok Bot on the instance's consent page",
-      "then": "Grok Bot's read of \"/\" returns the ontology, the updates offer and the \"Setup still missing\" note, without Lena entering a password on the instance",
+      "then": "Grok Bot's read of \"/\" succeeds on the Tessera project's connection, without Lena entering a password or approving Hamster again",
       "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
       "friction": "A second consent, maybe a third sign-in and a project to name; the instance should trust the dashboard sign-in and create the project itself."
     },
@@ -243,17 +241,13 @@
             {
               "from": "person",
               "text": "Yes."
-            },
-            {
-              "from": "bot",
-              "text": "Done. I made a webhook routine named Supabuild, and Supabuild updates now come to this chat."
             }
           ]
         }
       ],
       "given": "Lena's Grok Bot is connected with no webhook",
       "when": "she answers \"Yes\" to the updates question",
-      "then": "Grok Bot makes the routine itself, Studio's test event reaches it, and read help reports the webhook and asks no more",
+      "then": "Studio's test event reaches her Grok routine, and read help reports the webhook and asks no more",
       "falsifier": "the test event fails, or the question is asked again after her answer"
     },
     {
@@ -269,7 +263,7 @@
             },
             {
               "from": "bot",
-              "text": "Saved and accepted as Tessera guidance: “Every cutover step names its rollback before it runs.” Accepted by you. Every teammate’s bot will follow it, whichever one they use. Open in Studio: <link>"
+              "text": "Saved and accepted as Tessera guidance: “Every cutover step names its rollback before it runs.” Accepted by you. Open in Studio: <link>"
             }
           ]
         }
