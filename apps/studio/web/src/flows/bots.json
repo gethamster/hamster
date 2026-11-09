@@ -43,7 +43,7 @@
         },
         "signup": {
           "value": "Yes (registers as Cursor)",
-          "note": "Live run: the consent page named it Cursor, marked it an unverified app and returned to www.cursor.com. The Grok Bot app is built by Anysphere (com.anysphere.sand), which is why it registers as Cursor. It also asked for billing:pay beyond the four scopes SKILL.md names."
+          "note": "Live run: the consent page named it Cursor, marked it an unverified app and returned to www.cursor.com. The Grok Bot app is built by Anysphere (com.anysphere.sand), which is why it registers as Cursor."
         }
       }
     },
