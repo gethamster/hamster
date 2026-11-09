@@ -82,6 +82,9 @@ binary on `PATH` is not selected.
 For local gateway development, `SUPABUILD_OPENSHELL_GATEWAY` can select a gateway
 binary independently while keeping the pinned CLI. The launcher reports its
 actual development version; this does not change the release pin.
+`SUPABUILD_OPENSHELL_SUPERVISOR_IMAGE` selects a local supervisor image for testing
+matching gateway/supervisor changes. Use a task-specific tag or image digest;
+without this override, the launcher uses the pinned release image.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
 Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
