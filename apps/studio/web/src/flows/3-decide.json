@@ -18,28 +18,28 @@
           "chat": [
             {
               "from": "person",
-              "text": "Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides."
+              "text": "Using my jordan connection, propose one more for Marcus to decide: \"Pause EU-Frankfurt rollout during Resolve week\" — hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides."
             },
             {
               "from": "bot",
-              "text": "I’ll publish it as a proposal for Marcus to decide, without accepting it."
+              "text": "I’ll save another proposal through `jordan` with that exact title, leaving it for Marcus to decide."
             },
             {
               "from": "bot",
-              "text": "Hamster’s drafting service failed. I’ll publish your exact text directly as a proposal; I can name Marcus in the document, but haven’t been able to assign him as the sole approver."
+              "text": "I’m saving it as a separate proposal, leaving the earlier one unchanged."
             },
             {
               "from": "bot",
-              "text": "Published 🌐 “Hold EU-Frankfurt at the 25% step through Resolve week” as a proposal, not accepted."
+              "text": "Saved [the new proposal](<link>) through `jordan` with your exact title, holding EU-Frankfurt at 25% through Resolve week. It remains proposed; Marcus is named in the text but not formally assigned. The earlier proposal is unchanged."
             }
           ]
         }
       ],
-      "given": "Jordan can propose but not approve on the Tessera project, and the rollback rule is accepted",
-      "when": "he tells Grok Bot \"Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides.\"",
-      "then": "a read shows one Proposal with Marcus as decider, Jordan as proposer and a link to the rollback rule",
-      "falsifier": "the document reads Accepted, a retry creates a second proposal, or Jordan can accept it",
-      "friction": "When Hamster's drafting service fails, Grok Bot publishes the text but can't make Marcus the sole approver; publishing should still set the decider."
+      "given": "Jordan holds the Editor role on the Tessera project (View, Comment, Edit, Create work), his Grok Bot is connected with his own Hamster account as `jordan`, and his earlier proposal \"Hold EU-Frankfurt at the 25% step through Resolve week\" is open",
+      "when": "he tells Grok Bot \"Using my jordan connection, propose one more for Marcus to decide: \"Pause EU-Frankfurt rollout during Resolve week\" — hold EU-Frankfurt at the 25% step through Resolve week. Marcus decides.\"",
+      "then": "Grok Bot saves \"Pause EU-Frankfurt rollout during Resolve week\" under Jordan's account as a proposal, not accepted, with Marcus named in the text but not formally assigned",
+      "falsifier": "the document reads Accepted, a second proposal with the same title appears, or Jordan can accept it",
+      "friction": "Hamster's proposal draft failed on Jordan's first proposal with \"Model request denied or unavailable.\", so Grok Bot saves the text directly, and Marcus is named in the text but never assigned as decider; a saved proposal should still set its decider."
     },
     {
       "title": "Marcus hears a decision is waiting",
