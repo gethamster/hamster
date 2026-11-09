@@ -209,6 +209,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
     tokio::spawn(studio::vocabulary::watch(state.clone()));
+    // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
+    // branches current with their base branch.
+    tokio::spawn(studio::source::run(state.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
     tokio::spawn(studio::auth::email_verification::heal_at_startup(
         state.clone(),
