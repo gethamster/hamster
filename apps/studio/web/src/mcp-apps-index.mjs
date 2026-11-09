@@ -143,8 +143,7 @@ export function indexHash(view) {
 export const DONE_SCENARIO = "Done";
 
 /** A flow as a Gherkin `.feature`: the Feature with its story, the flow's own scenario, then a scenario per step. Each
- * falsifier is a `# Falsifier:` comment under its scenario, as the eval contracts carry it. This is what an agent is
- * handed to make pass. */
+ * falsifier is a `# Falsifier:` comment under its scenario. This is what an agent is handed to make pass. */
 export function gherkin(flow) {
   const scenario = (name, { given, when, then, falsifier }) =>
     [`  Scenario: ${name}`, `    Given ${given}`, `    When ${when}`, `    Then ${then}`, `    # Falsifier: ${falsifier}`].join("\n");
