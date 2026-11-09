@@ -332,3 +332,48 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
     );
     task.abort();
 }
+
+/// A thread made before its base moved shares the base's long history. Proving neither
+/// contains the other reads only the commits after their shared ancestry, so a held thread
+/// in a long-lived repository still lists instead of exhausting the read budget.
+#[tokio::test]
+async fn a_held_thread_over_long_shared_history_reads_only_what_diverged() {
+    let fixture = Fixture::default();
+    let thread = Uuid::from_u128(7);
+    let id = |n: u32| format!("{n:040x}");
+    let mut parents = HashMap::from([(id(1), vec![])]);
+    for n in 2..=2_000 {
+        parents.insert(id(n), vec![id(n - 1)]);
+    }
+    let (main, change) = (id(5_001), id(5_002));
+    parents.insert(main.clone(), vec![id(2_000)]);
+    parents.insert(change.clone(), vec![id(2_000)]);
+    *fixture.parents.lock().unwrap() = parents;
+    *fixture.refs.lock().unwrap() =
+        vec![("main".into(), main), (format!("threads/{thread}"), change)];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route("/repo/api/refs/branches", get(refs))
+        .route("/repo/api/commits", get(commits))
+        .with_state(fixture.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let api = Api {
+        base: format!("http://{address}/repo/api/").parse().unwrap(),
+        token: "fixture-token".into(),
+    };
+    let key = (Uuid::new_v4().to_string(), api.base.to_string());
+    let branches = compare(&api, "main", &[thread], key).await.unwrap();
+    assert_eq!(branches[&thread].state, State::Held);
+    let reads = fixture
+        .reads
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(kind, _)| kind == "commits")
+        .count();
+    assert!(reads <= 3, "read {reads} history pages");
+    task.abort();
+}
