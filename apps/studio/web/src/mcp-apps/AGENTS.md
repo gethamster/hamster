@@ -83,7 +83,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The status pill sits beside the title, on its first line.
 - Pills and affordances carry the information, not prose.
 - Expand is a small icon button at the top right, on the title's first line, never in the button row.
-- At most two actions inline, primary first.
+- At most two actions inline, primary first; Capture's question options allow three (see Decisions).
 - One filled primary; any other action is outline.
 - Buttons are pills; chips and tags are not.
 - One relation chip inline; the rest fold into +N.
