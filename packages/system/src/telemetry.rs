@@ -18,6 +18,8 @@ pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String
     let producer = match service {
         "agent" | "chief" | "owner" => "system-agent",
         "gateway" => "openshell",
+        "access" => "sandbox-access",
+        "preview" => "sandbox-preview",
         other => other,
     };
     ensure!(

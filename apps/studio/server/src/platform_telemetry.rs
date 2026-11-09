@@ -1,6 +1,8 @@
 //! Installation telemetry aggregated durably across every Studio replica.
 use anyhow::Result;
-use chrono::{DateTime, SecondsFormat, Utc};
+#[cfg(test)]
+use chrono::SecondsFormat;
+use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
 use sqlx::{PgConnection, PgPool};
 use std::{
@@ -137,12 +139,16 @@ pub(crate) fn result<T>(
     }
     let end = Utc::now().timestamp_nanos_opt().unwrap_or_default().max(0) as u128;
     let span = uuid::Uuid::new_v4().simple().to_string();
-    crate::telemetry_http::export_system(
-        serde_json::json!({"resourceSpans":[{"resource":{"attributes":[
+    let parent = inherited.map(|context| context.1);
+    let body = serde_json::json!({"resourceSpans":[{"resource":{"attributes":[
         {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[{
         "traceId":trace,"spanId":&span[..16],"parentSpanId":parent,"name":operation,"startTimeUnixNano":end.saturating_sub(duration.as_nanos()).to_string(),"endTimeUnixNano":end.to_string(),
-        "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],"status":{"code":if result.is_ok(){1}else{2}}}]}]}]}),
-    );
+        "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],"status":{"code":if result.is_ok(){1}else{2}}}]}]}]});
+    if component == "delivery" {
+        crate::telemetry_http::export_delivery(body);
+    } else {
+        crate::telemetry_http::export_system(body);
+    }
 }
 
 pub(crate) fn request(status: StatusCode, duration: Duration) {
@@ -153,24 +159,6 @@ pub(crate) fn request(status: StatusCode, duration: Duration) {
         _ => ("success", ""),
     };
     record_operation("studio", "http_request", outcome, code, duration);
-}
-
-pub(crate) fn inference(outcome: &str) {
-    let outcome = match outcome {
-        "completed" => "success",
-        "cancelled" => "cancelled",
-        "failed" | "unknown" => "unknown",
-        _ => return,
-    };
-    record(
-        Dimension {
-            component: "inference".into(),
-            operation: "model_call".into(),
-            outcome: outcome.into(),
-            error_code: String::new(),
-        },
-        None,
-    );
 }
 
 pub(crate) fn sandbox(started: bool) {
@@ -367,7 +355,10 @@ async fn send(
         | StatusCode::UNPROCESSABLE_ENTITY
         | StatusCode::CONFLICT
         | StatusCode::GONE => {
-            tracing::warn!("Platform telemetry rejected a completed window");
+            tracing::warn!(
+                "Platform telemetry rejected a completed window; retained for reconciliation"
+            );
+            return Ok(false);
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             *enrolled = false;

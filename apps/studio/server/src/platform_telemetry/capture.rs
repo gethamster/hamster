@@ -18,6 +18,10 @@ pub(super) struct Row {
     #[serde(flatten)]
     pub dimension: Dimension,
     pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_ms_buckets: Option<[u64; 7]>,
 }
@@ -36,6 +40,10 @@ pub(super) struct ErrorRecord {
     pub trace_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<String>,
     pub count: u64,
     pub first_seen: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
@@ -173,6 +181,8 @@ pub(super) fn error_record(
             .filter(|id| id.len() == 32 && id.bytes().all(|ch| ch.is_ascii_hexdigit()))
             .map(str::to_ascii_lowercase),
         source_revision: option_env!("GIT_SHA").map(|value| identifier(value, 128)),
+        release: None,
+        track: None,
         count: 1,
         first_seen: now,
         last_seen: now,
@@ -181,7 +191,7 @@ pub(super) fn error_record(
 
 pub(super) fn merge(summaries: impl IntoIterator<Item = Summary>) -> Option<Summary> {
     let mut result: Option<Summary> = None;
-    let mut rows: BTreeMap<Dimension, Row> = BTreeMap::new();
+    let mut rows: BTreeMap<(Dimension, String, String), Row> = BTreeMap::new();
     let mut errors: BTreeMap<String, ErrorRecord> = BTreeMap::new();
     for summary in summaries {
         if result.is_none() {
@@ -191,9 +201,18 @@ pub(super) fn merge(summaries: impl IntoIterator<Item = Summary>) -> Option<Summ
                 ..summary.clone()
             });
         }
-        for row in summary.rows {
-            let total = rows.entry(row.dimension.clone()).or_insert_with(|| Row {
+        for mut row in summary.rows {
+            row.release = Some(summary.release.clone());
+            row.track = Some(summary.track.clone());
+            let key = (
+                row.dimension.clone(),
+                summary.release.clone(),
+                summary.track.clone(),
+            );
+            let total = rows.entry(key).or_insert_with(|| Row {
                 dimension: row.dimension.clone(),
+                release: row.release.clone(),
+                track: row.track.clone(),
                 ..Row::default()
             });
             let missing_latency = total.count > 0 && total.latency_ms_buckets.is_none();
@@ -211,9 +230,16 @@ pub(super) fn merge(summaries: impl IntoIterator<Item = Summary>) -> Option<Summ
                 total.latency_ms_buckets = None;
             }
         }
-        for error in summary.errors {
+        for mut error in summary.errors {
+            error.release = Some(summary.release.clone());
+            error.track = Some(summary.track.clone());
             errors
-                .entry(error_key(&error))
+                .entry(format!(
+                    "{}:{}:{}",
+                    error_key(&error),
+                    summary.release,
+                    summary.track
+                ))
                 .and_modify(|prior| {
                     prior.count = if error.trace_id.is_some() {
                         prior.count.max(error.count)

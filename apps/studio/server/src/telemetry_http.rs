@@ -15,6 +15,7 @@ pub(crate) use agent::native_agent;
 
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
+static DELIVERY_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 
 fn exporter() -> Option<&'static mpsc::Sender<Value>> {
     EXPORT
@@ -44,6 +45,28 @@ pub(crate) fn export_system(body: Value) -> bool {
 
 pub(crate) fn export_inference(body: Value) -> bool {
     inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
+}
+
+pub(crate) fn export_delivery(body: Value) -> bool {
+    let exporter = DELIVERY_EXPORT.get_or_init(|| {
+        std::env::var_os("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE")
+            .and_then(|path| start_exporter(path).ok())
+    });
+    if exporter
+        .as_ref()
+        .is_some_and(|sender| sender.try_send(body).is_ok())
+    {
+        return true;
+    }
+    crate::platform_telemetry::record_error(
+        "delivery",
+        "telemetry.export",
+        "unavailable",
+        "telemetry.unavailable",
+        "Delivery telemetry exporter is unconfigured or cannot accept a sample",
+        None,
+    );
+    false
 }
 
 fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
