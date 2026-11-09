@@ -32,6 +32,8 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// rejection that comes later ends the attempt with an error, since its new link can
 /// no longer reach the member.
 const CODE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Pause between a pasted code and its Enter, so the client ends the paste first.
+const PASTE_SETTLE: Duration = Duration::from_millis(500);
 const MAX_CODE: usize = 4096;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_AUTH: usize = 65_536;
@@ -911,7 +913,11 @@ async fn claude(binary: PathBuf, hosted: bool, code_wait: Duration) -> AppResult
                         match claude_code(&code, &link.state) {
                             Ok(code) => {
                                 let from = terminal.output.len();
-                                terminal.write(format!("{code}\r").as_bytes()).await?;
+                                // Claude reads one write as a bracketed paste, so an Enter
+                                // inside it becomes a newline in the field: send it alone.
+                                terminal.write(code.as_bytes()).await?;
+                                tokio::time::sleep(PASTE_SETTLE).await;
+                                terminal.write(b"\r").await?;
                                 pending = Some(Pending { reply, from, restarting: false });
                             }
                             Err(error) => {
