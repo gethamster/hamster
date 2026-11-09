@@ -178,16 +178,20 @@
           "chat": [
             {
               "from": "bot",
-              "text": "Hamster OSS is connected. I’ll check your account before creating the team instance."
+              "text": "The separate Hamster connection is now authorized. I’ll verify the account before creating anything."
+            },
+            {
+              "from": "bot",
+              "text": "Your new account is verified and has no organizations or instances yet."
             }
           ]
         }
       ],
       "given": "Grok Bot opened tryhamster.dev/oauth/authorize asking for account:read account:write instances:write billing:write billing:pay, and Lena is signed in and verified on its consent page",
       "when": "she ticks the terms and presses Approve",
-      "then": "within 60 seconds Grok Bot's next account call runs as Lena instead of returning 401",
+      "then": "the window goes through www.cursor.com to grok.com/connectors-oauth-exchange-code and says \"You can close this window.\", and within 60 seconds Grok Bot's next account call runs as Lena instead of returning 401",
       "falsifier": "the call still returns 401, or an instance exists before funding",
-      "friction": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done."
+      "friction": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\", and a browser with no grok.com session ends on \"Sign-in could not be completed. Close this window and try again from Grok.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done."
     },
     {
       "title": "Save a card for the $15 credit",
