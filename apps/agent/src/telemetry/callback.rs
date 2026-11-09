@@ -3,7 +3,7 @@ use crate::client::StudioClient;
 use adam::context::{ContextReaderExt, keys::SESSION_KEY};
 use opentelemetry::{
     Context, Value as AttributeValue,
-    trace::{SpanId, Status},
+    trace::{Status, TraceId},
 };
 use opentelemetry_sdk::{
     error::{OTelSdkError, OTelSdkResult},
@@ -11,7 +11,7 @@ use opentelemetry_sdk::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -33,8 +33,14 @@ pub(super) fn client() -> Option<StudioClient> {
     .ok()
 }
 
+#[derive(Default)]
+struct TraceClients {
+    values: HashMap<TraceId, StudioClient>,
+    order: VecDeque<TraceId>,
+}
+
 pub(super) struct CallbackProcessor {
-    clients: Mutex<HashMap<SpanId, StudioClient>>,
+    clients: Mutex<TraceClients>,
     sender: mpsc::Sender<(StudioClient, Value)>,
     pending: Arc<AtomicUsize>,
 }
@@ -69,7 +75,7 @@ impl CallbackProcessor {
             }
         });
         Ok(Self {
-            clients: Mutex::new(HashMap::new()),
+            clients: Mutex::new(TraceClients::default()),
             sender,
             pending,
         })
@@ -79,12 +85,17 @@ impl CallbackProcessor {
 impl SpanProcessor for CallbackProcessor {
     fn on_start(&self, span: &mut Span, _: &Context) {
         if let (Some(data), Some(client)) = (span.exported_data(), client()) {
+            let id = data.span_context.trace_id();
             let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
-            if clients.len() < 4096 {
-                clients.insert(data.span_context.span_id(), client);
-            } else {
-                tracing::warn!("Native agent telemetry has too many active spans");
+            if !clients.values.contains_key(&id) {
+                if clients.values.len() >= 4096 {
+                    if let Some(oldest) = clients.order.pop_front() {
+                        clients.values.remove(&oldest);
+                    }
+                }
+                clients.order.push_back(id);
             }
+            clients.values.insert(id, client);
         }
     }
 
@@ -93,7 +104,9 @@ impl SpanProcessor for CallbackProcessor {
             .clients
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&span.span_context.span_id())
+            .values
+            .get(&span.span_context.trace_id())
+            .cloned()
             .or_else(client);
         let Some(client) = client else { return };
         let mut attributes = span
@@ -193,6 +206,11 @@ pub(super) fn metadata(key: &str) -> bool {
                 | "mcp.first_response_ms"
                 | "mcp.first_result_ms"
                 | "mcp.first_progress_ms"
+                | "mcp.connection.name"
+                | "mcp.queue.duration_ms"
+                | "mcp.cache_hit"
+                | "mcp.attempt"
+                | "mcp.protocol.negotiated_version"
                 | "mcp.method"
                 | "mcp.tool"
                 | "mcp.transport"

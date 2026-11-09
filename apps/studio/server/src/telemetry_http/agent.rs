@@ -85,6 +85,11 @@ pub(crate) fn native_agent(
                     | "mcp.first_response_ms"
                     | "mcp.first_result_ms"
                     | "mcp.first_progress_ms"
+                    | "mcp.connection.name"
+                    | "mcp.queue.duration_ms"
+                    | "mcp.cache_hit"
+                    | "mcp.attempt"
+                    | "mcp.protocol.negotiated_version"
                     | "mcp.method"
                     | "mcp.tool"
                     | "mcp.transport"
@@ -162,28 +167,34 @@ pub(crate) fn native_agent(
     } else {
         ""
     };
-    crate::platform_telemetry::record_operation(
-        component,
-        operation,
-        if failed {
-            "platform_error"
-        } else if text_attribute("mcp.outcome") == Some("cancelled") {
-            "cancelled"
-        } else {
-            "success"
-        },
-        error_code,
-        Duration::from_nanos((end - start).min(u128::from(u64::MAX)) as u64),
-    );
-    if failed {
-        crate::platform_telemetry::record_error(
+    let logical = !mcp
+        || !(name.starts_with("mcp.http/")
+            || name.starts_with("mcp.sse/")
+            || name.starts_with("mcp.session/"));
+    if logical {
+        crate::platform_telemetry::record_operation(
             component,
             operation,
+            if failed {
+                "platform_error"
+            } else if text_attribute("mcp.outcome") == Some("cancelled") {
+                "cancelled"
+            } else {
+                "success"
+            },
             error_code,
-            error_code,
-            &format!("Agent operation {name} failed ({error_code})"),
-            span["traceId"].as_str(),
+            Duration::from_nanos((end - start).min(u128::from(u64::MAX)) as u64),
         );
+        if failed {
+            crate::platform_telemetry::record_error(
+                component,
+                operation,
+                error_code,
+                error_code,
+                &format!("Agent operation {name} failed ({error_code})"),
+                span["traceId"].as_str(),
+            );
+        }
     }
     let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],"kind":1,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,"status":{"code":code}});
     if hex("parentSpanId", 16) {
