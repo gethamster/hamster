@@ -68,7 +68,7 @@
         },
         "signup": {
           "value": "Yes; you add the connector yourself",
-          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay."
+          "note": "Live run: Claude can’t reach tryhamster.dev or add a connector, so the person adds a custom connector (Customize → Connectors → Add → Add custom connector), and the consent page names Claude with no unverified pill, returns to claude.ai and asks for four scopes, without billing:pay, and on the instance Claude registers itself (DCR), so Studio calls it an unverified agent."
         }
       }
     },
