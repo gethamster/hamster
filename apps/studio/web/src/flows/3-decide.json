@@ -22,7 +22,15 @@
             },
             {
               "from": "bot",
-              "text": "Proposed “Hold EU-Frankfurt at the 25% step through Resolve week” for Marcus Rodriguez to decide. It follows “Every cutover step names its rollback before it runs”. Open in Studio: <link>"
+              "text": "I’ll publish it as a proposal for Marcus to decide, without accepting it."
+            },
+            {
+              "from": "bot",
+              "text": "Hamster’s drafting service failed. I’ll publish your exact text directly as a proposal; I can name Marcus in the document, but haven’t been able to assign him as the sole approver."
+            },
+            {
+              "from": "bot",
+              "text": "Published 🌐 “Hold EU-Frankfurt at the 25% step through Resolve week” as a proposal, not accepted."
             }
           ]
         }
@@ -30,7 +38,8 @@
       "given": "Jordan can propose but not approve on the Tessera project, and the rollback rule is accepted",
       "when": "he tells Grok Bot \"Propose holding EU-Frankfurt at the 25% step through Resolve week. Marcus decides.\"",
       "then": "a read shows one Proposal with Marcus as decider, Jordan as proposer and a link to the rollback rule",
-      "falsifier": "the document reads Accepted, a retry creates a second proposal, or Jordan can accept it"
+      "falsifier": "the document reads Accepted, a retry creates a second proposal, or Jordan can accept it",
+      "friction": "When Hamster's drafting service fails, Grok Bot publishes the text but can't make Marcus the sole approver; publishing should still set the decider."
     },
     {
       "title": "Marcus hears a decision is waiting",
@@ -81,7 +90,7 @@
           ]
         }
       ],
-      "given": "Jordan's Grok Bot has the Supabuild routine webhook for the Tessera project",
+      "given": "Jordan's Grok Bot has its own \"Studio updates\" webhook routine connected for the Tessera project",
       "when": "Marcus accepts the Frankfurt hold",
       "then": "within 60 seconds Jordan's Grok Bot says the Frankfurt hold was accepted by Marcus",
       "falsifier": "no message within 60 seconds, the message names the wrong decider, or a member outside the project is told"

@@ -26,24 +26,24 @@
       "name": "Grok Bot",
       "has": {
         "cards": {
-          "value": "Unknown",
-          "note": "Grok Bot registers as “Cursor”, a card host, so it is offered the card tools and view; whether it draws them is up to Grok."
+          "value": "No (its own choice buttons and connector cards)",
+          "note": "Live run: no MCP card rendered; Grok shows its own choice buttons and connector cards."
         },
         "approve": {
-          "value": "In chat",
-          "note": "Grok Bot accepts or rejects a proposal when asked in chat; Accept on a card also needs it pinned, which depends on the callback it registers (registration.rs)."
+          "value": "In chat, not on a card",
+          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted."
         },
         "events": {
-          "value": "Webhook routine",
-          "note": "Studio posts each event to a webhook routine Grok Bot makes (events/settings.rs)."
+          "value": "Via its own webhook routine; you paste the URL and key",
+          "note": "Live run: asked for updates, it made a \"Studio updates\" routine, and the person pasted its webhook URL and key into Settings → Agents; a proposal event reached the chat about a minute later."
         },
         "fullscreen": {
-          "value": "Unknown",
-          "note": "Whether Grok Bot draws a card, and so opens one full screen, is up to Grok."
+          "value": "No",
+          "note": "Live run: Grok Bot drew no cards."
         },
         "signup": {
-          "value": "Yes",
-          "note": "Grok Bot registers itself as “Cursor”, so the consent pages name Cursor and mark it unverified."
+          "value": "Yes (registers as Cursor)",
+          "note": "Live run: the consent page named it Cursor, marked it an unverified app and returned to www.cursor.com. The Grok Bot app is built by Anysphere (com.anysphere.sand), which is why it registers as Cursor."
         }
       }
     },
