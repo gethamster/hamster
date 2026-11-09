@@ -199,19 +199,21 @@ fn api_base(
 ) -> AppResult<url::Url> {
     let remote =
         url::Url::parse(binding.remote.as_deref().ok_or_else(invalid)?).map_err(|_| invalid())?;
-    let expected = format!("/{}.git", binding.full_name);
-    if !origin(&remote) || remote.path() != expected {
+    let expected = format!("{}.git", binding.full_name);
+    // The installation may serve Our Git under a path such as `/git/`.
+    if !origin(&remote) || !remote.path().ends_with(&format!("/{expected}")) {
         return Err(invalid());
     }
     let mut base = remote.clone();
     // The binding keeps its canonical URL. The override changes only the transport
-    // to the installation's authenticated service for that same canonical origin.
+    // to the installation's authenticated service for that same canonical base,
+    // which the private service serves from its own root.
     if let Some(internal) = internal {
         let canonical = canonical
-            .and_then(|value| url::Url::parse(value).ok())
+            .and_then(crate::source::our_git::parse_installation_base)
             .filter(origin)
             .ok_or_else(invalid)?;
-        if remote.origin() == canonical.origin() {
+        if canonical.join(&expected).ok().as_ref() == Some(&remote) {
             let internal = url::Url::parse(internal).map_err(|_| invalid())?;
             let loopback = internal.host_str().is_some_and(|host| {
                 host == "localhost"
@@ -226,7 +228,7 @@ fn api_base(
                 return Err(invalid());
             }
             base = internal
-                .join(expected.trim_start_matches('/'))
+                .join(&expected)
                 .map_err(|_| invalid())?;
         }
     }
