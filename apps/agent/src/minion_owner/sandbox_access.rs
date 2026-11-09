@@ -174,11 +174,7 @@ impl SandboxAccess {
             .rpc(authority, Some(id))
             .unary(
                 method,
-                wire::Lifecycle {
-                    name: name.into(),
-                    workspace_scope: self.rpc.scope(),
-                    request_id: operation.clone(),
-                },
+                lifecycle_request(name, self.rpc.scope()),
                 &operation,
             )
             .await?;
@@ -247,6 +243,28 @@ fn provider_installed(state: i32, attached: bool) -> Result<bool> {
         "provider installation did not become ready"
     );
     Ok(false)
+}
+
+/// A start or stop names a target phase, so repeating it is harmless, and the owner
+/// re-reads the phase before every retry. It therefore carries no request ID: the
+/// gateway keeps a failed at-most-once request as an unresolved admission forever,
+/// and a caller with 1000 of them is refused every mutation.
+fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wire::Lifecycle {
+    wire::Lifecycle {
+        name: name.into(),
+        workspace_scope,
+        request_id: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    #[test]
+    fn a_start_or_stop_takes_no_gateway_admission() {
+        let request = super::lifecycle_request("tw-1", None);
+        assert_eq!(request.name, "tw-1");
+        assert!(request.request_id.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -422,48 +440,9 @@ impl Placement for SandboxAccess {
         desired: &[String],
         installation: Option<&str>,
     ) -> Result<()> {
-        let current: AttachedProviders = self
-            .rpc(authority, Some(id))
-            .unary(
-                "/openshell.v1.OpenShell/ListSandboxProviders",
-                ProviderList {
-                    sandbox: name.into(),
-                    workspace_scope: self.rpc.scope(),
-                    page_size: 100,
-                },
-                &uuid::Uuid::new_v4().to_string(),
-            )
+        let current = self
+            .detach_absent(authority, name, id, desired, installation)
             .await?;
-        let current = current
-            .providers
-            .into_iter()
-            .filter_map(|provider| provider.metadata.map(|metadata| metadata.name))
-            .collect::<Vec<_>>();
-        for provider in &current {
-            let managed = provider.starts_with("system-provider-")
-                || provider.starts_with("github-repo-")
-                || provider.starts_with("github-user-")
-                || provider.starts_with("claude-sub-")
-                || provider.starts_with("openrouter-")
-                || provider.starts_with("tuara-")
-                || installation == Some(provider.as_str());
-            if managed && !desired.contains(provider) {
-                let operation = uuid::Uuid::new_v4().to_string();
-                let _: IgnoredProviderResponse = self
-                    .rpc(authority, Some(id))
-                    .unary(
-                        "/openshell.v1.OpenShell/DetachSandboxProvider",
-                        ProviderAttachment {
-                            sandbox: name.into(),
-                            provider: provider.clone(),
-                            workspace_scope: self.rpc.scope(),
-                            request_id: operation.clone(),
-                        },
-                        &operation,
-                    )
-                    .await?;
-            }
-        }
         for provider in desired {
             if !current.contains(provider) {
                 let operation = uuid::Uuid::new_v4().to_string();
@@ -526,6 +505,20 @@ impl Placement for SandboxAccess {
         }
         Ok(())
     }
+
+    async fn release_absent_providers(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        keep: &[String],
+        installation: Option<&str>,
+    ) -> Result<()> {
+        self.detach_absent(authority, name, id, keep, installation)
+            .await
+            .map(|_| ())
+    }
+
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
         let lookup = self
             .rpc(authority, None)
@@ -720,6 +713,59 @@ impl Placement for SandboxAccess {
 }
 
 impl SandboxAccess {
+    async fn detach_absent(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        desired: &[String],
+        installation: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let current: AttachedProviders = self
+            .rpc(authority, Some(id))
+            .unary(
+                "/openshell.v1.OpenShell/ListSandboxProviders",
+                ProviderList {
+                    sandbox: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                    page_size: 100,
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .await?;
+        let current = current
+            .providers
+            .into_iter()
+            .filter_map(|provider| provider.metadata.map(|metadata| metadata.name))
+            .collect::<Vec<_>>();
+        for provider in &current {
+            let managed = provider.starts_with("system-provider-")
+                || provider.starts_with("github-repo-")
+                || provider.starts_with("github-user-")
+                || provider.starts_with("claude-sub-")
+                || provider.starts_with("openrouter-")
+                || provider.starts_with("tuara-")
+                || installation == Some(provider.as_str());
+            if managed && !desired.contains(provider) {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let _: IgnoredProviderResponse = self
+                    .rpc(authority, Some(id))
+                    .unary(
+                        "/openshell.v1.OpenShell/DetachSandboxProvider",
+                        ProviderAttachment {
+                            sandbox: name.into(),
+                            provider: provider.clone(),
+                            workspace_scope: self.rpc.scope(),
+                            request_id: operation.clone(),
+                        },
+                        &operation,
+                    )
+                    .await?;
+            }
+        }
+        Ok(current)
+    }
+
     async fn execute(
         &self,
         authority: &Authority,

@@ -177,6 +177,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         environment: None,
         lost_reason: None,
         wake_requested: false,
+        held_for_capacity: false,
         question: Some((
             Uuid::new_v4(),
             "Which region ships first?".into(),

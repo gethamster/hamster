@@ -75,6 +75,9 @@ struct Owner {
     model_broker: bool,
     /// Provider references verified by this owner process, per sandbox generation.
     checked_provider_bindings: HashMap<String, (i64, i64, Vec<String>)>,
+    /// Provider sets already released from stopped sandboxes. Kept separate so
+    /// a later run still attaches providers this pass only detached.
+    released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// When each environment was first seen not serving once placed on a node
@@ -409,6 +412,7 @@ impl Owner {
                 .timeout(Duration::from_secs(30))
                 .build()?,
             checked_provider_bindings: HashMap::new(),
+            released_stopped_providers: HashMap::new(),
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
@@ -863,8 +867,14 @@ impl Owner {
             }
             (Want::Stop, false, "quiesced" | "suspending") => self.stop(env).await,
             (Want::Stop, true, "idle" | "stopping") => self.stop_workspace(env).await,
-            // Stopped as System wants; nothing to do until it asks to run again.
-            (Want::Stop, _, _) | (Want::Retire, true, _) => {
+            // Stopped as System wants. Still release credentials the thread no
+            // longer wants; a retained sandbox otherwise blocks disconnect.
+            (Want::Stop, false, _) => {
+                self.release_stopped_providers(env, &key).await?;
+                self.next_check.remove(&key);
+                Ok(())
+            }
+            (Want::Stop, true, _) | (Want::Retire, true, _) => {
                 self.next_check.remove(&key);
                 Ok(())
             }

@@ -115,15 +115,21 @@ sends the method, and for `ForwardTcp` the port it opens), `GetSandbox` and a
 `ForwardTcp` to a declared port, each checked as `execute` on the project and on
 the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay with
 the starter's own checks. Without the method or the port, that member is refused.
-While a preview was used in the last 10 minutes, a
-`team.suspend` is held (`{"held":true}`) for at most 60 minutes. It is also held
-while Studio is updating the thread's environment, such as sending it a message.
-The runtime asks again until it is accepted. Delivering a message to the thread
-ends the hold, so the next idle
-period starts its own. A runtime that saved no draft (a woken generation runs
-no turn) names no draft checkpoint, and Studio records the one this generation
-observed, else the one the thread last stopped with, refusing when there is
-neither. Every declaration names
+Studio records each `team.suspend` and never answers it as held; the runtime asks
+once. While a preview was used in the last 10 minutes, the recorded suspension is
+deferred, for at most 60 minutes from the ask, and Studio's idle pass requests it
+once the preview is idle or the 60 minutes pass. Delivering a message to the thread
+withdraws a deferred suspension, so that turn asks again and the next idle period
+starts its own deferral. An ask while Studio is updating the thread's environment,
+such as sending it a message, is refused rather than waited on. A generation a
+member's preview woke has no message to run, so Studio asks for it when it becomes
+ready, deferred the same way. A thread whose runtime never asks is suspended by
+Studio 70 minutes after its last message, completion and preview use, or 60 minutes
+into a preview's hold, and in either case only 70 minutes after its generation's last
+code checkpoint, which a running coding session takes about once a minute. A runtime
+that saved no draft names no draft checkpoint,
+and Studio records the one this generation observed, else the one the thread last
+stopped with, refusing when there is neither. Every declaration names
 the command that starts the app, so a sleeping thread's latest previews keep their
 link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
@@ -133,7 +139,7 @@ the conversation's harness session, so every activation names the runtime's sess
 by its binding, and Studio admits those three on the current generation's binding
 key alone (a turn's calls of them pass the same way). Every other capability still
 needs the conversation's current session. Only an open or an authorize with a port
-is preview use and holds a suspension; completion is not, so a delivered preview
+is preview use and defers a suspension; completion is not, so a delivered preview
 nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
 preview was used (or the thread completed) in the last 14 days, a rolling window
@@ -146,10 +152,20 @@ thread never restarts in another sandbox. When any condition fails, the lifecycl
 owner retires it and deletes its sandbox; its previews are then not found. A failed
 thread's previews open under the same conditions, but its sandbox is not retired
 when they lapse, so `team.retry` can run it again.
+Where the tenant sets a thread sandbox budget (`STUDIO_THREAD_SANDBOX_CONCURRENCY`
+running, `STUDIO_THREAD_SANDBOX_LIMIT` kept, the numbers its sandbox quota enforces),
+Studio asks the owner for no start beyond it: a new thread or a wake waits queued,
+as an unfinished thread's status says, until a slot frees, earliest first. A queued wake is
+still pending, so a completed thread's retention ends after 15 minutes of it as
+above. A new thread that waits only for a kept slot first retires the suspended
+completed thread whose retention runs from longest ago (`retire_reason`
+`capacity`), ending its retention early; unfinished, failed, running or waking
+threads are never retired for room.
 Studio also suspends a completed or failed thread its runtime left running
 (`idle_one`): once 70 minutes have passed since both its completion and its last
 preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
-a thread in use without one. It names the draft checkpoint the thread holds and
+a thread in use without one, and never within 70 minutes of its generation's last
+code checkpoint. It names the draft checkpoint the thread holds and
 never invents one: a completed thread with none is skipped once, and if it is still
 running a period later Studio asks the lifecycle owner to retire it (`retire_reason`
 `no_checkpoint`), revokes its binding and stops its previews; its phase stays the

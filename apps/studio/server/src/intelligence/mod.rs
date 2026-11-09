@@ -306,10 +306,10 @@ fn native_assertion(
 /// is admitted without the conversation's current harness session. The runtime makes
 /// these calls outside any turn, after a wake has ended that session. Its boot client
 /// signs with the binding id as its session, which is no harness session, so every other
-/// capability from it is refused here. A held turn's client signs with that turn's real
-/// session, so Studio can't tell its later calls from the turn's; the agent limiting that
-/// client to these operations is its own restraint, not a boundary, since its key can sign any
-/// session.
+/// capability from it is refused here. A turn's client signs with that turn's real
+/// session, so Studio can't tell calls it makes after the turn from the turn's own; any
+/// limit the agent puts on such a client is its own restraint, not a boundary, since its
+/// key can sign any session.
 async fn native_context(
     state: &AppState,
     claims: &Claims,

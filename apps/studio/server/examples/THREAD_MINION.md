@@ -32,11 +32,20 @@ conversations never fall back to the host runtime.
 
 Lifecycle: `requested → starting → active → suspend_requested → quiesced →
 suspending → suspended`, then a delivery records one wake request. The minion
-checkpoints and calls `team.suspend`; System observes the finished turn from Adam
-history (no inference); the owner acknowledges, stops exactly that sandbox and
-records `stopped`. Each wake activates the next System generation; System refuses
-stale or concurrent activations, and the owner holds an exclusive lock on its
-runtime so a second owner cannot start.
+checkpoints and calls `team.suspend` once, at the end of its turn. System records
+that ask and moves it to `suspend_requested` once no preview of the thread has been
+used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
+then withdraws it. System also asks for a generation a preview woke with no message
+to run, and requests suspension of any thread whose runtime never asks, 70 minutes
+after its last message, completion and preview use or 60 minutes into a preview's
+hold, and only 70 minutes after its generation's last code checkpoint (a running
+coding session takes one about once a minute), even mid-turn; its stop then waits
+for that turn. System observes the
+finished turn from Adam history (no inference); the
+owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
+holds every message from `suspend_requested` until then. Each wake activates the
+next System generation; System refuses stale or concurrent activations, and the
+owner holds an exclusive lock on its runtime so a second owner cannot start.
 
 After each provider start the owner uploads the generation's boot: `binding.json`
 first, the ready marker (the generation) last. The sandbox entry
@@ -76,7 +85,10 @@ by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads: completed ones once their previews go
-idle, and stopped ones at once, in any phase.
+idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
+bounds thread sandboxes, Studio hands the owner no start beyond that budget
+(`team_work::capacity`): the thread stays queued until a slot frees, and a new one
+needing a kept slot first retires the completed thread kept longest.
 
 A member who may execute a thread stops its work for good with Studio's `stop`
 command or System MCP `delete threads/<threadId>` (`team.stop`). The work becomes

@@ -96,11 +96,113 @@ pub async fn save_member(
     Ok(())
 }
 
+const ATTACHED: &str = "github-credential-attached";
+
+fn removed(error: crate::sandbox_access::Error) -> AppError {
+    match error {
+        crate::sandbox_access::Error::Status(tonic::Code::FailedPrecondition) => {
+            AppError::Conflict(ATTACHED.into())
+        }
+        other => {
+            tracing::error!(%other, "removing a GitHub credential failed");
+            AppError::Unavailable("Removing the GitHub credential failed. Try again.".into())
+        }
+    }
+}
+
+pub(super) fn credential_attached(error: &AppError) -> bool {
+    matches!(error, AppError::Conflict(message) if message == ATTACHED)
+}
+
 pub async fn delete_member(member: Uuid, organization: Uuid) -> AppResult<()> {
-    access()?
-        .delete(&user_provider(member), member, organization)
-        .await
-        .map_err(stored)
+    let access = access()?;
+    let provider = user_provider(member);
+    let mut attempts = 0;
+    loop {
+        match access.delete(&provider, member, organization).await {
+            Ok(()) => return Ok(()),
+            // The gateway's refresh worker can hold the credential for one attempt.
+            Err(crate::sandbox_access::Error::Status(tonic::Code::Aborted)) if attempts < 2 => {
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(error) => return Err(removed(error)),
+        }
+    }
+}
+
+/// Outcome of waiting out a sandbox that still lists the member credential.
+pub(super) enum MemberRelease {
+    /// The gateway credential is gone.
+    Removed,
+    /// A new `member_github_accounts` row appeared. The credential was left
+    /// in place, and the caller must not write the previous row back.
+    Relinked,
+}
+
+/// Delete after thread sandboxes have released the provider. OpenShell refuses
+/// the delete while any sandbox still lists it.
+pub(super) async fn delete_member_released(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+    organization: Uuid,
+) -> AppResult<MemberRelease> {
+    // The owner reconciles a running sandbox on its 30s check, then detaches.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
+    loop {
+        // Reconnect saves the new token before it inserts the row. Once that
+        // row is visible, a delete would remove the new token and leave the
+        // account pointing at nothing.
+        if account_relinked(pool, member).await? {
+            tracing::info!(%member, "GitHub account was linked again; leaving the new credential");
+            return Ok(MemberRelease::Relinked);
+        }
+        match delete_member(member, organization).await {
+            Ok(()) => return Ok(MemberRelease::Removed),
+            Err(error) if credential_attached(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Err(error) => {
+                if account_relinked(pool, member).await? {
+                    tracing::info!(%member, "GitHub account was linked again; leaving the new credential");
+                    return Ok(MemberRelease::Relinked);
+                }
+                // The normal-gateway reference may already be gone while the
+                // primary secret remains. Put the reference back so a retry
+                // still resolves. This replaces an existing provider's
+                // credential, so it must not run after a reconnect.
+                if let Ok(access) = access()
+                    && let Err(repair) = access
+                        .mirror_shared(
+                            &user_provider(member),
+                            USER_TYPE,
+                            USER_CREDENTIAL,
+                            member,
+                            organization,
+                        )
+                        .await
+                {
+                    tracing::warn!(%repair, "GitHub credential reference was not restored");
+                }
+                return Err(if credential_attached(&error) {
+                    AppError::Unavailable(
+                        "GitHub is still used by a thread environment. Try again.".into(),
+                    )
+                } else {
+                    error
+                });
+            }
+        }
+    }
+}
+
+async fn account_relinked(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
+    let linked: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM member_github_accounts WHERE user_id=$1)")
+            .bind(member)
+            .fetch_one(pool)
+            .await?;
+    Ok(linked)
 }
 
 /// When each project's installation token was last written to expire.

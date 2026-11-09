@@ -484,11 +484,14 @@ impl SandboxAccess {
         organization: Uuid,
     ) -> Result<(), Error> {
         if self.dual && self.runtime.is_none() {
-            self.for_runtime("docker")
+            // The normal gateway holds only a reference. Remove that before the
+            // primary secret so a retry can recreate the reference if the
+            // primary delete is still refused.
+            self.for_runtime("standard")
                 .delete_one(provider, member, organization)
                 .await?;
             return self
-                .for_runtime("standard")
+                .for_runtime("docker")
                 .delete_one(provider, member, organization)
                 .await;
         }

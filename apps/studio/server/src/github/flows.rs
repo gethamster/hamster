@@ -113,11 +113,70 @@ pub(super) async fn unlink(
 ) -> AppResult<StatusCode> {
     GitHubApp::configured()?;
     let organization = member_organization(&state, user.user_id).await?;
-    tokens::delete_member(user.user_id, organization).await?;
-    sqlx::query("DELETE FROM member_github_accounts WHERE user_id=$1")
+    // The row identifies this link. A reconnect updates `linked_at`, and this
+    // handler must not delete that replacement or the credential it stored.
+    let existing = sqlx::query(
+        "SELECT github_user_id, linked_at FROM member_github_accounts WHERE user_id=$1",
+    )
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    // A sandbox that still lists this provider makes OpenShell refuse the
+    // delete. Drop this link's row only after that refusal, then retry once
+    // the owner detaches. If a reconnect inserts a row during the retry,
+    // leave that credential and do not write this row back over it.
+    if let Err(error) = tokens::delete_member(user.user_id, organization).await {
+        if !tokens::credential_attached(&error) {
+            return Err(error);
+        }
+        let removed = if let Some(row) = existing.as_ref() {
+            let removed = sqlx::query(
+                "DELETE FROM member_github_accounts WHERE user_id=$1 AND github_user_id=$2 AND linked_at=$3 RETURNING github_user_id, login, linked_at",
+            )
+            .bind(user.user_id)
+            .bind(row.get::<i64, _>("github_user_id"))
+            .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
+            .fetch_optional(&state.pool)
+            .await?;
+            if removed.is_none() {
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            removed
+        } else {
+            None
+        };
+        match tokens::delete_member_released(&state.pool, user.user_id, organization).await {
+            Ok(tokens::MemberRelease::Removed) => {
+                tracing::info!(member = %user.user_id, "unlinked GitHub account");
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            Ok(tokens::MemberRelease::Relinked) => return Ok(StatusCode::NO_CONTENT),
+            Err(error) => {
+                if let Some(row) = removed {
+                    sqlx::query(
+                        "INSERT INTO member_github_accounts(user_id,github_user_id,login,linked_at) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING",
+                    )
+                    .bind(user.user_id)
+                    .bind(row.get::<i64, _>("github_user_id"))
+                    .bind(row.get::<String, _>("login"))
+                    .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
+                    .execute(&state.pool)
+                    .await?;
+                }
+                return Err(error);
+            }
+        }
+    }
+    if let Some(row) = existing {
+        sqlx::query(
+            "DELETE FROM member_github_accounts WHERE user_id=$1 AND github_user_id=$2 AND linked_at=$3",
+        )
         .bind(user.user_id)
+        .bind(row.get::<i64, _>("github_user_id"))
+        .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
         .execute(&state.pool)
         .await?;
+    }
     tracing::info!(member = %user.user_id, "unlinked GitHub account");
     Ok(StatusCode::NO_CONTENT)
 }

@@ -536,46 +536,104 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         .execute(pool)
         .await?;
 
-    // The hold: used a minute ago holds; 11 minutes ago, or a hold past 60 minutes, does not.
+    // The deferral: an ask while a preview was used a minute ago is recorded and waits;
+    // 11 minutes since use, or a deferral past 60 minutes, promotes it, at once when
+    // asked or on the idle pass.
     let request =
         json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":"a".repeat(64)});
     let used = |minutes: i32, held: i32| {
         sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now()-make_interval(mins=>$2),preview_hold_started_at=CASE WHEN $3>0 THEN now()-make_interval(mins=>$3) END WHERE thread_id=$1")
             .bind(t.thread).bind(minutes).bind(held)
     };
+    let asked = "SELECT e.phase,e.preview_hold_started_at IS NOT NULL,EXISTS(SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation) FROM team_delivery_environments e WHERE thread_id=$1";
     let mut tx = pool.begin().await?;
     used(1, 0).execute(&mut *tx).await?;
-    assert!(request_suspension(&mut tx, &gen1, &request).await?);
-    assert!(request_suspension(&mut tx, &gen1, &request).await?);
-    let (phase, recorded): (String, bool) = sqlx::query_as("SELECT phase,EXISTS(SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id) FROM team_delivery_environments e WHERE thread_id=$1")
-        .bind(t.thread).fetch_one(&mut *tx).await?;
+    request_suspension(&mut tx, &gen1, &request).await?;
+    request_suspension(&mut tx, &gen1, &request).await?;
+    let deferred: (String, bool, bool) = sqlx::query_as(asked)
+        .bind(t.thread)
+        .fetch_one(&mut *tx)
+        .await?;
     assert_eq!(
-        (phase.as_str(), recorded),
-        ("active", false),
-        "a hold records nothing"
+        deferred,
+        ("active".into(), true, true),
+        "an ask while the preview is in use is recorded and starts the deferral"
     );
     tx.rollback().await?;
     for (minutes, held) in [(11, 0), (1, 61)] {
         let mut tx = pool.begin().await?;
         used(minutes, held).execute(&mut *tx).await?;
-        assert!(
-            !request_suspension(&mut tx, &gen1, &request).await?,
-            "released after {minutes} min idle, {held} min held"
+        request_suspension(&mut tx, &gen1, &request).await?;
+        let (phase, _, _): (String, bool, bool) = sqlx::query_as(asked)
+            .bind(t.thread)
+            .fetch_one(&mut *tx)
+            .await?;
+        assert_eq!(
+            phase, "suspend_requested",
+            "promoted after {minutes} min idle, {held} min deferred"
         );
         tx.rollback().await?;
     }
-    // A hold that lapsed without a suspension (a delivery ran a turn instead) does not
-    // carry into the next idle period: once the thread runs again, a member using its
-    // preview holds the next request for a fresh 60 minutes.
+    // The idle pass promotes a deferred ask once the preview goes idle; Studio asks
+    // nothing else of it while it waits.
+    used(1, 0).execute(pool).await?;
     let mut tx = pool.begin().await?;
-    used(1, 61).execute(&mut *tx).await?;
-    delivered(&mut tx, t.thread).await?;
-    assert!(
-        request_suspension(&mut tx, &gen1, &request).await?,
-        "a delivered turn ends the earlier hold"
+    request_suspension(&mut tx, &gen1, &request).await?;
+    tx.commit().await?;
+    crate::team_work::minion::idle_one(state).await?;
+    let (phase, _, _): (String, bool, bool) =
+        sqlx::query_as(asked).bind(t.thread).fetch_one(pool).await?;
+    assert_eq!(phase, "active", "still in use: still deferred");
+    // While deferred, the runtime has reported suspending, but the workspace reads as
+    // held for the preview, not as pausing.
+    let observed: Option<Value> =
+        sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
+            .bind(t.thread)
+            .fetch_one(pool)
+            .await?;
+    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+        .bind(t.thread)
+        .bind(json!({"phase":"suspending","generation":1}))
+        .execute(pool)
+        .await?;
+    let workspace = &Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"];
+    assert_eq!(
+        (&workspace["phase"], &workspace["previewHeld"]),
+        (&json!("suspending"), &json!(true))
     );
+    // A delivery withdraws the deferred ask and its deferral: its turn asks again, and
+    // the next idle period is deferred afresh.
+    let mut tx = pool.begin().await?;
+    delivered(&mut tx, t.thread).await?;
+    let withdrawn: (String, bool, bool) = sqlx::query_as(asked)
+        .bind(t.thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(withdrawn, ("active".into(), false, false));
     tx.rollback().await?;
-    // A delivery that fails to send runs no turn, so the hold it was admitted under
+    used(11, 0).execute(pool).await?;
+    assert!(crate::team_work::minion::idle_one(state).await?);
+    let (phase, held, _): (String, bool, bool) =
+        sqlx::query_as(asked).bind(t.thread).fetch_one(pool).await?;
+    assert_eq!(
+        (phase.as_str(), held),
+        ("suspend_requested", false),
+        "idle for 11 minutes: the pass promotes it"
+    );
+    assert_eq!(
+        Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"]["previewHeld"],
+        false
+    );
+    // Undo the promotion: the contract test suspends this generation itself.
+    sqlx::query("DELETE FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    // A delivery that fails to send runs no turn, so the deferral it was admitted under
     // stands: its retries cannot keep restarting the 60 minutes.
     used(1, 30).execute(pool).await?;
     let (lifecycle, progress): (String, String) =
@@ -593,7 +651,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         attempts, 1,
         "the failing delivery was attempted: {dispatched:?}"
     );
-    assert!(hold.is_some(), "a failed send keeps the hold");
+    assert!(hold.is_some(), "a failed send keeps the deferral");
     sqlx::query("DELETE FROM team_deliveries WHERE id=$1")
         .bind(failing)
         .execute(pool)
@@ -604,8 +662,8 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         .bind(progress)
         .execute(pool)
         .await?;
-    // A request racing a delivery being sent is held without starting a hold: waiting on
-    // the delivery would start one as its turn starts, which a long turn then outlasts.
+    // An ask racing a delivery being sent is refused, never waited on, and records
+    // nothing: the turn that delivery starts asks again.
     used(1, 61).execute(pool).await?;
     let mut admitting = pool.begin().await?;
     assert!(admission_ready(&mut admitting, t.thread).await?);
@@ -616,42 +674,25 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     )
     .await;
     assert!(
-        matches!(racing, Ok(Ok(true))),
-        "a request racing a delivery is held: {racing:?}"
+        matches!(racing, Ok(Err(AppError::Conflict(_)))),
+        "an ask racing a delivery is refused: {racing:?}"
     );
-    tx.commit().await?;
+    tx.rollback().await?;
     delivered(&mut admitting, t.thread).await?;
     admitting.commit().await?;
-    let hold: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
-        "SELECT preview_hold_started_at FROM team_delivery_environments WHERE thread_id=$1",
-    )
-    .bind(t.thread)
-    .fetch_one(pool)
-    .await?;
-    assert_eq!(hold, None, "the turn starts with no hold");
-    // While held, the runtime has reported suspending, but the workspace reads as
-    // held for the preview, not as pausing.
-    let observed: Option<Value> =
-        sqlx::query_scalar("SELECT workspace_observation FROM team_work WHERE thread_id=$1")
-            .bind(t.thread)
-            .fetch_one(pool)
-            .await?;
-    sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
-        .bind(t.thread)
-        .bind(json!({"phase":"suspending","generation":1}))
-        .execute(pool)
-        .await?;
-    used(1, 1).execute(pool).await?;
-    let workspace = &Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"];
+    let after: (String, bool, bool) = sqlx::query_as(asked).bind(t.thread).fetch_one(pool).await?;
     assert_eq!(
-        (&workspace["phase"], &workspace["previewHeld"]),
-        (&json!("suspending"), &json!(true))
+        after,
+        ("active".into(), false, false),
+        "the turn starts with no ask and no deferral"
     );
-    used(11, 0).execute(pool).await?;
+    // A hold the backstop started with no ask is not a pause in waiting.
+    used(1, 1).execute(pool).await?;
     assert_eq!(
         Box::pin(status(state, t.actor, t.org, t.thread)).await?["workspace"]["previewHeld"],
         false
     );
+    used(11, 0).execute(pool).await?;
     sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
         .bind(t.thread)
         .bind(observed)

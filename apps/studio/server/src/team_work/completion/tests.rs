@@ -203,17 +203,23 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
     // Completing is not opening the preview: the suspension right after it is not
-    // held, so the thread never reads as held for a preview nobody opened.
+    // deferred, so the thread never reads as held for a preview nobody opened.
     let (live, _) = super::super::minion::active(state, binding).await?;
     let mut held = state.pool.begin().await?;
-    assert!(
-        !super::super::minion::request_suspension(
-            &mut held,
-            &live,
-            &json!({"operationId":"after-completion","generation":2,"draftCheckpoint":"a".repeat(64)})
-        )
-        .await?,
-        "a suspension after completion is not held"
+    super::super::minion::request_suspension(
+        &mut held,
+        &live,
+        &json!({"operationId":"after-completion","generation":2,"draftCheckpoint":"a".repeat(64)}),
+    )
+    .await?;
+    let phase: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&mut *held)
+            .await?;
+    assert_eq!(
+        phase, "suspend_requested",
+        "a suspension after completion is not deferred"
     );
     held.rollback().await?;
     // The delivered link still opens: retention runs from completion.

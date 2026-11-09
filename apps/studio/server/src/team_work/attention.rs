@@ -19,6 +19,8 @@ struct Signals {
     environment: Option<String>,
     lost_reason: Option<String>,
     wake_requested: bool,
+    /// The environment wants to run but waits for the tenant's sandbox budget (`capacity`).
+    held_for_capacity: bool,
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
@@ -54,6 +56,18 @@ async fn signals(
         .bind(threads)
         .fetch_all(&mut *conn)
         .await?;
+    // Only a first generation or a pending wake can be queued for the sandbox budget.
+    let held = if rows
+        .iter()
+        .any(|r| match r.get::<Option<String>, _>("phase").as_deref() {
+            Some("requested") => true,
+            Some("suspended") => r.get::<Option<bool>, _>("wake_requested") == Some(true),
+            _ => false,
+        }) {
+        super::capacity::queued(&mut *conn).await?
+    } else {
+        std::collections::HashSet::new()
+    };
     // Settings → Providers connections count; the legacy columns stay a fallback. One
     // statement answers every starter the legacy columns don't.
     let mut starters: Vec<(Uuid, Uuid)> = rows
@@ -102,6 +116,7 @@ async fn signals(
                 environment: r.get("phase"),
                 lost_reason: r.get("lost_reason"),
                 wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
+                held_for_capacity: held.contains(&r.get::<Uuid, _>("thread_id")),
                 question,
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
@@ -259,12 +274,13 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
 }
 
-/// The environment explains a wait while it is provisioning, recovering, or
-/// paused with a message queued for it.
+/// The environment explains a wait while it is queued for the tenant's sandbox budget,
+/// provisioning, recovering, or paused with a message queued for it.
 fn environment(s: &Signals) -> Option<Value> {
     let phase = s.environment.as_deref()?;
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
     let message = match phase {
+        _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
         "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
         "starting" => "Waiting for the delivery environment to start.".to_owned(),
         "lost" => format!(

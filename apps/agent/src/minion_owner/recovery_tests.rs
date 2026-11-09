@@ -151,6 +151,18 @@ impl Placement for Scripted {
         Ok(())
     }
 
+    async fn release_absent_providers(
+        &self,
+        _: &Authority,
+        name: &str,
+        _: &str,
+        keep: &[String],
+        _: Option<&str>,
+    ) -> Result<()> {
+        self.log(format!("release {name} [{}]", keep.join(",")));
+        Ok(())
+    }
+
     async fn sandbox(&self, _: &Authority, name: &str) -> Result<Option<Sandbox>> {
         ensure!(!*self.unreachable.lock().unwrap(), "429 Too Many Requests");
         Ok(self
@@ -650,6 +662,44 @@ async fn a_planned_stop_is_left_alone() {
     }
     assert!(h.sent("lost").await.is_empty(), "System wants it stopped");
     assert!(h.placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    h.owner
+        .store
+        .update(THREAD, |record| {
+            let mut old = record.clone();
+            old.name = "tm-old".into();
+            old.sandbox_id = Some("sandbox-old".into());
+            old.replaced.clear();
+            Record {
+                replaced: vec![serde_json::to_value(old).unwrap()],
+                ..record
+            }
+        })
+        .unwrap();
+    let mut env = desired("stop", "suspended");
+    env["providerRevision"] = json!(2);
+    env["appliedProviderRevision"] = json!(2);
+    env["githubProviders"] = json!([]);
+    h.owner.converge(&env).await.unwrap();
+    let calls = h.placement.calls();
+    assert!(
+        calls.iter().any(|call| call == "release tm-thread1 []"),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call == "release tm-old []"),
+        "{calls:?}"
+    );
+    h.placement.calls.lock().unwrap().clear();
+    h.owner.converge(&env).await.unwrap();
+    assert!(
+        h.placement.calls().is_empty(),
+        "unchanged providers stay put"
+    );
 }
 
 // Next generation: first boot, wake or recovery, reusing the sandbox when it exists.
@@ -1457,6 +1507,65 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
                 .count(),
             1
         );
+    }
+}
+
+#[tokio::test]
+async fn a_transfer_retargets_when_the_workspace_image_changes_again() {
+    use crate::openshell::runtime::Runtime;
+    for runtime in [Runtime::Standard, Runtime::Docker] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = standard_workspace(&mut h);
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                authority: Some(Authority {
+                    runtime,
+                    ..record.authority.unwrap()
+                }),
+                ..record
+            })
+            .unwrap();
+        h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+        h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+        // A transfer to image-2 allocates its target and then stops before committing.
+        h.owner.config.workspace_image_revision = Some("image-2".into());
+        *h.placement.restore_definitions_fails.lock().unwrap() = true;
+        let work = json!({"kind":"workspace","projectId":"project-1",
+            "organizationId":"org-1","generation":3});
+        assert!(h.owner.provision_workspace(&work).await.is_err());
+        let stale = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+        assert_eq!(stale.target_name, "tw-project1-4");
+        assert_eq!(stale.workspace_image_revision.as_deref(), Some("image-2"));
+        // A fixed release replaces image-2 before the transfer commits.
+        h.owner.config.workspace_image_revision = Some("image-3".into());
+        *h.placement.restore_definitions_fails.lock().unwrap() = false;
+        let retarget = h.owner.provision_workspace(&work).await.unwrap_err();
+        assert!(
+            retarget
+                .to_string()
+                .contains("retargeting the current image"),
+            "{retarget:#}"
+        );
+        let intent = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+        assert_eq!(intent.workspace_image_revision.as_deref(), Some("image-3"));
+        assert_ne!(intent.target_name, "tw-project1-4");
+        assert!(intent.target_id.is_none());
+        assert!(
+            !h.placement
+                .sandboxes
+                .lock()
+                .unwrap()
+                .contains_key("tw-project1-4")
+        );
+        // The workspace still lives in its source until the new transfer commits.
+        assert_eq!(h.owner.store.get(&key).unwrap().name, "tw-project1");
+        // This fixture refuses activation, after the fully transferred target is committed.
+        assert!(h.owner.provision_workspace(&work).await.is_err());
+        let current = h.owner.store.get(&key).unwrap();
+        assert_eq!(current.name, intent.target_name);
+        assert_eq!(current.workspace_image_revision.as_deref(), Some("image-3"));
+        assert!(current.promotion.is_none());
     }
 }
 

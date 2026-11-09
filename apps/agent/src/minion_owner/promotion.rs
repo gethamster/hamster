@@ -149,10 +149,44 @@ impl Owner {
         );
         if image_update {
             ensure!(workspace, "only workspace images are refreshed");
-            ensure!(
-                intent.workspace_image_revision == self.config.workspace_image_revision,
-                "workspace image changed during transfer"
-            );
+            if intent.workspace_image_revision != self.config.workspace_image_revision {
+                // A newer image replaced the one this transfer targets (for example a fixed
+                // release after a broken one). The source still holds the workspace, so drop
+                // the stale target and transfer to the current image instead of refusing
+                // forever.
+                let target_authority = Authority {
+                    runtime: source_authority.runtime,
+                    ..source_authority.clone()
+                };
+                if let Some(target) = self
+                    .placement
+                    .sandbox(&target_authority, &intent.target_name)
+                    .await?
+                {
+                    ensure!(
+                        intent.target_id.as_ref().is_none_or(|id| id == &target.id),
+                        "promotion target identity changed"
+                    );
+                    self.delete_before_reallocation(
+                        &key,
+                        &target_authority,
+                        &intent.target_name,
+                        &target.id,
+                    )
+                    .await?;
+                }
+                intent.target_name =
+                    super::cleanup::next_name(&intent.target_name, intent.generation)?;
+                intent.target_id = None;
+                intent.workspace_image_revision = self.config.workspace_image_revision.clone();
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent),
+                    ..r
+                })?;
+                anyhow::bail!(
+                    "workspace image changed during transfer; retargeting the current image"
+                );
+            }
         }
         let source_id = source
             .sandbox_id
