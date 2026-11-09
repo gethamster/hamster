@@ -23,6 +23,20 @@ fn truncated(text: &str) -> (String, bool) {
     (kept, cut)
 }
 
+/// Record `field` on `untrusted` once. Written words are content, not instructions.
+fn push_untrusted(data: &mut Value, field: &str) {
+    let mut list = data
+        .get("untrusted")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if list.iter().any(|item| item.as_str() == Some(field)) {
+        return;
+    }
+    list.push(json!(field));
+    data["untrusted"] = json!(list);
+}
+
 /// Truncate the string at `object[key]`, recording a cut in `object["truncated"]`.
 fn truncate_field(object: &mut Value, key: &str) {
     if let Some(text) = object.get(key).and_then(Value::as_str) {
@@ -291,6 +305,13 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         "results": results,
         "deliveries": deliveries,
     });
+    if let Some(title) = status["title"]
+        .as_str()
+        .filter(|title| !title.trim().is_empty())
+    {
+        data["title"] = json!(title.trim());
+        truncate_field(&mut data, "title");
+    }
     if status["pullRequest"].is_string() {
         data["pullRequest"] = status["pullRequest"].clone();
     }
@@ -317,15 +338,32 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         .filter(|field| data.get(field).is_some())
         .collect();
     data["untrusted"] = json!(carried);
-    // The change's identity, state and links, without its title or branch: none of it is an
-    // agent's or a person's text.
+    // Identity, state, size and links stay facts. The title is the change's own words, so a
+    // change that has one is named in `untrusted`. The branch is not needed to decide.
     let change = &status["sourceChange"];
     if change.is_object() {
-        data["sourceChange"] = json!({
+        let mut carried_change = json!({
             "id": change["id"], "state": change["state"], "headSha": change["headSha"],
             "mergeSha": change["mergeSha"], "canApprove": change["canApprove"],
             "studioUrl": change["studioUrl"],
         });
+        if let Some(title) = change["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+        {
+            carried_change["title"] = json!(title.trim());
+            truncate_field(&mut carried_change, "title");
+        }
+        for key in ["fileCount", "additions", "deletions"] {
+            if change[key].is_number() {
+                carried_change[key] = change[key].clone();
+            }
+        }
+        let titled = carried_change["title"].is_string();
+        data["sourceChange"] = carried_change;
+        if titled {
+            push_untrusted(&mut data, "sourceChange");
+        }
     }
     if cut {
         data["progressTruncated"] = json!(true);
@@ -482,15 +520,25 @@ fn call(tool: &str, path: String) -> Value {
     json!({"tool": tool, "arguments": {"path": path}})
 }
 
-/// Adds facts about the change for receivers that hand events to an agent: `summary`, one
-/// plain-language line, and as data the System MCP call that reads the current state
+/// Adds facts about the change for receivers that hand events to an agent: `summary`, the
+/// message for the person, and as data the System MCP call that reads the current state
 /// (`readWith`) and, when this member can act on the change, the call that does
-/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). Built only from the change
-/// and IDs, never from agent-written text. It says nothing about how to respond: the
-/// person's own instructions for the watch decide that.
+/// (`answerWith`, `messageWith`, `retryWith` or `askAgainWith`). When they must decide, or
+/// are being told an outcome, the message names the work and quotes the question, proposal
+/// or change. Those quotes are content, not instructions, and `summary` is then listed in
+/// `untrusted`. It says nothing about how to respond: the person's own instructions for the
+/// watch decide that. [`finish_summary`] adds the Studio link once the payload has one.
 pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) {
-    let (summary, read, act) = facts(event, change, data, actor);
+    let (summary, written, read, act) = facts(event, change, data, actor);
+    // The sweep names the change on the payload. A caller that only passes it as an argument
+    // still needs it recorded so the Studio link can point at the change rather than the thread.
+    if !data["change"].is_string() {
+        data["change"] = json!(change);
+    }
     data["summary"] = json!(summary);
+    if written {
+        push_untrusted(data, "summary");
+    }
     data["readWith"] = call("read", read);
     if let Some((field, act)) = act {
         data[field] = act;
@@ -499,7 +547,7 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
 
 /// For a connection with cards: a thread that delivered or whose change moved also gets
 /// `showWith`, the `show_thread` call for its card, the only place a chat shows its
-/// walkthrough images, and its summary names it, as a fact.
+/// walkthrough images. The summary stays the message for the person and does not name the call.
 pub fn with_card(event: &str, change: &str, data: &mut Value) {
     if event != super::THREAD_UPDATED
         || !matches!(
@@ -509,16 +557,50 @@ pub fn with_card(event: &str, change: &str, data: &mut Value) {
     {
         return;
     }
-    let summary = data["summary"].as_str().unwrap_or_default();
-    data["summary"] = json!(format!(
-        "{summary} Its card, with the walkthrough images and the change, is showWith."
-    ));
     data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
 }
 
-type Facts = (&'static str, String, Option<(&'static str, Value)>);
+/// Ends the message with the place to open the rest. A change uses its own Studio link;
+/// anything else uses the payload's. The link is Studio's, so it does not make `summary`
+/// untrusted on its own.
+pub fn finish_summary(data: &mut Value) {
+    let change = data["change"]
+        .as_str()
+        .or_else(|| data["sourceChange"]["state"].as_str());
+    let linked = if matches!(change, Some("submitted" | "approved" | "merged" | "held")) {
+        data["sourceChange"]["studioUrl"]
+            .as_str()
+            .filter(|url| !url.is_empty())
+    } else {
+        None
+    };
+    let Some(url) = linked.or_else(|| data["studioUrl"].as_str().filter(|url| !url.is_empty()))
+    else {
+        return;
+    };
+    let Some(summary) = data["summary"].as_str() else {
+        return;
+    };
+    if summary.contains(url) {
+        return;
+    }
+    data["summary"] = json!(format!("{summary} Open in Studio: {url}"));
+}
+
+type Facts = (String, bool, String, Option<(&'static str, Value)>);
 
 fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
+    let (summary, written) = spoken(event, change, data, actor);
+    let (read, act) = calls(event, change, data, actor);
+    (summary, written, read, act)
+}
+
+fn calls(
+    event: &str,
+    change: &str,
+    data: &Value,
+    actor: uuid::Uuid,
+) -> (String, Option<(&'static str, Value)>) {
     let first_key = |field: &str| {
         data[field]
             .as_object()
@@ -529,7 +611,6 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
         let read = format!("knowledge/{document}");
         return match change {
             "requested" => (
-                "A proposal is waiting for you to accept or reject it.",
                 read,
                 (data["canDecide"] == true).then(|| {
                     (
@@ -538,13 +619,8 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
             ),
-            "accepted" => ("The proposal was accepted.", read, None),
-            "rejected" => ("The proposal was rejected.", read, None),
-            _ => (
-                "The proposal is no longer waiting for a decision.",
-                "knowledge?standing=proposed".into(),
-                None,
-            ),
+            _ if change == "accepted" || change == "rejected" => (read, None),
+            _ => ("knowledge?standing=proposed".into(), None),
         };
     }
     if event == super::DISCOVERY_UPDATED {
@@ -552,11 +628,6 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
         let read = format!("discovery/{ask}");
         return match change {
             "input_required" => (
-                if data["teammateAsk"] == true {
-                    "Chief has a question for you from a teammate's Discovery ask."
-                } else {
-                    "Chief needs your input to continue."
-                },
                 format!("discovery/{ask}/requests"),
                 first_key("inputRequests").map(|request| {
                     (
@@ -565,13 +636,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
             ),
-            "completed" => ("Chief answered your Discovery ask.", read, None),
             "failed" => (
-                "Your Discovery ask failed.",
                 read,
                 Some(("askAgainWith", call("create", "discovery?key=<key>".into()))),
             ),
-            _ => ("Chief is still working on your Discovery ask.", read, None),
+            _ => (read, None),
         };
     }
     let thread = data["threadId"].as_str().unwrap_or_default();
@@ -580,12 +649,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|q| q["respondentId"].as_str() == Some(actor.to_string().as_str()));
+        .find(|question| question["respondentId"].as_str() == Some(actor.to_string().as_str()));
     match change {
         // Only the asked respondent can answer; a teammate's question is news, not a task.
-        "question" => match mine.and_then(|q| q["id"].as_str()) {
+        "question" => match mine.and_then(|question| question["id"].as_str()) {
             Some(question) => (
-                "A delivery thread asked you a question that needs your answer.",
                 read,
                 Some((
                     "answerWith",
@@ -595,12 +663,9 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     ),
                 )),
             ),
-            None => ("A delivery thread asked a teammate a question.", read, None),
+            None => (read, None),
         },
-        "started" => ("A delivery thread started work.", read, None),
-        "progress" => ("A delivery thread reported progress.", read, None),
         "ready" => (
-            "A delivery thread is ready for the next message.",
             read,
             Some((
                 "messageWith",
@@ -608,12 +673,11 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
             )),
         ),
         "blocked" => (
-            "A delivery thread is blocked on a delivery that needs a retry.",
             read,
             data["deliveries"]
                 .as_array()
-                .and_then(|d| d.first())
-                .and_then(|d| d["id"].as_str())
+                .and_then(|deliveries| deliveries.first())
+                .and_then(|delivery| delivery["id"].as_str())
                 .map(|delivery| {
                     (
                         "retryWith",
@@ -624,40 +688,485 @@ fn facts(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> Facts {
                     )
                 }),
         ),
-        "completed" => (
-            "A delivery thread completed. readWith returns its pull request and, when it took one, its walkthrough images.",
-            read,
-            None,
-        ),
-        "stopped" => (
-            "A member stopped a delivery thread. Its sandbox is deleted, and it takes no more messages.",
-            read,
-            None,
-        ),
         // Approval is the person's own, on the card or in Studio: no call acts on a change.
-        "submitted" if data["sourceChange"]["canApprove"] == true => (
+        _ => (read, None),
+    }
+}
+
+/// The message a person can act on. `written` is true when it quotes a title, question,
+/// prompt, excerpt, reason or other words an agent or a person wrote.
+fn spoken(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool) {
+    if event == super::DECISION_REQUESTED {
+        return decision_notice(change, data);
+    }
+    if event == super::DISCOVERY_UPDATED {
+        return discovery_notice(change, data);
+    }
+    thread_notice(change, data, actor)
+}
+
+fn decision_notice(change: &str, data: &Value) -> (String, bool) {
+    let title = words(&data["title"]);
+    match change {
+        "requested" => proposal_request(
+            title.as_deref(),
+            words(&data["proposedBy"]["actor"]).as_deref(),
+            words(&data["excerpt"]).as_deref(),
+        ),
+        "accepted" => proposal_outcome("accepted", "The proposal was accepted.", data),
+        "rejected" => proposal_outcome("rejected", "The proposal was rejected.", data),
+        _ => match title.as_deref() {
+            Some(title) => (
+                punctuate(format!(
+                    "{} is no longer waiting for a decision",
+                    quoted(title)
+                )),
+                true,
+            ),
+            None => (
+                "The proposal is no longer waiting for a decision.".into(),
+                false,
+            ),
+        },
+    }
+}
+
+fn proposal_request(
+    title: Option<&str>,
+    actor: Option<&str>,
+    excerpt: Option<&str>,
+) -> (String, bool) {
+    let excerpt = excerpt.filter(|text| title.is_none_or(|title| !same_words(title, text)));
+    let Some(line) = (match (actor, title) {
+        (Some(actor), Some(title)) => Some(format!(
+            "{actor} proposed {} for you to accept or reject",
+            quoted(title)
+        )),
+        (None, Some(title)) => Some(format!(
+            "{} is waiting for you to accept or reject",
+            quoted(title)
+        )),
+        (Some(actor), None) => Some(format!(
+            "{actor} proposed a change for you to accept or reject"
+        )),
+        (None, None) if excerpt.is_some() => {
+            Some("A proposal is waiting for you to accept or reject".into())
+        }
+        (None, None) => None,
+    }) else {
+        return (
+            "A proposal is waiting for you to accept or reject it.".into(),
+            false,
+        );
+    };
+    let mut line = punctuate(line);
+    if let Some(excerpt) = excerpt {
+        line.push(' ');
+        line.push_str(&quoted(excerpt));
+        line = punctuate(line);
+    }
+    (line, true)
+}
+
+fn proposal_outcome(past: &str, fallback: &str, data: &Value) -> (String, bool) {
+    let title = words(&data["title"]);
+    let actor = words(&data["decidedBy"]["actor"]);
+    let reason = words(&data["reason"]);
+    if title.is_none() && actor.is_none() && reason.is_none() {
+        return (fallback.into(), false);
+    }
+    let line = match (actor.as_deref(), title.as_deref()) {
+        (Some(actor), Some(title)) => format!("{actor} {past} {}", quoted(title)),
+        (None, Some(title)) => format!("{} was {past}", quoted(title)),
+        (Some(actor), None) => format!("{actor} {past} the proposal"),
+        _ => fallback.into(),
+    };
+    let mut line = punctuate(line);
+    if let Some(reason) = reason {
+        line.push(' ');
+        line.push_str(&quoted(&reason));
+        line = punctuate(line);
+    }
+    (line, true)
+}
+
+fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
+    match change {
+        "input_required" => {
+            let lines = ask_lines(data);
+            if lines.is_empty() {
+                let fallback = if data["teammateAsk"] == true {
+                    "Chief has a question for you from a teammate's Discovery ask."
+                } else {
+                    "Chief needs your input to continue."
+                };
+                return (fallback.into(), false);
+            }
+            let lead = if data["teammateAsk"] == true {
+                "A teammate’s Discovery ask needs your answer"
+            } else {
+                "Chief needs your input"
+            };
+            (punctuate(format!("{lead}: {}", join_quotes(&lines))), true)
+        }
+        "completed" => match words(&data["result"]).or_else(|| words(&data["result"]["text"])) {
+            Some(answer) => (
+                punctuate(format!(
+                    "Chief answered your Discovery ask: {}",
+                    quoted(&answer)
+                )),
+                true,
+            ),
+            None => ("Chief answered your Discovery ask.".into(), false),
+        },
+        "failed" => {
+            let written = data["untrusted"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("error")));
+            match words(&data["error"]["message"]).filter(|_| written) {
+                Some(message) => (
+                    punctuate(format!("Your Discovery ask failed: {}", quoted(&message))),
+                    true,
+                ),
+                None => ("Your Discovery ask failed.".into(), false),
+            }
+        }
+        _ => match words(&data["progress"]["summary"]) {
+            Some(summary) => (
+                punctuate(format!(
+                    "Chief is still working on your Discovery ask: {}",
+                    quoted(&summary)
+                )),
+                true,
+            ),
+            None => (
+                "Chief is still working on your Discovery ask.".into(),
+                false,
+            ),
+        },
+    }
+}
+
+fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool) {
+    let title = words(&data["title"]);
+    let progress = words(&data["progress"]);
+    match change {
+        "question" => question_notice(data, actor, title.as_deref()),
+        "started" => named(
+            title.as_deref(),
+            "started work",
+            "A delivery thread started work.",
+        ),
+        "progress" => progress_notice(title.as_deref(), progress.as_deref()),
+        "ready" => ready_notice(title.as_deref(), progress.as_deref()),
+        "blocked" => named(
+            title.as_deref(),
+            "is blocked on a delivery that needs a retry",
+            "A delivery thread is blocked on a delivery that needs a retry.",
+        ),
+        "completed" => completed_notice(title.as_deref(), data),
+        "stopped" => named(
+            title.as_deref(),
+            "was stopped. Its sandbox is deleted, and it takes no more messages",
+            "A member stopped a delivery thread. Its sandbox is deleted, and it takes no more messages.",
+        ),
+        "submitted" | "approved" | "merged" | "held" => {
+            change_notice(change, data, title.as_deref())
+        }
+        _ => named(title.as_deref(), "failed", "A delivery thread failed."),
+    }
+}
+
+fn question_notice(data: &Value, actor: uuid::Uuid, title: Option<&str>) -> (String, bool) {
+    let id = actor.to_string();
+    let mine = data["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|question| question["respondentId"].as_str() == Some(id.as_str()));
+    let lines = question_lines(data, &id, mine);
+    if lines.is_empty() {
+        return match (title, mine) {
+            (Some(title), true) => (
+                punctuate(format!("{} needs your answer", quoted(title))),
+                true,
+            ),
+            (Some(title), false) => (
+                punctuate(format!("{} asked a teammate a question", quoted(title))),
+                true,
+            ),
+            (None, true) => (
+                "A delivery thread asked you a question that needs your answer.".into(),
+                false,
+            ),
+            (None, false) => (
+                "A delivery thread asked a teammate a question.".into(),
+                false,
+            ),
+        };
+    }
+    let lead = match (title, mine) {
+        (Some(title), true) => format!("{} needs your answer", quoted(title)),
+        (Some(title), false) => format!("{} asked a teammate", quoted(title)),
+        (None, true) => "A delivery thread needs your answer".into(),
+        (None, false) => "A delivery thread asked a teammate".into(),
+    };
+    (punctuate(format!("{lead}: {}", join_quotes(&lines))), true)
+}
+
+fn progress_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
+    match (title, progress) {
+        (Some(title), Some(progress)) => (
+            punctuate(format!(
+                "{} reported progress: {}",
+                quoted(title),
+                quoted(progress)
+            )),
+            true,
+        ),
+        (Some(title), None) => (
+            punctuate(format!("{} reported progress", quoted(title))),
+            true,
+        ),
+        (None, Some(progress)) => (
+            punctuate(format!(
+                "A delivery thread reported progress: {}",
+                quoted(progress)
+            )),
+            true,
+        ),
+        _ => ("A delivery thread reported progress.".into(), false),
+    }
+}
+
+fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
+    match (title, progress) {
+        (Some(title), Some(progress)) => (
+            punctuate(format!(
+                "{} is ready for the next message: {}",
+                quoted(title),
+                quoted(progress)
+            )),
+            true,
+        ),
+        (Some(title), None) => (
+            punctuate(format!("{} is ready for the next message", quoted(title))),
+            true,
+        ),
+        (None, Some(progress)) => (
+            punctuate(format!(
+                "A delivery thread is ready for the next message: {}",
+                quoted(progress)
+            )),
+            true,
+        ),
+        _ => (
+            "A delivery thread is ready for the next message.".into(),
+            false,
+        ),
+    }
+}
+
+fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
+    let rest = "readWith returns its pull request and, when it took one, its walkthrough images.";
+    let titles = result_titles(data);
+    let published = if titles.is_empty() {
+        String::new()
+    } else {
+        format!(", including {}", join_quotes(&titles))
+    };
+    match title {
+        Some(title) => (
+            format!("{} finished{published}. {rest}", quoted(title)),
+            true,
+        ),
+        None if !published.is_empty() => (
+            format!("A delivery thread completed{published}. {rest}"),
+            true,
+        ),
+        None => (format!("A delivery thread completed. {rest}"), false),
+    }
+}
+
+fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, bool) {
+    let change_title = words(&data["sourceChange"]["title"]);
+    let size = change_size(&data["sourceChange"]);
+    let yours = data["sourceChange"]["canApprove"] == true;
+    let (fallback, body) = match change {
+        "submitted" if yours => (
             "A delivery thread's change is awaiting your approval.",
-            read,
-            None,
+            "is awaiting your approval",
         ),
         "submitted" => (
             "A delivery thread's change is awaiting approval.",
-            read,
-            None,
+            "is awaiting approval",
         ),
         "approved" => (
             "A delivery thread's change was approved and is merging.",
-            read,
-            None,
+            "was approved and is merging",
         ),
-        "merged" => ("A delivery thread's change was merged.", read, None),
+        "merged" => ("A delivery thread's change was merged.", "was merged"),
         "held" => (
             "A delivery thread's change needs attention before it can merge.",
-            read,
-            None,
+            "needs attention before it can merge",
         ),
-        _ => ("A delivery thread failed.", read, None),
+        _ => return ("A delivery thread failed.".into(), false),
+    };
+    let size = if matches!(change, "submitted" | "held") && !size.is_empty() {
+        format!(": {size}")
+    } else {
+        String::new()
+    };
+    let feature = feature.filter(|name| {
+        change_title
+            .as_deref()
+            .is_none_or(|title| !same_words(name, title))
+    });
+    match (feature, change_title.as_deref()) {
+        (Some(feature), Some(title)) => (
+            punctuate(format!(
+                "On {}, {} {body}{size}",
+                quoted(feature),
+                quoted(title)
+            )),
+            true,
+        ),
+        (None, Some(title)) => (punctuate(format!("{} {body}{size}", quoted(title))), true),
+        (Some(feature), None) => (
+            punctuate(format!("The change on {} {body}{size}", quoted(feature))),
+            true,
+        ),
+        (None, None) if !size.is_empty() => (
+            punctuate(format!("{}{size}", fallback.trim_end_matches('.'))),
+            false,
+        ),
+        _ => (fallback.into(), false),
     }
+}
+
+fn named(title: Option<&str>, verb: &str, fallback: &str) -> (String, bool) {
+    match title {
+        Some(title) => (punctuate(format!("{} {verb}", quoted(title))), true),
+        None => (fallback.into(), false),
+    }
+}
+
+fn question_lines(data: &Value, actor: &str, mine: bool) -> Vec<String> {
+    data["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|question| {
+            let asked = question["respondentId"].as_str() == Some(actor);
+            if asked != mine {
+                return None;
+            }
+            words(&question["question"]).map(|text| quoted(&text))
+        })
+        .collect()
+}
+
+fn ask_lines(data: &Value) -> Vec<String> {
+    let Some(requests) = data["inputRequests"].as_object() else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&String> = requests.keys().collect();
+    keys.sort();
+    keys.into_iter()
+        .filter_map(|key| {
+            let request = &requests[key];
+            let prompt = words(&request["prompt"])?;
+            let mut line = quoted(&prompt);
+            let labels: Vec<String> = request["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| words(&option["label"]))
+                .collect();
+            if !labels.is_empty() {
+                let mut options = labels.join(", ");
+                if options.chars().count() > 240 {
+                    options = format!("{}…", options.chars().take(240).collect::<String>());
+                }
+                line.push_str(" Options: ");
+                line.push_str(&options);
+            }
+            Some(line)
+        })
+        .collect()
+}
+
+fn result_titles(data: &Value) -> Vec<String> {
+    data["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|result| words(&result["title"]).map(|title| quoted(&title)))
+        .take(2)
+        .collect()
+}
+
+fn change_size(change: &Value) -> String {
+    let Some(files) = change["fileCount"].as_u64().filter(|count| *count > 0) else {
+        return String::new();
+    };
+    let files = if files == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{files} files")
+    };
+    match (change["additions"].as_u64(), change["deletions"].as_u64()) {
+        (Some(additions), Some(deletions)) => format!("{files}, +{additions} -{deletions}"),
+        _ => files,
+    }
+}
+
+fn join_quotes(lines: &[String]) -> String {
+    match lines {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} {second}"),
+        many => format!("{} {} and {} more", many[0], many[1], many.len() - 2),
+    }
+}
+
+fn words(value: &Value) -> Option<String> {
+    let flat = value
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!flat.is_empty()).then_some(flat)
+}
+
+fn same_words(left: &str, right: &str) -> bool {
+    let bare = |text: &str| text.trim_end_matches(['.', '…']).to_ascii_lowercase();
+    bare(left) == bare(right)
+}
+
+fn quoted(text: &str) -> String {
+    format!("“{}”", cut(text))
+}
+
+/// Close `line` as a sentence. A quote that does not already end in punctuation takes the
+/// period inside its closing quote.
+fn punctuate(line: String) -> String {
+    let mut chars: Vec<char> = line.chars().collect();
+    let Some(last) = chars.last().copied() else {
+        return line;
+    };
+    if matches!(last, '.' | '!' | '?' | '…') {
+        return line;
+    }
+    if last == '”' {
+        if chars.len() >= 2 && matches!(chars[chars.len() - 2], '.' | '!' | '?' | '…') {
+            return line;
+        }
+        chars.insert(chars.len() - 1, '.');
+        return chars.into_iter().collect();
+    }
+    chars.push('.');
+    chars.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -988,9 +1497,8 @@ mod tests {
                 "{change}"
             );
             assert!(
-                data["summary"].as_str().unwrap().ends_with(
-                    "Its card, with the walkthrough images and the change, is showWith."
-                )
+                !data["summary"].as_str().unwrap().contains("showWith"),
+                "{change}"
             );
             assert_eq!(data["readWith"]["tool"], "read", "{change}");
         }
@@ -1037,8 +1545,8 @@ mod tests {
         );
     }
 
-    /// The payload names the change and its link, without its title or branch; the summary says
-    /// what happened and names no call that acts on it.
+    /// The payload names the change, its title and its link, without its branch. The title is
+    /// untrusted. The summary says what happened and names no call that acts on it.
     #[test]
     fn change_events_carry_the_change_and_plain_facts() {
         let me = uuid::Uuid::new_v4();
@@ -1049,40 +1557,35 @@ mod tests {
                 "pending",
                 true,
                 "submitted",
-                "A delivery thread's change is awaiting your approval.",
+                "“Fix login” is awaiting your approval.",
             ),
             (
                 "pending",
                 false,
                 "submitted",
-                "A delivery thread's change is awaiting approval.",
+                "“Fix login” is awaiting approval.",
             ),
             (
                 "approved",
                 false,
                 "approved",
-                "A delivery thread's change was approved and is merging.",
+                "“Fix login” was approved and is merging.",
             ),
-            (
-                "merged",
-                false,
-                "merged",
-                "A delivery thread's change was merged.",
-            ),
+            ("merged", false, "merged", "“Fix login” was merged."),
             (
                 "held",
                 false,
                 "held",
-                "A delivery thread's change needs attention before it can merge.",
+                "“Fix login” needs attention before it can merge.",
             ),
         ] {
             let mut data = thread_payload(change, &delivered(Some((state, can_approve))));
             assert_eq!(
                 data["sourceChange"],
-                json!({"id":"submission:s","state":state,"headSha":"a","mergeSha":(state == "merged").then_some("m"),"canApprove":can_approve,"studioUrl":"https://studio.example/#releases"})
+                json!({"id":"submission:s","state":state,"title":"Fix login","headSha":"a","mergeSha":(state == "merged").then_some("m"),"canApprove":can_approve,"studioUrl":"https://studio.example/#releases"})
             );
             assert!(
-                !data["untrusted"]
+                data["untrusted"]
                     .as_array()
                     .unwrap()
                     .contains(&json!("sourceChange")),
@@ -1090,6 +1593,13 @@ mod tests {
             );
             describe(super::super::THREAD_UPDATED, change, &mut data, me);
             assert_eq!(data["summary"], summary);
+            assert!(
+                data["untrusted"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("summary")),
+                "{data}"
+            );
             assert_eq!(data["readWith"], read);
             for acting in ["answerWith", "messageWith", "retryWith", "decideWith"] {
                 assert!(data.get(acting).is_none(), "{acting}: {data}");
@@ -1312,9 +1822,17 @@ mod tests {
         );
         let me = uuid::Uuid::new_v4();
         describe(super::super::DECISION_REQUESTED, "requested", &mut data, me);
+        let quote = format!("“{}…”", "t".repeat(EXCERPT_CHARS));
         assert_eq!(
             data["summary"],
-            "A proposal is waiting for you to accept or reject it."
+            format!("Person B proposed {quote} for you to accept or reject. “Body.”")
+        );
+        assert!(
+            data["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("summary")),
+            "{data}"
         );
         assert_eq!(
             data["readWith"],
@@ -1332,7 +1850,7 @@ mod tests {
             &mut rejected,
             me,
         );
-        assert_eq!(rejected["summary"], "The proposal was rejected.");
+        assert_eq!(rejected["summary"], "“T” was rejected.");
         assert_eq!(
             rejected["readWith"]["arguments"]["path"],
             format!("knowledge/{id}")
@@ -1386,6 +1904,132 @@ mod tests {
             built,
             "regenerate with STUDIO_WRITE_JOURNEY=1"
         );
+    }
+
+    /// A person can decide, or understand what they were told, from the message. The Studio link
+    /// is how they open the rest; the message does not tell the model what to call.
+    #[test]
+    fn a_message_quotes_what_the_person_is_deciding() {
+        let me = uuid::Uuid::new_v4();
+        let mut proposal = json!({
+            "documentId": "d",
+            "title": "Use Postgres for saved carts",
+            "proposedBy": {"actor": "Alex"},
+            "excerpt": "Carts stay in the existing database.",
+            "canDecide": true,
+            "studioUrl": "https://studio.example/doc",
+        });
+        describe(
+            super::super::DECISION_REQUESTED,
+            "requested",
+            &mut proposal,
+            me,
+        );
+        finish_summary(&mut proposal);
+        assert_eq!(
+            proposal["summary"],
+            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Studio: https://studio.example/doc"
+        );
+        assert!(
+            proposal["untrusted"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("summary"))
+        );
+
+        let mut asked = json!({
+            "threadId": "t",
+            "title": "Saved carts",
+            "questions": [{"id": "q", "question": "Should a saved cart follow the shopper across devices?", "respondentId": me}],
+            "studioUrl": "https://studio.example/thread",
+        });
+        describe(super::super::THREAD_UPDATED, "question", &mut asked, me);
+        finish_summary(&mut asked);
+        assert_eq!(
+            asked["summary"],
+            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+        );
+        assert!(asked.get("answerWith").is_some());
+
+        let mut teammate = json!({
+            "threadId": "t",
+            "title": "Saved carts",
+            "questions": [{"id": "q", "question": "Should a saved cart follow the shopper across devices?", "respondentId": uuid::Uuid::new_v4()}],
+            "studioUrl": "https://studio.example/thread",
+        });
+        describe(super::super::THREAD_UPDATED, "question", &mut teammate, me);
+        finish_summary(&mut teammate);
+        assert_eq!(
+            teammate["summary"],
+            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Studio: https://studio.example/thread"
+        );
+        assert!(teammate.get("answerWith").is_none());
+
+        let mut approval = json!({
+            "threadId": "t",
+            "title": "Saved carts",
+            "sourceChange": {
+                "title": "Fix login",
+                "canApprove": true,
+                "fileCount": 3,
+                "additions": 40,
+                "deletions": 2,
+                "studioUrl": "https://studio.example/change",
+            },
+            "studioUrl": "https://studio.example/thread",
+        });
+        describe(super::super::THREAD_UPDATED, "submitted", &mut approval, me);
+        finish_summary(&mut approval);
+        assert_eq!(
+            approval["summary"],
+            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Studio: https://studio.example/change"
+        );
+
+        let mut ask = json!({
+            "invocationId": "a",
+            "inputRequests": {"q": {"prompt": "Which market should this launch in?", "options": [{"label": "North America"}, {"label": "Europe"}]}},
+        });
+        describe(
+            super::super::DISCOVERY_UPDATED,
+            "input_required",
+            &mut ask,
+            me,
+        );
+        assert_eq!(
+            ask["summary"],
+            "Chief needs your input: “Which market should this launch in?” Options: North America, Europe."
+        );
+
+        let mut teammate_ask = json!({
+            "invocationId": "a",
+            "teammateAsk": true,
+            "inputRequests": {"q": {"prompt": "Can this reuse the sync you are building?"}},
+        });
+        describe(
+            super::super::DISCOVERY_UPDATED,
+            "input_required",
+            &mut teammate_ask,
+            me,
+        );
+        assert_eq!(
+            teammate_ask["summary"],
+            "A teammate’s Discovery ask needs your answer: “Can this reuse the sync you are building?”"
+        );
+
+        for data in [&proposal, &asked, &approval, &ask] {
+            let text = data.to_string();
+            for instruction in [
+                "Tell the person",
+                "show_decision",
+                "answerWith",
+                "decideWith",
+            ] {
+                assert!(
+                    !data["summary"].as_str().unwrap().contains(instruction),
+                    "{instruction} in {text}"
+                );
+            }
+        }
     }
 
     /// Nothing tells a member their change was released: the journey's Released step is a gap until an event does.

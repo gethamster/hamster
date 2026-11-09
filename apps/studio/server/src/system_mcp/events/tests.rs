@@ -655,7 +655,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(body["data"]["change"], "completed");
     assert_eq!(body["data"]["invocationId"], invocation.to_string());
     assert_eq!(body["data"]["result"], json!({"text":"The answer"}));
-    assert_eq!(body["data"]["untrusted"], json!(["result"]));
+    assert_eq!(body["data"]["untrusted"], json!(["result", "summary"]));
+    assert_eq!(
+        body["data"]["summary"],
+        "Chief answered your Discovery ask: “The answer.”"
+    );
     assert_eq!(body["cursor"], Value::Null);
     assert_eq!(headers["webhook-id"], body["eventId"].as_str().unwrap());
     assert_eq!(
@@ -800,7 +804,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // offers the decision in the chat.
     let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
     for told in [
-        "give data.title, data.proposedBy.actor, data.excerpt, data.decidedBy.actor, data.reason and data.studioUrl when they are present",
+        "Tell the person data.summary. It is the message",
         "When data has decideWith, ask the person to accept or reject and why",
     ] {
         assert!(routine.contains(told), "{told}: {help}");
@@ -878,7 +882,12 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let (_, progress) = nth(&callback, 3).await.expect("progress");
     assert_eq!(progress["change"], "progress");
     assert_eq!(progress["progress"], "Running tests");
-    assert_eq!(progress["summary"], "A delivery thread reported progress.");
+    assert_eq!(
+        progress["summary"],
+        format!(
+            "“Events” reported progress: “Running tests.” Open in Studio: http://localhost/#thread={thread}"
+        )
+    );
 
     // A teammate's question is news; the owner's own question carries the answering call.
     sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which API?',$3)")
@@ -893,7 +902,9 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(theirs["change"], "question");
     assert_eq!(
         theirs["summary"],
-        "A delivery thread asked a teammate a question."
+        format!(
+            "“Events” asked a teammate: “Which API?” Open in Studio: http://localhost/#thread={thread}"
+        )
     );
     let mine = Uuid::new_v4();
     sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-2','Which database?',$3)")
@@ -1196,7 +1207,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{help}"
     );
     // The person approves how a decision is told: in text, and the card when they ask for it.
-    let text_first = "I tell you here in text: its title, who proposed it and its Studio link, and I open its decision card when you ask to see it.";
+    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Studio link, so you can decide without opening Studio, and I open its decision card when you ask to see it.";
     for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
         assert!(
             said.as_str().is_some_and(|s| s.contains(text_first)),
@@ -1253,15 +1264,22 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         data["proposedBy"]["actor"].is_string() && data["proposedBy"]["at"].is_string(),
         "who proposed it, by name: {data}"
     );
-    assert_eq!(data["untrusted"], json!(["title", "proposedBy", "excerpt"]));
+    assert_eq!(
+        data["untrusted"],
+        json!(["title", "proposedBy", "excerpt", "summary"])
+    );
     assert_eq!(data["excerpt"], "Later proposal.");
     assert_eq!(
         data["decideWith"],
         json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
     );
+    let link = data["studioUrl"].as_str().unwrap();
+    let actor = data["proposedBy"]["actor"].as_str().unwrap();
     assert_eq!(
         data["summary"],
-        "A proposal is waiting for you to accept or reject it."
+        format!(
+            "{actor} proposed “Later proposal” for you to accept or reject. Open in Studio: {link}"
+        )
     );
     assert_eq!(
         data["readWith"],
@@ -1378,7 +1396,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(from_studio["documentId"], third.to_string());
     assert_eq!(
         from_studio["untrusted"],
-        json!(["title", "proposedBy", "excerpt"])
+        json!(["title", "proposedBy", "excerpt", "summary"])
     );
 
     // Each decision and the removal reach both, one sweep at a time.

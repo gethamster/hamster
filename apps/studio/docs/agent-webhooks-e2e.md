@@ -75,7 +75,7 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
    expect `client: openai`, no webhooks, the step "Until then this connection hears no
    events." and a `suggestion` that offers to watch decisions, threads and Discovery asks
    and says how Dots will tell you: a waiting decision in text (title, who proposed it,
-   Studio link) with an offer to open it, the card only when you ask.
+   what it asks, and the Studio link) so you can decide in the chat, the card only when you ask.
 3. Ask Dots: "Tell me when a decision is waiting for me, and when my threads and Discovery
    asks need me." (or say yes to its offer). Dots subscribes to `decision.requested`,
    `thread.updated` and `discovery.updated` itself; Studio checks its callback with a
@@ -99,12 +99,12 @@ Each connected client should then report, in this order:
 | `discovery.updated progress` (repeated) | "Chief is still working on your Discovery ask." | nothing |
 | `discovery.updated completed` | "Chief answered your Discovery ask." | nothing |
 | `thread.updated started` | The thread started | nothing |
-| `thread.updated question` | "…asked you a question" and the question | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
+| `thread.updated question` | which thread, the question, and the Studio link | Answer in Grok or Dots. The client makes the event's `answerWith` call with your answer. |
 | `thread.updated started` / `progress` | Work continues; progress at most every 30 s | nothing |
 | `thread.updated completed` | The thread finished | Open `studioUrl` to review |
 
 Answer once from Grok and once from Dots (on a second thread) to check both clients.
-A question asked of a teammate shows as "asked a teammate a question" and has no
+A question asked of a teammate names the thread and the question, and has no
 answering call.
 
 ## 5. A decision waiting for you
@@ -115,11 +115,11 @@ subscribed are not sent; only ones published afterwards are.
 1. From Grok or Dots, ask for a new proposal, for example:
    > Use `create knowledge/decisions/webhook-check.md` to propose: "Release notes name the
    > webhook check."
-2. Within a few seconds each client reports `decision.requested requested`: "A proposal
-   is waiting for you to accept or reject it." The payload carries facts only:
+2. Within a few seconds each client reports `decision.requested requested`. The summary
+   names the proposal and what it asks, and ends with the Studio link. The payload carries facts only:
    `documentId`, `title`, `proposedBy`, `canDecide`, `studioUrl` and `readWith`, and no
-   instruction. Dots tells you in text, as you approved: the title, who proposed it and the
-   Studio link, and offers to open it. It calls `show_decision` (the card) only when you
+   instruction. Dots tells you in text, as you approved: the title, who proposed it, what it
+   asks, and the Studio link, so you can decide in the chat, and offers to open it. It calls `show_decision` (the card) only when you
    ask it to open the proposal. A Dot can wake without the event's data
    (openai/codex#50714); the event's description names `read knowledge?standing=proposed`,
    which lists what is waiting.

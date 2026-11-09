@@ -947,6 +947,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_signal_discovery_claims_each_incident_once() -> anyhow::Result<()> {
         studio_db::test_util::isolated("signals_discovery", |pool| async move {
             let (org, project, actor, incident) =

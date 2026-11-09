@@ -31,7 +31,9 @@ pins), then its configured provider, then its registered name (`registered_kind`
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
 - **dots (OpenAI's always-on agents in ChatGPT, including Work chat): MCP Events as text, a card when offered.**
   Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
-  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). On a
+  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). When a
+  person must decide, or is being told an outcome, that summary names the work and quotes the question, proposal
+  or change, then the Studio link. On a
   connection with cards, a thread that delivered or whose change moved also names its card call (`showWith`,
   `events/observe.rs` `with_card`), and a decision's card opens only when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`). An event itself carries no images.

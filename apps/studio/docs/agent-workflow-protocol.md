@@ -280,16 +280,19 @@ are served at `/mcp` with the same grant as the tools.
 | Event | Argument | `change` |
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries` and `studioUrl`. |
+| `thread.updated` | `threadId?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
 | `decision.requested` | `documentId?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
 
-Every payload also carries `summary`, one line Studio writes from the change and IDs only,
-and, as data, the System calls for it: `readWith`, the read that returns the current state,
+Every payload also carries `summary`, the short message Studio writes for the person. When
+they must decide or are being told an outcome, it names the work and quotes the question,
+proposal or change, then the Studio link when the payload has one. Quoted words stay
+untrusted content (`summary` is listed in `untrusted` when it quotes them). The summary
+says nothing about how to respond. As data, the payload also carries the System calls for it: `readWith`, the read that returns the current state,
 and the call that acts on the change: `answerWith` for a question asked of the grant's
 member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
 for a blocked delivery. On a connection with cards, a delivered thread, or one whose change
 moved, also carries `showWith`, the `show_thread` call for its card, the only place a chat
-shows its walkthrough images; its summary names it. Each is `{tool, arguments}`. A thread question asked of a teammate
+shows its walkthrough images. The summary stays the message for the person and does not name that call. Each is `{tool, arguments}`. A thread question asked of a teammate
 carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
 
 Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
@@ -327,8 +330,8 @@ instructions a Studio-configured routine is given.
   shows at the next movement; one listing covers at most 500 proposals. A listed proposal
   that starts waiting is read in full before it is sent, for `proposedBy`.
   Studio's suggested watch instructions tell the person in text first (the title, who
-  proposed it and `studioUrl`) and open the decision card with `show_decision` when the
-  person asks to see it.
+  proposed it, what it asks, and `studioUrl`) so they can decide in the chat, and open the
+  decision card with `show_decision` when the person asks to see it.
   The server cannot tell a host that renders cards from one that does not (a ChatGPT Work
   chat and a dot share one connection), and a dot run that called a card tool has ended
   with no reply (no documentation says whether that is a host limit), so text first means

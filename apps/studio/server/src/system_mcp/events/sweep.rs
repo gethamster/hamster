@@ -5,7 +5,7 @@
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, OFFERS, SUBSCRIPTION_HEADER, THREAD_UPDATED, event_id,
     observe::{
-        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe,
+        DecisionKey, GONE, InvocationKey, ThreadKey, decision_payload, describe, finish_summary,
         invocation_payload, thread_payload, with_card,
     },
     scoped,
@@ -324,6 +324,7 @@ pub(super) async fn observe<K: Observed>(
                     status["revision"].as_str(),
                 ));
             }
+            finish_summary(&mut data);
             let body = json!({
                 "eventId": id,
                 "name": subscription.event,
