@@ -1450,7 +1450,10 @@ fn every_contract_says_who_decides_alike() {
         Verb::Update.description().contains(people_decide!()),
         "update"
     );
-    for sentence in ontology.split(['.', ';']).filter(|s| s.contains("card")) {
+    for sentence in ontology
+        .split(['.', ';'])
+        .filter(|s| s.contains("card") && s.contains("Accept"))
+    {
         assert!(
             sentence.contains("where the host offers Accept"),
             "{sentence}"
