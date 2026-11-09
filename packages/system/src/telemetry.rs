@@ -11,6 +11,7 @@ use std::{
 const ENDPOINT: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 const TOKEN_FILE: &str = "SYSTEM_TELEMETRY_TOKEN_FILE";
 const INFERENCE_TOKEN_FILE: &str = "SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE";
+const DELIVERY_TOKEN_FILE: &str = "SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE";
 const ENVIRONMENT_MAX_BYTES: u64 = 16_384;
 
 pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String, String>> {
@@ -49,6 +50,13 @@ pub(crate) fn environment(state: &Path, service: &str) -> Result<BTreeMap<String
             "local telemetry endpoints do not match"
         );
         values.insert(INFERENCE_TOKEN_FILE.into(), token.clone());
+    }
+    if producer == "system-agent"
+        && let Some(delivery) = read_environment(&telemetry.join("delivery").join("environment"))?
+        && let Some(token) = delivery.get(TOKEN_FILE)
+        && delivery.get(ENDPOINT) == values.get(ENDPOINT)
+    {
+        values.insert(DELIVERY_TOKEN_FILE.into(), token.clone());
     }
     Ok(values)
 }

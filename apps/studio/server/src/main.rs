@@ -2,16 +2,23 @@ use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, prelude::*};
 
 const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("studio=info,studio_db=info,tower_http=info")),
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                    EnvFilter::new("studio=info,studio_db=info,tower_http=info")
+                }),
+            ),
+        )
+        .with(
+            studio::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -233,7 +240,7 @@ async fn serve() -> anyhow::Result<()> {
         state.clone(),
     ));
     let update_poller = studio::system_updates::start_poller();
-    let platform_telemetry = studio::platform_telemetry::start(pool);
+    let platform_telemetry = studio::platform_telemetry::start(pool.clone());
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -244,6 +251,9 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     if let Some(exporter) = platform_telemetry {
+        if let Err(error) = studio::platform_telemetry::flush(&pool).await {
+            tracing::warn!(%error, "Final telemetry flush unavailable");
+        }
         exporter.abort();
     }
     team_dispatch.abort();

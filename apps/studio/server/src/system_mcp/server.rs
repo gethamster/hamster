@@ -811,7 +811,7 @@ impl ServerHandler for SystemMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let dispatch_started = std::time::Instant::now();
         let observation = super::telemetry::Trace::from_context(&context);
-        let result = async {
+        let future = async {
             let arguments = Value::Object(request.arguments.unwrap_or_default());
             let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
             let result = match tools::Verb::parse(&request.name) {
@@ -860,8 +860,12 @@ impl ServerHandler for SystemMcp {
                 ErrorData::internal_error("The server could not complete this tool call.", None)
             })?;
             Ok(result.into())
-        }
-        .await;
+        };
+        let result = if let Some(trace) = &observation {
+            trace.scope(future).await
+        } else {
+            future.await
+        };
         if let Some(trace) = observation {
             trace.duration("mcp.dispatch.duration_ms", dispatch_started.elapsed());
         }

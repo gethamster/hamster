@@ -54,6 +54,12 @@ fn identifier(value: &str) -> String {
     }
 }
 
+pub(crate) fn current_context() -> Option<(String, String)> {
+    let trace = Trace::current()?;
+    let state = trace.0.lock().unwrap_or_else(|error| error.into_inner());
+    Some((state.trace_id.clone(), state.span_id.clone()))
+}
+
 impl Trace {
     pub(crate) fn new(direction: &'static str, method: &str) -> Self {
         let inherited = CURRENT

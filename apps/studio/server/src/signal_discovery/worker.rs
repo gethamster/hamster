@@ -492,12 +492,16 @@ async fn run_one(state: &AppState, grant: &agent_access::Grant) -> AppResult<()>
     let Some(job) = job else {
         return Ok(());
     };
-    match tokio::time::timeout(Duration::from_secs(35), advance(state, grant, &job)).await {
-        Ok(result) => result,
-        Err(_) => Err(AppError::Unavailable(
-            "Signals Discovery will retry this operation.".into(),
-        )),
-    }
+    let started = std::time::Instant::now();
+    let result =
+        match tokio::time::timeout(Duration::from_secs(35), advance(state, grant, &job)).await {
+            Ok(result) => result,
+            Err(_) => Err(AppError::Unavailable(
+                "Signals Discovery will retry this operation.".into(),
+            )),
+        };
+    crate::platform_telemetry::result("discovery", "signals.advance", started.elapsed(), &result);
+    result
 }
 
 async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> AppResult<()> {
@@ -620,6 +624,15 @@ async fn analyze(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
     .bind(job.id)
     .execute(&state.pool)
     .await?;
+    if job.dispatched_at.is_none() {
+        crate::platform_telemetry::record_operation(
+            "discovery",
+            "queue.wait",
+            "success",
+            "",
+            (Utc::now() - job.created_at).to_std().unwrap_or_default(),
+        );
+    }
     Ok(())
 }
 
@@ -837,6 +850,7 @@ fn parse_analysis(text: &str) -> Option<Analysis> {
 }
 
 async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppResult<()> {
+    let succeeded = analysis.is_some();
     let (summary, next) = match analysis {
         Some(analysis) => {
             let text = describe(&analysis, &job.reference);
@@ -858,7 +872,7 @@ async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppR
     } else {
         next
     };
-    sqlx::query(
+    let changed = sqlx::query(
         "UPDATE signals_discovery_jobs SET summary=$2,state=$3,analysis_input=NULL,next_attempt_at=now()
          WHERE id=$1 AND state='pending'",
     )
@@ -867,6 +881,32 @@ async fn settle(state: &AppState, job: &Job, analysis: Option<Analysis>) -> AppR
     .bind(next)
     .execute(&state.pool)
     .await?;
+    if changed.rows_affected() > 0 {
+        let duration = (Utc::now() - job.dispatched_at.unwrap_or(job.created_at))
+            .to_std()
+            .unwrap_or_default();
+        crate::platform_telemetry::record_operation(
+            "discovery",
+            "analysis.complete",
+            if succeeded {
+                "success"
+            } else {
+                "platform_error"
+            },
+            if succeeded { "" } else { "analysis_failed" },
+            duration,
+        );
+        if !succeeded {
+            crate::platform_telemetry::record_error(
+                "discovery",
+                "analysis.complete",
+                "analysis_failed",
+                "analysis.failed",
+                "Discovery could not complete its evidence analysis",
+                None,
+            );
+        }
+    }
     Ok(())
 }
 
