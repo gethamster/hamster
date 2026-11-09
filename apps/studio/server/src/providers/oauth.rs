@@ -96,7 +96,11 @@ async fn active_session(state: &AppState, user: &CurrentUser) -> AppResult<()> {
     Ok(())
 }
 async fn authorize(state: &AppState, user: &CurrentUser, request: &Start) -> AppResult<()> {
-    active_session(state, user).await?;
+    // A nil session is the member's agent, already authenticated by its grant.
+    // A browser session is checked against the cookie that started it.
+    if !user.session_id.is_nil() {
+        active_session(state, user).await?;
+    }
     mutations::authorize_scope(state, user, &request.scope).await?;
     let entry = system_provider_library::entry(&request.library_id).ok_or(AppError::NotFound)?;
     let method = entry
@@ -153,6 +157,85 @@ async fn start(
     user: CurrentUser,
     Json(request): Json<Start>,
 ) -> AppResult<Response> {
+    Ok(routes::response(open(state, user, request).await?))
+}
+
+/// Starts Claude or Codex sign-in for the member an agent grant already authenticated.
+pub(crate) async fn start_for_member(
+    state: &AppState,
+    actor: Uuid,
+    which: &str,
+) -> AppResult<Value> {
+    let (library_id, name) = match which.trim() {
+        "claude" | "claude-code" => ("claude-code", "Claude"),
+        "codex" => ("codex", "Codex"),
+        _ => return Err(AppError::Invalid("Say claude or codex.".into())),
+    };
+    open(
+        state.clone(),
+        CurrentUser {
+            user_id: actor,
+            session_id: Uuid::nil(),
+        },
+        Start {
+            library_id: library_id.into(),
+            method: "subscription".into(),
+            scope: "personal".into(),
+            name: name.into(),
+            operation_id: Uuid::new_v4(),
+            connection_id: None,
+            revision: None,
+        },
+    )
+    .await
+}
+
+/// The sign-in attempt's `pending`, `connected`, `error` or `cancelled` state.
+pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<Value> {
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::nil(),
+    };
+    let attempt = find(attempt, &user).await?;
+    let phase = attempt.phase.lock().await;
+    Ok(match &*phase {
+        Phase::Pending => json!({"status":"pending"}),
+        Phase::Connected => json!({"status":"connected"}),
+        Phase::Error(message) => json!({"status":"error","message":message}),
+        Phase::Cancelled => json!({"status":"cancelled"}),
+    })
+}
+
+/// Hands the agent the code the person pasted from Claude's or Codex's page.
+pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) -> AppResult<Value> {
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::nil(),
+    };
+    let attempt = find(attempt, &user).await?;
+    if !matches!(*attempt.phase.lock().await, Phase::Pending) {
+        return Err(AppError::Conflict(
+            "This sign-in has finished. Start again.".into(),
+        ));
+    }
+    let entry = attempt
+        .code_entry
+        .get()
+        .ok_or_else(|| invalid("This sign-in does not take a code."))?;
+    Ok(match entry.submit(code.to_owned()).await? {
+        super::oauth_native::CodeOutcome::Submitted => json!({"status":"pending"}),
+        super::oauth_native::CodeOutcome::Retry {
+            authorization_url,
+            message,
+        } => json!({
+            "status":"retry",
+            "authorizationUrl":authorization_url,
+            "message":message,
+        }),
+    })
+}
+
+async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<Value> {
     authorize(&state, &user, &request).await?;
     let mut callback = url::Url::parse(&state.config.public_origin)
         .map_err(|error| AppError::Internal(error.into()))?;
@@ -256,9 +339,9 @@ async fn start(
         *attempt.task.lock().expect("OAuth task lock poisoned") = Some(task.abort_handle());
         (url, user_code, code_entry)
     };
-    Ok(routes::response(
+    Ok(
         json!({"attemptId":id,"authorizationUrl":authorization_url,"userCode":user_code,"codeEntry":code_entry}),
-    ))
+    )
 }
 async fn status(
     State(state): State<AppState>,
@@ -520,8 +603,23 @@ async fn finish_native(
         Ok(values) => save(&state, &attempt, values).await,
         Err(error) => Err(error),
     };
-    *phase = match result {
-        Ok(()) => Phase::Connected,
-        Err(error) => Phase::Error(safe_error(&error)),
+    let (ok, detail, next) = match result {
+        Ok(()) => (true, "connected".to_owned(), Phase::Connected),
+        Err(error) => {
+            let message = safe_error(&error);
+            (false, message.clone(), Phase::Error(message))
+        }
     };
+    *phase = next;
+    drop(phase);
+    if matches!(attempt.request.library_id.as_str(), "claude-code" | "codex") {
+        crate::system_mcp::setup::notify(
+            &state,
+            attempt.user.user_id,
+            "codingSubscription",
+            ok,
+            &detail,
+        )
+        .await;
+    }
 }

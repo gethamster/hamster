@@ -197,14 +197,14 @@ pub(super) async fn configure(
     let mut events: Vec<&str> = Vec::new();
     for event in &input.events {
         match event.as_str() {
-            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED)
+            name @ (THREAD_UPDATED | DISCOVERY_UPDATED | DECISION_REQUESTED | "setup.updated")
                 if !events.contains(&name) =>
             {
                 events.push(name)
             }
             _ => {
                 return Err(invalid(
-                    "Choose any of thread.updated, discovery.updated and decision.requested.",
+                    "Choose any of thread.updated, discovery.updated, decision.requested and setup.updated.",
                 ));
             }
         }

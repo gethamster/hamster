@@ -18,6 +18,7 @@ use axum::{
 };
 
 pub use app::GitHubApp;
+pub(crate) use flows::begin_install;
 
 /// Validate the optional GitHub App configuration at startup.
 pub fn require() -> anyhow::Result<()> {

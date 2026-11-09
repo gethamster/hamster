@@ -377,11 +377,34 @@ fn schemas() -> Vec<(&'static str, Value)> {
             crate::system_mcp::source::SELECT_OPERATION,
             object(json!({"body":text()}), &["body"]),
         ),
+        (
+            crate::system_mcp::setup::GITHUB_CONNECT,
+            object(json!({}), &[]),
+        ),
+        (
+            crate::system_mcp::setup::SUBSCRIPTION_START,
+            object(json!({"body": text()}), &["body"]),
+        ),
+        (
+            crate::system_mcp::setup::SUBSCRIPTION_STATUS,
+            object(json!({"attemptId": uuid()}), &["attemptId"]),
+        ),
+        (
+            crate::system_mcp::setup::SUBSCRIPTION_CODE,
+            object(
+                json!({"attemptId": uuid(), "code": text()}),
+                &["attemptId", "code"],
+            ),
+        ),
+        (
+            crate::system_mcp::setup::PROJECT_CREATE,
+            object(json!({"body": text()}), &["body"]),
+        ),
         ("webhook.get", object(json!({}), &[])),
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested"]}}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","setup.updated"]}}}),
                 &["url"],
             ),
         ),
@@ -657,7 +680,12 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Replay) => {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
-        ("forbidden", _) if route.entity() == "source" => "Ask an organization admin to change the project's repository settings. Call read source for the Studio link.".into(),
+        ("forbidden", _) if route.operation == crate::system_mcp::setup::PROJECT_CREATE => {
+            "Only an organization admin can create a project. Tell the person an admin has to do it."
+                .into()
+        }
+        ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
+        ("forbidden", _) if route.entity() == "github" => "Only an organization admin can connect GitHub. Tell the person an admin has to do it, then read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),

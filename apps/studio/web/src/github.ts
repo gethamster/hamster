@@ -27,10 +27,10 @@ export const selectProjectRepositories = (org: string, project: string, reposito
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
 
 /** The callback's result, read once and removed from the address bar. */
-export function takeGitHubCallbackResult(): { connected: boolean; error: string | null } | null {
+export function takeGitHubCallbackResult(): { connected: boolean; error: string | null; organization: boolean } | null {
   const params = new URLSearchParams(window.location.search);
   if (!params.has('githubConnected') && !params.has('githubConnectionError')) return null;
-  const result = { connected: params.has('githubConnected'), error: params.get('githubConnectionError') };
+  const result = { connected: params.has('githubConnected'), error: params.get('githubConnectionError'), organization: params.get('githubScope') === 'organization' };
   params.delete('githubConnected'); params.delete('githubConnectionError'); params.delete('githubScope');
   const query = params.toString();
   window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);

@@ -163,6 +163,7 @@ fn effect(operation: &str) -> Effect {
         | "help.get"
         | "source.get"
         | "source.repositories"
+        | "providers.subscription.status"
         | "webhook.get" => Effect::Read,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
@@ -175,6 +176,10 @@ fn effect(operation: &str) -> Effect {
         | "webhook.save"
         | "webhook.remove"
         | "source.select"
+        | "github.connect"
+        | "providers.subscription.start"
+        | "providers.subscription.code"
+        | "projects.create"
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
@@ -251,6 +256,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.start",
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
+            "projects.create",
             "memory.remember"
         ]
     );
@@ -261,6 +267,9 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.update",
             "knowledge.decide",
             "source.select",
+            "github.connect",
+            "providers.subscription.start",
+            "providers.subscription.code",
             "webhook.save",
             "memory.remember"
         ]
@@ -617,6 +626,41 @@ fn each_path_and_verb_runs_its_studio_operation() {
             Some("acme/web@main"),
             "source.select",
             json!({"body":"acme/web@main"}),
+        ),
+        (
+            Verb::Update,
+            "github/installations".into(),
+            None,
+            "github.connect",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "providers/subscription".into(),
+            Some("claude"),
+            "providers.subscription.start",
+            json!({"body":"claude"}),
+        ),
+        (
+            Verb::Read,
+            format!("providers/subscription/{I}"),
+            None,
+            "providers.subscription.status",
+            json!({"attemptId":I}),
+        ),
+        (
+            Verb::Update,
+            format!("providers/subscription/code?attempt={I}"),
+            Some("paste"),
+            "providers.subscription.code",
+            json!({"attemptId":I,"code":"paste"}),
+        ),
+        (
+            Verb::Create,
+            "source/project".into(),
+            Some("Home"),
+            "projects.create",
+            json!({"body":"Home"}),
         ),
         (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
         (

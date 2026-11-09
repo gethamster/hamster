@@ -83,8 +83,8 @@ function GitHubSettings({ orgId, projectId, hideHeader, onSaved }: { orgId: stri
   };
   useEffect(() => {
     const result = takeGitHubCallbackResult();
-    if (result?.connected) setNotice('GitHub installations connected.');
-    if (result?.error) setError(gitHubErrorMessage(result.error));
+    if (result?.connected) setNotice(result.organization ? 'GitHub installations connected. Return to the chat where you started setup and say connected.' : 'GitHub installations connected.');
+    if (result?.error) setError(`${gitHubErrorMessage(result.error)}${result.organization ? ' Return to the chat and say what this page showed.' : ''}`);
     const controller = new AbortController();
     refresh(controller.signal).catch(failure => { if (!controller.signal.aborted) setError((failure as Error).message); });
     return () => controller.abort();
