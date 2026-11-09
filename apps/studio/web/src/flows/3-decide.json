@@ -100,23 +100,40 @@
       "friction": "Under the card, ChatGPT says \"Open the Frankfurt rollout decision card in Studio. Hamster returned the proposal as open, but the card didn't render here.\", though the card rendered and Accept worked."
     },
     {
-      "title": "Jordan hears it was accepted",
+      "title": "Jordan asks whether it was accepted",
       "who": "Jordan",
       "bot": "Grok Bot",
       "screens": [
         {
           "chat": [
             {
+              "from": "person",
+              "text": "Has Marcus decided my Pause EU-Frankfurt proposal? Also, can you send me updates here when my proposals are decided?"
+            },
+            {
               "from": "bot",
-              "text": "Marcus Rodriguez accepted “Hold EU-Frankfurt at the 25% step through Resolve week”."
+              "text": "I’ll check the Pause proposal and set up updates here when your proposals are decided."
+            },
+            {
+              "from": "bot",
+              "text": "[Your Pause proposal](<link>) was accepted at 4:51 PM ET."
+            },
+            {
+              "from": "bot",
+              "text": "Created routine ⏱ Jordan proposal decision updates"
+            },
+            {
+              "from": "bot",
+              "text": "Updates are set up here. I’ll check your proposals hourly on weekdays, 8 AM–7 PM ET, within 15 minutes of each hour, and notify you only when there’s a new decision."
             }
           ]
         }
       ],
-      "given": "Jordan's Grok Bot has its own \"Studio updates\" webhook routine connected for the Tessera project",
-      "when": "Marcus accepts the Frankfurt hold",
-      "then": "within 60 seconds Jordan's Grok Bot says the Frankfurt hold was accepted by Marcus",
-      "falsifier": "no message within 60 seconds, the message names the wrong decider, or a member outside the project is told"
+      "given": "Marcus accepted the Pause proposal, and Jordan's Grok Bot has no updates set up and said nothing about it",
+      "when": "Jordan asks Grok Bot \"Has Marcus decided my Pause EU-Frankfurt proposal? Also, can you send me updates here when my proposals are decided?\"",
+      "then": "Grok Bot says the Pause proposal was accepted at 4:51 PM ET and creates the routine \"Jordan proposal decision updates\", which checks his proposals hourly on weekdays",
+      "falsifier": "Grok Bot says it is still open, names the wrong time, or sets up no updates",
+      "friction": "Nothing arrives unless Jordan asks: no message came after Marcus accepted, and the routine Grok Bot then creates polls hourly on weekdays instead of hearing the decision."
     },
     {
       "title": "Anyone can find what was decided",
