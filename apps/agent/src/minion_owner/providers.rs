@@ -111,6 +111,10 @@ impl Owner {
                 self.config.model_provider.as_deref(),
             )
             .await?;
+        // A promoted thread keeps its previous sandbox. That sandbox still
+        // lists the member credential until it is detached, and OpenShell
+        // will not delete the credential while it does.
+        self.release_replaced(&record, &desired).await?;
         // OpenShell injects updated references into new processes, not the
         // already-running agent. Publish its current references before acking.
         // The gateway does not project custom profile config, so Studio supplies
@@ -139,6 +143,74 @@ impl Owner {
         let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":work["generation"],"providerRevision":work["providerRevision"]});
         result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
         self.api(result).await?;
+        Ok(())
+    }
+
+    /// Drop managed providers a stopped thread no longer wants, including a
+    /// sandbox retained from the previous runtime. A stopped supervisor is not
+    /// running, so this only detaches.
+    pub(super) async fn release_stopped_providers(
+        &mut self,
+        work: &Value,
+        key: &str,
+    ) -> Result<()> {
+        let Some(generation) = work["generation"].as_i64() else {
+            return Ok(());
+        };
+        let Some(revision_n) = work["providerRevision"].as_i64() else {
+            return Ok(());
+        };
+        let revision = (
+            generation,
+            revision_n,
+            thread_providers(None, Vec::new(), None, work),
+        );
+        if self.released_stopped_providers.get(key) == Some(&revision) {
+            return Ok(());
+        }
+        let Ok(record) = self.store.get(key).cloned() else {
+            return Ok(());
+        };
+        let Some(authority) = record.authority.clone() else {
+            return Ok(());
+        };
+        let keep = self.environment_providers(work, false, &authority.actor);
+        if let Some(id) = record.sandbox_id.clone() {
+            self.placement
+                .release_absent_providers(
+                    &authority,
+                    &record.name,
+                    &id,
+                    &keep,
+                    self.config.model_provider.as_deref(),
+                )
+                .await?;
+        }
+        self.release_replaced(&record, &keep).await?;
+        self.released_stopped_providers
+            .insert(key.to_owned(), revision);
+        Ok(())
+    }
+
+    async fn release_replaced(&self, record: &Record, keep: &[String]) -> Result<()> {
+        for retained in &record.replaced {
+            let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
+                continue;
+            };
+            let (Some(id), Some(authority)) = (previous.sandbox_id.clone(), previous.authority)
+            else {
+                continue;
+            };
+            self.placement
+                .release_absent_providers(
+                    &authority,
+                    &previous.name,
+                    &id,
+                    keep,
+                    self.config.model_provider.as_deref(),
+                )
+                .await?;
+        }
         Ok(())
     }
 }

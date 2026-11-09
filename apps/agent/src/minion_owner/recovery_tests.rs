@@ -149,6 +149,18 @@ impl Placement for Scripted {
         Ok(())
     }
 
+    async fn release_absent_providers(
+        &self,
+        _: &Authority,
+        name: &str,
+        _: &str,
+        keep: &[String],
+        _: Option<&str>,
+    ) -> Result<()> {
+        self.log(format!("release {name} [{}]", keep.join(",")));
+        Ok(())
+    }
+
     async fn sandbox(&self, _: &Authority, name: &str) -> Result<Option<Sandbox>> {
         ensure!(!*self.unreachable.lock().unwrap(), "429 Too Many Requests");
         Ok(self
@@ -601,6 +613,44 @@ async fn a_planned_stop_is_left_alone() {
     }
     assert!(h.sent("lost").await.is_empty(), "System wants it stopped");
     assert!(h.placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    h.owner
+        .store
+        .update(THREAD, |record| {
+            let mut old = record.clone();
+            old.name = "tm-old".into();
+            old.sandbox_id = Some("sandbox-old".into());
+            old.replaced.clear();
+            Record {
+                replaced: vec![serde_json::to_value(old).unwrap()],
+                ..record
+            }
+        })
+        .unwrap();
+    let mut env = desired("stop", "suspended");
+    env["providerRevision"] = json!(2);
+    env["appliedProviderRevision"] = json!(2);
+    env["githubProviders"] = json!([]);
+    h.owner.converge(&env).await.unwrap();
+    let calls = h.placement.calls();
+    assert!(
+        calls.iter().any(|call| call == "release tm-thread1 []"),
+        "{calls:?}"
+    );
+    assert!(
+        calls.iter().any(|call| call == "release tm-old []"),
+        "{calls:?}"
+    );
+    h.placement.calls.lock().unwrap().clear();
+    h.owner.converge(&env).await.unwrap();
+    assert!(
+        h.placement.calls().is_empty(),
+        "unchanged providers stay put"
+    );
 }
 
 // Next generation: first boot, wake or recovery, reusing the sandbox when it exists.

@@ -113,7 +113,36 @@ pub(super) async fn unlink(
 ) -> AppResult<StatusCode> {
     GitHubApp::configured()?;
     let organization = member_organization(&state, user.user_id).await?;
-    tokens::delete_member(user.user_id, organization).await?;
+    // A sandbox that still lists this provider makes OpenShell refuse the
+    // delete. The account row is what the owner reads, so drop it first and
+    // the owner detaches; then the delete can succeed.
+    if let Err(error) = tokens::delete_member(user.user_id, organization).await {
+        if !tokens::credential_attached(&error) {
+            return Err(error);
+        }
+        let removed = sqlx::query(
+            "DELETE FROM member_github_accounts WHERE user_id=$1 RETURNING github_user_id, login, linked_at",
+        )
+        .bind(user.user_id)
+        .fetch_optional(&state.pool)
+        .await?;
+        if let Err(error) = tokens::delete_member_released(user.user_id, organization).await {
+            if let Some(row) = removed {
+                sqlx::query(
+                    "INSERT INTO member_github_accounts(user_id,github_user_id,login,linked_at) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING",
+                )
+                .bind(user.user_id)
+                .bind(row.get::<i64, _>("github_user_id"))
+                .bind(row.get::<String, _>("login"))
+                .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
+                .execute(&state.pool)
+                .await?;
+            }
+            return Err(error);
+        }
+        tracing::info!(member = %user.user_id, "unlinked GitHub account");
+        return Ok(StatusCode::NO_CONTENT);
+    }
     sqlx::query("DELETE FROM member_github_accounts WHERE user_id=$1")
         .bind(user.user_id)
         .execute(&state.pool)

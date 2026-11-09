@@ -96,11 +96,80 @@ pub async fn save_member(
     Ok(())
 }
 
+const ATTACHED: &str = "github-credential-attached";
+
+fn removed(error: crate::sandbox_access::Error) -> AppError {
+    match error {
+        crate::sandbox_access::Error::Status(tonic::Code::FailedPrecondition) => {
+            AppError::Conflict(ATTACHED.into())
+        }
+        other => {
+            tracing::error!(%other, "removing a GitHub credential failed");
+            AppError::Unavailable("Removing the GitHub credential failed. Try again.".into())
+        }
+    }
+}
+
+pub(super) fn credential_attached(error: &AppError) -> bool {
+    matches!(error, AppError::Conflict(message) if message == ATTACHED)
+}
+
 pub async fn delete_member(member: Uuid, organization: Uuid) -> AppResult<()> {
-    access()?
-        .delete(&user_provider(member), member, organization)
-        .await
-        .map_err(stored)
+    let access = access()?;
+    let provider = user_provider(member);
+    let mut attempts = 0;
+    loop {
+        match access.delete(&provider, member, organization).await {
+            Ok(()) => return Ok(()),
+            // The gateway's refresh worker can hold the credential for one attempt.
+            Err(crate::sandbox_access::Error::Status(tonic::Code::Aborted)) if attempts < 2 => {
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            Err(error) => return Err(removed(error)),
+        }
+    }
+}
+
+/// Delete after thread sandboxes have released the provider. OpenShell refuses
+/// the delete while any sandbox still lists it.
+pub(super) async fn delete_member_released(member: Uuid, organization: Uuid) -> AppResult<()> {
+    // The owner reconciles a running sandbox on its 30s check, then detaches.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(40);
+    loop {
+        match delete_member(member, organization).await {
+            Ok(()) => return Ok(()),
+            Err(error) if credential_attached(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            Err(error) => {
+                // The normal-gateway reference may already be gone while the
+                // primary secret remains. Put the reference back so a retry
+                // still resolves.
+                if let Ok(access) = access() {
+                    if let Err(repair) = access
+                        .mirror_shared(
+                            &user_provider(member),
+                            USER_TYPE,
+                            USER_CREDENTIAL,
+                            member,
+                            organization,
+                        )
+                        .await
+                    {
+                        tracing::warn!(%repair, "GitHub credential reference was not restored");
+                    }
+                }
+                return Err(if credential_attached(&error) {
+                    AppError::Unavailable(
+                        "GitHub is still used by a thread environment. Try again.".into(),
+                    )
+                } else {
+                    error
+                });
+            }
+        }
+    }
 }
 
 /// When each project's installation token was last written to expire.

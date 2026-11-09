@@ -366,48 +366,9 @@ impl Placement for SandboxAccess {
         desired: &[String],
         installation: Option<&str>,
     ) -> Result<()> {
-        let current: AttachedProviders = self
-            .rpc(authority, Some(id))
-            .unary(
-                "/openshell.v1.OpenShell/ListSandboxProviders",
-                ProviderList {
-                    sandbox: name.into(),
-                    workspace_scope: self.rpc.scope(),
-                    page_size: 100,
-                },
-                &uuid::Uuid::new_v4().to_string(),
-            )
+        let current = self
+            .detach_absent(authority, name, id, desired, installation)
             .await?;
-        let current = current
-            .providers
-            .into_iter()
-            .filter_map(|provider| provider.metadata.map(|metadata| metadata.name))
-            .collect::<Vec<_>>();
-        for provider in &current {
-            let managed = provider.starts_with("system-provider-")
-                || provider.starts_with("github-repo-")
-                || provider.starts_with("github-user-")
-                || provider.starts_with("claude-sub-")
-                || provider.starts_with("openrouter-")
-                || provider.starts_with("tuara-")
-                || installation == Some(provider.as_str());
-            if managed && !desired.contains(provider) {
-                let operation = uuid::Uuid::new_v4().to_string();
-                let _: IgnoredProviderResponse = self
-                    .rpc(authority, Some(id))
-                    .unary(
-                        "/openshell.v1.OpenShell/DetachSandboxProvider",
-                        ProviderAttachment {
-                            sandbox: name.into(),
-                            provider: provider.clone(),
-                            workspace_scope: self.rpc.scope(),
-                            request_id: operation.clone(),
-                        },
-                        &operation,
-                    )
-                    .await?;
-            }
-        }
         for provider in desired {
             if !current.contains(provider) {
                 let operation = uuid::Uuid::new_v4().to_string();
@@ -470,6 +431,20 @@ impl Placement for SandboxAccess {
         }
         Ok(())
     }
+
+    async fn release_absent_providers(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        keep: &[String],
+        installation: Option<&str>,
+    ) -> Result<()> {
+        self.detach_absent(authority, name, id, keep, installation)
+            .await
+            .map(|_| ())
+    }
+
     async fn sandbox(&self, authority: &Authority, name: &str) -> Result<Option<Sandbox>> {
         let lookup = self
             .rpc(authority, None)
@@ -661,6 +636,59 @@ impl Placement for SandboxAccess {
 }
 
 impl SandboxAccess {
+    async fn detach_absent(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        desired: &[String],
+        installation: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let current: AttachedProviders = self
+            .rpc(authority, Some(id))
+            .unary(
+                "/openshell.v1.OpenShell/ListSandboxProviders",
+                ProviderList {
+                    sandbox: name.into(),
+                    workspace_scope: self.rpc.scope(),
+                    page_size: 100,
+                },
+                &uuid::Uuid::new_v4().to_string(),
+            )
+            .await?;
+        let current = current
+            .providers
+            .into_iter()
+            .filter_map(|provider| provider.metadata.map(|metadata| metadata.name))
+            .collect::<Vec<_>>();
+        for provider in &current {
+            let managed = provider.starts_with("system-provider-")
+                || provider.starts_with("github-repo-")
+                || provider.starts_with("github-user-")
+                || provider.starts_with("claude-sub-")
+                || provider.starts_with("openrouter-")
+                || provider.starts_with("tuara-")
+                || installation == Some(provider.as_str());
+            if managed && !desired.contains(provider) {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let _: IgnoredProviderResponse = self
+                    .rpc(authority, Some(id))
+                    .unary(
+                        "/openshell.v1.OpenShell/DetachSandboxProvider",
+                        ProviderAttachment {
+                            sandbox: name.into(),
+                            provider: provider.clone(),
+                            workspace_scope: self.rpc.scope(),
+                            request_id: operation.clone(),
+                        },
+                        &operation,
+                    )
+                    .await?;
+            }
+        }
+        Ok(current)
+    }
+
     async fn execute(
         &self,
         authority: &Authority,
