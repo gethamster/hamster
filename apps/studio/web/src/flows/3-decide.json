@@ -109,7 +109,7 @@
       "when": "Marcus presses Accept",
       "then": "the card shows Accepted guidance with Open in Studio and Marcus Rodriguez as decider, and the document's Studio Activity shows Marcus Rodriguez, \"Accepted this version as project guidance from a card in chat\"",
       "falsifier": "the receipt names anyone else, a retried Accept records a second decision, or Jordan's card offers Accept, or asking what waits on him still lists it",
-      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and a rejection made by asking in chat is recorded in Studio as \"Rejected this proposal from a card in chat\", while Studio lists the proposal as Historical, not Rejected."
+      "friction": "Under the card, ChatGPT says \"The card didn't render here. Open the Frankfurt decision card in Studio.\", though the card rendered and Accept worked; and Studio's receipt says \"from a card in chat\" even for a rejection asked for in chat and an accept made with no card, while a rejected proposal is listed as Historical, not Rejected."
     },
     {
       "title": "Jordan asks whether it was accepted",

@@ -31,7 +31,7 @@
         },
         "approve": {
           "value": "In chat, not on a card",
-          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted."
+          "note": "Live run: it published and accepted a team rule from chat, and Studio recorded it as accepted. Round 2 live run (r2/f3c/04, 05, 06): on Marcus’s own connection, Grok Bot first said his connection “reports no decision permission”, which was wrong, then, asked to accept anyway, accepted the proposal by tool with no card, and Studio recorded the acceptance in his name with his reason."
         },
         "events": {
           "value": "Via its own webhook routine; you paste the URL and key",
