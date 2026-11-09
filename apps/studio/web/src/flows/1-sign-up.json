@@ -42,25 +42,73 @@
         {
           "chat": [
             {
+              "from": "bot",
+              "text": "Hi Lena! What would you like help with first?"
+            },
+            {
               "from": "person",
               "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
             },
             {
               "from": "bot",
-              "text": "Here’s how I’ll set you up on Hamster OSS.\n\n1. You sign up or sign in, then approve me.\n2. You verify a card on Stripe (no payment; eligible new accounts get $15 in starter credit), or I redeem your invitation code.\n3. I create your team’s instance (Micro, $9 a month, by default).\n4. I connect to it, and you sign in and choose a project.\n\nShall I go ahead?"
+              "text": "I’ll fetch the Hamster OSS setup instructions and start from there."
+            },
+            {
+              "from": "bot",
+              "text": "Fetching the setup guide"
+            },
+            {
+              "from": "bot",
+              "text": "The setup instructions call for your approval before signup:\n1. You sign in or sign up and approve access.\n2. You verify a card through Stripe with no payment, or use an invitation code. Eligible new accounts receive $15 in starter credit.\n3. I create your team’s Micro instance at $9 a month.\n4. I connect it, then you sign in and choose a project."
+            },
+            {
+              "from": "bot",
+              "text": "**Shall I go ahead with this setup?**",
+              "options": [
+                "A  Go ahead",
+                "B  Not now"
+              ]
             }
           ]
         }
       ],
       "given": "Lena copied the onboard prompt and Grok Bot has no Hamster server configured",
       "when": "she pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into Grok Bot",
-      "then": "Grok Bot fetches SKILL.md, shows its four-step plan and waits for her yes",
-      "falsifier": "Grok Bot signs her up or creates anything before she says yes, or its plan differs from SKILL.md"
+      "then": "Grok Bot fetches SKILL.md, sums up its four-step plan as a numbered list and asks \"Shall I go ahead with this setup?\" with Go ahead and Not now",
+      "falsifier": "Grok Bot signs her up or creates anything before she chooses Go ahead, or its list leaves out a step of the plan"
     },
     {
       "title": "Create your account",
       "who": "Lena",
+      "bot": "Grok Bot",
       "screens": [
+        {
+          "chat": [
+            {
+              "from": "person",
+              "text": "Yes, go ahead."
+            },
+            {
+              "from": "bot",
+              "text": "I’ll connect the Hamster OSS account server so you can sign in and approve access."
+            },
+            {
+              "from": "bot",
+              "text": "**hamster-oss-account**\nLet Grok Bot use hamster-oss-account",
+              "options": [
+                "Connect"
+              ]
+            },
+            {
+              "from": "bot",
+              "text": "Grok Bot always asks before making changes. Disconnect at any time."
+            },
+            {
+              "from": "bot",
+              "text": "Sign in to Hamster OSS and approve access, and I’ll continue the setup."
+            }
+          ]
+        },
         {
           "wireframe": {
             "page": "tryhamster.dev",
@@ -76,7 +124,7 @@
           }
         }
       ],
-      "given": "Lena said yes and named her team Tessera, Grok Bot's create_instance returned 401, its OAuth flow opened the dashboard's Sign in page, and Lena clicked Create an account",
+      "given": "Lena chose Go ahead, pressed Connect and then Continue on Grok Bot's \"Connect to hamster-oss-account\" dialog, and on the dashboard's Sign in page clicked Create an account",
       "when": "she registers with her name and lena.okafor@tessera.dev",
       "then": "within 60 seconds a verification code arrives and the page asks for it",
       "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request",
@@ -91,26 +139,27 @@
             "page": "tryhamster.dev",
             "title": "Verify your email",
             "elements": [
-              "Verification code · prefilled from the emailed link",
-              "“Email verified. Sign in to continue.”",
-              "Sign in · Email, Password, or Sign in with a passkey"
+              "Enter the verification code from your email.",
+              "Verification code"
             ],
             "actions": [
+              "Send another code",
               "Verify email",
-              "Sign in"
+              "Back to sign in"
             ]
           }
         }
       ],
-      "given": "Lena registered in this browser within the last 10 minutes and holds the emailed code",
+      "given": "Lena registered in this browser within the last 10 minutes, and an email from team@emails.tryhamster.com titled \"Verify email\" holds her code and a link that fills it in",
       "when": "she opens the emailed link and presses Verify email",
-      "then": "the page says “Email verified. Sign in to continue.”, and after she signs in she lands on the consent page for Grok Bot's request",
+      "then": "the page says \"Email verified. Sign in to continue.\" with only a Back to sign in link, and after she signs in again she lands on the consent page for Grok Bot's request",
       "falsifier": "the sign-in loses Grok Bot's request, or the consent page is for a different request",
-      "friction": "Asks for the password again right after she made it; verifying should finish the sign-in."
+      "friction": "She has to sign in again after verifying, from a page that offers only Back to sign in; verifying should finish the sign-in."
     },
     {
       "title": "Approve Grok Bot",
       "who": "Lena",
+      "bot": "Grok Bot",
       "screens": [
         {
           "wireframe": {
@@ -119,8 +168,8 @@
             "pill": "Unverified app",
             "elements": [
               "Cursor wants to use your Hamster account.",
-              "Signed in as lena.okafor@tessera.dev · Returns to <callback host>",
-              "See your organizations, instances, and billing status · Create organizations and redeem codes · Create and manage instances · Start Stripe checkout for cards and funds",
+              "Signed in as lena.okafor@tessera.dev · Returns to www.cursor.com",
+              "See your organizations, instances, and billing status · Create organizations and redeem codes · Create and manage instances · Start Stripe checkout for cards and funds · Pay for prepaid funds using the agent's payment authorization",
               "☐ I agree to the Terms of Service"
             ],
             "actions": [
@@ -128,13 +177,21 @@
               "Approve"
             ]
           }
+        },
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "Hamster OSS is connected. I’ll check your account before creating the team instance."
+            }
+          ]
         }
       ],
-      "given": "Lena is signed in and verified on the consent page for Grok Bot's request",
+      "given": "Grok Bot opened tryhamster.dev/oauth/authorize asking for account:read account:write instances:write billing:write billing:pay, and Lena is signed in and verified on its consent page",
       "when": "she ticks the terms and presses Approve",
       "then": "within 60 seconds Grok Bot's next account call runs as Lena instead of returning 401",
       "falsifier": "the call still returns 401, or an instance exists before funding",
-      "friction": "Shows Grok Bot as \"Cursor · Unverified\" with a separate terms checkbox; name it Grok Bot and let Approve accept the terms."
+      "friction": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, and Grok asks for billing:pay beyond the four scopes SKILL.md names; name it Grok Bot, let Approve accept the terms and ask only for what setup needs."
     },
     {
       "title": "Save a card for the $15 credit",
@@ -182,7 +239,7 @@
           ]
         }
       ],
-      "given": "Lena's organization holds the starter credit",
+      "given": "Lena's organization holds the starter credit; on an account that already has an instance, Grok Bot names it and asks \"Which instance should I finish setting up?\", offering to connect it or create a new instance in one of her organizations",
       "when": "Grok Bot retries create_instance for slug \"tessera\" with its first requestId",
       "then": "Grok Bot polls get_instance until ready is true, then shows tessera.tryhamster.dev and its MCP URL without calling it ready",
       "falsifier": "a retry creates a second instance, or Grok Bot says it is ready before read on \"/\" works on the instance"
@@ -195,8 +252,31 @@
         {
           "chat": [
             {
-              "from": "person",
-              "text": "Yes, connect."
+              "from": "bot",
+              "text": "I’ll connect Tessera and verify that I can read the project workspace."
+            },
+            {
+              "from": "bot",
+              "text": "**hamster-tessera**\nLet Grok Bot use hamster-tessera",
+              "options": [
+                "Connect"
+              ]
+            },
+            {
+              "from": "bot",
+              "text": "Grok Bot always asks before making changes. Disconnect at any time."
+            },
+            {
+              "from": "bot",
+              "text": "Sign in to Tessera and choose a project so I can finish verifying the connection."
+            },
+            {
+              "from": "bot",
+              "text": "Tessera is connected. I’ll verify workspace access now."
+            },
+            {
+              "from": "bot",
+              "text": "🌐 Tessera is connected and workspace access is verified.\nCode delivery still needs an operator to configure this installation’s GitHub App."
             }
           ]
         },
@@ -205,23 +285,25 @@
             "page": "tessera.tryhamster.dev",
             "title": "Connect Cursor",
             "elements": [
-              "“Sign in to Studio to continue.” · Email, Password, Sign in with a passkey, Continue with Hamster",
-              "Unverified agent. This app registered itself; this installation has not verified its name.",
-              "“You don’t have a project yet.” · Project name: Tessera",
-              "Project · Tessera"
+              "“Sign in to this Studio instance to continue.” · Email, Password, Sign in with a passkey, Continue with Hamster",
+              "Signed in as Lena.",
+              "Unverified agent. This app registered itself; this installation has not verified its name. After you connect, you return to www.cursor.com. Continue only if you started this connection there.",
+              "This agent will act with your current permissions in the selected project. It can read and update shared work, submit builds, and make decisions you are authorized to make. Selected project content will be sent to the agent’s provider.",
+              "The connection expires in 30 days. You can revoke it at any time in Settings → Agents.",
+              "Project · Choose a project"
             ],
             "actions": [
-              "Create project",
-              "Connect agent"
+              "Connect agent",
+              "Cancel"
             ]
           }
         }
       ],
-      "given": "tessera.tryhamster.dev is ready and Lena, its owner, is signed in to the dashboard; on the instance she uses Continue with Hamster, since hosted instances refuse the email, password and passkey sign-ins",
-      "when": "she names the project Tessera in place of the pre-filled Workspace and approves Grok Bot on the instance's consent page",
-      "then": "Grok Bot's read of \"/\" succeeds on the Tessera project's connection, without Lena entering a password or approving Hamster again",
+      "given": "tessera.tryhamster.dev is ready and Lena is signed in to the dashboard; Continue with Hamster on the instance's sign-in page takes her straight to its agent consent page, with no password and no second dashboard consent",
+      "when": "she chooses the Tessera project and presses Connect agent",
+      "then": "Grok Bot reads \"/\" and says Tessera is connected and workspace access is verified, and that code delivery still needs an operator to configure the GitHub App",
       "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
-      "friction": "A second consent, a third sign-in when she has no Studio session and a project to name; the instance should trust the dashboard sign-in and create the project itself."
+      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio."
     },
     {
       "title": "Turn on updates in this chat",
@@ -231,21 +313,45 @@
         {
           "chat": [
             {
-              "from": "bot",
-              "text": "Do you want Supabuild updates in this chat?"
+              "from": "person",
+              "text": "Can I get Hamster updates in this chat?"
             },
             {
-              "from": "person",
-              "text": "Yes."
+              "from": "bot",
+              "text": "Yes. I’ll check how to bring Tessera updates into this chat."
+            },
+            {
+              "from": "bot",
+              "text": "Created routine ⏱ Studio updates"
+            },
+            {
+              "from": "bot",
+              "text": "Yes. I created “Studio updates” for progress, questions, decisions, and completion notices in this chat, but it isn’t receiving events yet.\nOne manual step remains: open it in 🌐 Routines, then copy its webhook URL and sender key into this connection’s Webhook under Tessera’s Settings → Agents. Keep the key out of chat; tell me when saved and I’ll verify it."
             }
           ]
+        },
+        {
+          "wireframe": {
+            "page": "tessera.tryhamster.dev",
+            "title": "Webhook",
+            "elements": [
+              "Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.",
+              "Webhook URL",
+              "Authorization header (optional)",
+              "Events · ☐ Delivery threads: questions, progress, results · ☐ Discovery asks: input needed, progress, answers · ☑ Decisions: a proposal waiting for you to accept or reject"
+            ],
+            "actions": [
+              "Test and save",
+              "Close"
+            ]
+          }
         }
       ],
-      "given": "Lena's Grok Bot is connected with no webhook",
-      "when": "she answers \"Yes\" and pastes the routine's webhook URL and key from the links Grok Bot gives her",
-      "then": "Studio's test event reaches her Grok routine, and read help reports the webhook and asks no more",
-      "falsifier": "the test event fails, or the question is asked again after her answer",
-      "friction": "Grok Bot's platform shows the routine's URL and key only to Lena, so she copies both by hand; Grok Bot should connect its own routine."
+      "given": "Lena's Grok Bot is connected with no webhook, and it hasn't offered updates",
+      "when": "she asks \"Can I get Hamster updates in this chat?\" and pastes the routine's webhook URL and key into Settings → Agents, then presses Test and save",
+      "then": "Grok Bot creates its own \"Studio updates\" routine, and Studio says \"Test event accepted by api2.cursor.sh. Studio will send events here.\"",
+      "falsifier": "the test event fails, or the routine gets no events after she saves its URL and key",
+      "friction": "Grok Bot doesn't offer updates, so Lena has to ask and then paste the routine's URL and key into Studio herself; Grok Bot should offer updates and connect its own routine."
     },
     {
       "title": "Save Tessera's first rule",
@@ -260,16 +366,20 @@
             },
             {
               "from": "bot",
-              "text": "Saved and accepted as Tessera guidance: “Every cutover step names its rollback before it runs.” Accepted by you. Open in Studio: <link>"
+              "text": "I’ll publish that team rule in Tessera and mark it accepted."
+            },
+            {
+              "from": "bot",
+              "text": "Accepted 🌐 “Cutover steps name their rollback” as a team rule: every cutover step names its rollback before it runs."
             }
           ]
         }
       ],
       "given": "Lena's Grok Bot is connected to the Tessera project and she holds approve",
       "when": "she says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
-      "then": "a read of knowledge shows that decision Accepted, with a receipt naming Lena and channel mcp-app",
+      "then": "Studio shows the decision as Accepted guidance, and its activity reads \"Lena · Accepted this version as project guidance from a card in chat\"",
       "falsifier": "a Chief turn was needed, the receipt names the bot or anyone but Lena, or repeating the request creates a second document",
-      "friction": "She has to say \"accept it\" on her own proposal; a sole decider's rule should save as accepted."
+      "friction": "She has to say \"accept it\" on her own proposal, and the receipt reads \"from a card in chat\" though Grok Bot showed no card; a sole decider's rule should save as accepted, and the receipt should say chat."
     }
   ]
 }

@@ -14,7 +14,7 @@ import { McpAppCard } from "./McpAppCard";
 import { WEB_SCREENS, WebCanvas } from "./McpAppsIndexWeb";
 import {
   DONE_SCENARIO, SURFACES, VOCABULARY, gherkin,
-  indexHash, parseIndexHash, type Bots, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
+  indexHash, parseIndexHash, type Bots, type ChatTurn, type Flow, type FlowStep, type IndexState, type IndexView, type StepScreen, type Surface,
 } from "./mcp-apps-index.mjs";
 import "./mcp-apps-index.css";
 
@@ -52,12 +52,33 @@ function BotMark({ bot }: { bot: FlowStep["bot"] }) {
   return <span className="mcp-index-bot-mark" role="img" aria-label={bot} title={bot}><Glyph size={16} /></span>;
 }
 
+/** `**…**` as bold, as the bot wrote it. */
+const bold = (text: string) => text.split("**").map((part, index) => index % 2 ? <strong key={index}>{part}</strong> : part);
+
+/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list, `**…**` as
+ * bold, and the host's own choice buttons under it, labelled as the host labels them. */
+function ChatText({ turn }: { turn: ChatTurn }) {
+  const blocks: { list: boolean; lines: string[] }[] = [];
+  for (const line of turn.text.split("\n")) {
+    const item = /^\d+\.\s+(.*)$/.exec(line);
+    const last = blocks.at(-1);
+    if (last && last.list === !!item) last.lines.push(item ? item[1] : line);
+    else blocks.push({ list: !!item, lines: [item ? item[1] : line] });
+  }
+  return <>
+    {blocks.map((block, index) => block.list
+      ? <ol key={index} className="mcp-index-chat-list">{block.lines.map((line, at) => <li key={at}>{bold(line)}</li>)}</ol>
+      : <span key={index}>{bold(block.lines.join("\n"))}</span>)}
+    {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
+  </>;
+}
+
 /** One screen as the person sees it: the real MCP card, a real Studio web screen, a text-only bot's chat, a grey
  * wireframe of a page with its fields and buttons, or a missing screen saying what must be true there. */
 function ScreenBody({ step, screen }: { step: FlowStep; screen: StepScreen }) {
   if ("web" in screen) return <div className="mcp-index-web-screen" data-web={screen.web}>{WEB_SCREENS[screen.web](screen.data)}</div>;
   if ("chat" in screen) return <div className="mcp-index-chat">{screen.chat.map((turn, index) =>
-    <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}>{turn.text}</MessageBubble>)}</div>;
+    <MessageBubble key={index} author={turn.from === "person" ? step.who : step.bot ?? "Bot"} outgoing={turn.from === "person"} assistant={turn.from === "bot"} showAuthor={false}><ChatText turn={turn} /></MessageBubble>)}</div>;
   if ("missing" in screen) return <p className="mcp-index-missing">{screen.missing}</p>;
   if ("wireframe" in screen) {
     const { title, pill, elements, actions } = screen.wireframe;

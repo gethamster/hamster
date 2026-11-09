@@ -294,6 +294,29 @@
 .mcp-index-chat .chat-message {
   margin-bottom: 0;
 }
+.mcp-index-chat strong {
+  font-weight: var(--weight-semibold);
+}
+/* A numbered list in a reply, as the bot sends it. */
+.mcp-index-chat-list {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+  list-style: decimal;
+  white-space: normal;
+}
+.mcp-index-chat-list li::marker {
+  color: var(--text-muted);
+}
+/* The host's own choice buttons under a reply, drawn as plain outlined labels, one per row. */
+.mcp-index-chat-options {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  white-space: normal;
+}
 .mcp-index-web-screen {
   width: 1280px;
 }

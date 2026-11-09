@@ -26,8 +26,9 @@ export type Bot = "Grok Bot" | "Claude" | "ChatGPT";
 export type Bots = { capabilities: { id: string; label: string }[]; bots: { name: string; has: Record<string, { value: string; note: string }> }[] };
 /** A page outside Studio, or not built yet: where it lives, its title, its fields and lines, and its buttons. */
 export type Wireframe = { page: string; title: string; pill?: string; elements: string[]; actions: string[] };
-/** A chat turn in a text-only bot: the person's message or the bot's. */
-export type ChatTurn = { from: "person" | "bot"; text: string };
+/** A chat turn as the bot or person wrote it: line breaks kept, `**bold**` where the bot bolds, and the labels of any
+ * choice buttons the host draws under it (Grok's A / B options). */
+export type ChatTurn = { from: "person" | "bot"; text: string; options?: string[] };
 /** What a step shows: the real MCP card (surface/state, `data` put over its fixture by dotted path), a real Studio web
  * screen (a `WEB_SCREENS` key, `data` its props), a chat, a wireframe, or what's missing. */
 export type StepScreen = { card: string; data?: Record<string, unknown> } | { web: string; data?: unknown } | { chat: ChatTurn[] } | { wireframe: Wireframe } | { missing: string };
