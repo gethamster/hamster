@@ -903,7 +903,8 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a top-level status still lands as proposed: {read}"
     );
 
-    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1"),"body":"Accept\n\nAgreed in chat."});
+    let revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1&revision={revision}"),"body":"Accept\n\nAgreed in chat."});
     let decided = call("update", decide.clone()).await?;
     assert_eq!(decided["isError"], false, "{decided}");
     assert_eq!(
@@ -913,27 +914,65 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(decided["structuredContent"]["studioUrl"].is_string());
     let replay = call("update", decide).await?;
     assert_eq!(replay["structuredContent"]["replayed"], true, "{replay}");
+    for field in ["fileId", "action", "reviewedRevision", "revision"] {
+        assert_eq!(
+            replay["structuredContent"][field], decided["structuredContent"][field],
+            "retry must preserve the original {field} even though acceptance moved the head"
+        );
+    }
     let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
     assert_eq!(
         read["structuredContent"]["document"]["standing"], "accepted",
         "{read}"
     );
 
+    let current_revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let stale = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=stale-1&revision={revision}"),"body":"reject"}),
+    ).await?;
+    assert_eq!(stale["isError"], true, "{stale}");
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"], "conflict",
+        "{stale}"
+    );
+
+    assert_eq!(stale["structuredContent"]["error"]["documentId"], document);
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["revision"],
+        current_revision
+    );
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["document"]["standing"],
+        "accepted"
+    );
+
     // Asking again changes nothing, and rejecting accepted guidance retires it.
     let again = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=accept-2"),"body":"accept"}),
+        json!({"path":format!("knowledge/{document}/decision?key=accept-2&revision={current_revision}"),"body":"accept"}),
     )
     .await?;
     assert_eq!(again["structuredContent"]["unchanged"], true, "{again}");
     let rejected = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=reject-1"),"body":"reject"}),
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
     )
     .await?;
     assert_eq!(
         rejected["structuredContent"]["action"], "retire",
         "{rejected}"
+    );
+    let retire_replay = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(retire_replay["structuredContent"]["replayed"], true);
+    assert_eq!(retire_replay["structuredContent"]["action"], "retire");
+    assert_eq!(
+        retire_replay["structuredContent"]["reviewedRevision"],
+        rejected["structuredContent"]["reviewedRevision"]
     );
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='mcp.decide'",
@@ -941,6 +980,6 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .bind(owner.id.to_string())
     .fetch_one(&pool)
     .await?;
-    assert_eq!(audited, 4, "each decision call is audited");
+    assert_eq!(audited, 6, "each decision call is audited");
     Ok(())
 }

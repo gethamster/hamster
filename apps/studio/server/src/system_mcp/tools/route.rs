@@ -366,6 +366,7 @@ pub(super) static ROUTES: [Route; 44] = [
         verb: Verb::Update,
         key: Some("operationId"),
         body: Body::Required("action"),
+        query: &[REVISION],
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
             DECIDE_OPERATION,

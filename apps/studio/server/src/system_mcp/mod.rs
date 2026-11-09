@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// capture ask say it. The ontology says it in the same words (`tools::tests` checks).
 macro_rules! people_decide {
     () => {
-        "A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key> and the decision as body: it runs under their own approve permission and adapts to the document's standing"
+        "A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing"
     };
 }
 

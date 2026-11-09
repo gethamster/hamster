@@ -443,6 +443,7 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     if standing == GONE {
         return data;
     }
+    data["revision"] = status["revision"].clone();
     data["canDecide"] = json!(DecisionKey::of(status).waiting());
     let mut untrusted = Vec::new();
     if document["title"].is_string() {
@@ -594,13 +595,17 @@ fn calls(
     if event == super::DECISION_REQUESTED {
         let document = data["documentId"].as_str().unwrap_or_default();
         let read = format!("knowledge/{document}");
+        let revision = data["revision"].as_str().unwrap_or_default();
         return match change {
             "requested" => (
                 read,
                 (data["canDecide"] == true).then(|| {
                     (
                         "decideWith",
-                        call("update", format!("knowledge/{document}/decision?key=<key>")),
+                        call(
+                            "update",
+                            format!("knowledge/{document}/decision?key=<key>&revision={revision}"),
+                        ),
                     )
                 }),
             ),

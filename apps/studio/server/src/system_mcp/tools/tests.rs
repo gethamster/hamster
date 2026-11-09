@@ -728,10 +728,10 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
-            format!("knowledge/{D}/decision?key=decide-1"),
+            format!("knowledge/{D}/decision?key=decide-1&revision={D}"),
             Some("accept"),
             "knowledge.decide",
-            json!({"operationId":"decide-1","id":D,"action":"accept"}),
+            json!({"operationId":"decide-1","id":D,"action":"accept","revision":D}),
         ),
         (
             Verb::Create,

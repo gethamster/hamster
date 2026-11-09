@@ -298,8 +298,8 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.decide",
             object(
-                json!({"operationId":key(),"id":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
-                &["operationId", "id", "action"],
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
+                &["operationId", "id", "revision", "action"],
             ),
         ),
         (
@@ -693,6 +693,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
+        ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),

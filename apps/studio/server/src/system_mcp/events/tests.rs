@@ -1275,7 +1275,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["excerpt"], "Later proposal.");
     assert_eq!(
         data["decideWith"],
-        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>&revision={}", data["revision"].as_str().unwrap())}})
     );
     let link = data["studioUrl"].as_str().unwrap();
     let actor = data["proposedBy"]["actor"].as_str().unwrap();
@@ -1327,6 +1327,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "excerpt",
             "proposedBy",
             "readWith",
+            "revision",
             "standing",
             "studioUrl",
             "summary",
