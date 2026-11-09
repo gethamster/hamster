@@ -73,7 +73,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
    if(connected){
     repositoryIds.push(connected.repositoryId);
    }else{
-    if(!enrollment)throw new Error('Connect this repository and branch with a delivery access token.');
+    if(!enrollment)throw new Error('Select this repository and branch from the installation’s available repositories.');
     const key=`${pick.key}@${pick.branch}`;
     const operationId=operations.current.get(key)??crypto.randomUUID();
     operations.current.set(key,operationId);
