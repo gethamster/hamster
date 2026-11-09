@@ -11,6 +11,7 @@ mod cleanup;
 mod config;
 #[cfg(test)]
 mod deletion_tests;
+mod delivery;
 #[cfg(test)]
 mod exec_status_tests;
 mod ingress;
@@ -44,8 +45,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::task::JoinHandle;
-
-const ENTRY: &str = "/usr/local/bin/system-minion-entry";
 
 pub fn main(arguments: &[String]) -> i32 {
     let outcome = Config::parse(arguments).and_then(|config| {
@@ -242,7 +241,7 @@ enum InPlace {
 impl InPlace {
     /// `losses` are those `Owner::counted_losses` counted against this sandbox. A running
     /// sandbox's entry already consumed a boot (see
-    /// `apps/studio/server/examples/thread-minion/entry.sh`), so starting it changes
+    /// `apps/agent/sandbox/entry.sh`), so starting it changes
     /// nothing; it reboots instead.
     fn after(losses: u32, running: bool) -> Self {
         match losses {
@@ -273,6 +272,10 @@ const WORKSPACE_PORT_OFFSET: u16 = 40;
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // access rate limit (120/min per tenant) caps this near 30 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
+/// How long Studio must have seen a team workspace quiet before the owner moves it to
+/// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
+/// refreshes activity with each callback; this outlasts a long model step between them.
+const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -846,6 +849,9 @@ impl Owner {
                 {
                     return Ok(());
                 }
+                if self.upgrade_quiet_workspace(&key, env, generation).await {
+                    return Ok(());
+                }
                 let revision = env["providerRevision"].as_i64().map(|revision| {
                     (
                         generation,
@@ -1185,7 +1191,11 @@ impl Owner {
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
         let template = placement::THREAD_TEMPLATE.to_owned();
-        let command = promotion::command(&record.name, authority.runtime, &[ENTRY])?;
+        let command = promotion::command(
+            &record.name,
+            authority.runtime,
+            &delivery::command(delivery::Role::Thread),
+        )?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
             .placement
@@ -1354,6 +1364,32 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
+        // Every start runs the installed release's agent: place it (or confirm the one
+        // already there) before any boot file, so the delivered entry consumes this boot.
+        let delivered = delivery::deliver(
+            self.placement.as_ref(),
+            self.config.sandbox_agent.as_ref(),
+            &authority,
+            name,
+            id,
+        )
+        .await?
+        .then(|| {
+            self.config
+                .sandbox_agent
+                .as_ref()
+                .map(|agent| agent.digest.clone())
+        })
+        .flatten();
+        if let Some(digest) = &delivered {
+            self.store
+                .record(json!({"event": "agent_delivered", "subject": key,
+                "sandboxId": id, "generation": binding.generation(), "agentDigest": digest}));
+        }
+        self.store.update(key, |r| Record {
+            agent_digest: delivered,
+            ..r
+        })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
         // entry consumes a boot once they agree, and discards one that already agrees
         // when it starts, an earlier generation's upload no entry consumed.
@@ -1635,6 +1671,43 @@ impl Owner {
         self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
+    /// A running team workspace moves to a newly installed agent once Studio has seen
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
+    /// upgrade interrupts no Chief turn. Its generation ends uncounted; the in-place
+    /// reboot that follows keeps its files and starts the installed agent. Threads
+    /// keep their agent until their next start: they are short and stop when settled.
+    /// True when the generation was ended.
+    async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
+        let Some(record) = self.store.records.get(key).cloned() else {
+            return false;
+        };
+        let installed = self
+            .config
+            .sandbox_agent
+            .as_ref()
+            .map(|agent| &agent.digest);
+        if record.kind.as_deref() != Some("workspace")
+            || env["phase"] != "active"
+            || record.generation != Some(generation)
+            || record.agent_digest.is_none()
+            || installed.is_none()
+            || record.agent_digest.as_ref() == installed
+            || env["quietSeconds"]
+                .as_i64()
+                .is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
+        {
+            return false;
+        }
+        self.store
+            .record(json!({"event": "agent_upgrade", "subject": key,
+            "generation": generation, "from": record.agent_digest, "to": installed,
+            "quietSeconds": env["quietSeconds"]}));
+        let reason = "installed agent changed while the workspace was quiet";
+        self.lose(key, &record, generation, reason, Loss::Uncounted)
+            .await;
+        true
+    }
+
     fn booted_under_other_grant(&self, record: &Record) -> bool {
         boot::execution_sha256(&self.config.root)
             .is_ok_and(|current| boot::grant_changed(record.execution_sha256.as_deref(), &current))
@@ -1768,7 +1841,7 @@ impl Owner {
                 let command = promotion::command(
                     &record.name,
                     authority.runtime,
-                    &[ENTRY, "/usr/local/bin/system-agent"],
+                    &delivery::command(delivery::Role::Workspace),
                 )?;
                 let command = command.iter().map(String::as_str).collect::<Vec<_>>();
                 let created = self

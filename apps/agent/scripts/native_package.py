@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
-SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor")
+SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor", "sandbox")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
 # Rust and native agent sources; this is not a general Python payload allowance.
@@ -85,6 +85,7 @@ def source_files(root, generated=False):
                         or path.relative_to(root).as_posix() in QUALIFICATION_SOURCE_FILES
                         or (name == "vendor" and path.name in ("LICENSE.txt", "NOTICE.txt"))
                         or (name == "extensions" and path.name == "Cargo.lock")
+                        or (name == "sandbox" and (path.suffix in (".sh", ".js") or path.name == "contract"))
                         or path.relative_to(root).as_posix() in ("vendor/upstream-sha256.json", "vendor/audit.json", "vendor/active-dependencies.json")
                         or (derived and generated), "Unrecognized authored source file")
                 paths.append(path)
@@ -245,6 +246,47 @@ def binary_platform(path):
     raise ValueError("Only native Linux ELF and macOS Mach-O packages are supported")
 
 
+def stage_sandbox(stage, app, env, args):
+    """The sandbox agent the lifecycle owner delivers (sandbox_bundle.py), from this build.
+
+    Compiles the in-sandbox definitions with the sandbox's own execution profile in the
+    staged source (the binary links that exact root) and moves them out before the host
+    definitions compile there."""
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    import sandbox_bundle
+    local = dict(env, SYSTEM_AGENT_PROFILE="local", SYSTEM_AGENT_SANDBOX_BACKEND="process")
+    binary = stage / "bin/system-agent"
+    with tempfile.TemporaryDirectory(prefix="system-sandbox-") as temporary:
+        compiled = pathlib.Path(temporary)
+        run([str(binary), "adam-compile", str(app / "delivery")], cwd=app,
+            env=dict(local, SYSTEM_AGENT_ROLE="delivery"), stdout=subprocess.DEVNULL)
+        shutil.move(app / "delivery/.adam", compiled / "delivery")
+        run([str(binary), "adam-compile", str(app)], cwd=app, env=local, stdout=subprocess.DEVNULL)
+        shutil.move(app / ".adam", compiled / "discovery")
+        sandbox_bundle.build(binary, app, compiled / "delivery", compiled / "discovery",
+                             args.model_provider, args.model_id, stage / "sandbox")
+
+
+def verify_sandbox(root, manifest):
+    """A Linux package carries the sandbox agent built from its own executable."""
+    names = {name for name in manifest["files"] if name.startswith("sandbox/")}
+    if not names:
+        require(manifest["platform"]["os"] != "Linux", "Linux package is missing its sandbox agent")
+        return
+    require(names == {"sandbox/agent.tar.gz", "sandbox/agent.json"}, "Unrecognized sandbox agent payload")
+    record = read_json(root / "sandbox/agent.json")
+    require(set(record) == {"schemaVersion", "contract", "digest", "archive"} and record["schemaVersion"] == 1
+            and isinstance(record["contract"], int) and HASH.fullmatch(record["digest"])
+            and record["archive"] == {"name": "agent.tar.gz", "sha256": manifest["files"]["sandbox/agent.tar.gz"],
+                                      "bytes": (root / "sandbox/agent.tar.gz").stat().st_size},
+            "Sandbox agent record disagrees with its archive")
+    with tarfile.open(root / "sandbox/agent.tar.gz", "r:gz") as archive:
+        member = archive.getmember("bin/system-agent")
+        require(member.isfile(), "Sandbox agent executable is missing")
+        delivered = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+    require(delivered == manifest["artifacts"]["binarySha256"], "Sandbox agent is not this package's executable")
+
+
 def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
@@ -292,6 +334,8 @@ def build(args):
                     "AX actor binary platform disagrees")
             shutil.copyfile(actor, stage / "bin/system-ax-sandbox")
             (stage / "bin/system-ax-sandbox").chmod(0o555)
+        if platform.system() == "Linux":
+            stage_sandbox(stage, app, env, args)
         run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
             env=env, stdout=subprocess.DEVNULL)
         metadata = compiler_identity(app)
@@ -375,7 +419,8 @@ def verify(root, expected_manifest=None):
     require(inventory(root) == manifest["files"], "Package contains missing or unlisted files")
     app = root / "app"
     sources = manifest["source"]
-    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json"}
+    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json",
+               "sandbox/agent.tar.gz", "sandbox/agent.json"}
     if execution.get("sandboxBackend") == "ax":
         allowed.add("bin/system-ax-sandbox")
     allowed.update("app/" + name for name in sources["packagedFiles"])
@@ -385,6 +430,7 @@ def verify(root, expected_manifest=None):
         require(pathlib.PurePosixPath(name).name not in (".env", "auth.json", "oauth.secret")
                 and not name.endswith((".db", ".sqlite", ".sqlite3", ".env")),
                 "Private runtime material cannot enter a package")
+    verify_sandbox(root, manifest)
     require(source_digest(sources["files"]) == sources["sha256"], "Authored source identity disagrees")
     require(source_files(app, generated=True) == sources["packagedFiles"], "Packaged authored snapshot disagrees")
     require(all(sources["packagedFiles"].get(name) == sha for name, sha in sources["files"].items()),

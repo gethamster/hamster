@@ -25,8 +25,6 @@ COPY --from=adam . adam
 COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
 COPY packages/dependency-preparation system/packages/dependency-preparation
-COPY apps/studio/server/examples/thread-minion/entry.sh system/apps/studio/server/examples/thread-minion/entry.sh
-COPY apps/studio/server/examples/thread-minion/app system/apps/studio/server/examples/thread-minion/app
 
 FROM base AS source-bundles
 ARG SYSTEM_SOURCE_COMMIT
@@ -74,8 +72,8 @@ RUN find system/packages/identity/src system/apps/agent/src system/apps/agent/ex
  && sha256sum adam-override.toml system/packages/identity/Cargo.toml system/apps/agent/Cargo.toml \
       system/apps/agent/Cargo.lock adam/Cargo.lock >> /out/source.sha256 \
  && sha256sum /out/system-agent /out/adam-openshell-file > /out/binary.sha256 \
- && cp -R system/apps/studio/server/examples/thread-minion/app /out/app \
- && cp system/apps/studio/server/examples/thread-minion/entry.sh /out/entry.sh
+ && cp -R system/apps/agent/sandbox/app /out/app \
+ && cp system/apps/agent/sandbox/entry.sh /out/entry.sh
 
 # Pinned coding harnesses and a Node runtime for the native architecture.
 # Archive digests pin the registry and official upstream artifacts.

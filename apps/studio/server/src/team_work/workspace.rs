@@ -333,21 +333,23 @@ pub(crate) async fn archive_in_tx(tx: &mut sqlx::PgConnection, projects: &[Uuid]
 
 /// The desired state of every team workspace (ADR 0010): `run` serves it (a lost
 /// one boots in place first, then is replaced), `stop` keeps an idle or
-/// suspended one stopped until a recorded wake.
+/// suspended one stopped until a recorded wake. `quietSeconds` is the time since its
+/// last activity, the same signal idle stopping uses: the owner moves a running
+/// workspace to a newly installed agent only once it has been quiet for a while.
 pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     let mut tx = state.pool.begin().await?;
     let archived: Vec<Uuid> = sqlx::query_scalar("SELECT w.project_id FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NOT NULL")
         .fetch_all(&mut *tx).await?;
     archive_in_tx(&mut tx, &archived).await?;
     tx.commit().await?;
-    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
             "sandboxId":r.get::<Option<String>,_>("sandbox_id"),"sandboxName":r.get::<Option<String>,_>("sandbox_name"),
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
-            "generation":r.get::<i64,_>("generation")})).collect();
+            "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet")})).collect();
     minion::with_model_providers(state, &mut environments).await?;
     Ok(environments)
 }

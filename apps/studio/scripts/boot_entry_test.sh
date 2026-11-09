@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Proves the boot block of thread-minion/entry.sh consumes only the boot the owner
+# Proves the boot block of apps/agent/sandbox/entry.sh (baked agent) consumes only the boot the owner
 # uploads after this start. An earlier generation's whole boot, kept in boot/ across
 # a restart, is discarded with everything in it; an upload already in progress at
 # start is kept and consumed once its ready marker arrives.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-entry="$here/../server/examples/thread-minion/entry.sh"
+entry="$here/../../agent/sandbox/entry.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/boot-entry.XXXXXX")"
 block_pid=
 trap 'test -z "$block_pid" || kill "$block_pid" 2>/dev/null || true; rm -rf "$work"' EXIT

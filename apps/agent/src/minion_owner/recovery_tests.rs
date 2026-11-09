@@ -136,6 +136,13 @@ impl Placement for Scripted {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
         }
+        if command
+            .get(2)
+            .is_some_and(|script| script.contains("system-sandbox/contract"))
+        {
+            // An image that still carries its own agent: nothing to deliver.
+            return Ok(b"\n\n".to_vec());
+        }
         Ok(b"openshell-kata-workspace/1\n".to_vec())
     }
     async fn sync_providers(
@@ -494,6 +501,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
     let policy = system_sandbox_placement_policy::SandboxPolicy::parse("version: 1\n").unwrap();
     Config {
         workspace_image_revision: None,
+        sandbox_agent: None,
         retain_replaced_workspaces: false,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
@@ -1331,6 +1339,50 @@ fn standard_workspace(h: &mut Harness) -> String {
 fn active_workspace() -> Value {
     json!({"kind":"workspace","projectId":"project-1","want":"run","phase":"active",
         "generation":3,"sandboxId":SANDBOX,"organizationId":"org-1"})
+}
+
+#[tokio::test]
+async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
+    let installed = "b".repeat(64);
+    for (booted, quiet, upgrades) in [
+        ("a".repeat(64), Some(299), false),
+        ("a".repeat(64), None, false),
+        (installed.clone(), Some(3600), false),
+        ("a".repeat(64), Some(300), true),
+    ] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
+        let key = workspace_key("project-1");
+        let mut record = h.owner.store.get(THREAD).unwrap().clone();
+        record.kind = Some("workspace".into());
+        record.name = "tw-project1".into();
+        record.generation = Some(3);
+        record.agent_digest = Some(booted.clone());
+        let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(record.name.clone(), prior);
+        h.owner.store.remove(THREAD).unwrap();
+        h.owner.store.put(&key, record).unwrap();
+        let mut env = active_workspace();
+        env["quietSeconds"] = json!(quiet);
+        h.owner.converge(&env).await.unwrap();
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(
+            lost.len(),
+            usize::from(upgrades),
+            "{booted:.4} quiet {quiet:?}"
+        );
+        if upgrades {
+            assert_eq!(
+                lost[0]["reason"],
+                "installed agent changed while the workspace was quiet"
+            );
+        }
+    }
 }
 
 #[tokio::test]
