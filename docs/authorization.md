@@ -115,15 +115,19 @@ sends the method, and for `ForwardTcp` the port it opens), `GetSandbox` and a
 `ForwardTcp` to a declared port, each checked as `execute` on the project and on
 the thread; exec, SSH, `UpdateConfig`, start, stop, `create` and `delete` stay with
 the starter's own checks. Without the method or the port, that member is refused.
-While a preview was used in the last 10 minutes, a
-`team.suspend` is held (`{"held":true}`) for at most 60 minutes. It is also held
-while Studio is updating the thread's environment, such as sending it a message.
-The runtime asks again until it is accepted. Delivering a message to the thread
-ends the hold, so the next idle
-period starts its own. A runtime that saved no draft (a woken generation runs
-no turn) names no draft checkpoint, and Studio records the one this generation
-observed, else the one the thread last stopped with, refusing when there is
-neither. Every declaration names
+Studio records each `team.suspend` and never answers it as held; the runtime asks
+once. While a preview was used in the last 10 minutes, the recorded suspension is
+deferred, for at most 60 minutes from the ask, and Studio's idle pass requests it
+once the preview is idle or the 60 minutes pass. Delivering a message to the thread
+withdraws a deferred suspension, so that turn asks again and the next idle period
+starts its own deferral. An ask while Studio is updating the thread's environment,
+such as sending it a message, is refused rather than waited on. A generation a
+member's preview woke has no message to run, so Studio asks for it when it becomes
+ready, deferred the same way. A thread whose runtime never asks is suspended by
+Studio 70 minutes after its last message, completion and preview use, or 60 minutes
+into a preview's hold. A runtime that saved no draft names no draft checkpoint,
+and Studio records the one this generation observed, else the one the thread last
+stopped with, refusing when there is neither. Every declaration names
 the command that starts the app, so a sleeping thread's latest previews keep their
 link, which wakes it. Its
 owner restarts those apps, the agent declares them again without a model turn, and
@@ -133,7 +137,7 @@ the conversation's harness session, so every activation names the runtime's sess
 by its binding, and Studio admits those three on the current generation's binding
 key alone (a turn's calls of them pass the same way). Every other capability still
 needs the conversation's current session. Only an open or an authorize with a port
-is preview use and holds a suspension; completion is not, so a delivered preview
+is preview use and defers a suspension; completion is not, so a delivered preview
 nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
 preview was used (or the thread completed) in the last 14 days, a rolling window

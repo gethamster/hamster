@@ -616,8 +616,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await,
         Err(AppError::Conflict(_))
     ));
-    assert!(!request_suspension(&mut tx, &binding, &request).await?);
-    assert!(!request_suspension(&mut tx, &binding, &request).await?);
+    request_suspension(&mut tx, &binding, &request).await?;
+    request_suspension(&mut tx, &binding, &request).await?;
+    let asked: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
+    assert_eq!(
+        asked, "suspend_requested",
+        "no preview in use: promoted at once"
+    );
     assert!(matches!(
         request_suspension(&mut tx, &binding, &json!({"operationId":"minion-suspend-1","generation":1,"draftCheckpoint":"b".repeat(64)})).await,
         Err(AppError::Conflict(_))
@@ -1683,6 +1692,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { turnless(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { nul_history(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
@@ -2291,15 +2305,13 @@ async fn backstopped(
     tx.rollback().await?;
     for _ in 0..2 {
         let mut tx = pool.begin().await?;
-        assert!(
-            !request_suspension(
-                &mut tx,
-                &live,
-                &json!({"operationId":"minion-idle-suspend","generation":1,"draftCheckpoint":"d".repeat(64)})
-            )
-            .await?,
-            "the backstop's suspension is the runtime's"
-        );
+        // The backstop's suspension is the runtime's.
+        request_suspension(
+            &mut tx,
+            &live,
+            &json!({"operationId":"minion-idle-suspend","generation":1,"draftCheckpoint":"d".repeat(64)}),
+        )
+        .await?;
         tx.commit().await?;
     }
     // Then it stops like any suspension and stays retained.
@@ -2317,7 +2329,11 @@ async fn backstopped(
         &json!({"action":"stopped","threadId":idle,"generation":1,"sandboxId":idle.to_string()}),
     )
     .await?;
-    assert_eq!(stopped["draftCheckpoint"], json!(checkpoint));
+    assert_eq!(
+        stopped["draftCheckpoint"],
+        json!("d".repeat(64)),
+        "the runtime's later ask names the draft it stops with"
+    );
     assert_eq!(
         desired_of(state, idle).await?,
         wants("stop", "suspended"),
@@ -2342,14 +2358,12 @@ async fn backstopped(
         .bind(quiet).bind(q1).bind(&stopped_with).execute(pool).await?;
     let (live, _) = active(state, q2).await?;
     let mut tx = pool.begin().await?;
-    assert!(
-        !request_suspension(
-            &mut tx,
-            &live,
-            &json!({"operationId":format!("minion-suspend:{q2}"),"generation":2})
-        )
-        .await?
-    );
+    request_suspension(
+        &mut tx,
+        &live,
+        &json!({"operationId":format!("minion-suspend:{q2}"),"generation":2}),
+    )
+    .await?;
     tx.commit().await?;
     let recorded: String = sqlx::query_scalar(
         "SELECT draft_checkpoint FROM team_delivery_suspensions WHERE thread_id=$1 AND generation=2",
@@ -2593,6 +2607,97 @@ async fn unasked(
         ("active".into(), None, None),
         "a delivery restarts the hold"
     );
+    Ok(())
+}
+
+/// A generation a member's preview woke has no message to run, so no turn asks to
+/// suspend it: Studio asks at `ready`, with the draft the thread stopped with, and the
+/// preview defers that ask like a runtime's. A generation woken for a message is not
+/// asked for.
+async fn turnless(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    grant: Uuid,
+) -> anyhow::Result<()> {
+    let stopped_with = "b".repeat(64);
+    let mut threads = Vec::new();
+    for message in [false, true] {
+        let thread = bare_thread(pool, (org, project, actor, grant), "completed").await?;
+        let sandbox = thread.to_string();
+        sqlx::query("UPDATE team_work SET workspace_observation=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(json!({"sessionId":"minion-session","provider":"openshell","sandboxId":sandbox,"sandboxName":"tm-turnless","generation":1,"phase":"suspended","draftCheckpoint":stopped_with}))
+            .execute(pool)
+            .await?;
+        let (b1, b2) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,last_preview_at) VALUES($1,'openshell','starting',2,$2,'tm-turnless',now())")
+            .bind(thread).bind(&sandbox).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports,state) VALUES($1,$3,1,$4,'tm-turnless','http://127.0.0.1:1/','{3000}','revoked'),($2,$3,2,$4,'tm-turnless','http://127.0.0.1:1/','{3000}','active')")
+            .bind(b1).bind(b2).bind(thread).bind(&sandbox).execute(pool).await?;
+        sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint,acknowledged_at,stopped_at) VALUES($1,1,$2,'minion-suspend',$3,now(),now())")
+            .bind(thread).bind(b1).bind(&stopped_with).execute(pool).await?;
+        if message {
+            sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Also fix the footer.')")
+                .bind(Uuid::new_v4()).bind(thread).execute(pool).await?;
+        }
+        lifecycle_action(
+            state,
+            &json!({"action":"ready","threadId":thread,"generation":2}),
+        )
+        .await?;
+        threads.push(thread);
+    }
+    let [previewed, messaged] = threads[..] else {
+        unreachable!()
+    };
+    let asked = |thread: Uuid| {
+        sqlx::query_as::<_, (String, bool, Option<String>, Option<String>)>("SELECT e.phase,e.preview_hold_started_at IS NOT NULL,s.operation_id,s.draft_checkpoint FROM team_delivery_environments e LEFT JOIN team_delivery_suspensions s ON s.thread_id=e.thread_id AND s.generation=e.generation WHERE e.thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    assert_eq!(
+        asked(previewed).await?,
+        (
+            "active".into(),
+            true,
+            Some("backstop:2".into()),
+            Some(stopped_with.clone())
+        ),
+        "Studio asks for the turnless generation, deferred by the preview"
+    );
+    assert_eq!(
+        status(state, actor, org, previewed).await?["workspace"]["previewHeld"],
+        true
+    );
+    assert_eq!(
+        asked(messaged).await?,
+        ("active".into(), false, None, None),
+        "a generation woken for a message runs a turn, which asks itself"
+    );
+    idle_one(state).await?;
+    assert_eq!(asked(previewed).await?.0, "active", "the preview is in use");
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=now()-interval '11 minutes' WHERE thread_id=$1")
+        .bind(previewed)
+        .execute(pool)
+        .await?;
+    assert!(idle_one(state).await?);
+    assert_eq!(
+        asked(previewed).await?,
+        (
+            "suspend_requested".into(),
+            false,
+            Some("backstop:2".into()),
+            Some(stopped_with)
+        ),
+        "idle for 11 minutes: suspended"
+    );
+    sqlx::query("DELETE FROM team_deliveries WHERE thread_id=$1")
+        .bind(messaged)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 

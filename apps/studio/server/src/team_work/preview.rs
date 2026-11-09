@@ -199,7 +199,7 @@ fn item(
 /// completion (its newest delivery result), NULL when there is neither. Two paths
 /// stamp `last_preview_at`: sandbox access authorizing a preview port, the renewal
 /// signal while a tab stays open, and a member's open (`resolve`), which stamps while
-/// the member waits for the wake so the woken runtime's idle suspension does not beat
+/// the member waits for the wake so the woken generation's suspension does not beat
 /// the launch. A completion stamps nothing, so it never reads as preview use;
 /// retention and the idle backstop still run from it.
 macro_rules! retained_from {

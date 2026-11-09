@@ -32,11 +32,18 @@ conversations never fall back to the host runtime.
 
 Lifecycle: `requested → starting → active → suspend_requested → quiesced →
 suspending → suspended`, then a delivery records one wake request. The minion
-checkpoints and calls `team.suspend`; System observes the finished turn from Adam
-history (no inference); the owner acknowledges, stops exactly that sandbox and
-records `stopped`. Each wake activates the next System generation; System refuses
-stale or concurrent activations, and the owner holds an exclusive lock on its
-runtime so a second owner cannot start.
+checkpoints and calls `team.suspend` once, at the end of its turn. System records
+that ask and moves it to `suspend_requested` once no preview of the thread has been
+used for 10 minutes, or at the latest 60 minutes after the ask; a delivery before
+then withdraws it. System also asks for a generation a preview woke with no message
+to run, and requests suspension of any thread whose runtime never asks, 70 minutes
+after its last message, completion and preview use or 60 minutes into a preview's
+hold, even mid-turn; its stop then waits for that turn. System observes the
+finished turn from Adam history (no inference); the
+owner acknowledges, stops exactly that sandbox and records `stopped`. Admission
+holds every message from `suspend_requested` until then. Each wake activates the
+next System generation; System refuses stale or concurrent activations, and the
+owner holds an exclusive lock on its runtime so a second owner cannot start.
 
 After each provider start the owner uploads the generation's boot: `binding.json`
 first, the ready marker (the generation) last. The sandbox entry

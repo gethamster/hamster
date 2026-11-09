@@ -109,11 +109,12 @@ pub(crate) async fn status_with(
     view: Option<ExecutionView<'_>>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, thread, "read").await?;
-    // previewHeld: Studio is holding the runtime's suspension while a member uses
-    // the preview, so a "suspending" observation is not yet pausing.
-    let work = sqlx::query(
-        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase='active' AND e.preview_hold_started_at IS NOT NULL)) AS workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
-    )
+    // previewHeld: a member's preview use defers the runtime's asked suspension, so a
+    // "suspending" observation is not yet pausing.
+    let work = sqlx::query(&format!(
+        "SELECT state,progress,updated_at,workspace_id,workspace_observation||jsonb_build_object('previewHeld',EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND {})) AS workspace_observation,scope_binding FROM team_work WHERE thread_id=$1 AND org_id=$2",
+        minion::preview_held()
+    ))
     .bind(thread)
     .bind(org)
     .fetch_optional(&state.pool)
@@ -935,10 +936,7 @@ pub(crate) async fn native(
         .await?;
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        if minion::request_suspension(&mut tx, binding, &args).await? {
-            tx.commit().await?;
-            return Ok(json!({"held": true}));
-        }
+        minion::request_suspension(&mut tx, binding, &args).await?;
     } else if operation == "team.preview" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         let preview = preview::record(&mut tx, binding, &args).await?;
@@ -1609,7 +1607,7 @@ async fn record_transient_failure(
 /// Direct status requests never call this function or contact the harness.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     workspace::idle_one(state).await?;
-    // A completed or failed thread its runtime left running is suspended by Studio.
+    // Studio promotes asked suspensions and suspends a thread its runtime left running.
     if let Err(error) = minion::idle_one(state).await {
         tracing::warn!(%error, "Idle thread suspension pending");
     }
