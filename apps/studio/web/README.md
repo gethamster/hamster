@@ -44,7 +44,7 @@ validation in the owning API, while presenting pending, unavailable, and denied
 states accurately. A local UI test does not prove sign-in, tenant isolation,
 model execution, sandbox execution, or a completed release.
 
-## MCP Apps index
+## Flows and components (`#dev/components`)
 
 `#dev/components` shows the user journeys from `src/flows` (Gherkin journeys, one JSON file per flow) as lanes on
 one canvas, each under its Gherkin Feature with a "Copy as Gherkin" `.feature`, and steps through each screen by
