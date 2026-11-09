@@ -46,7 +46,10 @@ pub(crate) fn native_agent(
         let key = attr["key"].as_str().ok_or(AppError::Forbidden)?;
         if matches!(
             key,
-            "gen_ai.conversation.id" | "agent.session.id" | "agent.root_session.id"
+            "gen_ai.conversation.id"
+                | "conversation.id"
+                | "agent.session.id"
+                | "agent.root_session.id"
         ) {
             continue;
         }
@@ -73,6 +76,15 @@ pub(crate) fn native_agent(
                     | "exception.type"
                     | "workflow.name"
                     | "workflow.id"
+                    | "rpc.system"
+                    | "rpc.method"
+                    | "conversation.id"
+                    | "mcp.tool.name"
+                    | "mcp.outcome"
+                    | "mcp.duration_ms"
+                    | "mcp.first_response_ms"
+                    | "mcp.first_result_ms"
+                    | "mcp.first_progress_ms"
                     | "mcp.method"
                     | "mcp.tool"
                     | "mcp.transport"
@@ -122,38 +134,54 @@ pub(crate) fn native_agent(
         .as_u64()
         .filter(|code| *code <= 2)
         .ok_or(AppError::Forbidden)?;
-    let operation = attributes
-        .iter()
-        .find(|a| a["key"] == "gen_ai.operation.name")
-        .and_then(|a| a["value"]["stringValue"].as_str())
-        .unwrap_or("agent_span");
+    let text_attribute = |key: &str| {
+        attributes
+            .iter()
+            .find(|a| a["key"] == key)
+            .and_then(|a| a["value"]["stringValue"].as_str())
+    };
+    let mcp = name.starts_with("mcp.") || text_attribute("rpc.system") == Some("jsonrpc");
+    let operation = if mcp {
+        text_attribute("rpc.method").unwrap_or("mcp_operation")
+    } else {
+        text_attribute("gen_ai.operation.name")
+            .or_else(|| text_attribute("operation.name"))
+            .unwrap_or("agent_span")
+    };
     let inference = operation == "chat" || name.starts_with("chat ");
-    let component = attributes
-        .iter()
-        .find(|a| a["key"] == "agent.role")
-        .and_then(|a| a["value"]["stringValue"].as_str())
-        .filter(|role| matches!(*role, "delivery" | "discovery"))
-        .unwrap_or("discovery");
+    let component = if mcp {
+        "mcp"
+    } else {
+        text_attribute("agent.role")
+            .filter(|role| matches!(*role, "delivery" | "discovery"))
+            .unwrap_or("discovery")
+    };
+    let failed = code == 2 || text_attribute("mcp.outcome") == Some("error");
+    let error_code = if failed {
+        text_attribute("error.type").unwrap_or(if mcp { "mcp_error" } else { "agent_error" })
+    } else {
+        ""
+    };
     crate::platform_telemetry::record_operation(
         component,
         operation,
-        if code == 2 {
+        if failed {
             "platform_error"
-        } else if code == 1 {
-            "success"
+        } else if text_attribute("mcp.outcome") == Some("cancelled") {
+            "cancelled"
         } else {
-            "unknown"
+            "success"
         },
-        if code == 2 { "agent_error" } else { "" },
+        error_code,
         Duration::from_nanos((end - start).min(u128::from(u64::MAX)) as u64),
     );
-    if code == 2 {
+    if failed {
         crate::platform_telemetry::record_error(
             component,
             operation,
-            "agent_error",
-            "agent_error",
-            &format!("Agent operation {name} failed"),
+            error_code,
+            error_code,
+            &format!("Agent operation {name} failed ({error_code})"),
             span["traceId"].as_str(),
         );
     }
