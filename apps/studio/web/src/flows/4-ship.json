@@ -3,7 +3,7 @@
   "title": "Ask for a change, see it, ship it",
   "story": "Priya asks Claude for the Frankfurt label, and Marcus approves it in ChatGPT.",
   "done": {
-    "given": "Priya can approve scopes and submit changes, and Marcus can merge",
+    "given": "Priya can approve scopes, Tessera's GitHub repository is connected, and Marcus can approve its pull requests",
     "when": "Priya asks Claude to build the Frankfurt label",
     "then": "main's tree equals the tree Marcus reviewed",
     "falsifier": "the merged tree differs from what Marcus reviewed"
@@ -23,7 +23,7 @@
           }
         }
       ],
-      "given": "Priya holds approve on the Tessera project, its repository is on Our Git, and no scope for the Frankfurt label exists",
+      "given": "Priya holds approve on the Tessera project, Tessera's GitHub repository tesseralabs/tessera-app is connected to it, Priya's own Claude Code subscription is connected, and no scope for the Frankfurt label exists",
       "when": "she tells Claude \"Build the Frankfurt region label and CET/CEST on the latency and crash views now\"",
       "then": "within 10 minutes her card shows a working thread, and a read shows it bound to a scope accepted in Priya's name",
       "falsifier": "no thread within 10 minutes, the scope's receipt names anyone but Priya, or a thread starts for a member without approve",
@@ -35,43 +35,18 @@
       "bot": "Claude",
       "screens": [
         {
-          "card": "thread/available",
+          "card": "thread/delivered",
           "data": {
             "title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "sourceChange.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "sourceChange.repository": "tesseralabs/tessera-app",
-            "sourceChange.project": "Tessera",
-            "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views.",
+            "pullRequest": "https://github.com/tesseralabs/tessera-app/pull/92"
           }
         }
       ],
-      "given": "the thread delivered commit X",
+      "given": "the thread delivered commit X and opened its pull request",
       "when": "Priya opens the thread card",
-      "then": "the card shows the change as available, with its preview and walkthrough",
-      "falsifier": "the preview doesn't load"
-    },
-    {
-      "title": "Send it to Marcus",
-      "who": "Priya",
-      "bot": "Claude",
-      "screens": [
-        {
-          "card": "thread/submitting",
-          "data": {
-            "title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "sourceChange.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "sourceChange.repository": "tesseralabs/tessera-app",
-            "sourceChange.project": "Tessera",
-            "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
-          }
-        }
-      ],
-      "given": "Priya holds git_write and her card shows the Frankfurt label change available at commit X on Tessera's Our Git repository",
-      "when": "she presses Submit for review",
-      "then": "a read shows the change submitted at head X with its tree frozen, and a retried press submits once",
-      "falsifier": "the frozen head isn't X, a second submission exists, or a text-only bot can submit it"
+      "then": "the card shows the delivered change with its pull request and preview",
+      "falsifier": "the preview doesn't load, or the pull request isn't at commit X"
     },
     {
       "title": "Marcus reviews the exact change",
@@ -82,26 +57,27 @@
           "chat": [
             {
               "from": "bot",
-              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” is awaiting your approval: 3 files, +40 -2. Open in Studio: <link>"
+              "text": "“Frankfurt region label and CET/CEST on the latency and crash views” finished: PR #92 · Live preview."
             }
           ]
         },
         {
-          "card": "thread/pending",
+          "card": "thread/github-pending",
           "data": {
             "title": "Frankfurt region label and CET/CEST on the latency and crash views",
             "sourceChange.title": "Frankfurt region label and CET/CEST on the latency and crash views",
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views.",
+            "pullRequest": "https://github.com/tesseralabs/tessera-app/pull/92"
           }
         }
       ],
-      "given": "Marcus holds git_merge, Priya invited him to the thread, and his Work chat watches Tessera threads",
-      "when": "Priya's change is submitted at commit X",
-      "then": "within 60 seconds his chat names it as awaiting his approval, and when he asks to see it, its card shows the preview and screenshots for commit X",
-      "falsifier": "no message within 60 seconds, or any item comes from a commit other than X",
+      "given": "Marcus holds manage_org, Priya invited him to the thread, and his Work chat watches Tessera threads",
+      "when": "Priya's thread finishes and opens its pull request at commit X",
+      "then": "within 60 seconds his chat names it as finished with its pull request, and when he asks to see it, its card shows the pull request at commit X with Approve and merge only once its checks pass",
+      "falsifier": "no message within 60 seconds, the card's head isn't X, or Approve and merge shows while checks fail or can't be read",
       "friction": "When Studio can't issue the card's approval, Approve becomes Review in Releases without saying why."
     },
     {
@@ -117,28 +93,15 @@
             "sourceChange.repository": "tesseralabs/tessera-app",
             "sourceChange.project": "Tessera",
             "scopeBinding.scope.title": "Frankfurt region label and CET/CEST on the latency and crash views",
-            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views."
+            "progress": "Validation passed. Adds “EU Central (Frankfurt)” and CET/CEST times to the latency and crash views.",
+            "sourceChange.provider": "github"
           }
         }
       ],
-      "given": "Marcus is reviewing the Frankfurt label change at commit X",
+      "given": "Marcus is reviewing the Frankfurt label pull request at commit X and its checks passed",
       "when": "he presses Approve and merge",
-      "then": "main's tree equals commit X's tree, the card shows \"Merged into main\", and the merge record names Marcus as approver",
-      "falsifier": "the merged tree differs from X, or Jordan or Priya (no git_merge) is able to merge"
-    },
-    {
-      "title": "Deployed",
-      "who": "Marcus",
-      "bot": "ChatGPT",
-      "screens": [
-        {
-          "missing": "A release event says “Deployed · <environment> · 9e8d7c6b5a4f”, and a read answers “Is it deployed?” the same way."
-        }
-      ],
-      "given": "Marcus merged the Frankfurt label change at commit Y",
-      "when": "a deploy build for commit Y succeeds",
-      "then": "within 60 seconds of the deploy record Marcus's ChatGPT says it is Deployed, with the commit and environment, and Priya's Claude answers \"Is it deployed?\" the same way",
-      "falsifier": "the message arrives before a deploy record exists for Y, or asking \"Is it deployed?\" gives a different answer or starts a Chief ask"
+      "then": "main's tree equals commit X's tree, the card shows it merged, and the merge record names Marcus as approver",
+      "falsifier": "the merged tree differs from X, or Jordan or Priya (no manage_org) is able to merge"
     }
   ]
 }
