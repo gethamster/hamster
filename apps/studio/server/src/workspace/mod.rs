@@ -214,15 +214,7 @@ pub async fn create_thread_in_context(
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
         return Err(AppError::Invalid("Invalid thread type.".into()));
     }
-    // Delivery belongs to its team even when initiated from private Discovery.
-    // Goals and initiatives retain their explicit parent scope.
-    let parent = if input.thread_kind == "work" {
-        Some(input.project_id.unwrap_or(input.org_id))
-    } else {
-        parent
-    };
     let mut tx = state.pool.begin().await?;
-    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     if let Some(parent) = parent {
         let project: Option<Uuid> = sqlx::query_scalar(
             "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind IN ('organization','business_unit','project','thread','conversation')",
@@ -231,6 +223,14 @@ pub async fn create_thread_in_context(
             return Err(AppError::Forbidden);
         }
     }
+    // Delivery belongs to its team even when initiated from private Discovery.
+    // Goals and initiatives retain their explicit parent scope.
+    let parent = if input.thread_kind == "work" {
+        Some(input.project_id.unwrap_or(input.org_id))
+    } else {
+        parent
+    };
+    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     state
         .authz
         .check_in_tx(&mut tx, actor, input.org_id, scope, "create")
