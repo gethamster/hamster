@@ -172,15 +172,7 @@ impl SandboxAccess {
         let operation = uuid::Uuid::new_v4().to_string();
         let _: PlacedResponse = self
             .rpc(authority, Some(id))
-            .unary(
-                method,
-                wire::Lifecycle {
-                    name: name.into(),
-                    workspace_scope: self.rpc.scope(),
-                    request_id: operation.clone(),
-                },
-                &operation,
-            )
+            .unary(method, lifecycle_request(name, self.rpc.scope()), &operation)
             .await?;
         Ok(())
     }
@@ -247,6 +239,28 @@ fn provider_installed(state: i32, attached: bool) -> Result<bool> {
         "provider installation did not become ready"
     );
     Ok(false)
+}
+
+/// A start or stop names a target phase, so repeating it is harmless, and the owner
+/// re-reads the phase before every retry. It therefore carries no request ID: the
+/// gateway keeps a failed at-most-once request as an unresolved admission forever,
+/// and a caller with 1000 of them is refused every mutation.
+fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wire::Lifecycle {
+    wire::Lifecycle {
+        name: name.into(),
+        workspace_scope,
+        request_id: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    #[test]
+    fn a_start_or_stop_takes_no_gateway_admission() {
+        let request = super::lifecycle_request("tw-1", None);
+        assert_eq!(request.name, "tw-1");
+        assert!(request.request_id.is_empty());
+    }
 }
 
 #[cfg(test)]
