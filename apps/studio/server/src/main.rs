@@ -157,6 +157,7 @@ async fn serve() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
     let platform_telemetry = studio::platform_telemetry::start(pool.clone());
+    let telemetry_project = studio::telemetry::start_installation_project(state.clone());
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -257,6 +258,9 @@ async fn serve() -> anyhow::Result<()> {
         exporter.abort();
     }
     team_dispatch.abort();
+    if let Some(task) = telemetry_project {
+        task.abort();
+    }
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();
