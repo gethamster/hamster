@@ -210,7 +210,12 @@ mod tests {
         let mut admin = without_source.clone();
         for_member(&mut admin, true);
         let next = admin["nextStep"].as_str().unwrap();
-        assert!(next.contains(READY_STEP) && next.contains("update source/repositories") && next.contains("installUrl") && next.contains("not proof"));
+        assert!(
+            next.contains(READY_STEP)
+                && next.contains("update source/repositories")
+                && next.contains("installUrl")
+                && next.contains("not proof")
+        );
         let mut member = without_source;
         for_member(&mut member, false);
         assert_eq!(member["canConfigure"], false);
@@ -223,7 +228,12 @@ mod tests {
         let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "studioUrl": "u", "sourceMissing": [APP_MISSING]});
         for_member(&mut no_app, true);
         let blocked = no_app["nextStep"].as_str().unwrap();
-        assert!(blocked.contains("operator") && blocked.contains("coding subscription") && blocked.contains("Settings cannot create it."), "{blocked}");
+        assert!(
+            blocked.contains("operator")
+                && blocked.contains("coding subscription")
+                && blocked.contains("Settings cannot create it."),
+            "{blocked}"
+        );
         let mut our_git = json!({"ready": true, "sourceReady": false, "provider": "our_git", "studioUrl": "u", "sourceMissing": [OUR_GIT_UNAVAILABLE]});
         for_member(&mut our_git, true);
         assert!(our_git["nextStep"].as_str().unwrap().contains("Our Git"));
