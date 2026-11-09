@@ -303,7 +303,7 @@
   border-radius: var(--radius-sm);
   padding: 0 var(--space-1);
 }
-/* A numbered list in a reply, as the bot sends it. */
+/* A numbered or bulleted list in a reply, as the bot sends it. */
 .mcp-index-chat-list {
   display: grid;
   gap: var(--space-1);
@@ -311,6 +311,9 @@
   padding-left: var(--space-5);
   list-style: decimal;
   white-space: normal;
+}
+.mcp-index-chat-list[data-bullets] {
+  list-style: disc;
 }
 .mcp-index-chat-list li::marker {
   color: var(--text-muted);

@@ -59,19 +59,22 @@ const inline = (text: string) => text.split(/(\*\*.+?\*\*|`[^`]+`|\[[^\]]+\]\([^
   : /^\[[^\]]+\]\([^)]*\)$/.test(part) ? <u key={index}>{part.slice(1, part.indexOf("]"))}</u>
   : part);
 
-/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list, bold, code
- * and links inline, and the host's own choice buttons under it, labelled as the host labels them. */
+/** A chat turn's text as written: its line breaks kept, lines starting "1. ", "2. "… as a numbered list and "- " as a
+ * bulleted one, bold, code and links inline, and the host's own choice buttons under it, labelled as the host labels them. */
 function ChatText({ turn }: { turn: ChatTurn }) {
-  const blocks: { list: boolean; lines: string[] }[] = [];
+  const blocks: { list: "" | "ol" | "ul"; lines: string[] }[] = [];
   for (const line of turn.text.split("\n")) {
-    const item = /^\d+\.\s+(.*)$/.exec(line);
+    const numbered = /^\d+\.\s+(.*)$/.exec(line), bulleted = /^-\s+(.*)$/.exec(line);
+    const list = numbered ? "ol" : bulleted ? "ul" : "", text = (numbered ?? bulleted)?.[1] ?? line;
     const last = blocks.at(-1);
-    if (last && last.list === !!item) last.lines.push(item ? item[1] : line);
-    else blocks.push({ list: !!item, lines: [item ? item[1] : line] });
+    if (last && last.list === list) last.lines.push(text);
+    else blocks.push({ list, lines: [text] });
   }
   return <>
-    {blocks.map((block, index) => block.list
+    {blocks.map((block, index) => block.list === "ol"
       ? <ol key={index} className="mcp-index-chat-list">{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ol>
+      : block.list === "ul"
+      ? <ul key={index} className="mcp-index-chat-list" data-bullets>{block.lines.map((line, at) => <li key={at}>{inline(line)}</li>)}</ul>
       : <span key={index}>{inline(block.lines.join("\n"))}</span>)}
     {turn.options && <span className="mcp-index-chat-options">{turn.options.map(option => <span key={option} className="mcp-index-wireframe-button">{option}</span>)}</span>}
   </>;
