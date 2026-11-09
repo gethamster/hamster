@@ -29,14 +29,13 @@ pins), then its configured provider, then its registered name (`registered_kind`
   `applyHostContext` in [`bridge.ts`](bridge.ts) maps onto Studio's tokens (`HOST_TOKENS`). Host fonts are observed
   not to reproduce outside the host, so a card only looks final inside a real host. Only the widget domain
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
-- **dots (OpenAI's always-on agents in ChatGPT, including Work chat): MCP Events as text, a card when offered.**
+- **dots and Work chat (where ChatGPT hears MCP Events): MCP Events as text.**
   Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
   `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). When a
   person must decide, or is being told an outcome, that summary names the work and quotes the question, proposal
-  or change, then the Studio link. On a
-  connection with cards, a thread that delivered or whose change moved also names its card call (`showWith`,
-  `events/observe.rs` `with_card`), and a decision's card opens only when the person asks (`events/settings.rs`
-  `WATCH_INSTRUCTIONS`). An event itself carries no images.
+  or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
+  `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
+  with every app. An event itself carries no images.
 - **Grok Bot and Codex: tool text.** The model reads the tool result (JSON text, plus a plain next-step line for a
   thread, `server.rs` `with_walkthrough`) and writes its own reply. Codex registers by name and is never pinned
   (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too. Unpinned hosts
@@ -93,8 +92,9 @@ Each is real today; say so in the journey rather than hiding it.
   instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
 - **A change that moves while unreadable is announced late:** the thread keeps the last change it read, so the
   move is news only once it can be read again (test `observe::tests::an_unreadable_change_keeps_the_last_one`).
-- **dots get no images:** an event is text only, so a delivered walkthrough is seen only by opening the card. No
-  event fires before a change is submitted (test `observe::tests::a_thread_change_is_news_once_submitted`).
+- **dots get no images:** an event is text only, so a delivered walkthrough is seen on the thread's card in a Work
+  chat or a Chat, or in Studio. No event fires before a change is submitted (test
+  `observe::tests::a_thread_change_is_news_once_submitted`).
 
 ## Keeping the journey true
 

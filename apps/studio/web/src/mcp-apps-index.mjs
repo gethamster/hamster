@@ -241,8 +241,8 @@ export const JOURNEY = {
       { card: "thread/question" }, { card: "thread/delivered" }, { card: "thread/available" }, { card: "thread/pending" },
       { card: "thread/merged" }, NOT_RELEASED,
     ] },
-    { id: "dots", name: "dots", note: "MCP Events as text; in ChatGPT, a delivered or moved thread’s event names its card call, and a decision’s card opens on request",
-      test: "system_mcp/events/observe.rs a_delivered_thread_event_offers_its_card", cells: [
+    { id: "dots", name: "dots", note: "MCP Events as text; a decision’s card renders in a Work chat or a Chat",
+      test: "system_mcp/events/observe.rs journey_event_summaries_match_the_web_copy", cells: [
       { event: "discovery.updated progress" }, { event: "decision.requested requested" }, { event: "decision.requested accepted" },
       { event: "thread.updated started" }, { event: "thread.updated question" }, { event: "thread.updated completed" },
       { gap: "No event until the change is submitted", test: "system_mcp/events/observe.rs a_thread_change_is_news_once_submitted" },

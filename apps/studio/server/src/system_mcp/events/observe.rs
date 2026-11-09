@@ -545,21 +545,6 @@ pub fn describe(event: &str, change: &str, data: &mut Value, actor: uuid::Uuid) 
     }
 }
 
-/// For a connection with cards: a thread that delivered or whose change moved also gets
-/// `showWith`, the `show_thread` call for its card, the only place a chat shows its
-/// walkthrough images. The summary stays the message for the person and does not name the call.
-pub fn with_card(event: &str, change: &str, data: &mut Value) {
-    if event != super::THREAD_UPDATED
-        || !matches!(
-            change,
-            "completed" | "submitted" | "approved" | "merged" | "held"
-        )
-    {
-        return;
-    }
-    data["showWith"] = json!({"tool": "show_thread", "arguments": {"thread_id": data["threadId"]}});
-}
-
 /// Ends the message with the place to open the rest. A change uses its own Studio link;
 /// anything else uses the payload's. The link is Studio's, so it does not make `summary`
 /// untrusted on its own.
@@ -1480,39 +1465,6 @@ mod tests {
                 .unwrap()
                 .contains("source")
         );
-    }
-
-    /// On a connection with cards, a delivered thread, or one whose change moved, is shown on
-    /// its card; other changes, and decisions, keep their plain facts.
-    #[test]
-    fn a_delivered_thread_event_offers_its_card() {
-        let (me, thread) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        for change in ["completed", "submitted", "approved", "merged", "held"] {
-            let mut data = json!({"threadId": thread, "questions": []});
-            describe(super::super::THREAD_UPDATED, change, &mut data, me);
-            with_card(super::super::THREAD_UPDATED, change, &mut data);
-            assert_eq!(
-                data["showWith"],
-                json!({"tool":"show_thread","arguments":{"thread_id":thread}}),
-                "{change}"
-            );
-            assert!(
-                !data["summary"].as_str().unwrap().contains("showWith"),
-                "{change}"
-            );
-            assert_eq!(data["readWith"]["tool"], "read", "{change}");
-        }
-        for (event, change) in [
-            (super::super::THREAD_UPDATED, "progress"),
-            (super::super::THREAD_UPDATED, "failed"),
-            (super::super::DECISION_REQUESTED, "requested"),
-        ] {
-            let mut data = json!({"threadId": thread, "documentId": thread, "questions": []});
-            describe(event, change, &mut data, me);
-            let before = data.clone();
-            with_card(event, change, &mut data);
-            assert_eq!(data, before, "{event} {change}");
-        }
     }
 
     /// A thread whose change couldn't be read keeps the change it last recorded, so the
