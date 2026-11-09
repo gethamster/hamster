@@ -18,23 +18,51 @@
           "chat": [
             {
               "from": "person",
-              "text": "Invite marcus.rodriguez@tessera.dev as an admin."
+              "text": "Invite marcus.rodriguez@tessera.dev to Tessera as an admin."
             },
             {
               "from": "bot",
-              "text": "I can’t invite people from here. Use the dashboard’s Team page."
+              "text": "I’ll check how to invite them as an admin in Tessera."
+            },
+            {
+              "from": "bot",
+              "text": "The connection doesn’t expose invitations, so I’ll check the Studio’s member settings in my browser. This may take a few minutes."
+            },
+            {
+              "from": "bot",
+              "text": "I’m checking the invitation form and will pause before sending it."
+            },
+            {
+              "from": "bot",
+              "text": "The browser is signed out of Tessera, so no invitation has been prepared or sent. I’m checking the available sign-in options."
+            },
+            {
+              "from": "bot",
+              "text": "Sign in to continue with the invitation. Your password is stored encrypted and filled only when needed; I never see it."
             }
           ]
         },
         {
-          "missing": "Lena’s bot invites Marcus by email to the organization, the instance and the Tessera project."
+          "wireframe": {
+            "page": "Grok Bot",
+            "title": "Sign in to Tessera",
+            "elements": [
+              "Email or username",
+              "Password",
+              "☑ Securely save to Bot’s vault",
+              "Never shown to your Bot."
+            ],
+            "actions": [
+              "Submit"
+            ]
+          }
         }
       ],
-      "given": "Lena owns Tessera's organization and instance",
-      "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev as an admin\"",
-      "then": "within 60 seconds Marcus receives one invitation that grants organization, instance and Tessera project access",
-      "falsifier": "the bot can't invite, or the invitation needs a second admin step before Marcus can use Tessera",
-      "friction": "No bot can invite anyone; one invite tool should cover the organization, the instance and the project."
+      "given": "Lena owns Tessera’s organization and instance, and the browser Grok Bot uses is signed out of Tessera",
+      "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev to Tessera as an admin.\"",
+      "then": "Grok Bot says its connection doesn’t expose invitations, tries Tessera’s member settings in its own browser, finds it signed out and asks for Lena’s Tessera email and password, with nothing sent until she signs in; in the live run the tester declined, and Grok Bot answered \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\"",
+      "falsifier": "Grok Bot sends an invitation before Lena signs in, or says one was sent when none was",
+      "friction": "Grok Bot can't invite through its Hamster connection, so it falls back to Tessera's web page and asks for Lena's password in chat; an invite tool on the connection should cover the organization, the instance and the project."
     },
     {
       "title": "Invite Marcus to the organization",
