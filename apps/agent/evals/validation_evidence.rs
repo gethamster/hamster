@@ -125,6 +125,13 @@ async fn a_passing_run_records_command_exit_revision_and_environment() {
     assert_eq!(passed.command, ["sh", "-c", "echo ok"]);
     let revision = &passed.revisions[&workspace_key(&s)];
     assert_eq!(revision.commit.len(), 40);
+    let tree = std::process::Command::new("git")
+        .arg("-C")
+        .arg(s.workspace())
+        .args(["rev-parse", "HEAD^{tree}"])
+        .output()
+        .unwrap();
+    assert_eq!(revision.tree, String::from_utf8_lossy(&tree.stdout).trim());
     assert!(!revision.dirty);
     assert_eq!(
         passed.environment["toolchain"],

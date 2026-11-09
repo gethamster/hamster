@@ -37,6 +37,10 @@ pub struct Run {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub commit: String,
+    /// The commit's tree: its content, whatever history led to it. Empty in a record
+    /// stored before trees were recorded.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree: String,
     pub dirty: bool,
 }
 
@@ -96,8 +100,8 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Commit and tracked-file cleanliness (test caches and other untracked output
-/// do not count) of the workspace repository, or of each repository
+/// Commit, tree and tracked-file cleanliness (test caches and other untracked
+/// output do not count) of the workspace repository, or of each repository
 /// directly under it when the workspace holds several.
 pub fn revisions(workspace: &Path) -> BTreeMap<String, Revision> {
     let repositories: Vec<PathBuf> = if workspace.join(".git").exists() {
@@ -115,10 +119,18 @@ pub fn revisions(workspace: &Path) -> BTreeMap<String, Revision> {
         .into_iter()
         .filter_map(|repo| {
             let commit = git(&repo, &["rev-parse", "HEAD"])?.trim().to_owned();
+            let tree = git(&repo, &["rev-parse", "HEAD^{tree}"])?.trim().to_owned();
             let dirty = !git(&repo, &["status", "--porcelain", "--untracked-files=no"])?
                 .trim()
                 .is_empty();
-            Some((repo.display().to_string(), Revision { commit, dirty }))
+            Some((
+                repo.display().to_string(),
+                Revision {
+                    commit,
+                    tree,
+                    dirty,
+                },
+            ))
         })
         .collect()
 }
@@ -407,6 +419,14 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_revision_stored_before_trees_loads_and_reports_unchanged() {
+        let stored = json!({"commit": "a".repeat(40), "dirty": false});
+        let revision: Revision = serde_json::from_value(stored.clone()).unwrap();
+        assert!(revision.tree.is_empty());
+        assert_eq!(serde_json::to_value(&revision).unwrap(), stored);
     }
 
     #[test]
