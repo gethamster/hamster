@@ -147,15 +147,70 @@
         {
           "card": "search/results",
           "data": {
-            "decisions.1.standing": "accepted",
-            "decisions.1.proposedBy": null
+            "query": "Frankfurt cutover rollback",
+            "decisions": [
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000102",
+                "path": "decisions/02.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000102"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000103",
+                "path": "decisions/03.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step names its rollback before it runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000103"
+              },
+              {
+                "id": "7e55e7a0-5eed-4000-8000-000000000104",
+                "path": "decisions/04.md",
+                "title": "Cutover steps name their rollback",
+                "type": "Decision",
+                "standing": "accepted",
+                "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
+                "rationale": "",
+                "proposedBy": null,
+                "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000104"
+              }
+            ]
           }
+        },
+        {
+          "chat": [
+            {
+              "from": "bot",
+              "text": "**The rule on record: every cutover step names its rollback before it runs.** That’s an accepted decision, signed off by Lena today (Nov 9), with no rationale recorded."
+            },
+            {
+              "from": "bot",
+              "text": "Two things to know:\n- **Nothing Frankfurt-specific on rollback.** The decision is a general cutover rule, not a Frankfurt rollback plan. It doesn’t say what the rollback for any given step is, only that each step must name one before it runs.\n- **The related Frankfurt decision is about pacing.** An accepted decision says to hold EU-Frankfurt at the 25% step through Resolve week. A near-duplicate of it is still sitting as a proposal."
+            },
+            {
+              "from": "bot",
+              "text": "The rollback rule exists as four identically worded accepted records (prefixed [Claude], [Grok], [ChatGPT], and [Grok web r2]). I opened the [Claude] one in full; the others I only saw as search summaries."
+            },
+            {
+              "from": "bot",
+              "text": "Sources:\n- [Cutover steps name their rollback](<link>)\n- [Pause EU-Frankfurt rollout during Resolve week](<link>)\n- [Hold EU-Frankfurt at the 25% step through Resolve week](<link>) (proposed)"
+            }
+          ]
         }
       ],
-      "given": "the Frankfurt hold is accepted",
-      "when": "Priya asks Claude \"What did we decide about rollback for the Frankfurt cutover?\"",
-      "then": "her card lists the Frankfurt hold as accepted and the rollback rule, with no Discovery ask created",
-      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row"
+      "given": "the Frankfurt hold is accepted, and Priya's Claude has the Tessera connector with no tool allowed yet",
+      "when": "Priya asks Claude \"Use the Tessera connector. What did we decide about rollback for the Frankfurt cutover?\"",
+      "then": "once she allows Find decisions, her card \"Decisions about \"Frankfurt cutover rollback\"\" lists the rollback rule as Accepted guidance with Open in Studio, and Claude's answer gives the rule and says an accepted decision holds EU-Frankfurt at the 25% step through Resolve week",
+      "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
+      "friction": "Claude asks twice first (\"Claude wants to use Find decisions ...\" and then \"... Show decision ...\", each with Decline, Always allow and Allow once), the Frankfurt hold is only in Claude's text and never on the card, and the rule is listed once per bot that saved it."
     }
   ]
 }
