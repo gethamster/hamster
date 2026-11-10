@@ -1,6 +1,6 @@
 //! The owner adapter must export before the source main completes.
 use super::placement::{Authority, Placement};
-use super::sandbox_access::SandboxAccess;
+use super::sandbox_access::{SandboxAccess, source_export_command};
 use crate::openshell::{runtime::Runtime, wire};
 use std::{
     future::Future,
@@ -60,9 +60,7 @@ impl tonic::server::StreamingService<wire::Input> for Exec {
                 return Err(Status::invalid_argument("start missing"));
             };
             // A source command after quiescence would no longer be admitted.
-            if start.sandbox == "source"
-                && start.command.get(1).map(String::as_str) != Some("quiesce-export")
-            {
+            if start.sandbox == "source" && start.command != source_export_command() {
                 return Err(Status::failed_precondition("source main completed"));
             }
             let (sender, receiver) = tokio::sync::mpsc::channel(2);
@@ -150,13 +148,10 @@ async fn owner_transfer_quiesces_and_exports_in_one_source_rpc() {
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 3);
     assert_eq!(
-        (
-            calls[0].0.as_str(),
-            calls[0].1.as_str(),
-            calls[0].2[1].as_str()
-        ),
-        ("standard", "source", "quiesce-export")
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("standard", "source")
     );
+    assert_eq!(calls[0].2, source_export_command());
     assert_eq!(
         (
             calls[1].0.as_str(),

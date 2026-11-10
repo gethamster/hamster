@@ -267,6 +267,32 @@ fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wi
     }
 }
 
+/// Ends a legacy source's untracked launcher, then quiesces and exports it.
+///
+/// Sandboxes created before the owner wrapped their command in
+/// `kata-workspace run` run the delivery bootstrap directly beneath the sandbox
+/// supervisor (PID 1). Quiescence cannot track or stop that process, so it
+/// refuses every export and the workspace can never move to a new image. That
+/// bootstrap holds no workspace state (it waits for, or runs, the delivered
+/// agent), so end it in the same stream; wrapped sandboxes run it beneath
+/// `kata-workspace run` and are untouched.
+const SOURCE_EXPORT: &str = r#"for process in /proc/[0-9]*; do
+  [ "$(cut -d' ' -f4 "$process/stat" 2>/dev/null)" = 1 ] || continue
+  tr '\0' '\n' < "$process/cmdline" 2>/dev/null | grep -qx system-bootstrap || continue
+  pid=${process#/proc/}
+  kill "$pid" 2>/dev/null || continue
+  for _ in $(seq 50); do
+    state=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f1)
+    [ -z "$state" ] || [ "$state" = Z ] && break
+    sleep 0.1
+  done
+done
+exec /usr/local/bin/kata-workspace quiesce-export"#;
+
+pub(super) fn source_export_command() -> Vec<String> {
+    vec!["/bin/sh".into(), "-c".into(), SOURCE_EXPORT.into()]
+}
+
 #[cfg(test)]
 mod lifecycle_tests {
     #[test]
@@ -406,10 +432,7 @@ impl Placement for SandboxAccess {
                 source_id,
                 // Quiescence exits the canonical main holder. Keep the export
                 // in this same admitted stream before the source completes.
-                vec![
-                    "/usr/local/bin/kata-workspace".into(),
-                    "quiesce-export".into(),
-                ],
+                source_export_command(),
                 Vec::new(),
                 1024 * 1024 * 1024,
             )
@@ -875,5 +898,30 @@ impl SandboxAccess {
             }
         }
         bail!("sandbox command returned no exit status")
+    }
+}
+
+#[cfg(test)]
+mod legacy_export_tests {
+    use super::{SOURCE_EXPORT, source_export_command};
+
+    #[test]
+    fn a_legacy_launcher_is_ended_in_the_export_stream() {
+        let command = source_export_command();
+        assert_eq!(&command[..2], ["/bin/sh", "-c"]);
+        // Only the bootstrap directly beneath the sandbox supervisor is ended;
+        // wrapped sandboxes run it beneath `kata-workspace run`.
+        assert!(SOURCE_EXPORT.contains(r#"= 1 ] || continue"#));
+        assert!(SOURCE_EXPORT.contains("grep -qx system-bootstrap"));
+        assert!(
+            SOURCE_EXPORT
+                .trim_end()
+                .ends_with("exec /usr/local/bin/kata-workspace quiesce-export")
+        );
+        let syntax = std::process::Command::new("/bin/sh")
+            .args(["-n", "-c", SOURCE_EXPORT])
+            .status()
+            .expect("run sh");
+        assert!(syntax.success(), "export command must parse");
     }
 }

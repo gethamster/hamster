@@ -281,17 +281,22 @@ pub fn valid_name(name: &str) -> bool {
 /// The gateway's hint on a start refused because the sandbox is in an Error
 /// phase it only restarts after a stop (a failed main process restarts directly).
 const STOP_BEFORE_START: &str = "stop the sandbox before retrying start";
+/// A Podman sandbox whose main process completed keeps its container running, and
+/// the provider refuses to start it again until it is stopped.
+const ALREADY_RUNNING: &str = "Podman sandbox is already running generation";
 
 /// Whether the provider refused a start until the sandbox is stopped.
 pub fn start_needs_stop(error: &anyhow::Error) -> bool {
+    let message = format!("{error:#}");
     error
         .downcast_ref::<tonic::Status>()
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
-        && format!("{error:#}").contains(STOP_BEFORE_START)
+        && (message.contains(STOP_BEFORE_START) || message.contains(ALREADY_RUNNING))
 }
 
 /// Starts the exact recorded environment. A sandbox whose container exited into
-/// an Error phase is refused a start until it is stopped, so stop it, keeping its
+/// an Error phase, or whose main process completed while its Podman container
+/// still runs, is refused a start until it is stopped, so stop it, keeping its
 /// files, and start it again instead of retrying the refused start forever.
 pub async fn start(
     placement: &dyn Placement,
@@ -311,6 +316,24 @@ pub async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_completed_podman_sandbox_is_stopped_before_starting_again() {
+        let refused = |message: &str| {
+            crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(message.to_owned()),
+            )
+        };
+        assert!(start_needs_stop(&refused(
+            "start sandbox failed: Podman sandbox is already running generation \
+             c58fba43-69e0-40b9-9b70-72104ee52c9e: sandbox command exited 74: "
+        )));
+        assert!(start_needs_stop(&refused(
+            "sandbox must be Stopped to start (current phase: Error); stop the sandbox before retrying start"
+        )));
+        assert!(!start_needs_stop(&refused("sandbox is being deleted")));
+    }
 
     #[test]
     fn names_are_provider_safe() {
