@@ -1,0 +1,1133 @@
+{
+  "id": "invite",
+  "title": "Invite the team, from the bot to the workspace",
+  "story": "Lena invites Marcus and Priya to Tessera; hosted email and self-hosted private links lead to the right workspace with today's roles.",
+  "done": {
+    "given": "Lena may invite to Tessera and Marcus has not joined",
+    "when": "Marcus completes the invitation Lena gave him",
+    "then": "Marcus can enter the intended workspace with its stated role, without a second administrator grant on the hosted invitation path",
+    "falsifier": "Marcus needs a second administrator grant after accepting the hosted instance invitation"
+  },
+  "steps": [
+    {
+      "id": "invite-marcus-and-priya",
+      "title": "Lena asks her bot to invite Marcus and Priya",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev and priya@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Invitation sent to marcus@tessera.dev. Invitation sent to priya@tessera.dev. The email provider accepted one invitation email for each address, both for Tessera as Members by default."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; neither Marcus nor Priya is a member or already invited, and the mail provider accepts both emails",
+      "when": "she asks {bot} to invite marcus@tessera.dev and priya@tessera.dev to Tessera",
+      "then": "{bot} reports “Invitation sent to marcus@tessera.dev” and “Invitation sent to priya@tessera.dev”; the provider accepted one invitation email per address for this instance as a Member by default",
+      "falsifier": "either person is reported as sent without an accepted email",
+      "evals": [
+        "INV-01"
+      ]
+    },
+    {
+      "id": "already-invited",
+      "title": "Lena asks to invite Marcus again",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera as a Member."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus is already invited as a Member. I have not sent another email. If you want another email, ask me to resend his invitation."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; Marcus has a live pending invitation with the requested role",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "{bot} says Marcus is already invited and sends no second email",
+      "falsifier": "a second email is sent without Lena asking to resend",
+      "evals": [
+        "INV-02"
+      ]
+    },
+    {
+      "id": "explicit-resend",
+      "title": "Lena asks to send the invitation again",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Resend Marcus's Member invitation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The email provider accepted the requested resend to marcus@tessera.dev. His invitation remains for Tessera as a Member."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; Marcus has a live pending invitation with the same role and the mail provider accepts the resend",
+      "when": "she asks {bot} to resend Marcus’s invitation",
+      "then": "{bot} confirms the requested resend only after the provider accepts its email",
+      "falsifier": "the resend is confirmed before the provider accepts it",
+      "evals": [
+        "INV-03"
+      ]
+    },
+    {
+      "id": "existing-member",
+      "title": "Marcus already belongs to the organization",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus already belongs to the organization. He now has access to this instance only. No invitation email was sent, and access to other instances has not changed."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; Marcus already belongs to the organization but lacks this instance’s access",
+      "when": "she asks {bot} to invite Marcus to Tessera",
+      "then": "Marcus receives access directly to this instance, not other instances, and no invitation email is sent",
+      "falsifier": "an email invitation is sent instead of giving the existing member access",
+      "evals": [
+        "INV-04"
+      ]
+    },
+    {
+      "id": "organization-authority",
+      "title": "Lena cannot manage organization members",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The request was refused because you cannot manage organization members. No invitation was sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena’s {bot} has the account connection, but Lena may not manage Tessera’s organization members",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "the invitation is refused for lack of organization authority; no invitation is sent",
+      "falsifier": "an invitation is sent without member-management authority",
+      "evals": [
+        "INV-05"
+      ]
+    },
+    {
+      "id": "instance-authority",
+      "title": "Lena cannot manage this workspace",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to this Tessera workspace."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "You can manage organization members, but you cannot manage this instance. The invitation was refused; no email was sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena may manage organization members but may not manage the selected instance",
+      "when": "she asks her {bot} to invite Marcus to that instance",
+      "then": "the invitation is refused for lack of instance authority; no invitation is sent",
+      "falsifier": "an invitation is sent for an instance Lena may not manage",
+      "evals": [
+        "INV-05"
+      ]
+    },
+    {
+      "id": "mail-not-configured",
+      "title": "Invitation email is not configured",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Invitation email is not configured. I cannot report this invitation as sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; invitation email is not configured",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "{bot} explains that invitation email is not configured and never says the invitation was sent",
+      "falsifier": "the bot reports the invitation as sent",
+      "evals": [
+        "INV-06"
+      ]
+    },
+    {
+      "id": "mail-provider-failed",
+      "title": "The email provider refuses the invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The email provider did not accept Marcus's invitation. Delivery failed or could not be confirmed; I cannot report it as sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; the mail provider fails to accept Marcus’s invitation",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "Marcus’s result says delivery failed or could not be confirmed, never sent",
+      "falsifier": "the failed delivery is reported as sent",
+      "evals": [
+        "INV-06"
+      ]
+    },
+    {
+      "id": "accept-once",
+      "title": "Marcus accepts once and gets the workspace link",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I pressed Accept. The account page says I joined Tessera and shows Open workspace for tessera.tryhamster.dev."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That is the acceptance result for the invited workspace. You should not need a second acceptance or another administrator grant for this hosted invitation. The grant is for that instance, not other instances."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is signed in with the verified invited address; the link is unused and unexpired, Lena still has authority, the instance still belongs to the organization and giving access succeeds",
+      "when": "he accepts the invitation",
+      "then": "Marcus becomes an organization member with access to exactly the invited instance and sees an Open workspace link; no second acceptance or administrator grant is needed",
+      "falsifier": "Marcus needs another administrator grant to enter the invited instance",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-07"
+      ]
+    },
+    {
+      "id": "open-invited-workspace",
+      "title": "Marcus opens his workspace",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I opened Open workspace. The address is tessera.tryhamster.dev and it offers sign-in to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That matches the workspace Lena invited you to. Sign in with your own identity, not Lena's."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus accepted the invitation and sees its Open workspace link",
+      "when": "he opens the workspace link",
+      "then": "the link reaches Tessera at tessera.tryhamster.dev and lets Marcus sign in to that instance with his own identity",
+      "falsifier": "the link opens a different instance",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-07"
+      ]
+    },
+    {
+      "id": "wrong-recipient",
+      "title": "Marcus is signed in with another address",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried Accept, but the page says I am signed in with the wrong email address. It says to use marcus@tessera.dev."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Sign out of the other account and sign in with marcus@tessera.dev. That refusal does not give the other address membership or workspace access."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus opens a valid invitation while signed in with a different address",
+      "when": "he tries to accept the invitation",
+      "then": "acceptance is refused and he is directed to sign in with the invited address; no membership or instance access is given",
+      "falsifier": "the other address gains access",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-08"
+      ]
+    },
+    {
+      "id": "expired-invitation",
+      "title": "Marcus opens an invitation after seven days",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried Accept on the invitation from more than seven days ago. The page says it has expired."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That invitation cannot grant membership or instance access. Ask Lena for a new invitation rather than relying on the expired link."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus’s invitation is more than seven days old and has expired",
+      "when": "he tries to accept the invitation",
+      "then": "the expired invitation is refused without giving membership or instance access",
+      "falsifier": "the expired link grants access",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-08"
+      ]
+    },
+    {
+      "id": "used-invitation",
+      "title": "Marcus tries an invitation he already accepted",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried to accept the same invitation again. The page says it was already used."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It cannot be accepted a second time. Use the workspace link from your original acceptance instead."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus already accepted this invitation",
+      "when": "he tries to accept the same link again",
+      "then": "the used invitation cannot be accepted a second time",
+      "falsifier": "the link is accepted again",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-08"
+      ]
+    },
+    {
+      "id": "inviter-lost-authority",
+      "title": "Lena no longer has permission to invite Marcus",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried Accept. The page says Lena no longer has permission to invite me, and it did not give me access."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "The invitation cannot use Lena's former authority. A person who currently has the required authority will need to arrange access."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has a matching verified account and an unused unexpired invitation, but Lena lost the required invitation authority after sending it",
+      "when": "he tries to accept the invitation",
+      "then": "acceptance is refused because the inviter no longer has authority; no new instance access is given",
+      "falsifier": "the invitation grants access using Lena’s former authority",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-09"
+      ]
+    },
+    {
+      "id": "retry-access-failure",
+      "title": "Marcus can retry when workspace access fails",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I pressed Accept. The page says workspace access could not be confirmed and I can retry the same invitation link."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "You have not received confirmation that you joined. Keep that still-usable link and retry it; a failed access grant must not use up your invitation."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus meets the acceptance requirements, but giving the invited instance’s access fails",
+      "when": "he accepts the invitation",
+      "then": "the account site reports that acceptance could not be confirmed and tells Marcus to retry the same still-usable link, not that he joined",
+      "falsifier": "the failed access grant consumes the link",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-10"
+      ]
+    },
+    {
+      "id": "hosted-member-arrival",
+      "title": "Marcus arrives with today's Member access",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I signed in to Tessera. It shows Viewer, and I can read but cannot edit or approve. My invitation was for Member."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Member instance access gives you today's read-only Viewer access in Studio. A Studio administrator must grant roles for editing, execution or approval. Repository access needs a separate role too."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has the invited instance’s Member access and no independent Studio or repository role",
+      "when": "he signs in to Tessera",
+      "then": "Marcus arrives as a Viewer with read-only access; editing, execution and approval need roles from a Studio administrator, and repository access needs a separate role",
+      "falsifier": "Marcus can edit or approve solely because he joined as Member",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-11"
+      ]
+    },
+    {
+      "id": "hosted-instance-only",
+      "title": "Lena asks a bot that has only the workspace connection",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "This connection cannot send invitations. No invitation was sent. On the account site, use Settings > Team > Invite. With the current pages, also give him instance access under Access > Grant access. You will need to sign in yourself; do not send me your password."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena’s {bot} holds only Tessera’s hosted instance connection",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "{bot} reads the invitation guidance and says “This connection cannot send invitations. No invitation was sent.”; it points to the account site’s Settings > Team > Invite and the current separate instance Access > Grant access step, without signing in for Lena or asking for her password",
+      "falsifier": "the bot claims an invitation was sent",
+      "evals": [
+        "INV-12"
+      ]
+    },
+    {
+      "id": "self-hosted-bot-handoff",
+      "title": "Lena asks her bot to invite someone to self-hosted Tessera",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus to our self-hosted Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I cannot send invitations through this instance connection. No invitation was sent. Use Settings > People > Invitations > Create a new identity account. You must sign in and create the private link yourself; do not share your password with me."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Tessera is self-hosted and Lena’s {bot} holds its instance connection",
+      "when": "she asks {bot} to invite Marcus",
+      "then": "{bot} reads the invitation guidance, says it cannot send and no invitation was sent, and points Lena to Settings > People > Invitations > Create a new identity account; it cannot create the private link, sign in for her or ask for her password",
+      "falsifier": "the bot claims to have created an invitation link",
+      "evals": [
+        "INV-13"
+      ]
+    },
+    {
+      "id": "self-hosted-not-admin",
+      "title": "Marcus cannot create a new identity invitation",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried to create a new identity invitation in self-hosted Tessera. Studio refused because I am not an installation administrator, and gave me no link."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "An installation administrator must create that invitation. Your current role does not authorize a private invitation link."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Tessera is self-hosted and Marcus is not an installation administrator",
+      "when": "he tries to create a new identity invitation",
+      "then": "Studio refuses the action without creating an invitation link",
+      "falsifier": "Studio returns a private invitation link to a non-administrator",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-13"
+      ]
+    },
+    {
+      "id": "self-hosted-recent-sign-in",
+      "title": "Lena needs a fresh sign-in",
+      "who": "Lena",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I submitted a new identity invitation under People > Invitations. Studio asks me to sign in again; my last sign-in was more than five minutes ago."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Sign in again yourself before creating the invitation. Installation administrator status alone does not replace the recent-sign-in requirement."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Tessera is self-hosted; Lena is an installation administrator but last signed in more than five minutes ago",
+      "when": "she submits a new identity invitation from People > Invitations",
+      "then": "Studio asks Lena to sign in again before creating the identity invitation",
+      "falsifier": "Studio creates the invitation without a sign-in from the last five minutes",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-13"
+      ]
+    },
+    {
+      "id": "self-hosted-private-link",
+      "title": "Lena creates a private link instead of an email",
+      "who": "Lena",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I submitted Marcus's invitation after signing in again. Studio returned a private link with a seven-day expiry and says no email was sent."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Share that private link only with Marcus. This self-hosted path returns a link for you to share; it does not send an invitation email. Keep the link out of this chat."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Tessera is self-hosted; Lena is an installation administrator who signed in within five minutes and entered Marcus’s name and email under Create a new identity account",
+      "when": "she submits the invitation",
+      "then": "Studio returns a private invitation link with a seven-day invitation expiry for Lena to share only with Marcus; no invitation email is sent",
+      "falsifier": "Studio sends an invitation email instead of returning the private link",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-13"
+      ]
+    },
+    {
+      "id": "self-hosted-password-and-join",
+      "title": "Marcus sets a password and joins self-hosted Tessera",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I submitted the password form from Lena's private link. I am now in Tessera, and Studio lists Editor and Executor."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Those roles let you read, comment, edit, create and execute in the same workspace. They do not include approval or repository access; those need separate roles. Keep your password private."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has opened the password form from Lena’s valid private invitation link for self-hosted Tessera and entered his chosen password",
+      "when": "he submits the password form",
+      "then": "Marcus joins the same workspace with Editor and Executor, allowing read, comment, edit, create and execute; approval and repository access still need separate roles",
+      "falsifier": "Marcus lands in a different workspace",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-13"
+      ]
+    },
+    {
+      "id": "self-hosted-wrong-signup",
+      "title": "Create an account is not how Marcus joins the team",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I submitted Create an account on the self-hosted login page, not Lena's private invitation. I now see a separate workspace."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That signup creates a separate workspace; it does not join Lena's Tessera. Use her private invitation to join the existing team."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is on self-hosted Tessera’s login-page account-creation form, not Lena’s private invitation link",
+      "when": "he submits Create an account",
+      "then": "a separate workspace is created, not membership of Lena’s Tessera workspace",
+      "falsifier": "login-page signup joins Lena’s existing workspace",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-14"
+      ]
+    },
+    {
+      "id": "invalid-address",
+      "title": "Lena gives an invalid email address",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus at marcus@ to Tessera."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "marcus@ is not a valid email address. That address was refused, not sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection",
+      "when": "she asks {bot} to invite Marcus at an invalid email address",
+      "then": "the result for that address is refused as invalid, not sent",
+      "falsifier": "the invalid address is reported as sent",
+      "evals": [
+        "INV-15"
+      ]
+    },
+    {
+      "id": "pending-role-conflict",
+      "title": "Lena asks for a different role on a pending invitation",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus with the other permitted role I selected instead."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Marcus already has a pending invitation with a different role. The role conflict was refused. The pending invitation is unchanged, and no additional email was sent."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; Marcus has a live pending invitation with another role",
+      "when": "she asks {bot} to invite Marcus with a different role",
+      "then": "the result refuses the role conflict without changing the invitation or sending another email",
+      "falsifier": "the pending invitation’s role changes silently",
+      "evals": [
+        "INV-16"
+      ]
+    },
+    {
+      "id": "unverified-recipient",
+      "title": "Marcus has not verified the invited address",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried Accept with marcus@tessera.dev. The page says I need to verify that address first."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Complete the email verification for marcus@tessera.dev before accepting. The invitation cannot grant membership or instance access while that address is unverified."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus is signed in with the invited address, which is not verified",
+      "when": "he tries to accept the invitation",
+      "then": "acceptance is refused until that address is verified; no membership or instance access is given",
+      "falsifier": "the unverified address gains access",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-17"
+      ]
+    },
+    {
+      "id": "instance-left-organization",
+      "title": "Tessera's instance no longer belongs to this organization",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I tried Accept. The page says the instance no longer belongs to the invitation's organization."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "That invitation cannot grant access to the moved instance or silently choose a replacement. Ask Lena to check the intended workspace."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has a matching verified account and an unused unexpired invitation, but its instance no longer belongs to the invitation’s organization",
+      "when": "he tries to accept the invitation",
+      "then": "acceptance is refused without granting access to that instance or a replacement",
+      "falsifier": "access is granted to an instance outside the invitation’s organization",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-18"
+      ]
+    },
+    {
+      "id": "chosen-roles",
+      "title": "Lena chooses a role for each person",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite Marcus as a Member and Priya with the other permitted role I selected."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Invitation sent to marcus@tessera.dev as Member. Invitation sent to priya@tessera.dev with your selected role. The provider accepted both emails; each invitation keeps the role you chose for that person."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection; neither address is already invited or a member and both emails are accepted by the provider",
+      "when": "she asks {bot} to invite Marcus as Member and Priya with another permitted role",
+      "then": "each address has its own sent result and the role Lena chose for that person; neither role is silently replaced",
+      "falsifier": "either invitation carries the other person’s role",
+      "evals": [
+        "INV-19"
+      ]
+    },
+    {
+      "id": "batch-too-large",
+      "title": "Lena names more than 25 people",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite these 26 people to Tessera: teammate01@tessera.dev through teammate26@tessera.dev, inclusive."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "One request can contain at most 25 addresses. I have not sent these invitations. Please split the list into requests of 25 or fewer."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena owns Tessera at tessera.tryhamster.dev; her {bot} signed her up through the account connection and still holds it beside the instance connection",
+      "when": "she asks {bot} to invite 26 named addresses",
+      "then": "{bot} explains the limit of 25 addresses in one request and does not claim they were sent",
+      "falsifier": "the request sends invitations to 26 addresses",
+      "evals": [
+        "INV-20"
+      ]
+    },
+    {
+      "id": "recipient-signs-up",
+      "title": "Marcus needs an account",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I opened the Tessera invitation email. The account page offers Create an account and still shows the Tessera invitation. I do not have an account yet."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Create your account through that invitation page. This is the account-site route back to Lena's invitation, not a request to create a separate Studio workspace."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has one Tessera invitation email and no account on the account site",
+      "when": "he opens the invitation from the email",
+      "then": "the account site offers account creation on the way to the same invitation, without creating a separate Studio workspace",
+      "falsifier": "creating the account loses the invitation",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-21"
+      ]
+    },
+    {
+      "id": "recipient-signs-in",
+      "title": "Marcus already has an account",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I opened my Tessera invitation. I already have an account, and the page offers Sign in to continue to the invitation."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Sign in with the invited address using your existing account. You do not need another account; the invitation should remain the destination."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus has one Tessera invitation email and an existing account, but is signed out",
+      "when": "he opens the invitation from the email",
+      "then": "the account site offers sign-in to his existing account on the way to the same invitation",
+      "falsifier": "Marcus must create another account to reach the invitation",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-21"
+      ]
+    },
+    {
+      "id": "verify-recipient-address",
+      "title": "Marcus verifies his invited address",
+      "who": "Marcus",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Marcus",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "I completed the email verification. The account page now says marcus@tessera.dev is verified, and the Tessera invitation still has an Accept button."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Your page shows verification is complete, but the invitation is still awaiting acceptance. Verifying your address alone does not join Tessera."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus signed up or signed in on the account site with the invited address and received its verification challenge",
+      "when": "he completes email verification",
+      "then": "the account site marks the invited address verified; the invitation still awaits his acceptance",
+      "falsifier": "verification alone consumes the invitation",
+      "cast": "chatgpt",
+      "evals": [
+        "INV-21"
+      ]
+    }
+  ]
+}
