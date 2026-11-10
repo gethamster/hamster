@@ -718,9 +718,69 @@ async fn upstream_evidence(state: &AppState, job: &Job) -> AppResult<Value> {
         } else {
             Value::Null
         };
-        return Ok(json!({"incident":incident,"metric":metric}));
+        let mut evidence = json!({"incident":incident,"metric":metric});
+        if let Some(errors) = incident_errors(&value["evidence"]["fleet"]) {
+            evidence["error_diagnostics"] = errors;
+        }
+        return Ok(evidence);
     }
     metric_evidence(&client, &backend, &tenant, &job.reference).await
+}
+
+fn incident_errors(fleet: &Value) -> Option<Value> {
+    const MAX_ERRORS: usize = 6;
+    const ERROR_BYTES: usize = 7_000;
+    let errors = fleet["errors"].as_array()?;
+    let mut bytes = 0;
+    let items: Vec<_> = errors
+        .iter()
+        .take(MAX_ERRORS)
+        .map(|error| {
+            let mut item = serde_json::Map::new();
+            for (key, limit) in [
+                ("component", 64),
+                ("operation", 128),
+                ("error_code", 128),
+                ("error_type", 128),
+                ("message", 384),
+                ("stacktrace", 512),
+                ("release", 100),
+                ("track", 64),
+                ("first_seen", 40),
+                ("last_seen", 40),
+            ] {
+                if let Some(value) = error[key].as_str() {
+                    let sanitized = crate::platform_telemetry::sanitize_error(value, limit);
+                    if !sanitized.is_empty() {
+                        item.insert(key.to_owned(), json!(sanitized));
+                    }
+                }
+            }
+            for (key, lengths) in [
+                ("fingerprint", &[64][..]),
+                ("trace_id", &[32][..]),
+                ("source_revision", &[40, 64][..]),
+            ] {
+                if let Some(value) = error[key].as_str().filter(|value| {
+                    lengths.contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_hexdigit())
+                }) {
+                    item.insert(key.to_owned(), json!(value));
+                }
+            }
+            if let Some(count) = error["count"].as_u64() {
+                item.insert("count".into(), json!(count));
+            }
+            Value::Object(item)
+        })
+        .take_while(|item| {
+            bytes += item.to_string().len() + 1;
+            bytes <= ERROR_BYTES
+        })
+        .collect();
+    Some(json!({
+        "items": items,
+        "partial": items.len() < errors.len() || fleet["errors_truncated"].as_bool() == Some(true),
+    }))
 }
 
 async fn metric_evidence(
@@ -798,7 +858,7 @@ pub(super) fn analysis_input(kind: &str, evidence: Value) -> Value {
 
 fn instructions(kind: &str, reference: &Value, evidence: &Value) -> String {
     let boundary = if reference["fleet"].is_object() {
-        " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target."
+        " Foundry is the repair workspace. The aggregate describes reporting installations. Use the affected track and verified release evidence to identify the release target. Use the error diagnostics when present and cite relevant source revisions, releases, and trace IDs in the observations."
     } else {
         ""
     };
