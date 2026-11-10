@@ -278,6 +278,46 @@ Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updat
 `restored`, `forgotten`, …) and a `citation`. Studio also consolidates what the person says in
 their private conversations in the background; that needs nothing from you.
 
+## invitations
+
+When the person asks to invite a teammate, read the invitation handoff for this
+installation. This path only gives guidance: it does not create or send an invitation,
+change membership, or start a Discovery ask.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available human handoff. Nothing is sent or changed. |
+
+This connection cannot send invitations. No invitation was sent.
+
+Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+
+The read returns the applicable steps below. `{studioOrigin}` is this installation's
+public Studio origin; `{accountOrigin}` is its public account-site origin, never a
+private API origin. Hosted guidance links the account-site origin, not a guessed
+account or instance page. If its address is unavailable, the guidance names the
+account site without a link and returns `accountSiteNote`:
+"This instance has not supplied the account site's address."
+
+Local:
+
+1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
+2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
+3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.
+4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
+5. Do not use Create an account on the login page to join this team. It creates a separate workspace.
+
+Hosted (federation tenant or hosted dedicated identity):
+
+1. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
+2. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
+3. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
+4. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
+5. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+
+Mutation verbs, including `create invitations`, are refused with
+`method_not_allowed`; follow the recovery to `read invitations`.
+
 ## help
 
 What this connection's client needs to hear from Studio while work runs: when a thread or

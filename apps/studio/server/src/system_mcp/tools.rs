@@ -414,6 +414,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("help.get", object(json!({}), &[])),
+        ("invitations.help", object(json!({}), &[])),
         ("source.get", object(json!({}), &[])),
         (
             crate::system_mcp::source::LIST_OPERATION,
