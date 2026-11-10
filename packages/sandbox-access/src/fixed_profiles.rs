@@ -25,11 +25,11 @@ use tonic::transport::Channel;
 /// imports exactly the profiles of its own System commit.
 const FILES: [(&str, &str); 2] = [
     (
-        "github-user",
+        system_github_authority::USER_PROVIDER_TYPE,
         include_str!("../../../apps/studio/server/examples/thread-minion/github-user.profile.yaml"),
     ),
     (
-        "github-installation",
+        system_github_authority::REPO_PROVIDER_TYPE,
         include_str!(
             "../../../apps/studio/server/examples/thread-minion/github-installation.profile.yaml"
         ),

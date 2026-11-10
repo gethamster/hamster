@@ -122,10 +122,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A revoked Our Git connection does not activate the dormant GitHub selection.
     assert!(project_sources(&pool, project).await?.is_empty());
     assert_eq!(replace(vec![]).await?.0["repositoryIds"], json!([]));
-    assert_eq!(
-        project_sources(&pool, project).await?[0].binding.provider,
-        Provider::Github
-    );
+    let github = &project_sources(&pool, project).await?[0];
+    assert_eq!(github.binding.provider, Provider::Github);
+    // Its binder never linked GitHub: the repository waits, and nothing reads it.
+    assert_eq!(github.tip().await?, None);
 
     sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
         .bind(project)

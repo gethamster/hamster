@@ -1,0 +1,405 @@
+//! A fake GitHub for every test of the App's rules, in this crate, Studio and
+//! sandbox access. It answers as GitHub does where the rules depend on it:
+//! a token covers only the repositories it was minted for, and a permission is
+//! answered per (repository, login).
+//!
+//! - The OAuth exchange turns code `C` into user token `ghu_C` for login `C`,
+//!   and requires [`CLIENT_SECRET`].
+//! - Installations 7, 8 and 9 grant repositories 2 `acme/two` and 3
+//!   `acme/three`; 9 belongs to another App (id 2). For a user token, GitHub
+//!   lists in 7 and 9 each repository with the user's own permission, so
+//!   `two-only` reaches only `acme/two`; in 8 everyone only reads.
+//! - Each minted token is distinct (`ghs_<n>`), lists the repositories it
+//!   covers, and gets 404 for any other repository. A branch's head commit is
+//!   the repository id padded to 40 digits. A mint naming a repository
+//!   the installation does not grant is refused whole (422), as GitHub does;
+//!   [`GitHub::leave`] takes a repository out of the installations.
+//!   Installation 4 refuses every mint, and the App is out of rate limit for
+//!   mints in 6 (403 with `x-ratelimit-remaining: 0`), 3 (429) and 10 (403
+//!   with `retry-after`), each as GitHub answers it.
+//!   [`GitHub::fail_listing`] makes one installation's per-user listing 502.
+//!   Installation 404 is gone: GitHub answers 404 for it.
+//! - Users, by login (each with its own id, [`user_id`]): `writer` and `admin`
+//!   push everywhere, `reader` reads, `stranger` is no collaborator, `two-only`
+//!   pushes to `acme/two` only, `imposter` is answered with another account's
+//!   id, `flaky` (502), `limited` (429), `forbidden` (403). Any other login is
+//!   no GitHub user (404). [`GitHub::answer`] overrides one login everywhere,
+//!   and [`GitHub::rename`] gives an account a new login.
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+pub const CLIENT_ID: &str = "Iv1.fixture";
+pub const CLIENT_SECRET: &str = "fixture-secret";
+/// `writer`'s GitHub id.
+pub const USER_ID: u64 = 10;
+
+const USERS: [&str; 10] = [
+    "writer",
+    "admin",
+    "reader",
+    "stranger",
+    "two-only",
+    "imposter",
+    "flaky",
+    "limited",
+    "forbidden",
+    "nobody",
+];
+const REPOSITORIES: [(u64, &str); 2] = [(2, "acme/two"), (3, "acme/three")];
+
+/// The fake's GitHub id for a login: `writer` is [`USER_ID`], the others follow.
+pub fn user_id(login: &str) -> u64 {
+    USERS
+        .iter()
+        .position(|user| *user == login)
+        .map_or(99, |index| USER_ID + index as u64)
+}
+
+/// One request the fake saw.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub body: Value,
+}
+
+#[derive(Default)]
+struct Fake {
+    answers: HashMap<String, String>,
+    /// Current login by GitHub id, where it differs from the original.
+    renamed: HashMap<u64, String>,
+    /// The repositories each minted token covers.
+    tokens: HashMap<String, Vec<u64>>,
+    /// Repositories no longer granted to any installation.
+    gone: Vec<u64>,
+    /// Installations whose per-user repository listing answers 502.
+    failing: Vec<u64>,
+    calls: Vec<Call>,
+}
+
+#[derive(Clone, Default)]
+pub struct GitHub {
+    fake: Arc<Mutex<Fake>>,
+}
+
+impl GitHub {
+    /// Serve a fake GitHub on a loopback port; answers its base URL.
+    pub async fn serve() -> std::io::Result<(Self, String)> {
+        let github = Self::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let router = Router::new()
+            .route("/{*path}", any(reply))
+            .with_state(github.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Ok((github, url))
+    }
+
+    /// Answer `login`'s permission checks everywhere with a permission or a status code.
+    pub fn answer(&self, login: &str, permission: &str) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.answers.insert(login.into(), permission.into());
+        }
+    }
+
+    /// The account first known as `old` is now `new`; `old` no longer exists.
+    pub fn rename(&self, old: &str, new: &str) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.renamed.insert(user_id(old), new.into());
+        }
+    }
+
+    /// Take a repository out of every installation.
+    pub fn leave(&self, repository: u64) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.gone.push(repository);
+        }
+    }
+
+    /// Make `installation`'s listing for a user token answer 502.
+    pub fn fail_listing(&self, installation: u64) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.failing.push(installation);
+        }
+    }
+
+    /// Requests with this method whose path ends with `suffix`.
+    pub fn calls(&self, method: &str, suffix: &str) -> Vec<Call> {
+        self.fake
+            .lock()
+            .map(|fake| {
+                fake.calls
+                    .iter()
+                    .filter(|call| call.method == method && call.path.ends_with(suffix))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The repositories each `access_tokens` request named, in order: tokens
+    /// handed out, tokens minted only to check, and refused requests alike.
+    pub fn minted(&self) -> Vec<Vec<u64>> {
+        self.calls("POST", "/access_tokens")
+            .into_iter()
+            .map(|call| {
+                call.body["repository_ids"]
+                    .as_array()
+                    .map(|ids| ids.iter().filter_map(Value::as_u64).collect())
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+}
+
+fn installation(id: u64) -> Response {
+    let app_id = if id == 9 { 2 } else { 1 };
+    Json(json!({
+        "id": id, "app_id": app_id,
+        "account": {"login": format!("owner-{id}"), "type": "Organization"},
+        "permissions": {"contents": "write", "metadata": "read", "pull_requests": "write", "checks": "read"}
+    }))
+    .into_response()
+}
+
+fn repository(id: u64, name: &str) -> Value {
+    json!({"id": id, "full_name": name, "default_branch": "main", "private": true})
+}
+
+/// The login an account has now, and its id; None if no such user.
+fn account(fake: &Fake, login: &str) -> Option<(String, u64)> {
+    if let Some((id, current)) = fake.renamed.iter().find(|(_, current)| *current == login) {
+        return Some((current.clone(), *id));
+    }
+    let id = user_id(login);
+    (id != 99 && !fake.renamed.contains_key(&id) && login != "nobody")
+        .then(|| (login.to_owned(), id))
+}
+
+/// The original login's permission on a repository, or a status code.
+fn permission(fake: &Fake, original: &str, repository: &str) -> String {
+    if let Some(answer) = fake.answers.get(original) {
+        return answer.clone();
+    }
+    match original {
+        "writer" | "imposter" => "write",
+        "admin" => "admin",
+        "reader" => "read",
+        "two-only" if repository == "acme/two" => "write",
+        "flaky" => "502",
+        "limited" => "429",
+        "forbidden" => "403",
+        _ => "none",
+    }
+    .into()
+}
+
+async fn reply(
+    State(github): State<GitHub>,
+    method: Method,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    let form: HashMap<String, String> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let json_body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let bearer = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default()
+        .to_owned();
+    let Ok(mut fake) = github.fake.lock() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    fake.calls.push(Call {
+        method: method.to_string(),
+        path: path.clone(),
+        body: json_body.clone(),
+    });
+    let granted: Vec<(u64, &str)> = REPOSITORIES
+        .iter()
+        .copied()
+        .filter(|(id, _)| !fake.gone.contains(id))
+        .collect();
+    let covers = |fake: &Fake, id: u64| {
+        fake.tokens
+            .get(&bearer)
+            .is_some_and(|covered| covered.contains(&id))
+    };
+    match (method.as_str(), path.as_str()) {
+        ("POST", "login/oauth/access_token") => {
+            if form.get("client_secret").map(String::as_str) != Some(CLIENT_SECRET) {
+                return Json(json!({"error": "incorrect_client_credentials"})).into_response();
+            }
+            let code = form.get("code").cloned().unwrap_or_default();
+            Json(json!({"access_token": format!("ghu_{code}"), "refresh_token": "ghr_fixture", "expires_in": 28800}))
+                .into_response()
+        }
+        ("GET", "user") => {
+            let login = bearer.strip_prefix("ghu_").unwrap_or_default();
+            Json(json!({"id": user_id(login), "login": login})).into_response()
+        }
+        ("GET", p) if p.starts_with("user/") && !p.starts_with("user/installations") => {
+            let id: u64 = p.trim_start_matches("user/").parse().unwrap_or(0);
+            let original = USERS.iter().find(|user| user_id(user) == id);
+            match original {
+                Some(original) if *original != "nobody" => {
+                    let login = fake.renamed.get(&id).cloned().unwrap_or((*original).into());
+                    Json(json!({"id": id, "login": login})).into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        ("GET", "user/installations") => {
+            Json(json!({"installations": [{"id": 7}, {"id": 8}, {"id": 9}]})).into_response()
+        }
+        ("GET", p) if p.starts_with("user/installations/") => {
+            let id = p.split('/').nth(2).unwrap_or_default();
+            if !matches!(id, "7" | "8" | "9") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let login = bearer.strip_prefix("ghu_").unwrap_or_default();
+            if id.parse::<u64>().is_ok_and(|id| fake.failing.contains(&id)) {
+                return StatusCode::BAD_GATEWAY.into_response();
+            }
+            let listed: Vec<Value> = granted
+                .iter()
+                .filter_map(|(repository, name)| {
+                    let permission = permission(&fake, login, name);
+                    let push = id != "8" && matches!(permission.as_str(), "write" | "admin");
+                    let pull = push || permission == "read" || id == "8";
+                    pull.then(|| json!({"id": repository, "full_name": name, "permissions": {"pull": true, "push": push}}))
+                })
+                .collect();
+            Json(json!({"repositories": listed})).into_response()
+        }
+        ("GET", p) if p.starts_with("app/installations/") => p
+            .trim_start_matches("app/installations/")
+            .parse()
+            .ok()
+            .filter(|id| *id != 404)
+            .map_or_else(|| StatusCode::NOT_FOUND.into_response(), installation),
+        // Installation 4 refuses every mint; 6, 3 and 10 are out of rate limit,
+        // each as GitHub can say it.
+        ("POST", "app/installations/4/access_tokens") => StatusCode::FORBIDDEN.into_response(),
+        ("POST", "app/installations/6/access_tokens") => (
+            StatusCode::FORBIDDEN,
+            [("x-ratelimit-remaining", "0")],
+            Json(json!({"message": "API rate limit exceeded"})),
+        )
+            .into_response(),
+        ("POST", "app/installations/3/access_tokens") => {
+            StatusCode::TOO_MANY_REQUESTS.into_response()
+        }
+        ("POST", "app/installations/10/access_tokens") => (
+            StatusCode::FORBIDDEN,
+            [("retry-after", "60")],
+            Json(json!({"message": "You have exceeded a secondary rate limit."})),
+        )
+            .into_response(),
+        ("POST", p) if p.ends_with("/access_tokens") => {
+            let requested: Option<Vec<u64>> = json_body["repository_ids"]
+                .as_array()
+                .map(|ids| ids.iter().filter_map(Value::as_u64).collect());
+            let covered: Vec<u64> = match &requested {
+                Some(ids) => {
+                    if ids
+                        .iter()
+                        .any(|id| !granted.iter().any(|(known, _)| known == id))
+                    {
+                        return (
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            Json(json!({"message": "There is at least one repository that does not exist or is not accessible to the parent installation.", "status": "422"})),
+                        )
+                            .into_response();
+                    }
+                    ids.clone()
+                }
+                None => granted.iter().map(|(id, _)| *id).collect(),
+            };
+            let token = format!("ghs_{}", fake.tokens.len() + 1);
+            fake.tokens.insert(token.clone(), covered.clone());
+            let mut answer = json!({"token": token, "expires_at": "2099-01-01T00:00:00Z"});
+            if requested.is_some() {
+                answer["repositories"] = REPOSITORIES
+                    .iter()
+                    .filter(|(id, _)| covered.contains(id))
+                    .map(|(id, name)| repository(*id, name))
+                    .collect();
+            }
+            (StatusCode::CREATED, Json(answer)).into_response()
+        }
+        ("DELETE", "installation/token") => {
+            fake.tokens.remove(&bearer);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        ("GET", "installation/repositories") => {
+            let listed: Vec<Value> = granted
+                .iter()
+                .filter(|(id, _)| covers(&fake, *id))
+                .map(|(id, name)| repository(*id, name))
+                .collect();
+            Json(json!({"repositories": listed})).into_response()
+        }
+        // A branch's head commit, for a token that covers the repository.
+        ("GET", p) if p.starts_with("repos/") && p.contains("/commits/") => {
+            let full_name = p
+                .trim_start_matches("repos/")
+                .split("/commits/")
+                .next()
+                .unwrap_or_default();
+            match granted.iter().find(|(_, name)| *name == full_name) {
+                Some((id, _)) if covers(&fake, *id) => {
+                    Json(json!({"sha": format!("{id:0>40}")})).into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        ("GET", p) if p.ends_with("/permission") => {
+            let mut parts = p.trim_start_matches("repos/").split('/');
+            let full_name = format!(
+                "{}/{}",
+                parts.next().unwrap_or_default(),
+                parts.next().unwrap_or_default()
+            );
+            let login = parts.nth(1).unwrap_or_default().to_owned();
+            let Some((id, _)) = REPOSITORIES.iter().find(|(_, name)| *name == full_name) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            if !covers(&fake, *id) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            let Some((current, user)) = account(&fake, &login) else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            let original = USERS
+                .iter()
+                .find(|known| user_id(known) == user)
+                .copied()
+                .unwrap_or_default();
+            let answer = permission(&fake, original, &full_name);
+            let reported = if original == "imposter" { 99 } else { user };
+            match answer.parse::<u16>() {
+                Ok(status) => StatusCode::from_u16(status)
+                    .unwrap_or(StatusCode::BAD_GATEWAY)
+                    .into_response(),
+                Err(_) => {
+                    Json(json!({"permission": answer, "user": {"id": reported, "login": current}}))
+                        .into_response()
+                }
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}

@@ -98,9 +98,10 @@ const OAUTH2_REFRESH_TOKEN: i32 = 3;
 
 /// OAuth refresh material the gateway keeps to renew a member's token itself.
 pub struct OAuthRefresh<'a> {
-    pub client_id: &'a str,
-    pub client_secret: &'a str,
-    pub refresh_token: &'a str,
+    /// The strategy's material, exactly as the gateway stores it.
+    pub material: std::collections::BTreeMap<String, String>,
+    /// Which material names the gateway keeps secret.
+    pub secret_keys: &'a [&'a str],
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -122,6 +123,12 @@ pub enum Error {
     Unavailable,
     #[error("sandbox access returned {0}")]
     Status(tonic::Code),
+    /// A refusal, with the fixed code its body names, if any.
+    #[error("sandbox access answered HTTP {status} ({code:?})")]
+    Http { status: u16, code: Option<String> },
+    /// An answer this client cannot read: the two sides disagree on the contract.
+    #[error("sandbox access answered a body this Studio cannot read")]
+    Decode,
 }
 
 /// The installation's sandbox access: its private origin and the tenant workspace.
@@ -205,6 +212,75 @@ impl SandboxAccess {
                 .as_deref()
                 == Some("dual"),
         })
+    }
+
+    /// Sandbox access at `endpoint` as the identity in `identity_file`, on one gateway.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn new(
+        endpoint: String,
+        workspace: String,
+        ca_file: Option<PathBuf>,
+        identity_file: PathBuf,
+    ) -> Self {
+        Self {
+            endpoint,
+            workspace,
+            ca_file,
+            identity_file,
+            runtime: None,
+            dual: false,
+        }
+    }
+
+    /// One request to sandbox access's GitHub authority, as this Studio. Any
+    /// status but 2xx is `Error::Http`; an empty success reads as JSON null. The
+    /// answer may carry an installation token; callers never log it.
+    pub async fn github<Req: serde::Serialize, Res: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Req>,
+    ) -> Result<Res, Error> {
+        let identity = system_identity::ServiceClient::load(&self.identity_file)
+            .map_err(|_| Error::NotConfigured)?;
+        let bearer = identity.bearer().await.map_err(|_| Error::Unavailable)?;
+        let mut client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none());
+        if self.endpoint.starts_with("https://")
+            && let Some(path) = &self.ca_file
+        {
+            let pem = tokio::fs::read(path)
+                .await
+                .map_err(|_| Error::NotConfigured)?;
+            client = client.add_root_certificate(
+                reqwest::Certificate::from_pem(&pem).map_err(|_| Error::NotConfigured)?,
+            );
+        }
+        let client = client.build().map_err(|_| Error::NotConfigured)?;
+        let mut request = client
+            .request(
+                method,
+                format!("{}{path}", self.endpoint.trim_end_matches('/')),
+            )
+            .bearer_auth(bearer);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().await.map_err(|_| Error::Unavailable)?;
+        let status = response.status();
+        let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
+        if !status.is_success() {
+            let code = serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|body| body["error"]["code"].as_str().map(str::to_owned));
+            return Err(Error::Http {
+                status: status.as_u16(),
+                code,
+            });
+        }
+        serde_json::from_slice(if bytes.is_empty() { b"null" } else { &bytes })
+            .map_err(|_| Error::Decode)
     }
 
     fn for_runtime(&self, runtime: &'static str) -> Self {
@@ -456,13 +532,12 @@ impl SandboxAccess {
                 provider: provider.into(),
                 credential_key: credential.into(),
                 strategy: OAUTH2_REFRESH_TOKEN,
-                material: [
-                    ("client_id".to_owned(), refresh.client_id.to_owned()),
-                    ("client_secret".to_owned(), refresh.client_secret.to_owned()),
-                    ("refresh_token".to_owned(), refresh.refresh_token.to_owned()),
-                ]
-                .into(),
-                secret_material_keys: vec!["client_secret".into(), "refresh_token".into()],
+                material: refresh.material,
+                secret_material_keys: refresh
+                    .secret_keys
+                    .iter()
+                    .map(|key| (*key).to_owned())
+                    .collect(),
                 workspace_scope: self.scope(),
                 request_id: operation.to_string(),
                 expiration_time: Some(Timestamp {

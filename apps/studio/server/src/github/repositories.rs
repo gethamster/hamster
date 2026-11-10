@@ -1,11 +1,11 @@
 //! Organization GitHub settings: connected installations, the repositories they
 //! grant, and each project's selected repositories.
-use super::{GitHubApp, tokens};
+use super::{GitHubApp, app::Repository, authority, tokens};
 use crate::{
     AppState,
     auth::CurrentUser,
     authz::Authorization,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, BinderWait},
 };
 use axum::{
     Json,
@@ -13,7 +13,6 @@ use axum::{
     http::StatusCode,
 };
 use serde_json::{Value, json};
-use sqlx::Row;
 use uuid::Uuid;
 
 async fn installations(state: &AppState, org: Uuid) -> AppResult<Vec<(i64, String, String)>> {
@@ -23,6 +22,214 @@ async fn installations(state: &AppState, org: Uuid) -> AppResult<Vec<(i64, Strin
     .bind(org)
     .fetch_all(&state.pool)
     .await?)
+}
+
+/// Why a selected repository gets no token yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Waiting {
+    /// Access mode: no member linked where the key is held reaches the installation.
+    InstallationNotConnected,
+    /// GitHub no longer has the App installed there.
+    InstallationGone,
+    /// Its binder's Studio user was deleted; a manager removes it and chooses it again.
+    BinderGone,
+    /// Its binder never linked GitHub in Studio.
+    BinderNotLinked,
+    /// Its binder linked in Studio, but not where the key is held.
+    BinderMustReconnect,
+}
+
+impl Waiting {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Self::InstallationNotConnected => "installation_not_connected",
+            Self::InstallationGone => "installation_gone",
+            Self::BinderGone => "binder_gone",
+            Self::BinderNotLinked => "binder_not_linked",
+            Self::BinderMustReconnect => "binder_must_reconnect",
+        }
+    }
+}
+
+/// A project's selected GitHub repository, and why it waits, if it does.
+pub(crate) struct Selected {
+    pub project_id: Uuid,
+    pub installation_id: i64,
+    pub repository_id: i64,
+    pub full_name: String,
+    pub default_branch: String,
+    pub base_branch: String,
+    /// Who it is bound to, by name, while that member is in Studio.
+    pub binder: Option<String>,
+    pub waiting: Option<Waiting>,
+}
+
+/// Every selected GitHub repository of a project or organization, and whether
+/// the key holder could not answer, which leaves their waiting reasons unknown.
+pub(crate) struct SelectedRepositories {
+    pub repositories: Vec<Selected>,
+    pub unavailable: bool,
+}
+
+/// A selected repository's row: its binder, and the binder's name while they are in Studio.
+#[derive(sqlx::FromRow)]
+struct SelectedRow {
+    project_id: Uuid,
+    #[sqlx(flatten)]
+    binder: authority::BinderRow,
+    default_branch: String,
+    base_branch: String,
+    binder_name: Option<String>,
+}
+
+/// Every selected GitHub repository of `org`, or of one project, with why it
+/// waits: from its binder, and from the installation as the key holder answers
+/// now. Never from who asks, whose reach says only what they may choose.
+pub(crate) async fn selected(
+    pool: &sqlx::PgPool,
+    app: Option<&GitHubApp>,
+    org: Uuid,
+    project: Option<Uuid>,
+) -> AppResult<SelectedRepositories> {
+    let rows: Vec<SelectedRow> = sqlx::query_as(concat!(
+        "SELECT p.project_id,",
+        authority::binder_columns!(),
+        ",p.default_branch,COALESCE(p.base_branch,p.default_branch) AS base_branch,u.name AS binder_name FROM project_repositories p ",
+        authority::binder_join!(),
+        " LEFT JOIN users u ON u.id=p.added_by WHERE p.org_id=$1 AND ($2::uuid IS NULL OR p.project_id=$2) ORDER BY p.full_name"
+    ))
+    .bind(org)
+    .bind(project)
+    .fetch_all(pool)
+    .await?;
+    let mut unavailable = false;
+    // In access mode sandbox access must also have seen the binder link and a
+    // member reach the installation.
+    let links = match app {
+        Some(app) => app.authority.links().await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "sandbox access GitHub links unavailable");
+            unavailable = true;
+            None
+        }),
+        None => None,
+    };
+    let mut gone = Vec::new();
+    if let Some(app) = app {
+        let mut installations: Vec<i64> =
+            rows.iter().map(|row| row.binder.installation_id).collect();
+        installations.sort_unstable();
+        installations.dedup();
+        for installation in installations {
+            if links
+                .as_ref()
+                .is_some_and(|links| !links.installations.contains(&(installation as u64)))
+            {
+                continue;
+            }
+            match app.authority.installation(installation as u64).await {
+                Ok(_) => {}
+                Err(AppError::NotFound) => gone.push(installation),
+                Err(error) => {
+                    tracing::warn!(%installation, %error, "GitHub installation unavailable");
+                    unavailable = true;
+                }
+            }
+        }
+    }
+    let repositories = rows
+        .into_iter()
+        .map(|row| {
+            let installation = row.binder.installation_id;
+            let added_by = row.binder.added_by;
+            // The first reason shown is the step that fixes it: a binder who
+            // reconnects also connects the installations they reach, so the
+            // installation is named not connected only when its binder is fine.
+            let waiting = if gone.contains(&installation) {
+                Some(Waiting::InstallationGone)
+            } else if let Some(wait) = row.binder.wait() {
+                Some(match wait {
+                    BinderWait::Gone => Waiting::BinderGone,
+                    BinderWait::MustLink => Waiting::BinderNotLinked,
+                })
+            } else if links
+                .as_ref()
+                .is_some_and(|links| !added_by.is_some_and(|member| links.linked(member)))
+            {
+                Some(Waiting::BinderMustReconnect)
+            } else if links
+                .as_ref()
+                .is_some_and(|links| !links.installations.contains(&(installation as u64)))
+            {
+                Some(Waiting::InstallationNotConnected)
+            } else {
+                None
+            };
+            Selected {
+                project_id: row.project_id,
+                installation_id: installation,
+                repository_id: row.binder.repository_id,
+                full_name: row.binder.full_name,
+                default_branch: row.default_branch,
+                base_branch: row.base_branch,
+                binder: row.binder_name,
+                waiting,
+            }
+        })
+        .collect();
+    Ok(SelectedRepositories {
+        repositories,
+        unavailable,
+    })
+}
+
+/// What a member reaches across the organization's connected installations.
+#[derive(Default)]
+pub(crate) struct Reachable {
+    /// Each repository with its installation and that installation's account login.
+    pub all: Vec<(i64, String, Repository)>,
+    /// Connected accounts that GitHub or the key holder didn't answer for.
+    pub unreachable: Vec<(i64, String)>,
+    /// The member must connect GitHub, or reconnect it once, before anything is listed.
+    pub must_link: bool,
+}
+
+/// Every repository `member` reaches in `org`'s connected installations. One
+/// failing account does not hide the others. One not connected for them, or
+/// gone, is not an outage: it lists nothing and is not unreachable, and the
+/// selected repositories say why.
+pub(crate) async fn reachable(
+    pool: &sqlx::PgPool,
+    app: &GitHubApp,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Reachable> {
+    let installations: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT installation_id,account_login FROM github_installations WHERE org_id=$1 ORDER BY account_login",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    let mut reached = Reachable::default();
+    for (installation, account) in installations {
+        match app
+            .authority
+            .repositories(pool, installation as u64, member)
+            .await
+        {
+            Ok(repositories) => reached.all.extend(
+                repositories
+                    .into_iter()
+                    .map(|repository| (installation, account.clone(), repository)),
+            ),
+            Err(AppError::NotFound) => {}
+            Err(AppError::MustLinkGitHub) => reached.must_link = true,
+            Err(error) => {
+                tracing::warn!(%installation, %error, "GitHub installation repositories unavailable");
+                reached.unreachable.push((installation, account));
+            }
+        }
+    }
+    Ok(reached)
 }
 
 pub(super) async fn overview(
@@ -36,53 +243,55 @@ pub(super) async fn overview(
         .await?;
     let app = GitHubApp::get();
     let connected = installations(&state, org).await?;
-    let mut repositories = Vec::new();
-    let mut unavailable = false;
-    if let Some(app) = app {
-        for (installation, _, _) in &connected {
-            match app.repositories(*installation as u64).await {
-                Ok(list) => repositories.extend(list.into_iter().map(|r| {
-                    json!({"installationId": installation, "id": r.id, "fullName": r.full_name, "defaultBranch": r.default_branch, "private": r.private})
-                })),
-                Err(error) => {
-                    tracing::warn!(%installation, %error, "GitHub installation repositories unavailable");
-                    unavailable = true;
-                }
-            }
-        }
-    }
-    let selected = sqlx::query(
-        "SELECT project_id,installation_id,repository_id,full_name,default_branch,COALESCE(base_branch,default_branch) AS base_branch FROM project_repositories WHERE org_id=$1 ORDER BY full_name",
-    )
-    .bind(org)
-    .fetch_all(&state.pool)
-    .await?;
+    let SelectedRepositories {
+        repositories: selected,
+        mut unavailable,
+    } = selected(&state.pool, app, org, None).await?;
+    // The manager lists only what their own linked account reaches.
+    let reached = match app {
+        Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
+        None => Reachable::default(),
+    };
+    unavailable |= !reached.unreachable.is_empty();
+    let repositories: Vec<Value> = reached
+        .all
+        .iter()
+        .map(|(installation, _, r)| {
+            json!({"installationId": installation, "id": r.id, "fullName": r.full_name, "defaultBranch": r.default_branch, "private": r.private})
+        })
+        .collect();
+    let link_to_list = reached.must_link;
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
             json!({
-                "projectId": row.get::<Uuid, _>("project_id"),
-                "installationId": row.get::<i64, _>("installation_id"),
-                "id": row.get::<i64, _>("repository_id"),
-                "fullName": row.get::<String, _>("full_name"),
-                "defaultBranch": row.get::<String, _>("default_branch"),
-                "baseBranch": row.get::<String, _>("base_branch"),
+                "projectId": row.project_id,
+                "installationId": row.installation_id,
+                "waiting": row.waiting.map(Waiting::code),
+                "id": row.repository_id,
+                "fullName": row.full_name,
+                "defaultBranch": row.default_branch,
+                "baseBranch": row.base_branch,
+                "binder": row.binder,
             })
         })
         .collect();
+    let unusable = app.and_then(|app| app.callback_problem(state.config.origin()));
     let projects: Vec<(Uuid, String)> =
         sqlx::query_as("SELECT id,name FROM projects WHERE org_id=$1 ORDER BY name")
             .bind(org)
             .fetch_all(&state.pool)
             .await?;
     Ok(Json(json!({
-        "configured": app.is_some(),
+        "configured": app.is_some() && unusable.is_none(),
+        "unusable": unusable,
         "projects": projects.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
         "appSlug": app.map(|app| app.slug.clone()),
         "installUrl": app.map(|app| app.install_url()),
         "installations": connected.iter().map(|(id, login, kind)| json!({"id": id, "account": login, "accountType": kind})).collect::<Vec<_>>(),
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
+        "linkToListRepositories": link_to_list,
         "projectRepositories": selected,
     })))
 }
@@ -113,6 +322,19 @@ pub(super) async fn disconnect(
     if removed.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    let connected: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM github_installations WHERE installation_id=$1)",
+    )
+    .bind(installation)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !connected {
+        // As sandbox access does: no member's reach stands on it until they link again.
+        sqlx::query("UPDATE member_github_accounts SET reach=reach-$1 WHERE reach ? $1")
+            .bind(installation.to_string())
+            .execute(&mut *tx)
+            .await?;
+    }
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -123,10 +345,77 @@ pub(super) async fn disconnect(
     )
     .await?;
     tx.commit().await?;
+    if let (Some(app), false) = (GitHubApp::get(), connected)
+        && let Err(error) = app.authority.disconnect(installation as u64).await
+    {
+        tracing::warn!(%installation, %error, "sandbox access still has a disconnected installation connected");
+    }
     for project in projects {
         if let Err(error) = tokens::rotate_project(&state, org, project).await {
             tracing::warn!(%project, %error, "removing a project's GitHub token is pending");
         }
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn postgres_disconnecting_the_last_organization_drops_the_installation_from_reach()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("github_disconnect_reach", |pool| async move {
+            let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+            let manager: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+            let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+            let other = Uuid::new_v4();
+            sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Other','other-org')")
+                .bind(other)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,1,'writer','{\"1\":[2],\"2\":[5]}')")
+                .bind(manager)
+                .execute(&pool)
+                .await?;
+            let connect = |org: Uuid, installation: i64| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,$2,'acme','Organization')")
+                        .bind(org)
+                        .bind(installation)
+                        .execute(&pool)
+                        .await
+                }
+            };
+            for (org, installation) in [(org, 1), (org, 2), (other, 1)] {
+                connect(org, installation).await?;
+            }
+            let reach = || async {
+                sqlx::query_scalar::<_, Value>(
+                    "SELECT reach FROM member_github_accounts WHERE user_id=$1",
+                )
+                .bind(manager)
+                .fetch_one(&pool)
+                .await
+            };
+            let user = CurrentUser {
+                user_id: manager,
+                session_id: Uuid::new_v4(),
+            };
+            disconnect(State(state.clone()), user, Path((org, 1))).await?;
+            // Another organization still connects 1.
+            assert_eq!(reach().await?, json!({"1": [2], "2": [5]}));
+            connect(org, 1).await?;
+            sqlx::query("DELETE FROM github_installations WHERE org_id=$1")
+                .bind(other)
+                .execute(&pool)
+                .await?;
+            disconnect(State(state.clone()), user, Path((org, 1))).await?;
+            assert_eq!(reach().await?, json!({"2": [5]}));
+            Ok(())
+        })
+        .await
+    }
 }

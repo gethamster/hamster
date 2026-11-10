@@ -1,0 +1,343 @@
+//! Who holds the GitHub App's key: this Studio (key mode) or the platform's
+//! sandbox access (access mode). Each mode's behaviour lives here once, and both
+//! decide with the crate's one rule: a token covers only the repositories whose
+//! binder can still push to them, and a member lists only what they reach.
+//! Callers never ask which mode they are in.
+use super::{
+    access::{Client, Unverified, from_refusal},
+    tokens,
+};
+use crate::{
+    error::{AppError, AppResult, BinderWait},
+    sandbox_access::SandboxAccess,
+};
+use std::collections::BTreeMap;
+use system_github_authority::{
+    self as authority, Ask, GitHubAccount, Outcome, Permissions,
+    wire::{self, Refusal},
+};
+use uuid::Uuid;
+
+pub(crate) enum Authority {
+    /// This Studio, from its own configuration.
+    Key(authority::App),
+    /// Sandbox access, for this Studio's tenant only. This Studio holds no App secret.
+    Access(Client),
+}
+
+/// A repository and the member whose linked GitHub account it stands on.
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub repository_id: u64,
+    pub member: Uuid,
+    pub account: GitHubAccount,
+}
+
+/// The bindings one token stands on, all in one installation.
+#[derive(Clone, Debug)]
+pub(crate) struct Grant {
+    pub installation: u64,
+    pub binders: Vec<Binding>,
+}
+
+/// [`BinderRow`]'s columns, for `project_repositories p`.
+macro_rules! binder_columns {
+    () => {
+        "p.installation_id,p.repository_id,p.full_name,p.added_by,g.github_user_id,g.login"
+    };
+}
+/// The join [`binder_columns`] reads the binder's account through.
+macro_rules! binder_join {
+    () => {
+        "LEFT JOIN member_github_accounts g ON g.user_id=p.added_by"
+    };
+}
+
+pub(crate) use {binder_columns, binder_join};
+
+/// A `project_repositories` row with its binder's linked GitHub account, if any,
+/// selected as [`binder_columns`] through [`binder_join`].
+#[derive(sqlx::FromRow, Clone, Debug)]
+pub(crate) struct BinderRow {
+    pub installation_id: i64,
+    pub repository_id: i64,
+    pub full_name: String,
+    pub added_by: Option<Uuid>,
+    pub github_user_id: Option<i64>,
+    pub login: Option<String>,
+}
+
+/// A project's selected GitHub repository with its binder and base branch.
+#[derive(sqlx::FromRow)]
+pub(crate) struct SelectedRepository {
+    #[sqlx(flatten)]
+    pub binder: BinderRow,
+    pub branch: String,
+}
+
+impl SelectedRepository {
+    /// The project's selected GitHub repositories, or only `repository`; none
+    /// while the project's source is Our Git.
+    pub(crate) async fn load(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        project: Uuid,
+        repository: Option<i64>,
+    ) -> AppResult<Vec<Self>> {
+        Ok(sqlx::query_as(concat!(
+            "SELECT ",
+            binder_columns!(),
+            ",COALESCE(p.base_branch,p.default_branch) AS branch FROM project_repositories p ",
+            binder_join!(),
+            " WHERE p.org_id=$1 AND p.project_id=$2 AND ($3::bigint IS NULL OR p.repository_id=$3) AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$2 AND selected) ORDER BY p.repository_id"
+        ))
+        .bind(org)
+        .bind(project)
+        .bind(repository)
+        .fetch_all(pool)
+        .await?)
+    }
+}
+
+impl BinderRow {
+    /// The binding this row stands on; none while its binder has no linked account.
+    pub(crate) fn binding(&self) -> Option<Binding> {
+        Some(Binding {
+            repository_id: self.repository_id as u64,
+            member: self.added_by?,
+            account: GitHubAccount {
+                github_user_id: self.github_user_id? as u64,
+                login: self.login.clone()?,
+            },
+        })
+    }
+
+    /// Why this repository waits for its binder, if it does.
+    pub(crate) fn wait(&self) -> Option<BinderWait> {
+        match self.added_by {
+            None => Some(BinderWait::Gone),
+            Some(_) if self.github_user_id.is_none() || self.login.is_none() => {
+                Some(BinderWait::MustLink)
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// The grant for this one repository, or why it waits for its binder.
+    pub(crate) fn grant(&self) -> Result<Grant, BinderWait> {
+        if let Some(wait) = self.wait() {
+            return Err(wait);
+        }
+        let binding = self.binding().ok_or(BinderWait::MustLink)?;
+        Ok(Grant {
+            installation: self.installation_id as u64,
+            binders: vec![binding],
+        })
+    }
+}
+
+impl Grant {
+    /// The grant for one repository of `project`, from the binder who added it;
+    /// none only when the project has no such repository.
+    pub(crate) async fn load(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        project: Uuid,
+        repository: u64,
+    ) -> AppResult<Option<Self>> {
+        let row: Option<BinderRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            binder_columns!(),
+            " FROM project_repositories p ",
+            binder_join!(),
+            " WHERE p.org_id=$1 AND p.project_id=$2 AND p.repository_id=$3"
+        ))
+        .bind(org)
+        .bind(project)
+        .bind(repository as i64)
+        .fetch_optional(pool)
+        .await?;
+        Ok(row.map(|row| row.grant()).transpose()?)
+    }
+
+    /// The member each binding stands on, as the wire names them.
+    fn standings(&self) -> Vec<wire::Standing> {
+        self.binders
+            .iter()
+            .map(|binding| wire::Standing {
+                repository_id: binding.repository_id,
+                member: binding.member,
+            })
+            .collect()
+    }
+
+    /// The binders' linked accounts, the only members key mode stands on.
+    fn accounts(&self) -> BTreeMap<Uuid, GitHubAccount> {
+        self.binders
+            .iter()
+            .map(|binding| (binding.member, binding.account.clone()))
+            .collect()
+    }
+}
+
+pub(crate) fn github(error: authority::Error) -> AppError {
+    match error {
+        authority::Error::Refused => tracing::warn!("GitHub rejected a request"),
+        authority::Error::Unavailable => tracing::warn!("GitHub request failed"),
+        authority::Error::Reauthenticate => {
+            tracing::warn!("GitHub refused an authorization code")
+        }
+        authority::Error::NotFound | authority::Error::Invalid(_) => {}
+    }
+    from_refusal(Refusal::of(&error))
+}
+
+impl Authority {
+    pub(crate) fn access(access: SandboxAccess, expected: wire::AppIdentity) -> Self {
+        Self::Access(Client::new(access, expected))
+    }
+
+    /// Whether whoever holds the key holds this Studio's App. Key mode holds it here.
+    pub(crate) async fn verify(&self) -> Result<(), Unverified> {
+        match self {
+            Self::Key(_) => Ok(()),
+            Self::Access(client) => client.verify().await,
+        }
+    }
+
+    pub(crate) async fn installation(&self, id: u64) -> AppResult<authority::Installation> {
+        match self {
+            Self::Key(key) => key.installation(id).await.map_err(github),
+            Self::Access(client) => client.installation(id).await,
+        }
+    }
+
+    /// The repositories of an installation that `member` reaches, as GitHub
+    /// listed them for the member's own token when they linked.
+    pub(crate) async fn repositories(
+        &self,
+        pool: &sqlx::PgPool,
+        id: u64,
+        member: Uuid,
+    ) -> AppResult<Vec<authority::Repository>> {
+        match self {
+            Self::Key(key) => {
+                let reach: Option<Option<sqlx::types::Json<authority::Reach>>> =
+                    sqlx::query_scalar("SELECT reach FROM member_github_accounts WHERE user_id=$1")
+                        .bind(member)
+                        .fetch_optional(pool)
+                        .await?;
+                let reached = match reach {
+                    Some(Some(reach)) => reach.0.get(&id).cloned().unwrap_or_default(),
+                    // Linked before Studio recorded reach: they reconnect once.
+                    Some(None) | None => return Err(AppError::MustLinkGitHub),
+                };
+                key.repositories(id, &reached).await.map_err(github)
+            }
+            Self::Access(client) => client.repositories(member, id).await,
+        }
+    }
+
+    /// Every binding's outcome and a token for exactly the live repositories.
+    pub(crate) async fn mint(
+        &self,
+        grant: &Grant,
+        permissions: Option<&Permissions>,
+    ) -> AppResult<wire::Decided> {
+        match self {
+            Self::Key(key) => key
+                .decide(
+                    grant.installation,
+                    &grant.standings(),
+                    &grant.accounts(),
+                    Ask::Mint(permissions),
+                )
+                .await
+                .map_err(github),
+            Self::Access(client) => {
+                client
+                    .tokens(&wire::TokensRequest {
+                        installation: grant.installation,
+                        binders: grant.standings(),
+                        permissions: permissions.cloned(),
+                    })
+                    .await
+            }
+        }
+    }
+
+    /// Every binding's outcome. The token minted to check is given back, best
+    /// effort; one that is not expires within the hour and never left the key holder.
+    pub(crate) async fn check(&self, grant: &Grant) -> AppResult<Vec<Outcome>> {
+        let decided = match self {
+            Self::Key(key) => key
+                .decide(
+                    grant.installation,
+                    &grant.standings(),
+                    &grant.accounts(),
+                    Ask::Check,
+                )
+                .await
+                .map_err(github)?,
+            Self::Access(client) => {
+                client
+                    .checks(&wire::ChecksRequest {
+                        installation: grant.installation,
+                        binders: grant.standings(),
+                    })
+                    .await?
+            }
+        };
+        Ok(decided.outcomes)
+    }
+
+    /// Exchange a member's code, read what they reach, and store their user token
+    /// with refresh in their gateway.
+    pub(crate) async fn link(
+        &self,
+        request: wire::LinkRequest,
+        organization: Uuid,
+    ) -> AppResult<wire::Linked> {
+        let member = request.member;
+        match self {
+            Self::Key(key) => {
+                let (token, linked) = key.link(&request).await.map_err(github)?;
+                tokens::save_member(key, member, organization, &token).await?;
+                Ok(linked)
+            }
+            Self::Access(client) => {
+                let linked = client.link(&request).await?;
+                // Sandbox access wrote the primary gateway; normal sandboxes need
+                // their reference to it.
+                tokens::mirror_member(member, organization).await?;
+                Ok(linked)
+            }
+        }
+    }
+
+    /// Forget a member's GitHub account where the key is held. In key mode this
+    /// Studio's own records are all there is.
+    pub(crate) async fn unlink(&self, member: Uuid) -> AppResult<()> {
+        match self {
+            Self::Key(_) => Ok(()),
+            Self::Access(client) => client.unlink(member).await,
+        }
+    }
+
+    /// Disconnect an installation where the key is held. In key mode this
+    /// Studio's own records are all there is.
+    pub(crate) async fn disconnect(&self, installation: u64) -> AppResult<()> {
+        match self {
+            Self::Key(_) => Ok(()),
+            Self::Access(client) => client.disconnect(installation).await,
+        }
+    }
+
+    /// What sandbox access saw first-hand for this tenant; nothing to compare in key mode.
+    pub(crate) async fn links(&self) -> AppResult<Option<wire::Links>> {
+        match self {
+            Self::Key(_) => Ok(None),
+            Self::Access(client) => client.links().await.map(Some),
+        }
+    }
+}

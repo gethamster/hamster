@@ -207,6 +207,11 @@ pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError 
         Error::Status(code) => format!(
             "Could not save the credentials to the sandbox gateway ({code:?}). Retry, and report it if it keeps failing."
         ),
+        // Only sandbox access's GitHub routes answer over HTTP; a provider
+        // save reaching one is outside the contract.
+        Error::Http { .. } | Error::Decode => {
+            "Could not save the credentials to the sandbox gateway. Retry, and report it if it keeps failing.".to_owned()
+        }
     };
     AppError::Unavailable(message)
 }

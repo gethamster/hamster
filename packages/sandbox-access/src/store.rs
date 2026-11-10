@@ -123,6 +123,9 @@ impl Registration {
     }
 }
 
+/// What sandbox access saw first-hand for one tenant's Studio.
+pub use system_github_authority::{GitHubLink, GitHubTenant};
+
 /// A tenant's own owner placement images: its release track's delivery thread
 /// images, set by the provisioner. Absent, the tenant uses the operator images.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -527,6 +530,35 @@ impl Store {
             &serde_json::to_vec(images)?,
         )
     }
+    fn github_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        Ok(self.root.join(format!(
+            "github-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        )))
+    }
+    /// The tenant's GitHub record; empty until its Studio links an account.
+    pub fn github_tenant(&self, tenant: &str) -> anyhow::Result<GitHubTenant> {
+        match fs::read(self.github_path(tenant)?) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Change the tenant's GitHub record, re-read under the mutation lock that
+    /// tenant removal also holds, so a change cannot outlive a purge.
+    pub async fn update_github_tenant<T>(
+        &self,
+        tenant: &str,
+        change: impl FnOnce(&mut GitHubTenant) -> T,
+    ) -> anyhow::Result<T> {
+        let _held = self.mutation.lock().await;
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        let mut record = self.github_tenant(tenant)?;
+        let result = change(&mut record);
+        atomic_write(&self.github_path(tenant)?, &serde_json::to_vec(&record)?)?;
+        Ok(result)
+    }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {
         atomic_write(
@@ -544,10 +576,12 @@ impl Store {
         if !self.deleted(tenant) {
             return Ok(());
         }
-        match fs::remove_file(self.owner_images_path(tenant)?) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        for path in [self.owner_images_path(tenant)?, self.github_path(tenant)?] {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let mut records = self.bindings()?;
         if records.remove(tenant).is_some() {

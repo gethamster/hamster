@@ -130,15 +130,19 @@ Threads work on code in their own sandbox. Without any setup, each thread gets
 the example application as a local git repository at `/sandbox/app` and delivers
 on a branch there. To work on real repositories, give the stack a GitHub App:
 `cargo dev github-app` creates one with a single click on GitHub (add
-`--org <org>` to own it there, `--origin https://<studio host>` for each
-hosted Studio that shares it, and `--public` when those Studios serve other
-GitHub accounts) and writes its settings to `.env`. A team can
+`--org <org>` to own it there, and `--public` when GitHub accounts other than
+its owner install it) and writes its settings to `.env`. A platform App shared by
+hosted Studios is instead created once with `--origin https://<shared domain>`,
+the one shared callback's origin, and its key goes only to sandbox access
+(`distribution/cloud/README.md`). A team can
 instead share one App's settings through its secret store. Then, in Studio
 Settings, an organization manager installs the App and chooses each project's
 repositories under GitHub, and each member connects their own GitHub account so
 the branches and pull requests their threads open are authored by them. Threads
 clone the project's repositories into `/sandbox/repos`; sandboxes only ever hold
-credential placeholders.
+credential placeholders. Add `STUDIO_GITHUB_AUTHORITY=access` to run the App as hosted
+tenants do: the stack's sandbox access then holds its private key and client
+secret, and Studio receives only its ID, slug and client ID.
 
 Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
 the `system-local-walgit` image (WALGIT on a

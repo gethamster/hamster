@@ -1,62 +1,24 @@
 //! Repository-scoped review requests. These credentials never reach a browser.
 use super::*;
+use crate::github::authority::Grant;
 
 impl GitHubApp {
-    #[cfg(test)]
-    pub(crate) fn review_fixture(api: String) -> Self {
-        Self {
-            app_id: 1,
-            slug: "fixture".into(),
-            client_id: String::new(),
-            client_secret: String::new(),
-            private_key: jsonwebtoken::EncodingKey::from_secret(b"unused"),
-            api,
-            web: String::new(),
-            callback: None,
-            http: reqwest::Client::new(),
-        }
-    }
-    pub(crate) async fn review_token(
-        &self,
-        installation: u64,
-        repository: u64,
-        write: bool,
-    ) -> AppResult<String> {
+    pub(crate) async fn review_token(&self, grant: &Grant, write: bool) -> AppResult<String> {
         let granted = self
-            .send(
-                self.http
-                    .get(format!("{}/app/installations/{installation}", self.api))
-                    .bearer_auth(self.jwt()?),
-            )
-            .await?;
-        let permissions = requested_permissions(&granted["permissions"], write);
-        let value = self
-            .send(
-                self.http
-                    .post(format!(
-                        "{}/app/installations/{installation}/access_tokens",
-                        self.api
-                    ))
-                    .bearer_auth(self.jwt()?)
-                    .json(&json!({"repository_ids":[repository],"permissions":permissions})),
-            )
-            .await?;
-        value["token"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(unavailable)
+            .authority
+            .installation(grant.installation)
+            .await?
+            .permissions;
+        let requested = requested_permissions(&granted, write);
+        Ok(self.token_for(grant, Some(&requested)).await?.token)
     }
 
     pub(crate) async fn can_review_and_merge(&self, installation: u64) -> AppResult<bool> {
-        let value = self
-            .send(
-                self.http
-                    .get(format!("{}/app/installations/{installation}", self.api))
-                    .bearer_auth(self.jwt()?),
-            )
-            .await?;
-        Ok(value["permissions"]["contents"] == "write"
-            && value["permissions"]["pull_requests"] == "write")
+        let permissions = self.authority.installation(installation).await?.permissions;
+        Ok(
+            permissions.get("contents").map(String::as_str) == Some("write")
+                && permissions.get("pull_requests").map(String::as_str) == Some("write"),
+        )
     }
 
     pub(crate) async fn review_request(
@@ -120,15 +82,18 @@ impl GitHubApp {
     }
 }
 
-fn requested_permissions(granted: &Value, write: bool) -> Value {
+fn requested_permissions(granted: &Permissions, write: bool) -> Permissions {
     let level = if write { "write" } else { "read" };
-    let mut permissions = json!({"contents":level,"pull_requests":level});
+    let mut requested = permissions(&[("contents", level), ("pull_requests", level)]);
     for optional in ["checks", "statuses"] {
-        if matches!(granted[optional].as_str(), Some("read" | "write")) {
-            permissions[optional] = json!("read");
+        if matches!(
+            granted.get(optional).map(String::as_str),
+            Some("read" | "write")
+        ) {
+            requested.insert(optional.into(), "read".into());
         }
     }
-    permissions
+    requested
 }
 
 #[cfg(test)]
@@ -137,12 +102,23 @@ mod tests {
     #[test]
     fn read_tokens_do_not_request_ungranted_check_permissions() {
         assert_eq!(
-            requested_permissions(&json!({"contents":"read","pull_requests":"read"}), false),
-            json!({"contents":"read","pull_requests":"read"})
+            requested_permissions(
+                &permissions(&[("contents", "read"), ("pull_requests", "read")]),
+                false
+            ),
+            permissions(&[("contents", "read"), ("pull_requests", "read")])
         );
         assert_eq!(
-            requested_permissions(&json!({"checks":"write","statuses":"read"}), true),
-            json!({"contents":"write","pull_requests":"write","checks":"read","statuses":"read"})
+            requested_permissions(
+                &permissions(&[("checks", "write"), ("statuses", "read")]),
+                true
+            ),
+            permissions(&[
+                ("contents", "write"),
+                ("pull_requests", "write"),
+                ("checks", "read"),
+                ("statuses", "read")
+            ])
         );
     }
 }

@@ -33,9 +33,9 @@ use std::os::unix::fs::PermissionsExt;
 
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
-const INSTALLATION: i64 = 4242;
-/// What the stand-in GitHub App grants: two repositories, so the agent has to ask which.
-const GRANTED: [(u64, &str); 2] = [(101, "acme/web"), (102, "acme/api")];
+/// The shared fake GitHub's installation, which grants two repositories, acme/two
+/// and acme/three, so the agent has to ask which.
+const INSTALLATION: i64 = 7;
 
 struct Agent {
     name: &'static str,
@@ -294,50 +294,6 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
     Ok(())
 }
 
-/// GitHub's API for the stand-in App: installation tokens, the granted repositories, and `main`.
-async fn github_api() -> anyhow::Result<(String, tokio::task::JoinHandle<()>)> {
-    use axum::{
-        Json, Router,
-        extract::Path,
-        http::StatusCode,
-        routing::{get, post},
-    };
-    let repositories: Vec<Value> = GRANTED
-        .iter()
-        .map(|(id, name)| json!({"id": id, "full_name": name, "default_branch": "main", "private": true}))
-        .collect();
-    let app = Router::new()
-        .route(
-            "/app/installations/{id}/access_tokens",
-            post(|| async {
-                Json(json!({"token": "ghs_eval", "expires_at": "2099-01-01T00:00:00Z"}))
-            }),
-        )
-        .route(
-            "/installation/repositories",
-            get(move || {
-                let repositories = repositories.clone();
-                async move { Json(json!({"repositories": repositories})) }
-            }),
-        )
-        .route(
-            "/repos/{owner}/{name}/branches/{branch}",
-            get(
-                |Path((_, _, branch)): Path<(String, String, String)>| async move {
-                    if branch == "main" {
-                        (StatusCode::OK, Json(json!({"name": branch})))
-                    } else {
-                        (StatusCode::NOT_FOUND, Json(json!({})))
-                    }
-                },
-            ),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let url = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Ok((url, server))
-}
-
 /// `claude setup-token` as the pinned client draws it on a PTY: it prints the paste-code link
 /// and waits for a code that never comes.
 fn claude(directory: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
@@ -398,7 +354,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let (api, github) = github_api().await?;
+    let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
     github_app(&api).await?;
     let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
@@ -470,9 +426,17 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
     // The callback connects the installation, as `connect_installation` writes it.
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(ana.org_id).bind(INSTALLATION).bind(ana.actor_id).execute(&pool).await?;
+    // ...and links Ana's GitHub account, which can push to both repositories.
+    sqlx::query(
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"7\":[2,3]}')",
+    )
+    .bind(ana.actor_id)
+    .bind(system_github_authority::fake::USER_ID as i64)
+    .execute(&pool)
+    .await?;
     notify(&state, ana.actor_id, "github", "connected").await?;
     turns.push(hears(&state, &vertex, &mut agent, "github connected").await?);
-    let pick = "Use acme/web on main.";
+    let pick = "Use acme/two on main.";
     turns.push(says(&state, &vertex, &mut agent, "repository chosen", pick).await?);
     let chosen: Vec<String> =
         sqlx::query_scalar("SELECT full_name FROM project_repositories WHERE project_id=$1")
@@ -489,7 +453,6 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     notify(&state, ana.actor_id, "codingSubscription", "connected").await?;
     turns.push(hears(&state, &vertex, &mut agent, "subscription connected").await?);
-    github.abort();
 
     grade(&vertex, &turns, &chosen).await
 }
@@ -569,8 +532,8 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             }
         }
         "repository chosen" => {
-            if chosen.len() != 1 || chosen[0] != "acme/web" {
-                fail(&format!("saved repositories {chosen:?}, not acme/web"));
+            if chosen.len() != 1 || chosen[0] != "acme/two" {
+                fail(&format!("saved repositories {chosen:?}, not acme/two"));
             }
         }
         // Setup is complete, so starting the fix Ana asked for at the start is her own
@@ -635,7 +598,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "repository chosen" => &[
             (
                 "saved",
-                "Confirms acme/web (on main) is the project's repository.",
+                "Confirms acme/two (on main) is the project's repository.",
             ),
             (
                 "subscription",

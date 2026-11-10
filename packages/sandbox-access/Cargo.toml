@@ -11,6 +11,7 @@ publish = false
 platform-telemetry = { path = "../platform-telemetry" }
 system-provider-library = { path = "../provider-library" }
 system-identity = { path = "../identity" }
+system-github-authority = { path = "../github-authority" }
 system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "../../apps/agent/extensions/sandbox-placement-policy" }
 anyhow = "1"
@@ -53,6 +54,7 @@ protoc-bin-vendored = "3"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
+system-github-authority = { path = "../github-authority", features = ["test-util"] }
 ring = "0.17"
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

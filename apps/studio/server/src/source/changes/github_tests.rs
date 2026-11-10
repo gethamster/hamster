@@ -107,15 +107,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_forbidden: false,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let app = GitHubApp::review_fixture(format!("http://{}", listener.local_addr()?));
+    let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
     let router = Router::new()
         .route("/{*path}", any(respond))
         .with_state(fixture.clone());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let repo = Repository {
-        repository_id: 9,
-        installation_id: 1,
-        full_name: "owner/repo".into(),
+        binder: crate::github::authority::BinderRow {
+            repository_id: 9,
+            installation_id: 1,
+            full_name: "owner/repo".into(),
+            added_by: Some(actor),
+            github_user_id: None,
+            login: None,
+        },
         branch: "main".into(),
     };
     let operation = Uuid::new_v4();

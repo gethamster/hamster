@@ -1,16 +1,22 @@
 import { request } from './api';
 
-export type GitHubAccountData = { configured: boolean; account: { login: string; linkedAt: string } | null };
+/** `unusable`: why a configured App can never be connected from this Studio, for an operator to fix. `relinkToMint`: not linked where the App's key is held, so nothing they added is minted. `relinkToList`: linked before Studio recorded what they can push to, so nothing is listed for them to choose. */
+export type GitHubAccountData = { configured: boolean; unusable?: string | null; account: { login: string; linkedAt: string; relinkToMint?: boolean; relinkToList?: boolean } | null };
 export type GitHubInstallation = { id: number; account: string; accountType: string };
 export type GitHubRepository = { installationId: number; id: number; fullName: string; defaultBranch: string; private?: boolean };
-export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string };
+/** Why a selected repository gets no token yet: its installation is not connected where the App's key is held or is gone from GitHub, or its binder has not linked GitHub there. */
+export type GitHubWaiting = 'installation_not_connected' | 'installation_gone' | 'binder_gone' | 'binder_not_linked' | 'binder_must_reconnect';
+export type GitHubProjectRepository = GitHubRepository & { projectId: string; baseBranch: string; binder?: string | null; waiting?: GitHubWaiting | null };
 export type GitHubOrganizationData = {
   configured: boolean;
+  unusable?: string | null;
   appSlug: string | null;
   installUrl: string | null;
   installations: GitHubInstallation[];
   repositories: GitHubRepository[];
   repositoriesUnavailable: boolean;
+  /** The signed-in manager lists only what their own GitHub account reaches, so they connect it first. */
+  linkToListRepositories: boolean;
   projectRepositories: GitHubProjectRepository[];
   projects: { id: string; name: string }[];
 };
@@ -47,8 +53,8 @@ export const gitHubCallbackPending = () => {
 };
 
 export const gitHubErrorMessage = (code: string | null) => ({
-  forbidden: 'Your GitHub account can’t access that installation, or you can’t manage this organization.',
+  forbidden: 'Your GitHub account has no write access to a repository in that installation, or you can’t manage this organization.',
   expired: 'That GitHub connection attempt expired. Start again.',
   conflict: 'That GitHub connection conflicts with an existing one.',
-  'not-installed': 'Your GitHub account can’t access any installation of the App yet. Install it on GitHub first, then connect.',
+  'not-installed': 'Your GitHub account needs write access to a repository the App is installed on. Install it where you can push, or get write access to one of its repositories, then connect.',
 }[code ?? ''] ?? 'Connecting GitHub failed. Try again.');
