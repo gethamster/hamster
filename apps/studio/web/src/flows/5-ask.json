@@ -15,14 +15,6 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Ask Marcus whether EU-Frankfurt can go to 100% during Resolve week."
-            }
-          ]
-        },
-        {
           "missing": "Chief asks Marcus one question written for him alone, and Lena's ask waits for input."
         }
       ],
@@ -51,14 +43,6 @@
       "who": "Marcus",
       "bot": "ChatGPT",
       "screens": [
-        {
-          "chat": [
-            {
-              "from": "person",
-              "text": "No. Hold at 25% until Resolve week ends."
-            }
-          ]
-        },
         {
           "missing": "Marcus's answer reaches Lena's ask once, as Lena, and he can no longer read the ask."
         }

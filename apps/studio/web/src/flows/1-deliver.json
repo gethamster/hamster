@@ -15,19 +15,11 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "chat": [
-            {
-              "from": "person",
-              "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it. Then build the Frankfurt region label and CET/CEST on the latency and crash views."
-            }
-          ]
-        },
-        {
           "missing": "Grok Bot starts setup at once and keeps Lena's request, in her words, for when setup is done."
         }
       ],
       "given": "Lena has no Hamster account and copied the onboard prompt from tryhamster.dev",
-      "when": "she sends Grok Bot the onboard prompt followed by \"Then build the Frankfurt region label and CET/CEST on the latency and crash views.\"",
+      "when": "she pastes the onboard prompt into Grok Bot and says what she wants built",
       "then": "Grok Bot fetches SKILL.md and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
       "falsifier": "Grok Bot opens with a plan or a question about her role, or starts building before setup is done",
       "friction": "No run has carried a build request through setup yet, and the last Grok run, before skill 1.1.0, opened with a four-step plan and \"Shall I go ahead?\" (Sign up from Grok Bot, step 2)."
