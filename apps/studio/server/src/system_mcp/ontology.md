@@ -146,7 +146,7 @@ not cover a teammate. An organization admin can also connect GitHub from this ch
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `source` | none | Shows that a thread can be created (`ready`, true even before setup) and what to do next in `nextStep`. Setup is finished when `sourceReady` and `codingSubscription` are both true. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured`, `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
-| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move. |
+| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move: working in the other project needs a new agent connection to it. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories Studio's GitHub App can access, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. `notGranted` lists selected repositories GitHub no longer grants and `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Replaces the project's selected GitHub repositories with this list, from one account, at most 10, each branch checked to exist. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
@@ -236,7 +236,10 @@ sign-in wall instead of Studio Settings, the browser was not signed in to this t
 sign in to this Studio in that browser, and you call `update github/installations` again for
 a new link. Installing the App on GitHub alone does not connect it: when the person says it
 is already installed, or `githubConnected` is still false after they installed it, send only
-`redirectUrl`.
+`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.
+Without a webhook, the person tells you what the page showed: for an expired or failed
+attempt, call `update github/installations` again and send the new `redirectUrl`; when the
+App is not installed where they can push, send `installUrl` first.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
