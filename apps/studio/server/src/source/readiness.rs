@@ -137,7 +137,7 @@ fn missing_steps(github_connected: bool, has_repositories: bool) -> Vec<&'static
         steps.push("Connect GitHub: install the GitHub App on the account that owns the code.");
     }
     if !has_repositories {
-        steps.push("Choose the repositories available to this project and each one's base branch.");
+        steps.push("Choose the repositories available to this project.");
     }
     steps
 }
@@ -152,14 +152,26 @@ fn source_steps(readiness: &Value) -> String {
         .join(" ")
 }
 
-const READY_STEP: &str = "A thread can start with the project alone.";
+/// Setup is finished: the project's repositories and this member's coding subscription.
+const DONE_STEP: &str = "Setup is finished. Start the work the person asked for with create discovery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
+/// A thread can be created before setup, so `ready` stays true, but it cannot do the work.
+const SETUP_FIRST: &str = "Finish setup before starting delivery: a thread started now waits at its coding session until the person who started it has a coding subscription, then continues on its own. If they already asked for work, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once setup is finished. Other requests do not wait for setup: answer them, and mention setup once.";
+/// A teammate joining a project that is already set up only lacks their own subscription.
+const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is already set up and only their own coding subscription is missing: each member connects their own.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
 /// them: an admin sets it up themselves, anyone else asks an admin.
 pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     readiness["canConfigure"] = json!(admin);
     let url = readiness["studioUrl"].as_str().unwrap_or_default();
-    let mut next = READY_STEP.to_owned();
+    if readiness["sourceReady"] != false && readiness["codingSubscription"] != false {
+        readiness["nextStep"] = json!(DONE_STEP);
+        return;
+    }
+    let mut next = SETUP_FIRST.to_owned();
+    if readiness["sourceReady"] != false {
+        next = format!("{OWN_SUBSCRIPTION_ONLY} {next}");
+    }
     if readiness["sourceReady"] == false {
         next.push_str(" If the work needs a repository, ");
         next.push_str(&source_next(readiness, admin, url));
@@ -168,7 +180,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(&subscription_step(origin));
-        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex or cursor if they already said they use one of those. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more than these two.");
+        next.push_str(" Or, in this chat, update providers/subscription with claude, or codex or cursor if they already said they use one of those. Send authorizationUrl and submit the short code they paste. The settings page is only when that tool is not listed. Say coding subscription to the person, not a provider name: Settings supports more providers than these.");
         if readiness["sourceReady"] == false {
             next.push_str(
                 " The subscription does not wait for GitHub: start its sign-in in the same reply.",
@@ -195,7 +207,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         let mut how = Vec::new();
         if readiness["githubConnected"] == false {
             how.push(
-                "call update github/installations. Send installUrl first, then redirectUrl in the same browser already signed in to this Studio. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
+                "call update github/installations. Send installUrl first, then redirectUrl in the same browser, after they sign in to this Studio there. If they say the App is already installed, send only redirectUrl: installing on GitHub alone does not connect it. The page opens Studio; they return to the chat and say what it showed. A reply of done is not proof: read source".to_owned(),
             );
         }
         if readiness["repositories"]
@@ -203,7 +215,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories and base branches here: read source/repositories, ask which ones, then update source/repositories".to_owned(),
+                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If none is available, stop: they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
             );
         }
         if how.is_empty() {
@@ -211,7 +223,8 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             how.push(source_steps(readiness));
         }
         format!(
-            "the person is an organization admin and can set this up now: {}.",
+            "tell the person what is missing ({}), then, as an organization admin, they can set it up now: {}.",
+            source_steps(readiness).trim_end_matches('.'),
             how.join(", then ").trim_end_matches('.')
         )
     } else {
@@ -241,11 +254,18 @@ mod tests {
         for_member(&mut admin, true);
         let next = admin["nextStep"].as_str().unwrap();
         assert!(
-            next.contains(READY_STEP)
+            next.starts_with(SETUP_FIRST)
+                && next.contains("tell the person what is missing (Connect GitHub")
                 && next.contains("update source/repositories")
+                && next.contains("Save without asking")
+                && next.contains("Never send an empty update")
+                && next.contains("send only redirectUrl")
                 && next.contains("installUrl")
                 && next.contains("not proof")
+                && !next.contains("ask which ones"),
+            "{next}"
         );
+        assert!(!next.contains(OWN_SUBSCRIPTION_ONLY), "{next}");
         let mut member = without_source;
         for_member(&mut member, false);
         assert_eq!(member["canConfigure"], false);
@@ -287,7 +307,7 @@ mod tests {
         for_member(&mut subscription, false);
         let next = subscription["nextStep"].as_str().unwrap();
         assert!(
-            next.contains(READY_STEP)
+            next.starts_with(SETUP_FIRST)
                 && next.contains("coding session")
                 && next.contains("https://studio.test/#settings/providers"),
             "{next}"
@@ -295,7 +315,20 @@ mod tests {
         assert_eq!(subscription["ready"], true);
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
-        assert_eq!(ready["nextStep"], READY_STEP);
+        assert_eq!(ready["nextStep"], DONE_STEP);
+        // Finished only when both the repositories and the subscription are in place.
+        let mut done = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "studioUrl": "u"});
+        for_member(&mut done, true);
+        assert_eq!(done["nextStep"], DONE_STEP);
+        let mut no_subscription = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "studioUrl": "https://studio.test/#settings/projects/p/source"});
+        for_member(&mut no_subscription, true);
+        // A teammate in a project already set up hears that only their own subscription is left.
+        let own = no_subscription["nextStep"].as_str().unwrap();
+        assert!(
+            own.starts_with(&format!("{OWN_SUBSCRIPTION_ONLY} {SETUP_FIRST}"))
+                && own.contains("Waiting for setup:"),
+            "{own}"
+        );
         // Without a known origin the step names the page and never a relative link.
         let mut no_origin = json!({"ready": true, "codingSubscription": false, "studioUrl": ""});
         for_member(&mut no_origin, false);

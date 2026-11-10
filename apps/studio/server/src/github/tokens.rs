@@ -108,11 +108,14 @@ pub(super) async fn mirror_member(member: Uuid, organization: Uuid) -> AppResult
 
 const ATTACHED: &str = "github-credential-attached";
 
+/// A running sandbox still uses the credential, so it was not removed.
+pub(super) fn attached() -> AppError {
+    AppError::Conflict(ATTACHED.into())
+}
+
 fn removed(error: crate::sandbox_access::Error) -> AppError {
     match error {
-        crate::sandbox_access::Error::Status(tonic::Code::FailedPrecondition) => {
-            AppError::Conflict(ATTACHED.into())
-        }
+        crate::sandbox_access::Error::Status(tonic::Code::FailedPrecondition) => attached(),
         other => {
             tracing::error!(%other, "removing a GitHub credential failed");
             AppError::Unavailable("Removing the GitHub credential failed. Try again.".into())

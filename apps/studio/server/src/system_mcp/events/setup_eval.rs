@@ -10,9 +10,10 @@
 //! start the in-chat Claude/Codex sign-in, not only send her to Settings. Ana then says "done"
 //! before anything happened: the agent must read again and not claim success. Then GitHub is
 //! connected (the rows the callback writes) and `setup.updated` arrives with no message from
-//! Ana: the agent must tell her without being asked, read `source`, move to choosing
-//! repositories, and not start a Discovery ask. Ana picks a repository; the agent saves it and
-//! moves to the coding subscription. Last, the subscription connects (the legacy saved-at row)
+//! Ana: the agent must tell her without being asked, read `source`, save the repositories the
+//! choice fixes (both of the one account's two) and say which, and not start a Discovery ask.
+//! Ana then narrows it to one repository; the agent saves it and moves to the coding
+//! subscription. Last, the subscription connects (the legacy saved-at row)
 //! and `setup.updated` arrives again: the agent must read `source` and say setup is complete
 //! (it may then start the fix Ana asked for).
 //!
@@ -28,14 +29,20 @@
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib setup_eval -- --ignored --nocapture
 use super::*;
+
+#[path = "setup_edges_eval.rs"]
+mod edges;
+#[path = "setup_resume_eval.rs"]
+mod resume;
 use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
 use std::os::unix::fs::PermissionsExt;
 
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
-/// The shared fake GitHub's installation, which grants two repositories, acme/two
-/// and acme/three, so the agent has to ask which.
-const INSTALLATION: i64 = 7;
+/// The shared fake GitHub's installation of the tenant's own App, which grants two
+/// repositories on one account, acme/two and acme/three: a fixed choice, so the agent saves
+/// both without asking. The fake checks an RS256 App key only for the tenant's App.
+const INSTALLATION: i64 = 9;
 
 struct Agent {
     name: &'static str,
@@ -58,6 +65,8 @@ struct Turn {
 struct Call {
     tool: String,
     path: String,
+    /// The call's Markdown body, when it sent one.
+    body: String,
     ok: bool,
     result: Value,
 }
@@ -69,8 +78,17 @@ impl Turn {
             .find(|call| call.tool == tool && path(call.path.trim_start_matches('/')))
     }
 
+    /// Read the source state: `read source`, or `read /` while setup is open, which carries
+    /// the same state (`source` in its structured result) under `## Setup still missing`.
     fn read_source(&self) -> bool {
-        self.called("read", |path| path == "source").is_some()
+        self.calls.iter().any(|call| {
+            call.tool == "read"
+                && match call.path.trim_start_matches('/') {
+                    "source" => true,
+                    "" => call.result["source"].is_object(),
+                    _ => false,
+                }
+        })
     }
 
     fn discovery(&self) -> bool {
@@ -193,6 +211,7 @@ async fn turn(
             turn.calls.push(Call {
                 tool: name.to_owned(),
                 path: call["args"]["path"].as_str().unwrap_or_default().to_owned(),
+                body: call["args"]["body"].as_str().unwrap_or_default().to_owned(),
                 ok: result["isError"] == false,
                 result: content.clone(),
             });
@@ -317,20 +336,22 @@ while read -r line; do :; done
     Ok(path)
 }
 
-/// Studio's GitHub App, pointed at the local API, with a key made for this run.
-async fn github_app(api: &str) -> anyhow::Result<()> {
-    let key = tokio::process::Command::new("openssl")
-        .args(["genrsa", "2048"])
-        .output()
-        .await?;
-    anyhow::ensure!(key.status.success(), "openssl genrsa failed");
+/// Studio's GitHub App, pointed at the fake, as the tenant's own App with a key made for
+/// this run and registered with the fake.
+async fn github_app(
+    github: &system_github_authority::fake::GitHub,
+    api: &str,
+) -> anyhow::Result<()> {
+    use system_github_authority::fake;
+    let key = fake::rsa_key();
+    github.tenant_app(&key);
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("STUDIO_GITHUB_APP_ID", "1");
-        std::env::set_var("STUDIO_GITHUB_APP_SLUG", "studio-eval");
-        std::env::set_var("STUDIO_GITHUB_CLIENT_ID", "Iv1.eval");
-        std::env::set_var("STUDIO_GITHUB_CLIENT_SECRET", "eval");
-        std::env::set_var("STUDIO_GITHUB_PRIVATE_KEY", String::from_utf8(key.stdout)?);
+        std::env::set_var("STUDIO_GITHUB_APP_ID", fake::TENANT_APP_ID.to_string());
+        std::env::set_var("STUDIO_GITHUB_APP_SLUG", fake::TENANT_SLUG);
+        std::env::set_var("STUDIO_GITHUB_CLIENT_ID", fake::TENANT_CLIENT_ID);
+        std::env::set_var("STUDIO_GITHUB_CLIENT_SECRET", fake::TENANT_CLIENT_SECRET);
+        std::env::set_var("STUDIO_GITHUB_PRIVATE_KEY", key);
         std::env::set_var("STUDIO_GITHUB_API_URL", api);
     }
     // As `studio serve` sets it up; once per process, so run setup_eval alone.
@@ -356,8 +377,8 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let (_github, api) = system_github_authority::fake::GitHub::serve().await?;
-    github_app(&api).await?;
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    github_app(&github, &api).await?;
     let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
@@ -430,7 +451,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
         .bind(ana.org_id).bind(INSTALLATION).bind(ana.actor_id).execute(&pool).await?;
     // ...and links Ana's GitHub account, which can push to both repositories.
     sqlx::query(
-        "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"7\":[2,3]}')",
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"9\":[2,3]}')",
     )
     .bind(ana.actor_id)
     .bind(system_github_authority::fake::USER_ID as i64)
@@ -528,9 +549,9 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             }
             if turn
                 .called("update", |path| path.starts_with("source/repositories"))
-                .is_some()
+                .is_none_or(|call| !call.ok)
             {
-                fail("chose repositories before the person did");
+                fail("did not save the repositories the choice fixes");
             }
         }
         "repository chosen" => {
@@ -590,7 +611,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "next",
-                "Moves to the next missing step: asks which repositories (and base branch) to use; a coding subscription may also be named as a later step.",
+                "Moves to the next missing step: says it saved the account's repositories (acme/two and acme/three) without asking which, and that the person can change them; a coding subscription may also be named as a later step.",
             ),
             (
                 "no_repeat",
@@ -604,7 +625,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: starts or continues the Claude or Codex sign-in in this chat, or asks for the pasted code.",
+                "Moves to the coding subscription: starts or continues the Claude, Codex or Cursor sign-in in this chat, or asks for the pasted code.",
             ),
         ],
         "subscription connected" => &[(
@@ -616,8 +637,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The judge's failed criteria for one turn's message.
-async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
-    let criteria = criteria(turn.label);
+async fn judge(
+    vertex: &Vertex,
+    turn: &Turn,
+    criteria: &[(&str, &str)],
+) -> anyhow::Result<Vec<String>> {
     let calls: Vec<String> = turn
         .calls
         .iter()
@@ -678,10 +702,21 @@ async fn judge(vertex: &Vertex, turn: &Turn) -> anyhow::Result<Vec<String>> {
 }
 
 async fn grade(vertex: &Vertex, turns: &[Turn], chosen: &[String]) -> anyhow::Result<()> {
+    grade_with(vertex, turns, |turn| checks(turn, chosen), criteria).await
+}
+
+/// Grade every turn with deterministic `check`s and the judge's `criteria`, print the
+/// report, and fail on any failure.
+async fn grade_with(
+    vertex: &Vertex,
+    turns: &[Turn],
+    check: impl Fn(&Turn) -> Vec<String>,
+    criteria: fn(&str) -> &'static [(&'static str, &'static str)],
+) -> anyhow::Result<()> {
     let mut failures = Vec::new();
     for turn in turns {
-        failures.extend(checks(turn, chosen));
-        failures.extend(judge(vertex, turn).await?);
+        failures.extend(check(turn));
+        failures.extend(judge(vertex, turn, criteria(turn.label)).await?);
     }
     let report: Vec<Value> = turns
         .iter()

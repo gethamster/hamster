@@ -87,7 +87,9 @@ export async function createGitHubApp(organization: string | null) {
   form.submit();
 }
 
-/** Why Studio holds no new App after GitHub returned. GitHub creates the App only when sandbox access exchanges the code it returned with. An expired setup never gets there, so no App exists; after any other failure one may. */
-export const gitHubAppErrorMessage = (code: string) => code === 'expired'
-  ? 'That App setup expired. To start again, select Create your own App.'
-  : `${code === 'refused' ? 'GitHub did not accept the new App.' : 'Studio could not set up the new App.'} If your GitHub App settings list a new App, delete it. Then select Create your own App.`;
+/** What happened to the App setup after GitHub returned, by the code Studio landed on. `expired` and `refused` changed nothing. `connected`: someone connected GitHub meanwhile, and almost always GitHub made no App, because it makes one only when the code is exchanged. Any other code: Studio cannot tell which App is in use, so the message never says to delete one. */
+export const gitHubAppErrorMessage = (code: string) => ({
+  expired: 'That App setup expired. To start again, select Create your own App.',
+  refused: 'GitHub did not accept the new App. The App in use did not change. To start again, select Create your own App.',
+  connected: 'GitHub was connected while you created the App, so the App in use did not change. Disconnect GitHub for everyone, then select Create your own App again.',
+}[code] ?? 'Studio could not confirm the App setup. Reload this page to see which App is in use.');

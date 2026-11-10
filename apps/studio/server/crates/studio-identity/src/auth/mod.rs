@@ -11,7 +11,7 @@ mod identity_connections;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;
-mod tenant_roles;
+pub(crate) mod tenant_roles;
 
 use crate::{
     AppState,

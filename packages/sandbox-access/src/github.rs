@@ -12,7 +12,7 @@ use crate::{
     proto::openshell::{
         datamodel::v1::{ObjectMeta, Provider},
         v1::{
-            ConfigureProviderRefreshRequest, CreateProviderRequest,
+            ConfigureProviderRefreshRequest, CreateProviderRequest, DeleteProviderRequest,
             ProviderCredentialRefreshStrategy, UpdateProviderRequest,
         },
     },
@@ -117,6 +117,8 @@ fn tenant_github(app: &App, own: store::TenantApp) -> authority::Result<authorit
 struct Studio {
     binding: store::Binding,
     github: Arc<authority::App>,
+    /// Whether `github` is the tenant's own App.
+    own: bool,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
@@ -161,11 +163,12 @@ fn held(app: &App, tenant: &str) -> Result<(Arc<authority::App>, bool), ApiError
 /// why not, admitted in the tenant's own GitHub window.
 async fn studio(app: &App, headers: &HeaderMap) -> Result<Studio, ApiError> {
     let binding = caller(app, headers).await?;
-    let (github, _) = held(app, &binding.tenant_id)?;
+    let (github, own) = held(app, &binding.tenant_id)?;
     let permit = admit(app, &binding).await?;
     Ok(Studio {
         binding,
         github,
+        own,
         _permit: permit,
     })
 }
@@ -199,11 +202,31 @@ fn app_refused(tenant: &str, error: authority::Error) -> ApiError {
     }
 }
 
+/// Refuse a change of the tenant's App while a member is linked. `to` is the
+/// App asked for; none for one GitHub is about to create, which is always
+/// another App. Asked before anything is spent at GitHub. The store decides
+/// again, under its lock, when it writes.
+fn changeable(app: &App, tenant: &str, to: Option<u64>) -> Result<(), ApiError> {
+    let held = app.store.tenant_app(tenant).map_err(store_error)?;
+    if to.is_some() && held.map(|held| held.app_id) == to {
+        return Ok(());
+    }
+    let record = app.store.github_tenant(tenant).map_err(store_error)?;
+    if record.links.is_empty() {
+        Ok(())
+    } else {
+        Err(refused(Refusal::AppConnected))
+    }
+}
+
 /// `PUT /v1/github/app`: the tenant's own App in place of the platform App,
 /// from the code GitHub gave for an App created from its manifest, or from an
 /// App's credentials. GitHub must accept the App's key and client secret
-/// before anything changes. A different App starts the tenant's GitHub record
-/// over.
+/// before anything changes. The App changes only while no member is linked;
+/// the same App again, with a new key or client secret, is always taken. A
+/// manifest code is not spent while a link is already recorded. A link that
+/// is recorded while GitHub converts the code still refuses the change, and
+/// that code is spent.
 pub async fn set_app(
     State(app): State<App>,
     headers: HeaderMap,
@@ -214,14 +237,20 @@ pub async fn set_app(
     let tenant = &binding.tenant_id;
     let refuse = |error| app_refused(tenant, error);
     let own = store::TenantApp::from(match request {
-        wire::OwnApp::Manifest { code } => authority::convert_manifest(
-            &code,
-            github_hosts(&app).0,
-            crate::config::GITHUB_USER_AGENT,
-        )
-        .await
-        .map_err(refuse)?,
-        wire::OwnApp::Credentials(credentials) => credentials,
+        wire::OwnApp::Manifest { code } => {
+            changeable(&app, tenant, None)?;
+            authority::convert_manifest(
+                &code,
+                github_hosts(&app).0,
+                crate::config::GITHUB_USER_AGENT,
+            )
+            .await
+            .map_err(refuse)?
+        }
+        wire::OwnApp::Credentials(credentials) => {
+            changeable(&app, tenant, Some(credentials.app_id))?;
+            credentials
+        }
     });
     if !authority::valid_slug(&own.slug) {
         return Err(refuse(authority::Error::Invalid(
@@ -233,7 +262,9 @@ pub async fn set_app(
     let changed = app.store.set_tenant_app(tenant, Some(&own)).await;
     // Whatever the store did, the next call reads it again.
     app.github_apps.forget(tenant);
-    let changed = changed.map_err(store_error)?;
+    let changed = changed
+        .map_err(store_error)?
+        .map_err(|store::StillLinked| refused(Refusal::AppConnected))?;
     tracing::info!(%tenant, changed, "the tenant holds its own GitHub App");
     Ok(Json(wire::AppIdentity {
         own: Some(true),
@@ -241,8 +272,8 @@ pub async fn set_app(
     }))
 }
 
-/// `DELETE /v1/github/app`: return the tenant to the platform App, starting
-/// its GitHub record over when it held its own.
+/// `DELETE /v1/github/app`: return the tenant to the platform App. From its
+/// own App, only while no member is linked.
 pub async fn remove_app(
     State(app): State<App>,
     headers: HeaderMap,
@@ -252,14 +283,16 @@ pub async fn remove_app(
     let tenant = &binding.tenant_id;
     let changed = app.store.set_tenant_app(tenant, None).await;
     app.github_apps.forget(tenant);
-    let changed = changed.map_err(store_error)?;
+    let changed = changed
+        .map_err(store_error)?
+        .map_err(|store::StillLinked| refused(Refusal::AppConnected))?;
     tracing::info!(%tenant, changed, "the tenant uses the platform GitHub App");
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// `POST /v1/github/link`: exchange a member's authorization code, read what
-/// GitHub lists them reaching, store their token in the tenant's gateway, then
-/// record what was seen. A relink replaces the member's reach.
+/// GitHub lists them reaching, record what was seen, then store their token in
+/// the tenant's gateway. A relink replaces the member's reach.
 pub async fn link(
     State(app): State<App>,
     headers: HeaderMap,
@@ -278,15 +311,27 @@ pub async fn link(
     }
     // Decided before anything is stored, so a GitHub failure here stores nothing.
     let (token, linked) = studio.github.link(&input).await.map_err(github_error)?;
-    save_member(&app, &studio, input.member, &token).await?;
     let link = store::GitHubLink {
         account: linked.account.clone(),
         reach: linked.reach.clone(),
     };
+    // The record and the credential are written under the store's lock, which
+    // a change of App and an unlink take too. GitHub was asked before it: one
+    // slow answer must not hold every tenant's change.
+    let _held = app.store.mutation.lock().await;
+    // The token is from the App this link started with. If the tenant's App
+    // changed since, nothing is written and the member authorizes again.
+    // An App replaced and then restored meanwhile is the App in use and the one the member authorized, so its link is written.
+    let now = app.store.tenant_app(tenant).map_err(store_error)?;
+    if now.map(|own| own.app_id) != studio.own.then(|| studio.github.identity().app_id) {
+        return Err(refused(Refusal::CodeRefused));
+    }
+    // The link first: a credential whose save fails, or whose answer is lost,
+    // then belongs to a link that can be disconnected.
     app.store
-        .update_github_tenant(tenant, |record| record.links.insert(input.member, link))
-        .await
+        .update_github_tenant_locked(tenant, |record| record.links.insert(input.member, link))
         .map_err(store_error)?;
+    save_member(&app, &studio, input.member, &token).await?;
     tracing::info!(%tenant, reached = linked.reach.len(), "linked a member's GitHub account");
     Ok(Json(linked))
 }
@@ -378,21 +423,71 @@ async fn save_member(
     Ok(())
 }
 
-/// `DELETE /v1/github/links/{member}`: forget a member's GitHub account and all
-/// they reached, so an installation only they reached is no longer connected.
+/// `DELETE /v1/github/links/{member}`: remove the member's credential from
+/// the tenant's gateways, then forget their GitHub account and all they
+/// reached, so an installation only they reached is no longer connected. Both
+/// under the store's lock, which a link is written under: no credential is
+/// left without its link. While the credential cannot be removed, the member
+/// stays linked and the answer says why.
 pub async fn unlink(
     State(app): State<App>,
     headers: HeaderMap,
     Path(member): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     let studio = studio(&app, &headers).await?;
-    app.store
-        .update_github_tenant(&studio.binding.tenant_id, |record| {
-            record.links.remove(&member)
-        })
-        .await
-        .map_err(store_error)?;
-    Ok(StatusCode::NO_CONTENT)
+    let tenant = &studio.binding.tenant_id;
+    let mut attempts = 0;
+    loop {
+        let held = app.store.mutation.lock().await;
+        match delete_member(&app, &studio.binding, member).await {
+            Ok(()) => {
+                app.store
+                    .update_github_tenant_locked(tenant, |record| record.links.remove(&member))
+                    .map_err(store_error)?;
+                return Ok(StatusCode::NO_CONTENT);
+            }
+            // The gateway's refresh worker can hold the credential for one attempt.
+            Err(status) if status.code() == tonic::Code::Aborted && attempts < 2 => {
+                attempts += 1;
+                drop(held);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            // A running sandbox still lists the provider.
+            Err(status) if status.code() == tonic::Code::FailedPrecondition => {
+                return Err(refused(Refusal::CredentialAttached));
+            }
+            Err(status) => {
+                tracing::warn!(code = ?status.code(), "removing a member's GitHub credential failed");
+                return Err(refused(Refusal::CredentialStoreFailed));
+            }
+        }
+    }
+}
+
+/// Remove the member's provider from each of the tenant's gateways; a missing
+/// one is removed. The normal gateway holds only a reference to the primary's
+/// secret, so it goes first.
+async fn delete_member(
+    app: &App,
+    binding: &store::Binding,
+    member: Uuid,
+) -> Result<(), tonic::Status> {
+    let mut runtimes: Vec<_> = app.config.runtimes().collect();
+    runtimes.reverse();
+    for runtime in runtimes {
+        let unreachable = |_| tonic::Status::unavailable("the gateway is unreachable");
+        let app = app.for_runtime(runtime).map_err(unreachable)?;
+        let mut gateway = admin_client(&app).await.map_err(unreachable)?;
+        gateway
+            .delete_provider(DeleteProviderRequest {
+                name: authority::user_provider(member),
+                workspace_scope: scope(&binding.workspace_id),
+                allow_missing: true,
+                request_id: Uuid::new_v4().to_string(),
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 /// `GET /v1/github/links`: the linked members, and the installations they reach.

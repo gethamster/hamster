@@ -245,11 +245,37 @@ impl GitHub {
         self.learn(lookup, &mut last).await
     }
 
-    /// One lookup. The App already known is kept when sandbox access answers
-    /// with the same one: nothing is built or logged again.
+    /// The App sandbox access answered a change of App with, which it holds
+    /// from then on. Kept as a lookup's answer is, with no second ask that
+    /// could fail after the change was made.
+    pub(crate) async fn adopt(
+        &self,
+        answered: authority::wire::AppIdentity,
+    ) -> AppResult<Arc<GitHubApp>> {
+        let Some(lookup) = &self.lookup else {
+            return self.app().await;
+        };
+        let mut last = self.last.lock().await;
+        last.started = Some(Instant::now());
+        self.keep(lookup, &mut last, Ok(answered))
+    }
+
+    /// One lookup.
     async fn learn(&self, lookup: &Lookup, last: &mut Last) -> AppResult<Arc<GitHubApp>> {
         last.started = Some(Instant::now());
-        let learned = match lookup.identity().await {
+        let answer = lookup.identity().await;
+        self.keep(lookup, last, answer)
+    }
+
+    /// Keep what sandbox access answered. The App already known is kept when
+    /// it answers with the same one: nothing is built or logged again.
+    fn keep(
+        &self,
+        lookup: &Lookup,
+        last: &mut Last,
+        answer: AppResult<authority::wire::AppIdentity>,
+    ) -> AppResult<Arc<GitHubApp>> {
+        let learned = match answer {
             Ok(answered) => match self.held() {
                 Some(app) if app.answered.as_deref() == Some(&answered) => Ok(app),
                 _ => lookup.build(answered, &self.origin).map(Arc::new),

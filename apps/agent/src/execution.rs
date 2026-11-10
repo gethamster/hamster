@@ -235,17 +235,22 @@ fn read_env(name: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// A delivery runs unattended, so nobody is there to approve another window at Adam's
-/// per-session token gate: its budget is ten of the windows [`ExecutionConfig::definition`]
-/// gives an attended conversation. Studio does not answer that gate, so a delivery stops there.
-const DELIVERY_MAX_INPUT_TOKENS_PER_SESSION: u64 = 10_000_000;
-const DELIVERY_MAX_OUTPUT_TOKENS_PER_SESSION: u64 = 1_000_000;
+/// The per-session token budget of an agent that works in a tool loop: Chief and the delivery
+/// agent. Adam's per-session gate adds up the input of every model call, cached or not, and a
+/// loop sends its whole context again on each call, so a session spends its context size
+/// times its calls. The 1M window [`ExecutionConfig::definition`] gives a specialist was
+/// spent by a 75k-token Chief ask in 17 calls and four minutes, before it had delegated
+/// anything. Ten of those windows keep the gate for sessions that are defective, not busy.
+/// A delivery runs unattended and Studio does not answer its gate, so it stops there; Chief
+/// parks for the member's approval.
+const LOOP_MAX_INPUT_TOKENS_PER_SESSION: u64 = 10_000_000;
+const LOOP_MAX_OUTPUT_TOKENS_PER_SESSION: u64 = 1_000_000;
 
-/// The delivery agent: [`ExecutionConfig::definition`] with its own per-session token budget.
+/// The delivery agent: [`ExecutionConfig::definition`] with a tool loop's session budget.
 pub fn delivery_definition(description: &str) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
-    with_delivery_limits(crate::model_selection::definition(
+    with_loop_limits(crate::model_selection::definition(
         config,
         description,
         false,
@@ -253,11 +258,10 @@ pub fn delivery_definition(description: &str) -> AgentDefinition {
     ))
 }
 
-fn with_delivery_limits(mut definition: AgentDefinition) -> AgentDefinition {
+fn with_loop_limits(mut definition: AgentDefinition) -> AgentDefinition {
     let limits = definition.limits.get_or_insert_default();
-    limits.max_input_tokens_per_session = Some(Limit::Value(DELIVERY_MAX_INPUT_TOKENS_PER_SESSION));
-    limits.max_output_tokens_per_session =
-        Some(Limit::Value(DELIVERY_MAX_OUTPUT_TOKENS_PER_SESSION));
+    limits.max_input_tokens_per_session = Some(Limit::Value(LOOP_MAX_INPUT_TOKENS_PER_SESSION));
+    limits.max_output_tokens_per_session = Some(Limit::Value(LOOP_MAX_OUTPUT_TOKENS_PER_SESSION));
     definition
 }
 
@@ -270,11 +274,17 @@ pub fn chief_model_options() -> ModelOptions {
     }
 }
 
-/// The conversation agent: [`ExecutionConfig::definition`] with a one-hour prompt cache.
+/// The conversation agent: [`ExecutionConfig::definition`] with a one-hour prompt cache and a
+/// tool loop's session budget.
 pub fn chief_definition(description: &str) -> AgentDefinition {
     let config =
         ExecutionConfig::from_env().expect("Invalid System agent deployment configuration");
-    crate::model_selection::definition(config, description, false, Some(chief_model_options()))
+    with_loop_limits(crate::model_selection::definition(
+        config,
+        description,
+        false,
+        Some(chief_model_options()),
+    ))
 }
 
 pub fn sandbox() -> Export {
@@ -456,12 +466,26 @@ mod tests {
     }
 
     #[test]
-    fn the_delivery_agent_carries_its_own_unattended_session_budget() {
+    fn chief_and_the_delivery_agent_carry_a_tool_loops_session_budget() {
         let config = ExecutionConfig::parse("studio", "chatgpt", None).unwrap();
-        let delivery = with_delivery_limits(crate::model_selection::definition(
+        let chief = with_loop_limits(crate::model_selection::definition(
+            config.clone(),
+            "chief",
+            false,
+            Some(chief_model_options()),
+        ));
+        let delivery = with_loop_limits(crate::model_selection::definition(
             config, "delivery", false, None,
         ));
-        assert!(delivery.validate().is_ok());
+        assert!(delivery.validate().is_ok() && chief.validate().is_ok());
+        assert_eq!(
+            chief.limits.as_ref().unwrap().max_input_tokens_per_session,
+            delivery
+                .limits
+                .as_ref()
+                .unwrap()
+                .max_input_tokens_per_session
+        );
         let limits = delivery.limits.unwrap();
         assert_eq!(
             limits.max_input_tokens_per_session,

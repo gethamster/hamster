@@ -107,15 +107,23 @@ Studio passes the key and client secret to sandbox access, which alone keeps
 them and accepts them only when GitHub knows both as that App's; neither is
 stored in Studio or in the tenant's Secret. Return to the
 Hamster App goes back to the platform App. Links, installations and tokens
-belong to one App, so the App changes only while nothing is connected: the
+belong to one App, so the App changes only while nothing is connected.
+Sandbox access enforces that where it makes the change: it refuses another
+App while it holds a member's link, and Studio says so first. The
 administrator first selects Disconnect GitHub for everyone, which disconnects
 every installation and unlinks every member, and says what remains when a
 running thread still holds a member's credential; it is then selected again.
+It counts and clears every member sandbox access holds a link of, also one
+who is in no organization and one whose link Studio does not show.
 After the change, members connect GitHub again. The same App can be saved
-again, with a new key or client secret, while GitHub is connected. A member
-who is in no organization is not counted and keeps their link until they
-return. Studio refuses all of this while its sandbox access is older and
-cannot hold a tenant's own App.
+again, with a new key or client secret, while GitHub is connected. If someone
+connects GitHub while the administrator creates an App on GitHub, the App in
+use does not change: the administrator disconnects GitHub for everyone and
+creates the App again. GitHub makes an App only when its code is exchanged,
+and a change refused before that exchanges nothing. In the rare case that a
+member connected during the exchange, GitHub made an App: it is unused and
+can be deleted on GitHub. Studio refuses all of
+this while its sandbox access is older and cannot hold a tenant's own App.
 
 Create the shared App once with
 `cargo dev github-app --origin https://<domain> --public --org <github org>`: the

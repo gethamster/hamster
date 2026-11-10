@@ -94,6 +94,14 @@ System returns results through the same bounded path. Delivery validates with
 `validation_run`: the runtime in the thread environment executes the
 command and records its argv, exit code, git revisions, toolchain and output tail
 through `team.validation`; a missing toolchain is recorded without running.
+The runtime drains both command and version output with fixed resident capture.
+The output tail contains at most 4,000 characters and 8,000 UTF-8 bytes.
+Invalid UTF-8 and NUL become U+FFFD. Diagnostics use each pipe independently,
+with stdout precedence, and remain available after the tail evicts early output.
+Missing-toolchain names stop at 256 characters, with an ellipsis for truncation.
+Timeout, read failure, or cancellation attempts to terminate the validation's
+process group. The runtime does not check the signal result.
+Normal completion requires child exit and both pipe EOFs within the deadline.
 Dependency preparation is requested only by the trusted installation service,
 using current project source authority. Coding threads may restore matching
 successful artifacts through their lifecycle owner; they cannot publish shared

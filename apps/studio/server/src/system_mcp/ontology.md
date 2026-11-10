@@ -7,7 +7,8 @@ is the whole contract: every path that exists, what each verb does on it, and wh
 back. The tools name operations, not kinds of documents: your team's knowledge types are its
 own. `read` with path `/` returns this file again at any time.
 A separate tool, `submit_feedback`, takes no path: use it once per problem when one of these
-tools errors, misleads you or lacks what the task needs. Use `create feedback` when the
+tools errors, misleads you or lacks what the task needs. A refusal whose `recovery` you can
+follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project.
 
 - `create` makes something new: a Discovery ask, a retry of a delivery, or a private fact.
@@ -49,10 +50,27 @@ person asks to share feedback with this project.
   for new research, a knowledge change or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
-- **Start delivery in the project.** A thread can start with an empty workspace and check
-  out any project repository it is authorized to use when it needs one. Use `read source`
-  for repository and coding subscription setup when the work needs them.
-  When the work needs a repository, follow `nextStep` from `read source`. If `appConfigured` is false, say once that an operator configures Studio's GitHub App and Settings cannot create it. If `githubUnavailable` is true, GitHub can't be reached right now: say to try again shortly; nothing needs setting up.
+- **Finish setup before delivery.** Setup is finished when `read source` shows `sourceReady`
+  and `codingSubscription` both true; until then `read /` ends with `## Setup still missing`
+  and its `nextStep`, which you follow. `ready` is true even before setup: a thread can be
+  created, but it waits at its coding session until the person who started it connects their
+  coding subscription, then continues on its own, and it checks out project repositories only
+  once they are chosen. When the person asks for work before setup is finished, save it with
+  `create memory` as `Waiting for setup: <their request in their words>` so it survives a
+  disconnect, finish setup, then `create discovery` with it. Delete that fact only after `create discovery`
+  accepted it; if it failed, keep the fact for the next try. When setup is
+  finished, `search memory?q=Waiting for setup` and start any request saved earlier. Setup gates
+  only delivery: answer every other request at once and mention setup once, not every turn.
+  Coding subscriptions are per member: a teammate in a project that is already set up only
+  connects their own. If `appConfigured` is
+  false, say once that an operator configures Studio's GitHub App and Settings cannot create
+  it, and finish the coding subscription. If `githubUnavailable` is true, GitHub can't be
+  reached right now: say to try again shortly; nothing needs setting up.
+- **Guide setup one step at a time.** Do every step these tools can do here, and send a link
+  only for what the person must do in a browser (installing the GitHub App, a sign-in): one
+  link, what to do there and what to reply. Do not send a Studio Settings page for a step
+  these tools can do. A reply of `done` or `ok`, or a pasted link, is not proof: read the state
+  again. Ask a question only when the state leaves more than one choice.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
@@ -178,13 +196,14 @@ the change again for `merged` and its `mergeSha`.
 The project's connected repositories and their base branches. Chief can research them
 with the conversation's permissions, and threads can check them out as needed. An
 organization admin connects source in Studio at `studioUrl` and can also choose GitHub
-repositories here. Each member connects their own coding subscription to run coding
-sessions. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
+repositories here, saving them without asking when the choice is fixed, as `nextStep` says.
+Each member connects their own coding subscription to run coding sessions; an admin's does
+not cover a teammate. An organization admin can also connect GitHub from this chat with `update github/installations`: send `installUrl` when nothing is installed, then open `redirectUrl` in the browser already signed in to this Studio. That page opens Studio, so they return to the chat and say what it showed. A reply of done is not proof. Settings cannot create the GitHub App. When an admin chooses repositories in Studio Settings instead, Studio posts `setup.updated` (`step` `repositories`) to their webhook.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source` | none | Shows that a thread can start (`ready`) and reports setup options in `nextStep`. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured` (null while `githubUnavailable`), `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
-| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move. |
+| read | `source` | none | Shows that a thread can be created (`ready`, true even before setup) and what to do next in `nextStep`. Setup is finished when `sourceReady` and `codingSubscription` are both true. `codingSubscription` applies to coding sessions. `sourceReady` and `sourceMissing` describe repository setup, with `provider`, `appConfigured` (null while `githubUnavailable`), `githubConnected`, and readable `repositories` (each with `fullName` and `baseBranch`). `studioUrl` opens settings and `canConfigure` identifies members who can configure source. |
+| create | `source/project` | the project name | An organization admin creates a project in this connection's organization. The same name returns the existing project (`created` false). This connection does not move: working in the other project needs a new agent connection to it. |
 | read | `source/repositories` | none | Organization admin only. Includes `available`, the repositories the admin could push to when they last connected GitHub, with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`; `availableNote` says how to refresh it. `mustConnectGitHub` and `connectStep` appear when the admin must connect their own GitHub account first. `waiting` lists selected repositories that get no GitHub access, each with `fullName` and `reason` (`installation_not_connected`, `installation_gone`, `binder_gone`, `binder_not_linked`, `binder_must_reconnect`), the same for whoever asks; `sourceMissing` says the step for each. `githubUnavailable` means GitHub could not be checked, so `sourceReady` is false until a later read. `unreachableAccounts` lists accounts that didn't answer. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository already selected keeps the member who chose it; only its base branch may change. A newly listed one binds to you and must be one you could push to when you last connected GitHub. One left out is removed. To take over a repository, send the list without it, then send it again with it. Any thread in the project can discover and check out the repositories it can access. Sending the same list again changes nothing. Switch an Our Git project to GitHub in Studio. |
 
@@ -270,7 +289,7 @@ working for someone else does. Each fact has a `factId` and a `version`.
 |---|---|---|---|
 | read | `memory[?limit=1-50]` | none | Your facts within the recall budget. `complete` false means more exist; search pages through them all. |
 | search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
-| create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to. |
+| create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to, or a request waiting for setup (`Waiting for setup: …`). |
 | update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
 | delete | `memory/<factId>?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Studio will not learn it again on its own; only the person can remember it again. |
 
@@ -332,7 +351,7 @@ A new connection starts with `read /`. While it cannot hear events yet, `read /`
 `read help` both return a `suggestion`: ask the person its `ask` one time, then follow it.
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the person asks it
-to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. Any other client, such as a Grok routine or a Cursor automation, gets events
+to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription` or `repositories`), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source`, and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Studio settings.
 
 If the host supports neither, explain that background updates are unavailable.
@@ -355,7 +374,14 @@ browser already signed in to this Studio. Studio posts `setup.updated` (`step` `
 to this connection's webhook when that finishes. The page itself opens Studio Settings,
 not the chat: without a webhook, the person returns to the chat and says what it showed.
 `yes`, `ok`, `done`, or a pasted link is not proof: `read source`. If that page is a
-sign-in wall instead of Studio Settings, the browser was not signed in to this tenant.
+sign-in wall instead of Studio Settings, the browser was not signed in to this tenant: they
+sign in to this Studio in that browser, and you call `update github/installations` again for
+a new link. Installing the App on GitHub alone does not connect it: when the person says it
+is already installed, or `githubConnected` is still false after they installed it, send only
+`redirectUrl`. When connecting fails, `setup.updated`'s `detail` says the next step: follow it.
+Without a webhook, the person tells you what the page showed: for an expired or failed
+attempt, call `update github/installations` again and send the new `redirectUrl`; when the
+App is not installed where they can push, send `installUrl` first.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -370,6 +396,10 @@ Claude, and `cursor` when they say they use Cursor. Cursor has no code to paste
 code. When the sign-in finishes, here or in Studio Settings → Providers, Studio posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
+When an attempt ends in `error` or `cancelled`, tell the person its message and start a new
+one, offering another of `claude`, `codex` or `cursor` if that one failed. A code belongs to
+its own attempt: after `retry`, or one copied from Studio Settings, it does not finish this
+attempt.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -402,5 +432,5 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
 | `rate_limited` | Too many `submit_feedback` reports in the last hour | Carry on without sending more for now. |
-| `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. |
+| `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again; this connection reaches one project only. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Studio couldn't complete the call | Retry with the same path, key and body. |

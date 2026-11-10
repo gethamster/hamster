@@ -126,6 +126,9 @@ impl Registration {
 /// What sandbox access saw first-hand for one tenant's Studio.
 pub use system_github_authority::{GitHubLink, GitHubTenant};
 
+/// A member is linked, so the tenant's App did not change ([`Store::set_tenant_app`]).
+pub struct StillLinked;
+
 /// A tenant's own GitHub App, which serves only that tenant in place of the
 /// platform App. Its private key and client secret live only here, so it has
 /// no `Debug`.
@@ -577,6 +580,14 @@ impl Store {
         change: impl FnOnce(&mut GitHubTenant) -> T,
     ) -> anyhow::Result<T> {
         let _held = self.mutation.lock().await;
+        self.update_github_tenant_locked(tenant, change)
+    }
+    /// [`Self::update_github_tenant`] for a caller that holds the mutation lock.
+    pub fn update_github_tenant_locked<T>(
+        &self,
+        tenant: &str,
+        change: impl FnOnce(&mut GitHubTenant) -> T,
+    ) -> anyhow::Result<T> {
         ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
         let mut record = self.github_tenant(tenant)?;
         let result = change(&mut record);
@@ -599,28 +610,29 @@ impl Store {
         }
     }
     /// Hold `app` as the tenant's own App, or none to return the tenant to the
-    /// platform App. Links and reach are seen through one App, so a change of
-    /// App clears the tenant's GitHub record, and clears it first: a call that
-    /// fails after that is asked again and still sees the App change. Answers
-    /// whether the App changed; the same App with a new key or client secret
-    /// keeps the record.
+    /// platform App. Links and reach are seen through one App, so the App
+    /// changes only while the tenant's record holds no link: [`StillLinked`]
+    /// says a member is linked and nothing changed. The same App again, with
+    /// a new key or client secret, is always taken. Otherwise answers whether
+    /// the App changed. Decided and written under the mutation lock, which a
+    /// link is recorded under too, so neither can pass the other.
     pub async fn set_tenant_app(
         &self,
         tenant: &str,
         app: Option<&TenantApp>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Result<bool, StillLinked>> {
         let _held = self.mutation.lock().await;
         ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
         let changed = self.tenant_app(tenant)?.map(|held| held.app_id) != app.map(|app| app.app_id);
-        if changed {
-            remove_if_present(&self.github_path(tenant)?)?;
+        if changed && !self.github_tenant(tenant)?.links.is_empty() {
+            return Ok(Err(StillLinked));
         }
         let path = self.tenant_app_path(tenant)?;
         match app {
             Some(app) => atomic_write(&path, &serde_json::to_vec(app)?)?,
             None => remove_if_present(&path)?,
         }
-        Ok(changed)
+        Ok(Ok(changed))
     }
     /// Remove registration only after the gateway confirms deletion.
     pub fn remove(&self, tenant: &str) -> anyhow::Result<()> {

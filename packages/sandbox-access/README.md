@@ -464,20 +464,33 @@ as proof of a link.
   GitHub must answer `GET /app` signed with that key with that ID, client ID and
   slug, and must know the client secret as that App's (a token request with no
   code, which grants nothing); otherwise it answers 400 `github_app_refused` and
-  nothing changes. A
-  different App than the one held starts the tenant's record of links and reach
-  over; the same App with a new key or client secret keeps it. `DELETE` returns
-  the tenant to the platform App and starts the record over when it held its own.
+  nothing changes. The App changes only while the tenant's record holds no
+  member's link: another App than the one held, or `DELETE` from the tenant's
+  own App, answers 409 `github_app_connected` while one is linked, decided and
+  written under the store's lock. A manifest code is not spent while a link
+  is already recorded. A link that is recorded while GitHub converts the code
+  still refuses the change, and that code is spent: GitHub then has an App
+  that this service does not hold. The same App with a new key or client
+  secret is always taken and keeps the record. `DELETE` returns the tenant
+  to the platform App.
 - `POST /v1/github/link` exchanges a member's authorization code, reads what they
-  reach, imports the `github-user` and `github-installation` profiles into every
-  gateway whose workspace lacks them (as enrollment does), writes their
-  `github-user-<member>` provider with refresh into the Docker gateway, and then
-  records the member and their reach (a relink replaces it).
+  reach, and imports the `github-user` and `github-installation` profiles into every
+  gateway whose workspace lacks them (as enrollment does). Then, under the
+  store's lock, it records the member and their reach (a relink replaces it)
+  and writes their `github-user-<member>` provider with refresh into the Docker
+  gateway. If the tenant's App changed since the link started, it writes
+  nothing and answers 409 `github_code_refused`: the member authorizes again.
+  A credential that fails to save leaves the link recorded, so it can be
+  unlinked.
   The answer names the installations they can push in, for an organization flow
   to connect. An installation GitHub cannot answer for fails the link, so a
   relink never shrinks the stored reach on a passing error. Studio mirrors the
   provider to the normal gateway.
-  `DELETE /v1/github/links/{member}` forgets a member and all they reached.
+  `DELETE /v1/github/links/{member}` removes the member's provider from the
+  tenant's gateways, then forgets the member and all they reached, under the
+  same lock. A provider that is not there is removed. While a running sandbox
+  still uses it the answer is 409 `github_credential_attached`, and any other
+  failure is 502 `credential_store_failed`; the member stays linked.
 - `POST /v1/github/tokens` returns a one-hour token standing on the named binders,
   within the installation's own permissions, with one outcome per binder. A binder
   this tenant never linked is `notLinked` and never asked about. A linked binder

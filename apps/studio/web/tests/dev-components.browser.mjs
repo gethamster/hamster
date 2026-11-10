@@ -272,7 +272,7 @@ try {
 
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Evals', exact: true }).click();
   const evals = page.getByRole('navigation', { name: 'Evals', exact: true });
-  assert.equal(await evals.locator('.nav-row').count(), 34);
+  assert.equal(await evals.locator('.nav-row').count(), 35);
   assert.deepEqual(await evals.locator('.nav-row').first().evaluate(row => {
     const style = getComputedStyle(row);
     return [style.padding, style.fontSize, style.lineHeight, style.gridTemplateColumns, style.gap];
@@ -291,7 +291,7 @@ try {
   assert.deepEqual(await page.locator('.journey-scenario').first().locator('.journey-scenario-note h5').allTextContents(), ['Recorded evidence', 'Required evidence']);
   assert.match(page.url(), /view=evals&eval=COL-34$/);
   assert.equal(await page.getByRole('button', { name: 'Reset zoom', exact: true }).textContent(), '80%');
-  console.log('PASS: Evals lists the 34 BDD scenarios with recorded status and opens a searched scenario as an artboard');
+  console.log('PASS: Evals lists the 35 BDD scenarios with recorded status and opens a searched scenario as an artboard');
 
   const catalog = parseEvalCatalog(
     readFileSync(new URL('../../docs/collaboration-eval-contracts.md', import.meta.url), 'utf8'),
@@ -348,7 +348,7 @@ try {
   await page.reload();
   const lastClient = BOTS.platforms.filter(item => ['grok', 'claude', 'chatgpt'].includes(item.id)).at(-1);
   await page.getByRole('combobox', { name: 'Client', exact: true }).getByText(lastClient.label, { exact: true }).waitFor();
-  assert.ok(page.url().includes(`eval=COL-34&platform=${lastClient.id}`));
+  assert.ok(page.url().includes(`eval=${catalog.at(-1).id}&platform=${lastClient.id}`));
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
   await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();

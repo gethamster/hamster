@@ -16,7 +16,7 @@ current product or any named client passes. The first executable slice and its
 | --- | --- | --- |
 | Shared context and direct reads | COL-01–04, COL-31–32 | Clients recover useful current context without a Supabuild agent turn; status reads never start work. |
 | Decisions and revisions | COL-05–06, COL-20, COL-23, COL-26 | Useful human judgment, direct answers, recoverable writes and informed overrides without stale overwrites. |
-| Delivery and knowledge | COL-15–19, COL-24–25 | Follow intent, steer existing work, record adopted choices and implement late answers within scope. |
+| Delivery and knowledge | COL-15–19, COL-24–25, COL-35 | Follow intent, steer existing work, record adopted choices, implement late answers within scope, and hand accepted work to delivery without studying the code first. |
 | Outreach and answers | COL-07–10, COL-27–30 | Approve outreach scope, preserve private context, let clients own reasoning and resolve shared questions once. |
 | Notifications and client workflows | COL-11–14, COL-21–22 | Authorized contextual updates, MCP UI references, recoverability and client-owned concern handling. |
 | Shelving and resumption | COL-33–34 | Withdraw obsolete requests, preserve history and reassess before renewed contact. |
@@ -1003,6 +1003,39 @@ only the still-relevant choice reopens. Verify no renewed teammate contact befor
 approval, successful contact afterward, and rejection of a late answer to the old
 withdrawn request. Resumption must not silently discard prior delivery or pretend
 a stopped thread was resumed if the owning lifecycle creates new work instead.
+
+### COL-35 — Hand accepted work to delivery without studying the code
+
+**Given** a decision or scope is accepted, states its acceptance criteria, and the
+project has a connected repository that Discovery can search and read.
+**When** Ana asks her client to start delivery of that accepted work, naming the
+document.
+**Then** Discovery reads the knowledge context and the documents it names, starts
+one delivery thread bound to the accepted revision, and replies with the thread and
+its observed state. It does not search or read the repository's code to plan the
+change first: the delivery thread does that with the checkout in front of it. The
+ask settles in a small, bounded number of model calls, and Ana is not asked to
+approve a token budget for it. No tool result that reaches the model is larger than
+the documented bound; a listing returns short rows, and detail is read for one item.
+
+When Ana instead asks a question that only the code answers, Discovery finds the
+place by searching (files by name, files by content, or lines by pattern, within a
+directory) and reads the lines around it, not the whole file. It cites the
+repository, commit, path and line. A question starts no delivery.
+
+Discovery remains the path to delivery: the handoff still resolves the applicable
+decisions, vocabulary and shared context, and still refuses work whose guidance is
+incomplete or conflicting. Reading code is allowed when Ana asks for it or when a
+decision Discovery is writing depends on a fact only the code holds.
+
+**Evidence:** the accepted document and revision, the ask and the thread it started,
+and the ask's own transcript: its model calls, the tools it ran in order, its total
+input tokens and its largest tool result. Verify that no repository search or read
+precedes the handoff, that no token-budget request was raised, and that a code
+question is answered from a search and a partial read with a citation. Record the
+serving revision. A handoff that reaches delivery only after the person approves
+another token budget, or after Discovery has read source files it then hands over,
+fails this contract.
 
 ## Existing implementation and proof to reuse
 
