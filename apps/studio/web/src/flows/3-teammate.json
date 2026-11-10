@@ -5,8 +5,8 @@
   "done": {
     "given": "Lena owns Tessera and Marcus has no account yet",
     "when": "Lena brings Marcus in",
-    "then": "Marcus's ChatGPT is connected to Tessera with approve, and shows the rules for his next step",
-    "falsifier": "Marcus lacks approve on Tessera, or his bot doesn't see the team's rules"
+    "then": "Marcus's ChatGPT is connected to Tessera as a project Reviewer, so he can accept or reject proposals, and shows the rules for his next step",
+    "falsifier": "Marcus can't accept or reject proposals on Tessera, or his bot doesn't see the team's rules"
   },
   "steps": [
     {
