@@ -5,6 +5,7 @@ import { Capture } from "./cards/Capture";
 import { Decision } from "./cards/Decision";
 import { Decisions } from "./cards/Decisions";
 import { Guidance } from "./cards/Guidance";
+import { Message } from "./cards/Message";
 import { Actions, CardFrame, ErrorState, Skeleton, studioAction } from "./cards/shared";
 import { EmptyList } from "@/components/EmptyList";
 import { Thread, Threads } from "./cards/Thread";
@@ -20,6 +21,7 @@ function Content({ card, kind, full }: { card: Card; kind: string; full: boolean
     case "decisions": return <Decisions card={card} full={full} />;
     case "decision": return <Decision card={card} full={full} />;
     case "capture": return <Capture card={card} full={full} />;
+    case "message": return <Message card={card} full={full} />;
     case "thread": return <Thread card={card} full={full} />;
     case "threads": return <Threads card={card} full={full} />;
     case "guidance": return <Guidance card={card} full={full} />;

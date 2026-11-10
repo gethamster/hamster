@@ -661,6 +661,10 @@ pub fn with_card(event: &str, data: &mut Value) {
         data["mcpApp"] =
             json!({"tool":"show_decision","arguments":{"document_id":data["documentId"]}});
     }
+    if event == super::MESSAGE_UPDATED && data["change"] == "received" {
+        data["mcpApp"] =
+            json!({"tool":"show_message","arguments":{"message_id":data["messageId"]}});
+    }
 }
 
 /// Ends the message with the place to open the rest. A change uses its own Studio link;

@@ -69,6 +69,16 @@ export const SURFACES = [
     ],
   },
   {
+    id: "message", name: "Message", tool: "show_message",
+    states: [
+      { id: "pending", label: "Waiting for you", result: "message-pending.shaped", calls: { read: "hold" } },
+      { id: "acknowledging", label: "Acknowledging", result: "message-pending.shaped", act: { click: "Got it" }, calls: { read: "hold", update: "hold" } },
+      { id: "acknowledged", label: "Got it", result: "message-acknowledged.shaped" },
+      { id: "sent", label: "Sent by you", result: "message-sent.shaped" },
+      { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
+    ],
+  },
+  {
     id: "thread", name: "Delivery thread", tool: "show_thread",
     states: [
       { id: "working", label: "Working", result: "thread-working.shaped" },

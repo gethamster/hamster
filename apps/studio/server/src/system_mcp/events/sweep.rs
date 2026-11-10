@@ -301,7 +301,7 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
-    let cards = offer.name == DECISION_REQUESTED
+    let cards = matches!(offer.name, DECISION_REQUESTED | MESSAGE_UPDATED)
         && !changed.is_empty()
         && mcp_apps::enabled(state, grant)
             .await

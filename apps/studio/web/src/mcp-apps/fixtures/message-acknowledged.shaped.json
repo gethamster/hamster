@@ -1,0 +1,17 @@
+{
+  "structuredContent": {
+    "messageId": "5b0e6f0a-1c2d-4e3f-8a9b-0c1d2e3f4a5b",
+    "from": { "memberId": "a1111111-1111-4111-8111-111111111111", "name": "Ana" },
+    "to": [
+      { "memberId": "b2222222-2222-4222-8222-222222222222", "name": "Bob", "state": "acknowledged", "respondedAt": "2026-11-10T09:40:00.000Z" }
+    ],
+    "body": "Please look at the Frankfurt cutover thread before the 25% step. I need your read on the rollback plan.",
+    "replyTo": null,
+    "sentAt": "2026-11-10T09:15:00.000Z",
+    "yourState": "acknowledged",
+    "replies": [],
+    "untrusted": ["from", "to", "body", "replies"]
+  },
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "message", "title": "Message" } }
+}
