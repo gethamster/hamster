@@ -10,6 +10,15 @@ Members who cannot administer the organization see only Dependencies and Telemet
 Organization → Projects manages the projects themselves. Project page links
 (`#settings/projects/<id>/<page>`) select their project when opened or reloaded.
 
+Installation administrators can select **Manage App** below the connected
+installations. Creating an App with no organization uses the administrator's
+personal GitHub account; the new App is public. Changing Apps requires no
+connected installations or members. Disconnecting GitHub for everyone removes
+project repository selections as well as installation and member connections.
+Review the confirmation before continuing, then reconnect GitHub and choose
+project repositories again.
+Disconnecting one installation also removes its project repository selections.
+
 `GET /api/v1/admin/organizations/{org}/projects/{project}/source` reports the
 current provider and repository selection. For Our Git it also reports each
 connection’s revision and availability state, without credential values or
