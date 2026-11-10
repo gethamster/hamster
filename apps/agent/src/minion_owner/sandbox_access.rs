@@ -162,6 +162,16 @@ impl SandboxAccess {
         rpc
     }
 
+    /// Whether the recorded sandbox is no longer the one the gateway shows this owner
+    /// under its name: none at all (deleted, or hidden because the owner may no longer
+    /// reach it), or a replacement.
+    async fn absent(&self, authority: &Authority, name: &str, id: &str) -> Result<bool> {
+        Ok(self
+            .sandbox(authority, name)
+            .await?
+            .is_none_or(|current| current.id != id))
+    }
+
     async fn lifecycle(
         &self,
         authority: &Authority,
@@ -255,6 +265,30 @@ fn lifecycle_request(name: &str, workspace_scope: Option<wire::Workspace>) -> wi
         workspace_scope,
         request_id: String::new(),
     }
+}
+
+/// Exports a move's source, including one whose launcher predates the wrapped command.
+///
+/// Sandboxes created before the owner wrapped their command in
+/// `kata-workspace run` run the delivery bootstrap directly beneath the sandbox
+/// supervisor (PID 1). Quiescence cannot track that launcher, so it refuses every
+/// export, and ending the launcher ends the sandbox's main process, which fails the
+/// sandbox and cancels this stream. While that launcher still waits for its agent
+/// nothing runs in the workspace, so thaw it and export it unquiesced, leaving the
+/// launcher alone. Every other source is quiesced and exported as before.
+const SOURCE_EXPORT: &str = r#"legacy=
+for process in /proc/[0-9]*; do
+  [ "$(cut -d' ' -f4 "$process/stat" 2>/dev/null)" = 1 ] || continue
+  tr '\0' '\n' < "$process/cmdline" 2>/dev/null | grep -qx system-bootstrap && legacy=1
+done
+if [ -n "$legacy" ] && [ ! -s /tmp/system-agent.start ]; then
+  /usr/local/bin/kata-workspace thaw
+  exec /usr/local/bin/kata-workspace export
+fi
+exec /usr/local/bin/kata-workspace quiesce-export"#;
+
+pub(super) fn source_export_command() -> Vec<String> {
+    vec!["/bin/sh".into(), "-c".into(), SOURCE_EXPORT.into()]
 }
 
 #[cfg(test)]
@@ -396,10 +430,7 @@ impl Placement for SandboxAccess {
                 source_id,
                 // Quiescence exits the canonical main holder. Keep the export
                 // in this same admitted stream before the source completes.
-                vec![
-                    "/usr/local/bin/kata-workspace".into(),
-                    "quiesce-export".into(),
-                ],
+                source_export_command(),
                 Vec::new(),
                 1024 * 1024 * 1024,
             )
@@ -514,6 +545,9 @@ impl Placement for SandboxAccess {
         keep: &[String],
         installation: Option<&str>,
     ) -> Result<()> {
+        if self.absent(authority, name, id).await? {
+            return Ok(());
+        }
         self.detach_absent(authority, name, id, keep, installation)
             .await
             .map(|_| ())
@@ -620,7 +654,7 @@ impl Placement for SandboxAccess {
     }
 
     async fn start(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
-        let current = self
+        let mut current = self
             .sandbox(authority, name)
             .await?
             .context("sandbox is missing")?;
@@ -628,20 +662,37 @@ impl Placement for SandboxAccess {
             current.id == id,
             "sandbox identity changed; explicit recovery is required"
         );
-        if current.phase != Phase::Ready {
-            if matches!(current.phase, Phase::Stopping) {
-                self.wait(authority, name, |s| s.phase != Phase::Stopping)
-                    .await?;
-            }
-            if current.phase != Phase::Starting {
-                self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
-                    .await?;
-            }
+        if current.phase == Phase::Stopping {
+            current = self
+                .wait(authority, name, |s| {
+                    s.id != id || s.phase != Phase::Stopping
+                })
+                .await?;
+        }
+        ensure!(current.id == id, "OpenShell sandbox identity changed");
+        if current.phase == Phase::Failed {
+            // A failed startup must be stopped before OpenShell accepts another start.
+            // Keep the same sandbox and storage while reconciling that generation.
+            current = self.stop(authority, name, id).await?;
+            ensure!(current.id == id, "OpenShell sandbox identity changed");
+        }
+        if !matches!(current.phase, Phase::Ready | Phase::Starting) {
+            self.lifecycle(authority, "/openshell.v1.OpenShell/StartSandbox", name, id)
+                .await?;
         }
         self.wait_ready(authority, name, id).await
     }
 
     async fn stop(&self, authority: &Authority, name: &str, id: &str) -> Result<Sandbox> {
+        // As in `delete`: a sandbox the gateway no longer shows this owner, gone or
+        // no longer authorized, can never be stopped by it, so it is stopped here.
+        if self.absent(authority, name, id).await? {
+            return Ok(Sandbox {
+                id: id.to_owned(),
+                phase: Phase::Stopped,
+                unschedulable: false,
+            });
+        }
         self.lifecycle(authority, "/openshell.v1.OpenShell/StopSandbox", name, id)
             .await?;
         self.wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
@@ -660,10 +711,8 @@ impl Placement for SandboxAccess {
         id: &str,
         request_id: &str,
     ) -> Result<()> {
-        match self.sandbox(authority, name).await? {
-            None => return Ok(()),
-            Some(current) if current.id != id => return Ok(()),
-            Some(_) => {}
+        if self.absent(authority, name, id).await? {
+            return Ok(());
         }
         let operation = request_id.to_owned();
         let result: std::result::Result<wire::Deleted, tonic::Status> = self
@@ -847,5 +896,34 @@ impl SandboxAccess {
             }
         }
         bail!("sandbox command returned no exit status")
+    }
+}
+
+#[cfg(test)]
+mod legacy_export_tests {
+    use super::{SOURCE_EXPORT, source_export_command};
+
+    #[test]
+    fn a_waiting_legacy_launcher_is_exported_without_being_ended() {
+        let command = source_export_command();
+        assert_eq!(&command[..2], ["/bin/sh", "-c"]);
+        // Only the bootstrap directly beneath the sandbox supervisor counts; wrapped
+        // sandboxes run it beneath `kata-workspace run` and keep quiesce-export.
+        assert!(SOURCE_EXPORT.contains(r#"= 1 ] || continue"#));
+        assert!(SOURCE_EXPORT.contains("grep -qx system-bootstrap"));
+        // Ending the launcher would end the sandbox's main process and this stream.
+        assert!(!SOURCE_EXPORT.contains("kill"));
+        assert!(SOURCE_EXPORT.contains("[ ! -s /tmp/system-agent.start ]"));
+        assert!(SOURCE_EXPORT.contains("exec /usr/local/bin/kata-workspace export"));
+        assert!(
+            SOURCE_EXPORT
+                .trim_end()
+                .ends_with("exec /usr/local/bin/kata-workspace quiesce-export")
+        );
+        let syntax = std::process::Command::new("/bin/sh")
+            .args(["-n", "-c", SOURCE_EXPORT])
+            .status()
+            .expect("run sh");
+        assert!(syntax.success(), "export command must parse");
     }
 }

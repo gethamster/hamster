@@ -1,0 +1,48 @@
+/* Type and surfaces from https://brand.tryhamster.com/assets/css/styles.css.
+   Spacing roles apply Studio's 4px grid to the journey workspace. */
+@font-face {
+  font-family: "Agrandir";
+  src: url("/fonts/agrandir.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 50% 100%;
+  font-style: normal;
+  font-display: swap;
+}
+
+.mcp-index-workspace,
+.component-brand {
+  --brand-shell: hsl(60 9.1% 97.8%);
+  --brand-panel: oklch(1 0 0);
+  --brand-raised: oklch(0.967 0.001 286.375);
+  --brand-hairline: oklch(0.92 0.004 286.32);
+  --brand-ink: oklch(0.205 0.005 285.8);
+  --brand-muted: oklch(0.552 0.016 285.938);
+  --brand-info: oklch(0.623 0.214 259.815);
+  --brand-radius: 0.65rem;
+  --brand-font-display: "Agrandir", ui-sans-serif, system-ui, sans-serif;
+  --brand-font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --brand-title: 1.125rem;
+  --brand-body: 1rem;
+  --brand-label: 0.875rem;
+  --brand-body-leading: 1.75;
+  --journey-message-inset: var(--space-4);
+  --journey-conversation-gap: var(--space-6);
+  --journey-artboard-inset: var(--space-12);
+  --journey-artboard-gap: var(--space-16);
+  --font-heading: var(--brand-font-display);
+  --text-primary: var(--brand-ink);
+  --text-muted: var(--brand-muted);
+  --surface-panel: var(--brand-panel);
+  font-family: var(--brand-font-ui);
+  color: var(--brand-ink);
+}
+
+.dark .mcp-index-workspace,
+.component-brand.dark {
+  --brand-shell: hsl(0 0% 8%);
+  --brand-panel: hsl(0 0% 9%);
+  --brand-raised: hsl(0 0% 13%);
+  --brand-hairline: hsl(0 0% 13%);
+  --brand-ink: oklch(0.985 0 0);
+  --brand-muted: oklch(0.705 0.015 286.067);
+}

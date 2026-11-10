@@ -10,6 +10,7 @@ import { DetailRow } from './components/DetailRow';
 import { DividedList } from './components/DividedList';
 import { EmptyList } from './components/EmptyList';
 import { LoadingPulse } from './components/LoadingPulse';
+import { userMessage } from "./api-errors.mjs";
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -27,7 +28,7 @@ export function EmailConfirmations() {
     setEmails([]); setLoading(true); setError(''); setBusy(null);
     request<{ emails: Email[] }>('/api/v1/email-confirmations', { signal: abort.signal })
       .then(result => { if (current === generation.current) setEmails(result.emails); })
-      .catch(cause => { if (!abort.signal.aborted && current === generation.current) setError((cause as Error).message); })
+      .catch(cause => { if (!abort.signal.aborted && current === generation.current) setError(userMessage(cause)); })
       .finally(() => { if (current === generation.current) setLoading(false); });
     return () => { ++generation.current; abort.abort(); };
   }, [session.user.id, refresh]);
@@ -38,7 +39,7 @@ export function EmailConfirmations() {
     try {
       await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
       if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
-    } catch (cause) { if (current === generation.current) setError((cause as Error).message); }
+    } catch (cause) { if (current === generation.current) setError(userMessage(cause)); }
     finally { if (current === generation.current) setBusy(null); }
   }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">

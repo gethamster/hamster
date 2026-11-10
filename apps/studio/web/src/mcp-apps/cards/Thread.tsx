@@ -5,7 +5,8 @@ import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
 import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Empty, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
+import { EmptyList } from "@/components/EmptyList";
+import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
 
 function deliveryLabel(delivery: ThreadDelivery) {
   return DELIVERY_LABELS[delivery.state] ?? "Pending";
@@ -284,7 +285,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
   const { limit, action } = useRowLimit(card.threads.length);
   return <CardFrame full={full} studioUrl={card.studioUrl}>
-    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <Empty message="No delivery threads yet." />}
+    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No delivery threads yet." />}
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }

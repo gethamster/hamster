@@ -44,6 +44,7 @@ fn project_revision(row: &Value) -> Change {
         blockers: Vec::new(),
         can_review: false,
         can_approve: false,
+        can_reject: false,
         checks: Vec::new(),
         files: None,
         diff: None,

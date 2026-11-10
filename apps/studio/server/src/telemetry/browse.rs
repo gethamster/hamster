@@ -18,6 +18,7 @@ pub(super) fn router() -> Router<AppState> {
         .route(&format!("{BASE}/traces"), get(traces))
         .route(&format!("{BASE}/traces/{{trace}}"), get(trace))
         .route(&format!("{BASE}/metrics"), get(metrics))
+        .route(&format!("{BASE}/errors"), get(errors))
         .route(&format!("{BASE}/metrics/series"), get(metric_series))
         .route(&format!("{BASE}/incidents/{{incident}}"), get(incident))
         .route(
@@ -30,6 +31,15 @@ pub(super) fn router() -> Router<AppState> {
 const WINDOW: &[&str] = &["start", "end", "scope", "environment"];
 const TRACE_QUERY: &[&str] = &["q", "cursor", "service", "status", "min_duration_ms"];
 const METRIC_QUERY: &[&str] = &["q", "cursor", "service"];
+const ERROR_QUERY: &[&str] = &[
+    "cursor",
+    "service",
+    "operation",
+    "fingerprint",
+    "cohort",
+    "track",
+    "code",
+];
 const SERIES_QUERY: &[&str] = &[
     "name",
     "type",
@@ -159,6 +169,26 @@ async fn metrics(
             org,
             project,
             &["v1", "telemetry", "metrics"],
+            &query,
+        )
+        .await?,
+    ))
+}
+
+async fn errors(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<Search>,
+) -> AppResult<Response> {
+    let query = pairs(&query, ERROR_QUERY)?;
+    Ok(private(
+        read(
+            &state,
+            user.user_id,
+            org,
+            project,
+            &["v1", "telemetry", "errors"],
             &query,
         )
         .await?,

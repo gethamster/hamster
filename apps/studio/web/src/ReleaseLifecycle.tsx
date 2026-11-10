@@ -11,6 +11,7 @@ import { PanelAddAction } from "./components/PanelAddAction";
 import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
 import type { ThreadDetail } from "./thread-shapes";
 import "./release-lifecycle.css";
+import { userMessage } from "./api-errors.mjs";
 
 export function ReleaseLifecycle({
   thread,
@@ -35,7 +36,7 @@ export function ReleaseLifecycle({
       setAdding(false);
       onError("");
     } catch (error) {
-      onError((error as Error).message);
+      onError(userMessage(error));
     }
   }
   return (

@@ -22,6 +22,7 @@ const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
 let configurationEditable=true;
+let repositories;
 const queuedAt=1_700_000_000, startedAt=queuedAt+600, finishedAt=startedAt+600;
 const builds=[{id,state:'succeeded',queued_at:queuedAt,started_at:startedAt,finished_at:finishedAt,source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
@@ -41,7 +42,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', ro
  if(path.includes('/project-2/'))return reply(route,{available:false,configuration:null,builds:[]});
  if(path.includes('/artifacts/'))return route.fulfill({status:200,headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment','x-content-sha256':digest},body:artifact});
  if(path.includes('/builds/'))return reply(route,{build:builds[0],result:{outcome:{status:'succeeded',checks:[{name:'test',passed:true}],artifacts:[{name:'app.tar',size:artifact.length,sha256:digest}]}},publications:[{id:'publication',state:'failed',failure_code:'artifact_upload_failed'}]});
- if(route.request().method()==='GET')return reply(route,{available:true,configuration,configurationEditable,builds,variablesChanged});
+ if(route.request().method()==='GET')return reply(route,{available:true,configuration,configurationEditable,builds,variablesChanged,repositories});
  assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
  const input=route.request().postDataJSON();
  if(input.expectedRevision!==configuration.revision)return reply(route,{error:'Release settings changed. Reload before saving.'},409);
@@ -161,6 +162,12 @@ try{
  assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
+ repositories=[{repositoryId:'example/app',name:'example/app'},{repositoryId:'example/other',name:'example/other'}];
+ await page.evaluate(()=>localStorage.setItem('studio:releases:project-1:builds',JSON.stringify({repository:'example/other',statuses:['succeeded']})));
+ await page.goto(`${server.resolvedUrls.local[0]}tests/managed-releases.html#releases?project=project-1&view=builds`);
+ await page.reload();
+ await page.waitForURL(/repository=example%2Fother$/);
+ await page.locator('[aria-label="Filter build status"]',{hasText:'Build passed'}).first().waitFor();
  assert.deepEqual(errors,[]);
  console.log('Release configuration, stale writes, separate publication status, project isolation, and narrow layout passed.');
 }finally{await browser.close();await server.close();}

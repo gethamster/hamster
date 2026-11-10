@@ -18,6 +18,7 @@ import type { Summary, DocumentView } from "./knowledge-types";
 import { displayTitle } from "./display-title.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
 import "./knowledge.css";
+import { userMessage } from "./api-errors.mjs";
 
 
 /** Vocabulary is the project's `type: term` documents; everything else is other knowledge. */
@@ -74,7 +75,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
       .catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setProjects([]); setResults([]); setView(null); }
-        setListError(failure instanceof Error ? failure.message : "Projects are unavailable.");
+        setListError(userMessage(failure, "Projects are unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [orgId, active]);
@@ -99,7 +100,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
         .catch(failure => {
           if (controller.signal.aborted) return;
           if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setResults([]); setView(null); }
-          setListError(failure instanceof Error ? failure.message : "Search failed.");
+          setListError(userMessage(failure, "Search failed. Refresh the page."));
         });
     return () => controller.abort();
   }, [active, route.project, query, standing, reload]);
@@ -116,7 +117,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
       .catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) setView(null);
-        setDocError(failure instanceof Error ? failure.message : "The document is unavailable.");
+        setDocError(userMessage(failure, "The document is unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [active, route.project, route.doc, route.revision, reload]);
@@ -131,7 +132,7 @@ export function KnowledgePage({ orgId, active = true }: { orgId?: string; active
       setRationale("");
       if (current.current.active && current.current.route === route && isKnowledgeHash(window.location.hash)) window.location.hash = knowledgeHash({ project: route.project, doc: view.document.id });
       setReload(value => value + 1);
-    } catch (failure) { setDocError(failure instanceof Error ? failure.message : "The decision was not recorded."); }
+    } catch (failure) { setDocError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
     finally { setPending(false); }
   }
 

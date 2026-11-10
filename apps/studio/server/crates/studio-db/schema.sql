@@ -1014,8 +1014,7 @@ CREATE TABLE public.github_flows (
     installation_id bigint,
     return_to text DEFAULT 'github'::text NOT NULL,
     expires_at timestamp with time zone NOT NULL,
-    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL))),
-    CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text])))
+    CONSTRAINT github_flows_check CHECK (((purpose = 'install'::text) = (org_id IS NOT NULL)))
 );
 
 --
@@ -1758,7 +1757,8 @@ CREATE TABLE public.member_github_accounts (
     user_id uuid NOT NULL,
     github_user_id bigint NOT NULL,
     login text NOT NULL,
-    linked_at timestamp with time zone DEFAULT now() NOT NULL
+    linked_at timestamp with time zone DEFAULT now() NOT NULL,
+    reach jsonb
 );
 
 --
@@ -2472,7 +2472,8 @@ CREATE TABLE public.source_submissions (
     merge_sha text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text])))
+    rejected_by uuid,
+    rejected_at timestamp with time zone
 );
 
 --
@@ -2707,7 +2708,8 @@ CREATE TABLE public.team_questions (
     answer text,
     answered_by uuid,
     answer_operation text,
-    answered_at timestamp with time zone
+    answered_at timestamp with time zone,
+    wait_for_answer boolean DEFAULT true NOT NULL
 );
 
 --
@@ -3556,6 +3558,13 @@ ALTER TABLE ONLY public.federation_tenants
 
 ALTER TABLE ONLY public.github_flows
     ADD CONSTRAINT github_flows_pkey PRIMARY KEY (state_hash);
+
+--
+-- Name: github_flows github_flows_purpose_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.github_flows
+    ADD CONSTRAINT github_flows_purpose_check CHECK ((purpose = ANY (ARRAY['link'::text, 'install'::text, 'app'::text]))) NOT VALID;
 
 --
 -- Name: github_installations github_installations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4456,6 +4465,13 @@ ALTER TABLE ONLY public.source_review_operations
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'approved'::text, 'merged'::text, 'held'::text, 'rejected'::text]))) NOT VALID;
 
 --
 -- Name: team_code_checkpoint_parts team_code_checkpoint_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7042,6 +7058,13 @@ ALTER TABLE ONLY public.source_submissions
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_submissions source_submissions_rejected_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_submissions
+    ADD CONSTRAINT source_submissions_rejected_by_fkey FOREIGN KEY (rejected_by) REFERENCES public.users(id) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

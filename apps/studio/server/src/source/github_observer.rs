@@ -17,14 +17,6 @@ use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-#[derive(sqlx::FromRow)]
-struct Selected {
-    installation_id: i64,
-    repository_id: i64,
-    full_name: String,
-    branch: String,
-}
-
 pub(super) async fn refresh(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -43,26 +35,30 @@ pub(super) async fn refresh(
     if !exists {
         return Err(AppError::NotFound);
     }
-    let app = GitHubApp::configured()?;
-    let selected=sqlx::query_as::<_,Selected>("SELECT installation_id,repository_id,full_name,COALESCE(base_branch,default_branch) AS branch FROM project_repositories WHERE project_id=$1 AND org_id=$2 AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) ORDER BY repository_id")
-        .bind(project).bind(org).fetch_all(&state.pool).await?;
+    let app = GitHubApp::configured().await?;
+    let app = &*app;
+    let selected =
+        crate::github::authority::SelectedRepository::load(&state.pool, org, project, None).await?;
     let observations = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         stream::iter(selected)
             .map(|selected| async move {
                 let repository = Repository {
-                    id: selected.repository_id as u64,
-                    full_name: selected.full_name,
+                    id: selected.binder.repository_id as u64,
+                    full_name: selected.binder.full_name.clone(),
                     default_branch: selected.branch.clone(),
                     private: true,
                 };
-                let result = app
-                    .merged_revision(
-                        selected.installation_id as u64,
-                        &repository,
-                        &selected.branch,
-                    )
-                    .await;
+                let result = match selected.binder.grant() {
+                    Ok(grant) => {
+                        app.merged_revision(&grant, &repository, &selected.branch)
+                            .await
+                    }
+                    Err(error) => {
+                        tracing::info!(repository = repository.id, %error, "a selected repository waits for its binder");
+                        Err(error.into())
+                    }
+                };
                 (repository.id, selected.branch, result)
             })
             .buffer_unordered(4)

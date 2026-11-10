@@ -720,7 +720,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(asked["threadId"], thread.to_string());
     assert_eq!(
         asked["questions"],
-        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id}])
+        json!([{"id": question, "question": "Which database?", "respondentId": owner.actor_id, "waitForAnswer": true}])
     );
     assert_eq!(
         seen[1].0[SUBSCRIPTION_HEADER],
@@ -804,6 +804,23 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
     assert!(help["suggestion"]["ask"].as_str().is_some(), "{help}");
+    // Every place that sends the person to Settings > Agents gives the absolute link.
+    let agents = "http://localhost/#settings/agents";
+    assert!(
+        help["suggestion"]["ifYouCannotCreateIt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(agents),
+        "{help}"
+    );
+    assert!(
+        help["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|step| step.as_str().unwrap_or_default().contains(agents)),
+        "{help}"
+    );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
     let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
@@ -1275,7 +1292,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(data["excerpt"], "Later proposal.");
     assert_eq!(
         data["decideWith"],
-        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>")}})
+        json!({"tool":"update","arguments":{"path":format!("knowledge/{later}/decision?key=<key>&revision={}", data["revision"].as_str().unwrap())}})
     );
     let link = data["studioUrl"].as_str().unwrap();
     let actor = data["proposedBy"]["actor"].as_str().unwrap();
@@ -1320,6 +1337,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         fields,
         [
+            "awaited",
             "canDecide",
             "change",
             "decideWith",
@@ -1327,6 +1345,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             "excerpt",
             "proposedBy",
             "readWith",
+            "revision",
             "standing",
             "studioUrl",
             "summary",

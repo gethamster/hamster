@@ -419,8 +419,11 @@ pub(super) async fn disable(
 }
 pub(super) async fn people(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    store::guard(state, &mut tx, ctx, ctx.organization_id, "read", true).await?;
-    let rows=sqlx::query("SELECT u.id,u.name,u.email FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id) ORDER BY u.name,u.id LIMIT 200").bind(ctx.organization_id).fetch_all(&mut *tx).await?;
+    // A connected client's authority is project-scoped. Its directory must
+    // use that same boundary, including which teammates it can discover.
+    let resource = ctx.project_id.unwrap_or(ctx.organization_id);
+    store::guard(state, &mut tx, ctx, resource, "read", true).await?;
+    let rows=sqlx::query("SELECT u.id,u.name,u.email FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id) AND ($2::uuid IS NULL OR authz_permission_valid($1,u.id,$2,'read',false,ARRAY[]::uuid[])) ORDER BY u.name,u.id LIMIT 200").bind(ctx.organization_id).bind(ctx.project_id).fetch_all(&mut *tx).await?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<Option<String>,_>("email")})).collect();
     tx.commit().await?;
     Ok(json!({"items":items}))

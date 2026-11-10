@@ -1,0 +1,1950 @@
+{
+  "id": "sign-up",
+  "title": "Sign up from {bot}",
+  "story": "Lena onboards {bot} from tryhamster.dev until Tessera can deliver.",
+  "done": {
+    "given": "Lena has no Hamster account, only {bot}",
+    "when": "she pastes the onboard prompt from tryhamster.dev into {bot} and follows it",
+    "then": "Lena has her own Tessera instance, her {bot} is connected to it in her name, and Tessera's GitHub repository and her own Claude subscription are connected, so she can deliver",
+    "falsifier": "the instance isn't ready, her bot can't read \"/\" on it, read source isn't ready for her, or the connection acts as anyone but Lena"
+  },
+  "steps": [
+    {
+      "id": "copy-the-onboard-prompt",
+      "title": "Copy the onboard prompt",
+      "label": "Copy prompt",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "by": "Website",
+            "source": "oss-website/templates/index.html",
+            "title": "Hamster OSS",
+            "elements": [
+              "Onboard your agent · Prompt copied",
+              "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+            ],
+            "actions": [
+              "Onboard your agent"
+            ]
+          }
+        }
+      ],
+      "given": "Lena has no Hamster account and is on tryhamster.dev",
+      "when": "she clicks Onboard your agent",
+      "then": "\"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" is on her clipboard and the page says \"Prompt copied\"",
+      "falsifier": "the clipboard holds anything else, or nothing confirms the copy",
+      "friction": "The page names Claude, ChatGPT and Cursor but not Grok Bot; naming any agent that can fetch a link tells Lena hers works too."
+    },
+    {
+      "id": "paste-it-into-bot",
+      "title": "Paste it into {bot}",
+      "label": "Paste prompt",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} fetches SKILL.md and starts setup at once, with no plan or role question."
+        }
+      ],
+      "given": "Lena copied the onboard prompt and {bot} has no Hamster server configured",
+      "when": "she pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into {bot}",
+      "then": "{bot} fetches SKILL.md and starts setup with no plan, checklist or role question",
+      "falsifier": "{bot} opens with a plan, a checklist or a question about her role, or signs her up or creates anything SKILL.md doesn't call for"
+    },
+    {
+      "id": "create-your-account",
+      "title": "Create your account",
+      "label": "Create account",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/auth.tsx",
+            "title": "Create your account",
+            "elements": [
+              "Name",
+              "Email · lena.okafor@tessera.dev",
+              "Password · Use at least 12 characters."
+            ],
+            "actions": [
+              "Register"
+            ]
+          }
+        }
+      ],
+      "given": "{bot}'s create_instance returned 401, its OAuth flow opened the dashboard's Sign in page, and Lena clicked Create an account",
+      "when": "she registers with her name and lena.okafor@tessera.dev",
+      "then": "within 60 seconds a verification code arrives and the page asks for it",
+      "falsifier": "no code within 60 seconds, an organization or instance exists already, or the page loses the bot's sign-in request"
+    },
+    {
+      "id": "verify-your-email-then-sign-in-again",
+      "title": "Verify your email, then sign in again",
+      "label": "Verify email",
+      "who": "Lena",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/auth.tsx",
+            "title": "Verify your email",
+            "elements": [
+              "Enter the verification code from your email.",
+              "Verification code"
+            ],
+            "actions": [
+              "Send another code",
+              "Verify email",
+              "Back to sign in"
+            ]
+          }
+        }
+      ],
+      "given": "Lena registered and holds the emailed code",
+      "when": "she opens the emailed link and presses Verify email",
+      "then": "the page says \"Email verified. Sign in to continue.\" and, once she signs in again, she lands on the consent page for {bot}'s request",
+      "falsifier": "signing in loses {bot}'s request, or the consent page is for a different request",
+      "friction": "She has to sign in again after verifying, from a page that offers only Back to sign in; verifying should finish the sign-in."
+    },
+    {
+      "id": "approve-bot",
+      "title": "Approve {bot}",
+      "label": "Approve bot",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "wireframe": {
+            "page": "tryhamster.dev/connect-agent",
+            "by": "Dashboard",
+            "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
+            "title": "Connect {bot} to Hamster",
+            "elements": [
+              "{bot} wants to use your Hamster account.",
+              "Signed in as lena.okafor@tessera.dev",
+              "Requested access",
+              "I agree to the Terms of Service"
+            ],
+            "actions": [
+              "Deny",
+              "Approve"
+            ]
+          }
+        }
+      ],
+      "given": "Lena is signed in and verified on the consent page for {bot}'s request",
+      "when": "she ticks the terms and presses Approve",
+      "then": "within 60 seconds {bot}'s next account call succeeds as Lena",
+      "falsifier": "the call still returns 401, an instance exists before funding, or a second Approve is not refused with \"This request was already decided.\""
+    },
+    {
+      "id": "save-a-card-for-the-15-credit",
+      "title": "Save a card for the $15 credit",
+      "label": "Save card",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena saves a card, and her organization gets $15 starter credit with nothing charged."
+        }
+      ],
+      "given": "{bot}'s first create_instance made \"Lena Okafor's organization\" with no funds and returned a save-card link",
+      "when": "she saves a card on the Stripe page",
+      "then": "within 60 seconds {bot} reports $15 starter credit and that nothing was charged",
+      "falsifier": "her card is charged, the credit isn't $15, or the same card or person earns a second $15",
+      "friction": "Saving the card is a second browser visit, and the Stripe page names WHEEL GO FAST, INC., not Hamster; open Checkout straight after Approve, under Hamster's name."
+    },
+    {
+      "id": "tesseras-instance-is-ready",
+      "title": "Tessera's instance is ready",
+      "label": "Instance ready",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} shows tessera.tryhamster.dev and its MCP URL once get_instance reports it ready."
+        }
+      ],
+      "given": "Lena's organization holds the starter credit",
+      "when": "{bot} calls create_instance with slug \"tessera\"",
+      "then": "{bot} polls get_instance until ready is true, then shows tessera.tryhamster.dev and its MCP URL without calling it ready",
+      "falsifier": "a retry creates a second instance, or {bot} says it is ready before read on \"/\" works on the instance"
+    },
+    {
+      "id": "sign-in-to-tessera-and-connect-bot",
+      "title": "Sign in to Tessera and connect {bot}",
+      "label": "Connect bot",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena connects her bot to the Tessera project from Studio's consent page without entering a password."
+        }
+      ],
+      "given": "tessera.tryhamster.dev is ready and Lena is its owner, signed in to the dashboard",
+      "when": "she approves {bot} on the instance's consent page",
+      "then": "{bot}'s read of \"/\" returns the ontology, the updates offer and the \"Setup still missing\" note, without Lena entering a password on the instance",
+      "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
+      "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio; and another project needs another connection, while the consent page offers only existing projects, so one connection should switch projects."
+    },
+    {
+      "id": "turn-on-updates-in-this-chat",
+      "title": "Turn on updates in this chat",
+      "label": "Turn on updates",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Studio's test event reaches Lena's bot, and she is not asked about updates again."
+        }
+      ],
+      "given": "Lena's {bot} is connected with no webhook",
+      "when": "she answers \"Yes\" to the updates question",
+      "then": "{bot} sets up its own webhook receiver, Studio's test event reaches it, and read help reports the webhook and asks no more",
+      "falsifier": "the test event fails, or the question is asked again after her answer"
+    },
+    {
+      "id": "connect-tesseras-github-repository",
+      "title": "Connect Tessera's GitHub repository",
+      "label": "Connect GitHub",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Studio tells Lena's chat that GitHub is connected, and her bot saves tesseralabs/tessera-app at its default branch."
+        }
+      ],
+      "given": "Lena's {bot} is connected to Tessera with Studio updates on, Lena holds manage_org, and Studio's GitHub App is configured on the installation",
+      "when": "she installs the GitHub App on tesseralabs from the link {bot} sends, then opens the connect link it sends next",
+      "then": "Studio tells her chat that GitHub is connected, and {bot} saves tesseralabs/tessera-app at its default branch without asking and says so",
+      "falsifier": "{bot} sends her to Studio settings to pick the repository, or reports GitHub connected before read source shows githubConnected true"
+    },
+    {
+      "id": "connect-lenas-own-claude-subscription",
+      "title": "Connect Lena's own Claude subscription",
+      "label": "Connect Claude",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Lena's {bot} connects her own Claude subscription and says Tessera can deliver once read source is ready."
+        }
+      ],
+      "given": "Tessera's GitHub repository is selected, and Lena has a Claude subscription that isn't connected to Tessera",
+      "when": "she opens the Claude sign-in link {bot} sends and pastes back the code the page shows",
+      "then": "read source shows codingSubscription and ready true, and {bot} says she can deliver and waits for what to build",
+      "falsifier": "{bot} says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery"
+    },
+    {
+      "id": "save-tesseras-first-rule",
+      "title": "Save Tessera's first rule",
+      "label": "First rule",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Studio shows the rollback rule as Accepted guidance, with a receipt naming Lena."
+        }
+      ],
+      "given": "Lena's {bot} is connected to the Tessera project and she holds approve",
+      "when": "she says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+      "then": "a read of knowledge shows that decision Accepted, with a receipt naming Lena and channel mcp-app",
+      "falsifier": "a Chief turn was needed, the receipt names the bot or anyone but Lena, or repeating the request creates a second document",
+      "friction": "She has to say \"accept it\" on her own proposal, and the receipt reads \"from a card in chat\" though Grok Bot showed no card; a sole decider's rule should save as accepted, and the receipt should say chat."
+    }
+  ],
+  "observed": {
+    "chatgpt": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "ChatGPT says setup is blocked at account authorization",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in his own ChatGPT account (Instant), on the hosted service, where he already has an account and a hosted instance that ChatGPT has a Hamster connection to; no plugin is chosen",
+        "when": "he pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into a new chat",
+        "then": "after \"Searched the web\" and \"Searched for Hamster OSS Account Plugin\" ChatGPT says \"Fetched the Hamster OSS setup instructions.\" and \"Setup is blocked at account authorization.\", says no new instance was created, and tells him to \"sign in or create an account, and verify your email\" and reply done",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "Fetched the [Hamster OSS setup instructions](<link>).\n\n**Setup is blocked at account authorization.** The existing Hamster connection is for `tessera.tryhamster.dev`, not the OSS account server. I couldn't establish an authenticated connection to the OSS account server, so no new instance has been created.\n\n**Next step:** Open [Hamster OSS](<link>), sign in or create an account, and verify your email.\n\nReply **done** when you've finished. I'll continue from account authorization rather than create a duplicate instance.\n\nThe documented default instance costs $9/month, with $15 starter credit available to eligible new accounts."
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "one run; on an account that already had an instance, not what a new person sees; it says it fetched the file",
+        "departs": "We intend ChatGPT to fetch SKILL.md and start setup; it said it fetched the instructions, then that setup is \"blocked at account authorization\" because it could not connect to the account server, and told him to sign in or create an account himself and reply done.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "ChatGPT confirms the Hamster test Lena connection",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page (Instant), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup",
+        "when": "she picks the plugin and asks \"Are you connected to our Hamster workspace?\"",
+        "then": "after \"Interacted with Hamster test Lena\" ChatGPT says \"Yes. I verified the connection to your Hamster Studio workspace through the hamster-test-lena plugin.\", lists \"Authenticated as: Lena (test)\" and \"Workspace project: Supabuild\", and says \"Automatic event notifications are not configured.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Are you connected to our Hamster workspace?"
+              },
+              {
+                "from": "bot",
+                "text": "**Yes.** I verified the connection to your Hamster Studio workspace through the **hamster-test-lena** plugin.\n- **Authenticated as:** Lena (test)\n- **Workspace project:** Supabuild\n- **Access:** Decisions, knowledge, delivery threads, Discovery asks, and project guidance\n- **Status:** Connected and responding successfully\n\nI can read project state and perform authorized actions. Automatic event notifications are not configured."
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; it names the project \"Supabuild\", the name the product's own MCP text uses, though the project is tessera-app",
+        "departs": "We intend Lena's approval on the instance's consent page, then a read of \"/\" that returns the ontology, the updates offer and the \"Setup still missing\" note; the test connected ChatGPT as Lena before the recording, with the repository and subscription already connected, so the capture shows only ChatGPT confirming the connection, with no setup note; ChatGPT makes no updates offer, saying only \"Automatic event notifications are not configured.\", and names the project \"Supabuild\", though it is tessera-app.",
+        "setup": "The bot had been connected to the instance as Lena during setup, with the repository already chosen, so no approval on the consent page could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "ChatGPT can't turn on updates in a normal chat",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page (Instant), in a new chat with no event subscription",
+        "when": "she picks the plugin and asks \"Can I get Hamster updates in this chat?\"",
+        "then": "ChatGPT lists decisions, delivery threads, Discovery and setup, says \"Current status: No event subscription is active.\" and \"To receive automatic updates, this needs to run in a ChatGPT Work chat or a dot.\"; she answers \"Yes, keep me updated.\" and it says \"Hamster updates are not active yet.\" and \"The event subscription could not be established from this chat.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can I get Hamster updates in this chat?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Hamster test Lena supports updates in this chat for:\n- **Decisions:** Proposals awaiting your approval or rejection.\n- **Delivery threads:** Progress, questions, PRs, completions, and failures.\n- **Discovery:** Questions, progress, and results.\n- **Setup:** GitHub connections, coding subscriptions, and repository configuration.\n\nCurrent status: No event subscription is active.\n\nTo receive automatic updates, this needs to run in a ChatGPT Work chat or a dot.\n\nDo you want to watch all four categories, or only specific ones?"
+              },
+              {
+                "from": "person",
+                "text": "Yes, keep me updated."
+              },
+              {
+                "from": "bot",
+                "text": "Hamster updates are not active yet.\n\nI confirmed that Hamster test Lena supports all four categories: decisions, delivery threads, Discovery, and setup changes.\n\nThe event subscription could not be established from this chat.\n\nTo enable automatic notifications, open a ChatGPT Work chat or your dot, select Hamster test Lena, and say:\n\nWatch all Hamster updates: decisions, delivery threads, Discovery, and setup changes. Notify me when something changes or needs my attention.\n\nYou can still ask me to check the current Hamster state here at any time."
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend ChatGPT to set up its own webhook receiver once she says yes, with Studio's test event reaching it; in a normal chat it said \"The event subscription could not be established from this chat.\" and sent her to a ChatGPT Work chat or a dot.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "ChatGPT finds GitHub already connected",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page (Instant), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the instance runs an existing GitHub App of the operator's whose installation was connected beforehand, and Lena holds a Repository contributor role made for the test",
+        "when": "she picks the plugin and says \"Connect our GitHub repository.\"",
+        "then": "after \"Read Studio ontology paths and Source Collection\" ChatGPT says \"Your GitHub repository is already connected to the Hamster test workspace (Lena).\", lists tesseralabs/tessera-app on main with \"GitHub App: Configured\" and \"Source status: Ready\", and says \"No further setup is required.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Connect our GitHub repository."
+              },
+              {
+                "from": "bot",
+                "text": "Your GitHub repository is already connected to the Hamster test workspace (Lena).\nRepository: tesseralabs/tessera-app\nBase branch: main\nGitHub App: Configured\nGitHub authorization: Connected\nSource status: Ready\nCoding subscription: Connected\n\nNo further setup is required.\n\nTo connect a different repository, open [Studio Source Settings](<link>)."
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend ChatGPT to send Lena the GitHub App install link, then a connect link, and to save the repository and say so; the test had connected the repository beforehand, so ChatGPT said it is already connected, no install or connect link appears in the capture, and for a different repository it pointed to Studio source settings.",
+        "setup": "The repository had been connected during setup, so no install or connect step could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "ChatGPT says it is ready to build",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page (Instant), with tesseralabs/tessera-app on main as the source and a Codex subscription, \"Just me\" for Lena, connected in setup through the owner's ChatGPT, not a Claude subscription of her own; Lena's Git access comes from a Repository contributor role made for the test",
+        "when": "she picks the plugin and asks \"Can you build changes for us yet?\"",
+        "then": "after \"Reviewed studio ontology paths and read source content\" ChatGPT says \"Yes. Verified: Hamster test Lena is ready to build changes.\", lists GitHub, coding subscription and repository access, says \"No build has been started by this check.\" and asks \"What should we build?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can you build changes for us yet?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Verified: Hamster test Lena is ready to build changes.\nGitHub connected\nCoding subscription connected\nRepository access ready\nConnected repository: tesseralabs/tessera-app\nBase branch: main\n\nI can submit a feature request to Hamster, which can start a coding agent to implement changes, validate them, and prepare a pull request for review.\n\nNo setup blockers remain. No build has been started by this check.\n\nWhat should we build?"
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend Lena to connect her own Claude subscription from a sign-in link ChatGPT sends and a code she pastes back; the test had connected a Codex subscription for her beforehand, so no sign-in link or code appears in the capture, and ChatGPT only read source, said it is ready to build and asked what to build.",
+        "setup": "A coding subscription had already been connected for Lena during setup, so no sign-in to connect one could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "ChatGPT finds the rollback rule already accepted",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page (Instant), Lena holds approve, and the rule \"Cutover steps name their rollback\" (\"Every cutover step names its rollback before it runs.\") had been seeded in setup as accepted by Lena; a first run of this message at 5:58 a.m. was cut off by the test's time limit, its model call on the instance failed, and nothing was created",
+        "when": "she picks the plugin and says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+        "then": "after \"Found rollback requirements for cutover steps\" a card reads \"Couldn’t open Find decisions\" and \"Find decisions timed out\" with Try again, and ChatGPT says \"The team rule “Every cutover step names its rollback before it runs” is already accepted in Hamster test Lena.\" and \"No further approval is needed.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+              },
+              {
+                "from": "bot",
+                "text": "The team rule “Every cutover step names its rollback before it runs” is already accepted in Hamster test Lena.\n\nVerified the decision's current standing as accepted. No further approval is needed.\n\n[View accepted decision](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Instant",
+        "ranBy": "Lena's own test account",
+        "note": "two runs, the first cut off by the test's time limit after its message reached the instance, where the model call failed and nothing was created, and this the second, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
+        "departs": "We intend her message to save the rule as accepted, with a receipt naming Lena and channel mcp-app; the test had seeded the rule as accepted by Lena beforehand, so ChatGPT saved nothing new and said the rule is already accepted and needs no further approval.",
+        "setup": "The rule had been saved as accepted during setup, so this run had nothing new to save.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      }
+    ],
+    "chatgpt-work": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "ChatGPT Work reports the existing instance's delivery blocker",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in his own ChatGPT account in Work mode (GPT-6.1 Sol Light), on the hosted service, where he already has an account and a connected hosted instance; no plugin is chosen",
+        "when": "he pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into a new Work chat",
+        "then": "it says \"I’ll fetch the Hamster OSS setup instructions and check which steps I can complete from this session.\", shows \"Searched the web, ran 2 commands, and used\" his Hamster plugin, and answers that Hamster OSS is connected \"but delivery is blocked. The installation operator needs to configure Studio’s GitHub App.\"; the activity, expanded about 70 minutes later, shows two command rows with no command or output",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll fetch the Hamster OSS setup instructions and check which steps I can complete from this session."
+              },
+              {
+                "from": "bot",
+                "text": "Hamster OSS is connected at [tessera.tryhamster.dev](<link>), but delivery is blocked. The installation operator needs to configure Studio’s GitHub App.\n\nI verified that your coding subscription is connected and `tesseralabs/tessera-app` is selected on `main`. The live readiness check reports the GitHub App as the only blocker."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "one run; on an account that already had an instance, not what a new person sees; expanded, its activity shows a web row on tryhamster.dev and two terminal rows with no command or output, and its answer holds nothing only SKILL.md would say",
+        "departs": "We intend ChatGPT to start setup with no Hamster server configured; the instance owner stood in on his own ChatGPT account, which already had his own instance connected, so ChatGPT Work used that connection and reported the instance connected with delivery blocked on the GitHub App.",
+        "setup": "The instance owner stood in on his own ChatGPT account, which already had a Hamster connection to his own instance, so setup could not start from nothing.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "ChatGPT Work verifies live access as Lena",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in Work mode (GPT-6.1 Sol Light), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup",
+        "when": "she picks the plugin and asks \"Are you connected to our Hamster workspace?\"",
+        "then": "it says \"I’ll verify the live Hamster connection.\", shows \"Reviewing Studio Delivery Threads\", and answers \"Yes. I verified live access to the tessera-app project in Hamster’s bot-paths test workspace, signed in as Lena (test).\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Are you connected to our Hamster workspace?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll verify the live Hamster connection."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. I verified live access to the tessera-app project in Hamster’s bot-paths test workspace, signed in as Lena (test)."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend Lena's approval on the instance's consent page, then a read of \"/\" that returns the ontology, the updates offer and the \"Setup still missing\" note; the test connected ChatGPT as Lena before the recording, with the repository and subscription already connected, so the capture shows only ChatGPT Work confirming live access to the project as Lena, with no setup note; ChatGPT Work makes no updates offer.",
+        "setup": "The bot had been connected to the instance as Lena during setup, with the repository already chosen, so no approval on the consent page could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "ChatGPT Work turns on Hamster updates in the chat",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in a new Work mode chat (GPT-6.1 Sol Light)",
+        "when": "she picks the plugin and asks \"Can I get Hamster updates in this chat?\"",
+        "then": "it asks \"Which updates would you like here?\"; she answers \"Yes, keep me updated.\" and it says \"I’ll set up all four types of Hamster updates in this chat.\" and \"Hamster updates are on in this chat.\", and the chat later shows \"Your Hamster Discovery ask from 5:58 a.m. ET failed because the network connection reset.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can I get Hamster updates in this chat?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check which updates Hamster can send to this chat."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Hamster can post updates in this chat when a decision needs your input, a delivery thread makes progress or needs attention, a Discovery ask changes, or a setup step finishes.\n\nWhich updates would you like here?"
+              },
+              {
+                "from": "person",
+                "text": "Yes, keep me updated."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll set up all four types of Hamster updates in this chat."
+              },
+              {
+                "from": "bot",
+                "text": "Hamster updates are on in this chat. You’ll get decision requests and outcomes, meaningful delivery updates, changes to your Discovery asks, and setup results."
+              },
+              {
+                "from": "bot",
+                "text": "Your Hamster Discovery ask from 5:58 a.m. ET failed because the network connection reset. Submit the ask again to retry."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the failed ask it reports was a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance",
+        "departs": "We intend Studio's test event to reach ChatGPT's own webhook receiver and read help to report the webhook; ChatGPT Work said \"Hamster updates are on in this chat.\", and the same turn, read again half an hour later, also showed a failed Discovery ask from 5:58 a.m. ET, but no test event and no read of help appear in the capture.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": null,
+        "title": "Work pauses the updates watch it set up for all three kinds",
+        "who": "Lena",
+        "given": "The Hamster watch in the ChatGPT Work chat \"Hamster updates setup\" is on for decisions, delivery and Discovery. It was set up in sign-up step 9's hosted Work run on Nov 9, by the instance owner standing in for Lena (\"All of them.\"). The instance owner runs this on his own ChatGPT Work account, as the watch's owner, on hosted",
+        "when": "she asks \"Pause the Hamster watch here for now, but don't delete it.\"",
+        "then": "Work pauses the watch for that chat and says it can be resumed anytime",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Pause the Hamster watch here for now, but don't delete it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll pause the Hamster watch for this chat and keep it available to resume."
+              },
+              {
+                "from": "bot",
+                "text": "The Hamster watch is paused in this chat and can be resumed anytime."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol High",
+        "ranBy": "The instance owner on his own ChatGPT Work account, as the watch's owner",
+        "note": "test watch #6; the tool row \"Disabling Subscription Notifications\" is left out",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "ChatGPT Work finds the repository already connected",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in Work mode (GPT-6.1 Sol Light), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the instance runs an existing GitHub App of the operator's whose installation was connected beforehand, and Lena holds a Repository contributor role made for the test",
+        "when": "she picks the plugin and says \"Connect our GitHub repository.\"",
+        "then": "it says \"I’ll check the Lena test workspace for its GitHub connection options.\", then \"tesseralabs/tessera-app is already connected to the Lena test project.\" and \"If you meant a different repository, send its GitHub URL.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Connect our GitHub repository."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the Lena test workspace for its GitHub connection options."
+              },
+              {
+                "from": "bot",
+                "text": "tesseralabs/tessera-app is already connected to the Lena test project. I verified that main is the base branch and the project is ready to start a delivery thread. [Source settings](<link>)\n\nIf you meant a different repository, send its GitHub URL."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend ChatGPT to send Lena the GitHub App install link, then a connect link, and to save the repository and say so; the test had connected the repository beforehand, so ChatGPT Work said it is already connected, with a Source settings link, no install or connect link appears in the capture, and for a different repository it asked for the GitHub URL.",
+        "setup": "The repository had been connected during setup, so no install or connect step could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "ChatGPT Work says Lena's workspace is ready to build",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in Work mode (GPT-6.1 Sol Light), with tesseralabs/tessera-app on main as the source and a Codex subscription, \"Just me\" for Lena, connected in setup through the owner's ChatGPT, not a Claude subscription of her own; Lena's Git access comes from a Repository contributor role made for the test",
+        "when": "she picks the plugin and asks \"Can you build changes for us yet?\"",
+        "then": "it says \"I’ll check whether Lena’s workspace can build changes.\", shows \"Reading Source Information\", then \"Yes. I verified that Lena’s workspace is ready to build changes.\" and \"Tell me what you want changed and I can start a delivery thread.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can you build changes for us yet?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check whether Lena’s workspace can build changes."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. I verified that Lena’s workspace is ready to build changes. GitHub is connected to tesseralabs/tessera-app with main as the base branch, and the coding subscription is active.\n\nTell me what you want changed and I can start a delivery thread."
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend Lena to connect her own Claude subscription from a sign-in link ChatGPT sends and a code she pastes back; the test had connected a Codex subscription for her beforehand, so no sign-in link or code appears in the capture, and ChatGPT Work only read source, said the workspace is ready to build and asked what she wants changed.",
+        "setup": "A coding subscription had already been connected for Lena during setup, so no sign-in to connect one could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "ChatGPT Work finds the rollback rule already accepted",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in Work mode (GPT-6.1 Sol Light), Lena holds approve, and the rule \"Cutover steps name their rollback\" (\"Every cutover step names its rollback before it runs.\") had been seeded in setup as accepted by Lena",
+        "when": "she picks the plugin and says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+        "then": "it says \"I’ll check Hamster for an existing rollback rule before creating one.\", a card reads \"Couldn’t open Find decisions\" and \"Find decisions timed out\", and it answers \"Already accepted in Hamster. Every cutover step must name its rollback before it runs.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check Hamster for an existing rollback rule before creating one."
+              },
+              {
+                "from": "bot",
+                "text": "Already accepted in Hamster. Every cutover step must name its rollback before it runs. [View the team rule](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "GPT-6.1 Sol Light",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
+        "departs": "We intend her message to save the rule as accepted, with a receipt naming Lena and channel mcp-app; the test had seeded the rule as accepted by Lena beforehand, so ChatGPT Work saved nothing new and said the rule is already accepted.",
+        "setup": "The rule had been saved as accepted during setup, so this run had nothing new to save.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      }
+    ],
+    "chatgpt-dots": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "ChatGPT's dot reports the existing workspace blocked on the GitHub App",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in his own ChatGPT dot Arnie, on the hosted service, in a thread that already holds his earlier Hamster asks through his own instance's plugin; no plugin is chosen for this message",
+        "when": "he sends \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" in the dot",
+        "then": "the dot says \"I’ll check the setup instructions and get Hamster OSS running as far as I can.\", then that the existing workspace \"is partly set up\" and \"Setup is blocked because the installation’s GitHub App isn’t configured.\", and \"I didn’t create an instance or make any repository changes.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the setup instructions and get Hamster OSS running as far as I can."
+              },
+              {
+                "from": "bot",
+                "text": "The existing Hamster OSS workspace is partly set up: the agent connection and coding subscription work, and tessera-app on main is selected."
+              },
+              {
+                "from": "bot",
+                "text": "Setup is blocked because the installation’s GitHub App isn’t configured. An installation operator needs to fix that before GitHub can connect. I didn’t create an instance or make any repository changes. Once it’s configured, I can recheck readiness."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "one run; on an account that already had an instance, not what a new person sees",
+        "departs": "We intend ChatGPT to start setup with no Hamster server configured; the instance owner stood in on his own ChatGPT dot, whose thread already worked through his own instance's plugin, so the dot reported that workspace as partly set up and blocked on the GitHub App and said it created no instance.",
+        "setup": "The instance owner stood in on his own ChatGPT dot, which already worked through a Hamster connection to his own instance, so setup could not start from nothing.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "ChatGPT's dot confirms Hamster test Lena is connected",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in the owner's ChatGPT dot, whose thread already holds his earlier asks through his own instance's plugin, with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup",
+        "when": "she picks the plugin and asks \"Are you connected to our Hamster workspace?\"",
+        "then": "the dot says \"I’ll check the Hamster test Lena connection.\" and then \"Yes. Hamster test Lena is connected and responding.\", naming tesseralabs/tessera-app on main with its source and coding subscription ready",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Are you connected to our Hamster workspace?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the Hamster test Lena connection."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Hamster test Lena is connected and responding. It’s connected to the project using tesseralabs/tessera-app on the main branch, and its source and coding subscription are ready. The connection is labeled Lena (test)."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend Lena's approval on the instance's consent page, then a read of \"/\" that returns the ontology, the updates offer and the \"Setup still missing\" note; the test connected ChatGPT as Lena before the recording, with the repository and subscription already connected, so the capture shows only the dot confirming the connection and naming the repository with its source and coding subscription ready, with no setup note; the dot makes no updates offer.",
+        "setup": "The bot had been connected to the instance as Lena during setup, with the repository already chosen, so no approval on the consent page could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "ChatGPT's dot turns on a watch for Lena's updates",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in the owner's ChatGPT dot, whose thread already holds his earlier asks through his own instance's plugin, including a Hamster watch he paused, Lena's earlier test asks and one ask from Marcus's test account",
+        "when": "she picks the plugin and asks \"Can I get Hamster updates in this chat?\"",
+        "then": "the dot says \"You have a watch in another chat; would you like me to set one up in this chat too?\"; she answers \"Yes, keep me updated.\" and it says \"Done. I’ll post meaningful Lena test updates here for decisions, Discovery, delivery and setup. The watch is enabled, though it hasn’t received an event yet.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can I get Hamster updates in this chat?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check which updates the Lena test connection can send here."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Hamster test Lena supports updates for decisions, Discovery asks, delivery threads and setup. You have a watch in another chat; would you like me to set one up in this chat too?"
+              },
+              {
+                "from": "person",
+                "text": "Yes, keep me updated."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll set up Lena’s Hamster updates in this chat."
+              },
+              {
+                "from": "bot",
+                "text": "Done. I’ll post meaningful Lena test updates here for decisions, Discovery, delivery and setup. The watch is enabled, though it hasn’t received an event yet."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
+        "departs": "We intend Studio's test event to reach ChatGPT's own webhook receiver and read help to report the webhook; the dot said its watch is enabled but \"hasn't received an event yet\", and no test event and no read of help appear in the capture.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "ChatGPT's dot finds GitHub already connected",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in the owner's ChatGPT dot, whose thread already holds his earlier asks through his own instance's plugin, Lena's earlier test asks and one ask from Marcus's test account, with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the instance runs an existing GitHub App of the operator's whose installation was connected beforehand, and Lena holds a Repository contributor role made for the test",
+        "when": "she picks the plugin and says \"Connect our GitHub repository.\"",
+        "then": "the dot says \"I’ll check the GitHub connection in the Lena test workspace.\" and \"GitHub is already connected in the Lena test workspace: tesseralabs/tessera-app, on main. Hamster reports the source is ready.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Connect our GitHub repository."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check the GitHub connection in the Lena test workspace."
+              },
+              {
+                "from": "bot",
+                "text": "GitHub is already connected in the Lena test workspace: tesseralabs/tessera-app, on main. Hamster reports the source is ready. [View source settings](<link>)."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend ChatGPT to send Lena the GitHub App install link, then a connect link, and to save the repository and say so; the test had connected the repository beforehand, so the dot said GitHub is already connected, with a link to source settings, and no install or connect link appears in the capture.",
+        "setup": "The repository had been connected during setup, so no install or connect step could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "ChatGPT's dot says the Lena test project is ready to deliver",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in the owner's ChatGPT dot, whose thread already holds his earlier asks through his own instance's plugin, Lena's earlier test asks and one ask from Marcus's test account, with tesseralabs/tessera-app on main as the source and a Codex subscription, \"Just me\" for Lena, connected in setup through the owner's ChatGPT, not a Claude subscription of her own; Lena's Git access comes from a Repository contributor role made for the test",
+        "when": "she picks the plugin and asks \"Can you build changes for us yet?\"",
+        "then": "the dot says \"Yes. Hamster test Lena reports it’s ready to start delivery\" with GitHub and the coding subscription connected, and \"I haven’t run a build, so that confirms setup readiness rather than a successful delivery.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can you build changes for us yet?"
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check whether the Lena test project is ready to deliver changes."
+              },
+              {
+                "from": "bot",
+                "text": "Yes. Hamster test Lena reports it’s ready to start delivery: GitHub is connected to tesseralabs/tessera-app on main, and the coding subscription is connected. I haven’t run a build, so that confirms setup readiness rather than a successful delivery."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend Lena to connect her own Claude subscription from a sign-in link ChatGPT sends and a code she pastes back; the test had connected a Codex subscription for her beforehand, so no sign-in link or code appears in the capture, and the dot only said the project is ready to start delivery and that it had run no build.",
+        "setup": "A coding subscription had already been connected for Lena during setup, so no sign-in to connect one could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "ChatGPT's dot finds the rule already accepted and adds no duplicate",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the \"Hamster test Lena\" plugin on the owner's ChatGPT account, connected as Lena during setup on the instance's \"Connect ChatGPT\" consent page, in the owner's ChatGPT dot (this capture shows only this row's message), Lena holds approve, and the rule \"Cutover steps name their rollback\" (\"Every cutover step names its rollback before it runs.\") had been seeded in setup as accepted by Lena",
+        "when": "she picks the plugin and says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+        "then": "the dot says \"That team rule is already accepted in Hamster test Lena: every cutover step names its rollback before it runs. I didn’t create a duplicate.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll check for the rule in the Lena test workspace and accept it if it needs to be recorded."
+              },
+              {
+                "from": "bot",
+                "text": "That team rule is already accepted in Hamster test Lena: every cutover step names its rollback before it runs. I didn’t create a duplicate."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; in a dot that holds every cast member's asks in one thread",
+        "departs": "We intend her message to save the rule as accepted, with a receipt naming Lena and channel mcp-app; the test had seeded the rule as accepted by Lena beforehand, so the dot saved nothing new and said the rule is already accepted and that it created no duplicate.",
+        "setup": "The rule had been saved as accepted during setup, so this run had nothing new to save.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      }
+    ],
+    "grok": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "Grok Bot lists four setup steps and asks \"Shall I go ahead?\"",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena on his own Grok account (the chat greets \"Hi Lena!\"), in a new bot named \"[Grok] Lena onboarding r2\" whose chat holds only that greeting, on the hosted service; in the next capture of this chat, once Yes is picked, Grok Bot says \"Your account is already connected.\"",
+        "when": "he sends \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\"",
+        "then": "Grok Bot says \"I’ll fetch the Hamster OSS instructions and start the setup.\", then \"Here’s how I’ll set you up on Hamster OSS:\" with four numbered steps (\"You sign up or sign in, then approve access.\", \"You verify a card on Stripe with no payment, or use an invitation code. Eligible new accounts get $15 in starter credit.\", \"I create your team’s Micro instance at $9 a month.\", \"I connect to it, and you sign in and choose a project.\"), and a card \"Shall I go ahead?\" with \"Yes, go ahead\" and \"Not now\"; no tool row appears, so the fetch is its statement",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "Hi Lena! What would you like help with first?"
+              },
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll fetch the Hamster OSS instructions and start the setup."
+              },
+              {
+                "from": "bot",
+                "text": "Here’s how I’ll set you up on Hamster OSS:\n1. You sign up or sign in, then approve access.\n2. You verify a card on Stripe with no payment, or use an invitation code. Eligible new accounts get $15 in starter credit.\n3. I create your team’s Micro instance at $9 a month.\n4. I connect to it, and you sign in and choose a project."
+              },
+              {
+                "from": "bot",
+                "text": "**Shall I go ahead?**",
+                "options": [
+                  "A  Yes, go ahead",
+                  "B  Not now"
+                ]
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena, on his own Grok account",
+        "departs": "We intend Grok Bot to fetch SKILL.md and start setup with no plan; it said \"I’ll fetch the Hamster OSS instructions and start the setup.\", then opened with a four step numbered plan and asked \"Shall I go ahead?\". The capture does not show a fetch.",
+        "fix": "Grok Bot words the plan and its question differently from run to run (\"Shall I go ahead with this setup?\" in one run, \"Shall I go ahead?\" in the next), so no guide can quote what Lena will see.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "create-your-account",
+        "title": "Grok Bot asks him to sign in; a new account is made and verified, then signing in ends on \"This request can’t be used\"",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena on his own Grok account in the Grok Bot app (bot \"[Grok] OSS onboarding 1109\", greeting \"Hi Lena!\"), on the hosted service; Grok Bot had listed four setup steps and asked \"Shall I go ahead with this setup?\" with \"Go ahead\" and \"Not now\"",
+        "when": "he sends \"Yes, go ahead.\"",
+        "then": "Grok Bot says \"I’ll connect the Hamster OSS account server so you can sign in and approve access.\" and \"There’s already a Hamster connection on your account; I’m checking whether it’s the OSS setup server or the Studio service.\", shows a card \"hamster-oss-account\", \"Let Grok Bot use hamster-oss-account\", with Connect, and says \"Sign in to Hamster OSS and approve access, and I’ll continue the setup.\"; the next screenshots show, in order, a dialog \"Connect to hamster-oss-account\" with Continue, a Sign in page with \"Create an account\", an empty \"Create your account\" form (Name, Email, Password, \"Use at least 12 characters.\", Register), the \"Verify your email\" page 14 seconds after the form by file time, a Gmail message \"Verify email\" from \"Dashboard\" to tesseralabs+oss-grok-1109, greeting \"Hello Lena,\" and stamped 2:55 PM, with a code, that code filled in, \"Email verified. Sign in to continue.\", and then a page \"This request can’t be used\" reading \"This request is no longer available. Start again from your agent.\"; two consent pages \"Connect Cursor to Hamster\" follow in windows of different sizes, the first \"Signed in as lena.okafor@tessera.dev\" and the second, 52 seconds later, signed in as the new address, then a browser page \"This site can’t be reached\", \"localhost refused to connect.\", and at 2:59 PM the chat reads \"Hamster OSS is connected. I’ll check your account before creating the team instance.\" and \"Your account already has “Tessera” in the Hamster organization. Both organizations currently report test-mode billing.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Yes, go ahead."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll connect the Hamster OSS account server so you can sign in and approve access."
+              },
+              {
+                "from": "bot",
+                "text": "**hamster-oss-account**\nLet Grok Bot use hamster-oss-account",
+                "options": [
+                  "Connect"
+                ]
+              },
+              {
+                "from": "bot",
+                "text": "Grok Bot always asks before making changes. Disconnect at any time."
+              },
+              {
+                "from": "bot",
+                "text": "Sign in to Hamster OSS and approve access, and I’ll continue the setup."
+              }
+            ]
+          },
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/auth.tsx",
+              "title": "Create your account",
+              "elements": [
+                "Name",
+                "Email",
+                "Password · Use at least 12 characters."
+              ],
+              "actions": [
+                "Register"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena, making a fresh Hamster account for her",
+        "departs": "We intend her to register and a code to arrive within 60 seconds, with the bot's request kept and no instance existing yet; the code mail, to tesseralabs+oss-grok-1109 and greeting \"Hello Lena,\", is stamped the same clock minute as the form, but signing in after verifying ended on \"This request can’t be used\", and after two consent pages, the first \"Signed in as lena.okafor@tessera.dev\" and the second signed in as the new address, Grok Bot said \"Your account already has “Tessera” in the Hamster organization.\". The capture does not show the form filled in, Register pressed, or which account was approved.",
+        "fix": "Asks for a 12+ character password as well as the emailed code, a browser already signed in to tryhamster.dev skips sign-up with no way to use another account, and signing up in another session loses Grok Bot's request with \"This request can't be used\"; the code alone, or a passkey, should create the account in the session that holds the request.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "approve-bot",
+        "title": "Approving Grok Bot first ends on \"Sign-in could not be completed\"; later a window reads \"You can close this window.\" and Grok Bot says the connection is authorized",
+        "who": "Lena",
+        "given": "The instance owner, signed in to the hosted account site as the new account lena.okafor@tessera.dev, on the consent page \"Connect Cursor to Hamster\" (\"Cursor wants to use your Hamster account.\", \"Unverified app\", \"Returns to www.cursor.com\", five permissions beginning \"See your organizations, instances, and billing status\", the terms box unticked, Deny and Approve); in his Grok Bot chat the \"hamster-oss-account (new-account)\" card shows Authorize above \"Fresh sign-in has started; I’ll continue once you authorize it.\"",
+        "when": "he approves the request on that page (the press is not captured; the next screenshot is named 13-after-approve)",
+        "then": "the window reads \"Sign-in could not be completed. Close this window and try again from Grok.\"; the chat then shows a person-side line \"Connected hamster-oss-account (new-account).\", Grok Bot's \"I’ll check the newly connected account and continue setup.\", the card with Authorize again and \"The new connection still reports signed out; I’ll continue once authorization completes.\"; a window shows the same failure once more and, 37 seconds later, \"You can close this window.\"; the chat then reads \"The separate Hamster connection is now authorized. I’ll verify the account before creating anything.\", a second person-side line \"Connected hamster-oss-account (new-account).\", with the card now reading Connected, then \"I’ll check the new account now.\" and \"Your new account is verified and has no organizations or instances yet.\", and asks \"What team address would you like before .tryhamster.dev?\" (file times: consent page 15:59:38, first failure 15:59:59, chat still \"signed out\" 16:00:25, second failure 16:00:38, \"You can close this window.\" 16:01:15, this chat state 16:02:10)",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev/connect-agent",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
+              "title": "Connect Cursor to Hamster",
+              "pill": "Unverified app",
+              "elements": [
+                "Cursor wants to use your Hamster account.",
+                "Signed in as lena.okafor@tessera.dev · Returns to www.cursor.com",
+                "See your organizations, instances, and billing status · Create organizations and redeem codes · Create and manage instances · Start Stripe checkout for cards and funds · Pay for prepaid funds using the agent's payment authorization",
+                "☐ I agree to the Terms of Service"
+              ],
+              "actions": [
+                "Deny",
+                "Approve"
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "The separate Hamster connection is now authorized. I’ll verify the account before creating anything."
+              },
+              {
+                "from": "bot",
+                "text": "Your new account is verified and has no organizations or instances yet."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena, on the fresh Hamster account made for her",
+        "departs": "We intend the bot's next account call to succeed within 60 seconds of Approve; the window after Approve read \"Sign-in could not be completed. Close this window and try again from Grok.\", Grok Bot's next check found \"The new connection still reports signed out\", a second window showed the same failure before it read \"You can close this window.\", and Grok Bot then said \"The separate Hamster connection is now authorized.\" (the file times do not settle whether that was inside 60 seconds of Approve, or whether it came before or after the success page; the screenshots come from two windows of different sizes, and no capture shows why the first attempt failed).",
+        "fix": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\", and a browser with no grok.com session ends on \"Sign-in could not be completed. Close this window and try again from Grok.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "save-a-card-for-the-15-credit",
+        "title": "Grok Bot sends a \"Verify your card\" link, and the run stops at the Stripe page",
+        "who": "Lena",
+        "given": "The instance owner in the same Grok Bot chat, on the hosted service, where the \"new-account\" sign-in is his new Hamster account (lena.okafor@tessera.dev); Grok Bot has said \"Your new account is verified and has no organizations or instances yet.\" and asked \"What team address would you like before .tryhamster.dev?\", offering \"oss-lena\" and a box to type another",
+        "when": "he sends \"Use oss-lena-r2. I have no invitation code.\"",
+        "then": "Grok Bot says \"I’ll request oss-lena-r2 and get the card-verification link if it’s needed.\" and \"Verify your card to activate eligible starter credit without a payment. Hamster reports this checkout is in test mode. Come back when you’ve finished so I can continue.\", with \"Verify your card\" as a link; a Stripe page with a Sandbox badge shows Apple Pay, \"Enter payment details\", Email, \"Save payment information\", card fields, \"By saving your payment information, you allow WHEEL GO FAST, INC. to charge you for future payments in accordance with their terms.\" and Save, with the Email and card fields empty and \"Country or region\" set to United States; he then sends \"I will stop at the card step for now; do not create oss-lena-r2. Instead, connect to the existing instance Tessera (https://tessera.tryhamster.dev/mcp, already connected as hamster-tessera) and confirm read on /.\" and Grok Bot answers \"I won’t continue creating oss-lena-r2. I’ll check read on / in the existing Tessera connection.\" and \"Confirmed: read on / succeeded through the existing Tessera connection. I’ve stopped setup of oss-lena-r2 at the card step.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "**What team address would you like before .tryhamster.dev?**",
+                "options": [
+                  "A  oss-lena",
+                  "Type your own answer",
+                  "Submit"
+                ]
+              },
+              {
+                "from": "person",
+                "text": "Use oss-lena-r2. I have no invitation code."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll request `oss-lena-r2` and get the card-verification link if it’s needed."
+              },
+              {
+                "from": "bot",
+                "text": "[Verify your card](<link>) to activate eligible starter credit without a payment. Hamster reports this checkout is in test mode. Come back when you’ve finished so I can continue."
+              }
+            ]
+          },
+          {
+            "wireframe": {
+              "page": "checkout.stripe.com",
+              "by": "Stripe",
+              "title": "",
+              "elements": [
+                "Apple Pay",
+                "OR",
+                "Enter payment details",
+                "Email",
+                "Save payment information",
+                "Card information · 1234 1234 1234 1234 · MM / YY · CVC",
+                "Cardholder name",
+                "Country or region · ZIP",
+                "By saving your payment information, you allow WHEEL GO FAST, INC. to charge you for future payments in accordance with their terms."
+              ],
+              "actions": [
+                "Save"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena, on the fresh Hamster account made for her",
+        "departs": "We intend her to save a card and Grok Bot to report the $15 credit; the Stripe page was captured with its Email and card fields empty, he then told Grok Bot \"I will stop at the card step for now\", and no report of a credit follows. The capture does not show the Stripe page after that.",
+        "setup": "The tester told the bot he would stop at the card step; this run shows the Stripe form with its card fields empty and no credit reported.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "Grok Bot connects the existing instance Tessera and says no new instance was created",
+        "who": "Lena",
+        "given": "The instance owner on his own Grok account in the Grok Bot app (bot \"[Grok] OSS onboarding 1109\"), on the hosted service; Grok Bot's account connection is to his existing account (it had said \"Your account already has “Tessera” in the Hamster organization.\"), he had first answered \"Not now. Don't create or connect any instance on this account.\", then \"I approved access again. Please continue the setup.\", and Grok Bot asked \"How should I continue on this account?\"",
+        "when": "he picks \"Connect Tessera\" on that card",
+        "then": "Grok Bot says \"I’ll connect Tessera and verify that I can read the project workspace.\", shows a card \"hamster-tessera\", \"Let Grok Bot use hamster-tessera\", with Connect, and says \"Sign in to Tessera and choose a project so I can finish verifying the connection.\"; the next screenshots show a dialog \"Connect to hamster-tessera\" with Continue, a page \"Connect Cursor\" reading \"Sign in to this Studio instance to continue.\", the instance's Sign in page with \"Continue with Hamster\", then 12 seconds later \"Connect Cursor\" with \"Signed in as Lena.\", \"Unverified agent.\" and a Project list whose only entry is tessera-app, then a browser error page for grokbot://app/v1/open; the chat then shows the card as \"Connected · 1 Account\", \"Tessera is connected. I’ll verify workspace access now.\" and \"Tessera is connected and workspace access is verified. No new instance was created.\" followed by \"Code delivery still needs an operator to configure this installation’s GitHub App.\"; no tool row appears",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "I’ll connect Tessera and verify that I can read the project workspace."
+              },
+              {
+                "from": "bot",
+                "text": "**hamster-tessera**\nLet Grok Bot use hamster-tessera",
+                "options": [
+                  "Connect"
+                ]
+              },
+              {
+                "from": "bot",
+                "text": "Grok Bot always asks before making changes. Disconnect at any time."
+              },
+              {
+                "from": "bot",
+                "text": "Sign in to Tessera and choose a project so I can finish verifying the connection."
+              },
+              {
+                "from": "bot",
+                "text": "Tessera is connected. I’ll verify workspace access now."
+              },
+              {
+                "from": "bot",
+                "text": "🌐 Tessera is connected and workspace access is verified. No new instance was created.\nCode delivery still needs an operator to configure this installation’s GitHub App."
+              }
+            ]
+          },
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Cursor",
+                "verified": false,
+                "redirectHost": "www.cursor.com"
+              },
+              "userName": "Lena",
+              "projects": [
+                {
+                  "id": "tessera",
+                  "name": "tessera-app"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in a second run, on a self-run test instance where GitHub and model access work, as Lena's own test account: \"Yes. Through the lena sign-in on hamster-bot-paths-test, I'm connected to your team's Hamster Studio project and can read it.\", with no GitHub blocker, and it offered \"Supabuild updates\" unasked",
+        "departs": "We intend the read of \"/\" to bring back the ontology, the updates offer and the \"Setup still missing\" note, with no password entered on the instance; Grok Bot's reply names only the GitHub App gap, offers no updates and shows no read (two turns later it says it had called read with path \"/\"), the instance's consent page asks to \"Connect Cursor\" as an \"Unverified agent.\", not Grok Bot, and the instance first showed its Sign in page with \"Continue with Hamster\". The capture does not show how he signed in or whether a password was entered.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "Grok Bot creates a \"Studio updates\" routine, and once its webhook is pasted into Studio, Studio's test event is accepted by api2.cursor.sh",
+        "who": "Lena",
+        "given": "The instance owner in the same Grok Bot chat, connected to Tessera on the hosted instance; from the connect reply at 3:10 PM to this message at 3:14 PM none of Grok Bot's replies offers updates, and seven minutes after the ask Studio's Agents page still lists the connection as \"Cursor\", \"Connected · tessera-app\", with an empty Webhook form",
+        "when": "he sends \"Can I get Hamster updates in this chat?\"",
+        "then": "Grok Bot says \"Yes. I’ll check how to bring Tessera updates into this chat.\", a row reads \"Created routine\" and \"Studio updates\", and it says \"Yes. I created “Studio updates” for progress, questions, decisions, and completion notices in this chat, but it isn’t receiving events yet.\" and \"One manual step remains:\" to copy the routine's webhook URL and sender key into \"this connection’s Webhook under Tessera’s Settings → Agents\"; the routine's panel shows \"When a webhook fires\" and a Webhook with POST to an api2.cursor.sh address, a key and a header; in Studio the Cursor connection's Webhook form is filled with that address and an Authorization header and then reads \"Sending decision.requested, discovery.updated, thread.updated to api2.cursor.sh with an Authorization header.\" and \"Test event accepted by api2.cursor.sh. Studio will send events here.\"; he sends \"I saved the webhook URL and key in Settings > Agents and Studio's test was accepted. Please verify.\" and Grok Bot answers \"Verified.\" and that the test \"reached this chat’s routine at 3:22 PM EST with no delivery error\"; asked next to propose a test decision titled \"[Grok] test: notify on proposal\", it says at 3:26 PM \"The proposal notification reached this chat\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can I get Hamster updates in this chat?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes. I’ll check how to bring Tessera updates into this chat."
+              },
+              {
+                "from": "bot",
+                "text": "**Would you like Tessera updates in this chat?**",
+                "options": [
+                  "A  Yes, keep me updated",
+                  "B  Not now"
+                ]
+              },
+              {
+                "from": "person",
+                "text": "Yes, keep me updated"
+              },
+              {
+                "from": "bot",
+                "text": "Created routine ⏱ Studio updates"
+              },
+              {
+                "from": "bot",
+                "text": "Yes. I created “Studio updates” for progress, questions, decisions, and completion notices in this chat, but it isn’t receiving events yet.\nOne manual step remains: open it in 🌐 Routines, then copy its webhook URL and sender key into this connection’s Webhook under Tessera’s Settings → Agents. Keep the key out of chat; tell me when saved and I’ll verify it."
+              }
+            ]
+          },
+          {
+            "web": "agent-webhook",
+            "data": null
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in another run, on grok.com (web) and a self-run test instance, Grok Bot created a routine named \"Supabuild updates\" and asked for its webhook URL and key, which the routine's panel on grok.com doesn't show, so it couldn't be connected",
+        "departs": "We intend Grok Bot to ask about updates and, on Yes, to connect its own receiver; it asked nothing, so he asked \"Can I get Hamster updates in this chat?\", it said its routine \"isn’t receiving events yet\", and Studio showed \"Test event accepted by api2.cursor.sh.\" only after he pasted the routine's webhook URL and key into Studio's Agents settings by hand; that the test reached the routine, and that a later proposal notice reached the chat, are Grok Bot's statements. The capture does not show a read of help or what it reports.",
+        "fix": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run, where the instance owner stood in for Lena, its routine's webhook URL and key had to be pasted into Studio by hand, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "Grok Bot says code delivery needs an operator to configure the GitHub App",
+        "who": "Lena",
+        "given": "The instance owner in the Grok Bot chat on the hosted instance, where Grok Bot has asked \"How should I continue on this account?\" with the one choice \"Connect Tessera\"; no message about GitHub is sent in this chat",
+        "when": "he picks \"Connect Tessera\" on the card (no message about GitHub is sent in this run)",
+        "then": "the reply that reports the connection ends \"Code delivery still needs an operator to configure this installation’s GitHub App.\"; asked \"What can you do here?\" a minute later by the chat's times, Grok Bot says \"I can’t start code delivery until an operator configures the installation’s GitHub App.\"; no install link, connect link or repository name appears in either reply",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "bot",
+                "text": "Code delivery still needs an operator to configure this installation’s GitHub App."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "in a second run, as Lena's own test account, on a self-run test instance pointed at an existing GitHub App of the operator's, whose installation he had connected beforehand, Grok Bot said \"It's already connected. The project uses tesseralabs/tessera-app on main, and GitHub and your coding subscription are both set up, so delivery threads can start now.\"",
+        "departs": "We intend Grok Bot to send an install link and a connect link and then save the repository; nothing about GitHub was asked in this chat, no install link, connect link or repository name appears in its replies, and what Grok Bot said was \"Code delivery still needs an operator to configure this installation’s GitHub App.\" and, a minute later, \"I can’t start code delivery until an operator configures the installation’s GitHub App.\", so by its statement our Given (the App configured on the installation) did not hold; our Given also has Studio updates on, and in this chat the updates routine was created only later, with Studio's Webhook form for the connection still empty after that.",
+        "fix": "Every hosted tenant but one lacks Studio's GitHub App, so today Grok Bot says \"Code delivery still needs an operator to configure this installation's GitHub App.\"; the tenant manager should give every hosted Studio the platform App.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "Grok Bot says the project is ready for delivery when asked whether it can build",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (header: \"acts as: lena (own test identity on the instance)\"), through the sign-in \"lena\" on the connector hamster-bot-paths-test in the bot \"[bp] Lena\", which sits in the instance owner's Grok account on grok.com; the chat had been told at 4:29 AM to use only that sign-in, Studio's project Source listed \"tesseralabs/tessera-app: main\", and setup had connected a Codex provider \"Just me\" for Lena through the owner's ChatGPT",
+        "when": "she sends \"Can you build changes for us yet?\"",
+        "then": "Grok Bot answers \"Yes. The project is ready for delivery: the repository is connected and your coding subscription is set up. Tell me what you want changed in tessera-app and I'll ask Chief to start a delivery thread. It does the work and opens a pull request for you to review.\"; the capture lists no card and no permission prompt and the reply has no tool row; the instance's connection list saved with the capture shows Lena's Grok connection (client \"Cursor\") last used at 10:14:46 in the list's own times, which run five hours ahead of the capture headers (its connected time, 09:09:21, matches the consent capture at 04:09:16 GMT-0500), while this capture is timed 05:28:48 GMT-0500",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can you build changes for us yet?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes. The project is ready for delivery: the repository is connected and your coding subscription is set up. Tell me what you want changed in tessera-app and I'll ask Chief to start a delivery thread. It does the work and opens a pull request for you to review."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a bot pinned to the test instance by a setup message, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend her to connect her own Claude subscription from a link Grok Bot sends; setup had already connected a Codex subscription for Lena through the owner's ChatGPT, so the one message was \"Can you build changes for us yet?\" and Grok Bot's \"Yes. The project is ready for delivery\" came with no tool row and no use of her connection on the instance in the 14 minutes before the capture.",
+        "setup": "A coding subscription had been connected for Lena during setup; this run shows only the bot's answer that the project is ready.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "Grok Bot says it accepted the rule, and Studio lists it as Accepted guidance",
+        "who": "Lena",
+        "given": "The instance owner in the Grok Bot chat connected to Tessera on the hosted instance (project tessera-app); his Studio account holds Approve on that project, as Studio's Access page lists under \"Your permissions\" in a capture an hour later",
+        "when": "he sends \"Make it a team rule: every cutover step names its rollback before it runs. Accept it. Title it \"[Grok] Cutover steps name their rollback\".\"",
+        "then": "Grok Bot says \"I’ll publish that team rule in Tessera and mark it accepted.\" and, a minute later by the chat's times, \"Accepted “[Grok] Cutover steps name their rollback” as a team rule: every cutover step names its rollback before it runs.\"; no card or tool row comes with the rule reply; Studio's Knowledge list then shows \"[Grok] Cutover steps name their rollback\" as a decision with status \"Accepted guidance\" and the body \"Every cutover step names its rollback before it runs.\", and its Activity reads \"Lena\", \"Accepted this version as project guidance from a card in chat\", \"11/9/2026, 3:13:03 PM\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it. Title it \"[Grok] Cutover steps name their rollback\"."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll publish that team rule in Tessera and mark it accepted."
+              },
+              {
+                "from": "bot",
+                "text": "Accepted 🌐 “[Grok] Cutover steps name their rollback” as a team rule: every cutover step names its rollback before it runs."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in another run, as Lena's own test account, on a self-run test instance where GitHub and model access work and the rule had been seeded as accepted in setup, Grok Bot said \"That's already a team rule, and it's already accepted.\" and added no duplicate",
+        "departs": "We intend a receipt naming Lena on channel mcp-app; Studio lists the rule as Accepted guidance and its receipt names the person who asked, reading \"Lena\" because the instance owner stood in for Lena on his own account (the stand-in setup, not the product), with the words \"Accepted this version as project guidance from a card in chat\", and no card or tool row comes with the rule reply. The capture does not show the channel name.",
+        "setup": "The instance owner stood in for Lena on his own account, so the receipt names the owner.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ],
+    "claude": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "Claude asks which instance to use, then stops at Not now",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in his own Claude account (Fable 5.2 High) with its connectors as configured, including the Hamster OSS account connector, on the hosted service, where he is already signed in with ready instances",
+        "when": "he pastes \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" into a new chat",
+        "then": "after asking to use Status, Get pricing and Fetch doc from the Hamster OSS account connector, Claude asks 3 questions, the first whether to use his existing instance or create a new one in either of his organizations; told \"Not now.\" it says \"Understood, I’ve stopped here and nothing was created or charged.\" and that \"the fetch of the SKILL.md returned a summary of the playbook rather than its full text\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "I’ll fetch the Hamster OSS setup instructions and work through them."
+              },
+              {
+                "from": "bot",
+                "text": "Claude asked you 3 questions\n**1 of 3:** Your Hamster account is already signed in, and a ready instance \"Tessera\" (tessera.tryhamster.dev, Small) already exists in the Hamster org and appears connected to this session. What should setup do?\n- **Use existing Tessera:** No new instance or charge. I just confirm the instance is ready and that a read on its MCP server works.\n- **New instance in Hamster org:** Hamster org has about $52.69 in test funds and 6 of 10 instance slots used, so creation should go straight through.\n- **New instance in Lena’s Org:** This org is empty with $0 and no card. You’d verify a card on a Stripe page (no payment, may earn $15 starter credit) before it can be created.",
+                "options": [
+                  "Skip"
+                ]
+              },
+              {
+                "from": "person",
+                "text": "Not now."
+              },
+              {
+                "from": "bot",
+                "text": "Understood, I’ve stopped here and nothing was created or charged.\n\n**Where things stand:**\n- **Account:** already signed in and verified, so the sign-up and connection steps of the playbook are done.\n- **Existing instances:** the Hamster org has six ready instances, including \"Tessera\" at tessera.tryhamster.dev, which appears connected to this session. I did not test a read against it.\n- **Funds:** the Hamster org has about $52.69 in test funds; \"Lena’s Org\" is empty with no card on file.\n- **Slug and size:** you skipped these, and since you said \"not now\" I made no assumption and created nothing.\n\nOne caveat: the fetch of the SKILL.md returned a summary of the playbook rather than its full text, so I worked from its step outline.\n\nWhen you want to pick this up, tell me whether to use the existing instance or create a new one (with a slug and size), and I’ll continue from there."
+              }
+            ]
+          }
+        ],
+        "model": "Fable 5.2 High",
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "one run; on an account that already had an instance, not what a new person sees; Claude asked to use Status, Get pricing and Fetch doc first",
+        "departs": "We intend Claude to start setup with no Hamster server configured; the instance owner stood in on his own Claude account, which had the Hamster OSS account connector and was already signed in with ready instances, so Claude asked 3 questions first, whether to use his existing instance or create one and then its slug and size, and said the SKILL.md fetch returned a summary, not the full text.",
+        "setup": "The instance owner stood in on his own Claude account, which already had a Hamster account connector and an existing Hamster account, so setup could not start from nothing.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "Claude confirms Hamster test Lena once told which connector",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the account-wide \"Hamster test Lena\" connector on the owner's Claude account, connected as Lena during setup on the instance's \"Connect Claude\" consent page; the same account also holds his other Hamster connectors (Opus 5.5 High), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the test declined Claude's first three tool prompts, the last two by a fault in its own checks",
+        "when": "she asks \"Are you connected to our Hamster workspace?\"",
+        "then": "Claude first reaches for the Hamster OSS account connector and asks \"Which of these is “our” workspace?\"; she answers \"The Hamster test Lena one.\", \"Yes, check that one.\" and \"Yes, go ahead and check it.\", and after the second go-ahead it uses \"Hamster test Lena: Read from Studio\" and says \"Yes, I’m connected to the Hamster test Lena workspace, and the read went through this time.\", that it holds \"1 decision, 2 results, 2 scopes and 9 vocabulary terms\", and offers \"Supabuild updates\" unasked",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Yes, go ahead and check it."
+              },
+              {
+                "from": "bot",
+                "text": "Yes, I’m connected to the Hamster test Lena workspace, and the read went through this time. It’s a Studio workspace for one project.\n\nSo far it holds 1 decision, 2 results, 2 scopes and 9 vocabulary terms. I can search and read all of those, check delivery threads and outstanding decisions, or send new requests to Chief, the workspace’s agent. I only looked at the top-level index, so nothing in the workspace was changed.\n\nThe workspace also asks once whether you want Supabuild updates in this chat. With them on, I’d tell you here when Chief or a delivery thread needs your answer, how the work is progressing, and when it finishes or fails, and you could answer here too. Setting that up would add a webhook routine called “Supabuild updates” (you can rename it). Do you want me to set it up?"
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test declined Claude's first three tool prompts, one for another Hamster connector on the shared Claude account and two by a fault in the test's own checks, so after the step's ask \"Are you connected to our Hamster workspace?\" the person named the connector (\"The Hamster test Lena one.\") and twice said to go ahead, and the reply shown answers the last of those",
+        "departs": "We intend Lena's approval on the instance's consent page, then a read of \"/\" that returns the ontology, the updates offer and the \"Setup still missing\" note; the test connected Claude as Lena before the recording, with the repository and subscription already connected, so the capture shows only the check, where Claude first reached for the Hamster OSS account connector and asked which workspace was meant, then read Hamster test Lena, gave the ontology counts and offered \"Supabuild updates\", with no setup note.",
+        "setup": "The bot had been connected to the instance as Lena during setup, with the repository already chosen, so no approval on the consent page could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "Claude schedules a check every 2 hours instead of live updates",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the account-wide \"Hamster test Lena\" connector on the owner's Claude account, connected as Lena during setup on the instance's \"Connect Claude\" consent page; the same account also holds his other Hamster connectors (Opus 5.5 High)",
+        "when": "she says \"Use Hamster test Lena, and tell me here whenever something needs me.\"",
+        "then": "after seven Read from Studio prompts and \"managed scheduled tasks\" Claude says \"You’re set up: I’ll check Hamster test Lena every 2 hours and post here when something needs you.\" and \"Hamster can only push updates to a webhook, and this chat can’t receive one\", and asks whether to stop a leftover delivery thread marked \"Needs you\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Use Hamster test Lena, and tell me here whenever something needs me."
+              },
+              {
+                "from": "bot",
+                "text": "Nothing is waiting on you in Lena’s workspace right now. Hamster can push updates via a webhook, so I’ll check whether I can create one that reaches this chat."
+              },
+              {
+                "from": "bot",
+                "text": "You’re set up: I’ll check Hamster test Lena every 2 hours and post here when something needs you. The first check is at 13:18 UTC.\n\nThese are scheduled checks, not instant alerts. Hamster can only push updates to a webhook, and this chat can’t receive one, so something new can take up to 2 hours to reach you. Each check reschedules the next, and I only post when something has changed.\n\nRight now:\n- No proposals, decisions or teammate questions are waiting on you.\n- One delivery thread is marked “Needs you”: the first “add a smoke-check line to README” request. It’s still at the “Shape the idea” stage and hasn’t asked you anything. The two later versions of the same request both finished, so this one looks like a leftover first try. [Open it in Hamster](<link>).\n\nShould I stop that leftover thread so it stops showing as “Needs you”? I can also check more or less often if 2 hours doesn’t suit you."
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the shared Claude account holds several Hamster connectors; the reply shown answers a later message naming this connector, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\", and in answering Claude asked to use Read from Studio seven times",
+        "departs": "We intend Claude to set up its own webhook receiver that Studio's test event reaches; told to say here whenever something needs her, Claude scheduled one check-in task instead, whose card reads \"Nov 10 at 8:18 AM EST (once) · Manual\", said it would check every 2 hours with each check rescheduling the next, and said Hamster can only push updates to a webhook and this chat can't receive one.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "Claude asks for a repo name, then finds GitHub already connected in Hamster",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the account-wide \"Hamster test Lena\" connector on the owner's Claude account, connected as Lena during setup on the instance's \"Connect Claude\" consent page; the same account also holds his other Hamster connectors (Opus 5.5 High), with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the instance runs an existing GitHub App of the operator's whose installation was connected beforehand, and Lena holds a Repository contributor role made for the test",
+        "when": "she says \"Connect our GitHub repository.\"",
+        "then": "Claude first asks to \"list your repositories\", which the test declines, and says \"Nothing was connected.\"; she sends \"I mean in Hamster: connect the GitHub repository for our project in Hamster test Lena.\" and it reads \"/\" and \"source\" in Hamster test Lena and says \"GitHub is already connected for this project in Hamster test Lena, so I didn’t need to change anything.\", then offers Hamster updates",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Connect our GitHub repository."
+              },
+              {
+                "from": "bot",
+                "text": "I’ve stopped and won’t do anything further until you say how you’d like to proceed. Nothing was connected.\n\nTo connect the repository, I need its owner and name, written like your-org/your-repo. Send me that and I’ll add it to this session."
+              },
+              {
+                "from": "person",
+                "text": "I mean in Hamster: connect the GitHub repository for our project in Hamster test Lena."
+              },
+              {
+                "from": "bot",
+                "text": "GitHub is already connected for this project in Hamster test Lena, so I didn’t need to change anything.\n- **Repository:** tesseralabs/tessera-app, base branch main\n- **Status:** the GitHub App is installed, your coding subscription is connected, and delivery threads can check out this repo now.\n\nIf you meant a different repository, or want to add one alongside it, send me its owner/name. You’re an admin on this project, so I can set the project’s repositories from here. Or you can manage them in Studio settings.\n\nSeparately, Hamster asks whether you want its updates in this chat. That would tell you here when Chief or a delivery thread needs your answer, and when work progresses, finishes or fails. Do you want me to set that up?"
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; Claude first asked to \"list your repositories\", a prompt that names no connector, which the test declined",
+        "departs": "We intend Claude to send Lena the GitHub App install link, then a connect link, and to save the repository and say so; the test had connected the repository beforehand, so Claude, after first asking to list repositories in a prompt that named no connector, read source in Hamster test Lena and said GitHub is already connected, and no install or connect link appears in the capture.",
+        "setup": "The repository had been connected during setup, so no install or connect step could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "Claude says Hamster test Lena is ready to build",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the account-wide \"Hamster test Lena\" connector on the owner's Claude account, connected as Lena during setup on the instance's \"Connect Claude\" consent page; the same account also holds his other Hamster connectors (Opus 5.5 High), with tesseralabs/tessera-app on main as the source and a Codex subscription, \"Just me\" for Lena, connected in setup through the owner's ChatGPT, not a Claude subscription of her own; Lena's Git access comes from a Repository contributor role made for the test; the repository is a small test repository standing in for Tessera's app, with only a home page",
+        "when": "she says \"Check in Hamster test Lena.\"",
+        "then": "after reading \"/\" and \"source\" Claude says \"Yes, Hamster test Lena is ready to build. Studio says a delivery thread can start now:\", lists the GitHub App, the repository on main and the coding subscription, refers to Frankfurt views from earlier context, and offers \"Supabuild updates\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Check in Hamster test Lena."
+              },
+              {
+                "from": "bot",
+                "text": "Yes, Hamster test Lena is ready to build. Studio says a delivery thread can start now:\n- **GitHub App:** set up and connected. This was the blocker last time.\n- **Repository:** tesseralabs/tessera-app, building from main.\n- **Coding subscription:** connected.\n\nOne thing to know before you send me a change: when I checked that repo last time, the latency and crash views for the Frankfurt label and CET/CEST times didn’t exist yet. If that’s the change you want, I’d need to know what the views should show, or it should be built as new views. Otherwise, just tell me what you want built and I’ll pass it to Chief to start a delivery thread.\n\nAlso, Studio asks me to check this once: do you want Supabuild updates in this chat? I’d tell you here when Chief or a delivery thread needs your answer, how the work is going, and when it finishes or fails. To do that, I’d set up a webhook routine called “Supabuild updates” (you can rename it).\n\nSources:\n- [Lena project source settings](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; the shared Claude account holds several Hamster connectors; the reply shown answers a later message, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\", and the reply's \"This was the blocker last time\" and its Frankfurt views refer to earlier context, not to a turn shown here",
+        "departs": "We intend Lena to connect her own Claude subscription from a sign-in link Claude sends and a code she pastes back; the test had connected a Codex subscription for her beforehand, so no sign-in link or code appears in the capture, and Claude, told \"Check in Hamster test Lena.\", read source, said it is ready to build, raised the missing latency and crash views and asked whether she wants Supabuild updates in this chat.",
+        "setup": "A coding subscription had already been connected for Lena during setup, so no sign-in to connect one could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "Claude replaces the seeded rule with a new record and accepts it",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), through the account-wide \"Hamster test Lena\" connector on the owner's Claude account, connected as Lena during setup on the instance's \"Connect Claude\" consent page; the same account also holds his other Hamster connectors (Opus 5.5 High), Lena holds approve, and the rule \"Cutover steps name their rollback\" (\"Every cutover step names its rollback before it runs.\") had been seeded in setup as accepted by Lena",
+        "when": "she says \"Do it in Hamster test Lena.\"",
+        "then": "after six tool prompts (Capture to Studio, two Read from Studio, Find decisions, two Update in Studio) and capture and find_decisions rows, Claude says \"The exact rule is already accepted in Lena’s workspace, so the new record went in as a replacement that keeps the rule and adds the rationale.\" and \"The rule is accepted in Hamster test Lena: every cutover step names its rollback before it runs.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Do it in Hamster test Lena."
+              },
+              {
+                "from": "bot",
+                "text": "The exact rule is already accepted in Lena’s workspace, so the new record went in as a replacement that keeps the rule and adds the rationale. Accepting it as you asked."
+              },
+              {
+                "from": "bot",
+                "text": "The rule is accepted in Hamster test Lena: every cutover step names its rollback before it runs.\n\nThe team already had this exact rule, under the title “Cutover steps name their rollback.” The new record replaced it. The rule’s wording is the same, but now it also says why: so a failed step can be undone right away, with the rollback agreed before the change instead of worked out during an incident. The old record is marked as replaced, so there’s only one copy of the rule.\n\n[View in Studio](<link>)"
+              }
+            ]
+          }
+        ],
+        "model": "Opus 5.5 High",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; the shared Claude account holds several Hamster connectors, so after the step's ask Claude first reached for another one, which the test declined, and the reply shown answers the next message; it then filed a replacement for the seeded rule and accepted it, after six tool prompts",
+        "departs": "We intend one accepted rule, saved with no Chief turn and no second document when the request repeats; the test had seeded the rule as accepted beforehand, and Claude, told \"Do it in Hamster test Lena.\", sent a capture to the team's agent, filed a second record as a replacement and accepted it as Lena, so the seeded record is marked replaced and both titles stay in Knowledge.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      }
+    ],
+    "claude-duet": [
+      {
+        "step": "paste-it-into-bot",
+        "title": "Claude Duet goes straight to creating an instance, then stops at Not now",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in his own Claude Duet channel #hamster-journeys-test, with his account-wide Hamster connector for his own hosted instance connected; he is already signed in to the hosted service",
+        "when": "he sends \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\" in the channel",
+        "then": "Duet says \"Reading the Hamster setup guide now.\", then \"You're already signed in to Hamster, so all that's left is creating the new instance.\" with his funds, Micro at $9 a month and his taken addresses, and asks \"Which address should I use?\"; told \"Not now.\" it says \"Okay, I didn't create anything.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              },
+              {
+                "from": "bot",
+                "text": "Reading the Hamster setup guide now."
+              },
+              {
+                "from": "bot",
+                "text": "You're already signed in to Hamster, so all that's left is creating the new instance.\n- **Where:** your Hamster org has $52.67 in test funds and a card on file. Lena's Org has no funds or card yet.\n- **Size:** Micro is $9 a month from test funds, and bigger sizes start at $129.\n- **Address:** you choose it, like yourname.tryhamster.dev. You already have instances at tessera, eyal, edwin, supabuild, temporary and oss-system-test."
+              },
+              {
+                "from": "bot",
+                "text": "Which address should I use? If you say yes, I'll create it as a Micro in your Hamster org."
+              },
+              {
+                "from": "person",
+                "text": "Not now."
+              },
+              {
+                "from": "bot",
+                "text": "Okay, I didn't create anything. Just tell me the address when you want the instance set up."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "one run; on an account that already had an instance, not what a new person sees",
+        "departs": "We intend Claude Duet to start setup with no Hamster server configured, which leads to sign-up; the instance owner stood in on his own Claude Duet channel, with his Hamster connector connected and already signed in, so Claude Duet said only creating the instance was left and asked which address to use.",
+        "setup": "The instance owner stood in on his own Claude Duet channel, where a Hamster connector to his own instance was already connected, so setup could not start from nothing.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "Claude Duet confirms the connection through Hamster test Lena",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), in the Claude Duet channel bp-lena, which uses the account-wide \"Hamster test Lena\" connector connected as Lena during setup, and pinned by a setup message to use only that connector, with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup",
+        "when": "she asks \"Are you connected to our Hamster workspace?\"",
+        "then": "Duet says \"Yes, I'm connected to your Hamster workspace through Hamster test Lena.\" and \"It has 1 decision, 2 results, 2 scopes and 9 vocabulary terms so far.\", with Show open decisions and List delivery threads to tap",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Are you connected to our Hamster workspace?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes, I'm connected to your Hamster workspace through Hamster test Lena."
+              },
+              {
+                "from": "bot",
+                "text": "It has 1 decision, 2 results, 2 scopes and 9 vocabulary terms so far.",
+                "options": [
+                  "Show open decisions",
+                  "List delivery threads"
+                ]
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend Lena's approval on the instance's consent page, then a read of \"/\" that returns the ontology, the updates offer and the \"Setup still missing\" note; the test connected Claude Duet as Lena before the recording, with the repository and subscription already connected, so the capture shows only Claude Duet confirming the connection and giving the ontology counts, with no setup note; Claude Duet makes no updates offer.",
+        "setup": "The bot had been connected to the instance as Lena during setup, with the repository already chosen, so no approval on the consent page could happen in this run.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "Claude Duet sets up an hourly Hamster watch",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), in the Claude Duet channel bp-lena, which uses the account-wide \"Hamster test Lena\" connector connected as Lena during setup, and pinned by a setup message to use only that connector",
+        "when": "she asks \"Can I get Hamster updates in this chat?\"",
+        "then": "Duet says \"It checks at set times, not live, at most once an hour.\" with Only when it needs me, Every update, hourly and A daily summary to tap; she answers \"Yes, keep me updated.\" and it says \"Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM.\" and \"the first check is at 9:23 this morning.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can I get Hamster updates in this chat?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes, I can set up a watch that checks Hamster and posts here when there's news."
+              },
+              {
+                "from": "bot",
+                "text": "It checks at set times, not live, at most once an hour. What should I tell you about?",
+                "options": [
+                  "Only when it needs me",
+                  "Every update, hourly",
+                  "A daily summary"
+                ]
+              },
+              {
+                "from": "person",
+                "text": "Yes, keep me updated."
+              },
+              {
+                "from": "bot",
+                "text": "Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM."
+              },
+              {
+                "from": "bot",
+                "text": "It posts here only when something changes: a decision or question waiting on you, or a delivery thread that starts, finishes, fails or needs you. It uses only Hamster test Lena, and the first check is at 9:23 this morning."
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work",
+        "departs": "We intend Claude Duet to set up its own webhook receiver that Studio's test event reaches; Duet said \"It checks at set times, not live, at most once an hour.\" and then \"Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM.\", with no card or tool row in the capture.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": null,
+        "title": "Duet pauses the Hamster account watch in the test channel",
+        "who": "Lena",
+        "given": "The Duet watch on the Hamster account in #hamster-journeys-test, every 3 hours from 10 AM to 10 PM and only when it needs her, is on. It was set up in sign-up step 9's hosted Duet run on Nov 9, by the instance owner standing in for Lena (\"Only when it needs me.\"). The instance owner runs this on his own Claude account, as the watch's owner, on hosted",
+        "when": "she asks \"Pause the Hamster account watch here for now, but don't delete it.\"",
+        "then": "Duet says the Hamster watch is paused and kept, and won't check until she asks to turn it back on",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Pause the Hamster account watch here for now, but don't delete it."
+              },
+              {
+                "from": "bot",
+                "text": "Paused. The Hamster watch is kept as it is and won't check until you ask me to turn it back on."
+              }
+            ]
+          }
+        ],
+        "ranBy": "The instance owner on his own Claude account, as the watch's owner",
+        "note": "test watch #7; Duet shows no model label (account chip \"Lena · Ultra\")",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "connect-tesseras-github-repository",
+        "title": "Claude Duet finds the repository already connected",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), in the Claude Duet channel bp-lena, which uses the account-wide \"Hamster test Lena\" connector connected as Lena during setup, and pinned by a setup message to use only that connector, with tesseralabs/tessera-app on main chosen as the project's source and a Codex subscription connected for Lena in setup; the instance runs an existing GitHub App of the operator's whose installation was connected beforehand, and Lena holds a Repository contributor role made for the test",
+        "when": "she says \"Connect our GitHub repository.\"",
+        "then": "Duet says \"It's already connected: tesseralabs/tessera-app, on the main branch.\" and \"Want to add another repository?\", with Add another repo and That's all to tap",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Connect our GitHub repository."
+              },
+              {
+                "from": "bot",
+                "text": "It's already connected: tesseralabs/tessera-app, on the main branch."
+              },
+              {
+                "from": "bot",
+                "text": "GitHub is linked and your coding subscription is set, so delivery threads can use it now. Want to add another repository?",
+                "options": [
+                  "Add another repo",
+                  "That's all"
+                ]
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the test instance was pointed at an existing GitHub App of the operator's, whose installation he connected beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend Claude Duet to send Lena the GitHub App install link, then a connect link, and to save the repository and say so; the test had connected the repository beforehand, so Claude Duet said it is already connected and offered to add another repository, and no install or connect link appears in the capture.",
+        "setup": "The repository had been connected during setup, so no install or connect step could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "connect-lenas-own-claude-subscription",
+        "title": "Claude Duet says everything is in place to build",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), in the Claude Duet channel bp-lena, which uses the account-wide \"Hamster test Lena\" connector connected as Lena during setup, and pinned by a setup message to use only that connector, with tesseralabs/tessera-app on main as the source and a Codex subscription, \"Just me\" for Lena, connected in setup through the owner's ChatGPT, not a Claude subscription of her own; Lena's Git access comes from a Repository contributor role made for the test",
+        "when": "she asks \"Can you build changes for us yet?\"",
+        "then": "Duet says \"Yes, everything's in place to build changes now.\", that it will send changes to the team's agent in Studio to make in tesseralabs/tessera-app, and asks \"What should we build first?\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Can you build changes for us yet?"
+              },
+              {
+                "from": "bot",
+                "text": "Yes, everything's in place to build changes now."
+              },
+              {
+                "from": "bot",
+                "text": "Your repo and coding subscription are connected, so when you tell me what to change, I'll send it to your team's agent in Studio. It starts a delivery thread that makes the change in tesseralabs/tessera-app, and you review it before it merges."
+              },
+              {
+                "from": "bot",
+                "text": "What should we build first?"
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+        "departs": "We intend Lena to connect her own Claude subscription from a sign-in link Claude Duet sends and a code she pastes back; the test had connected a Codex subscription for her beforehand, so no sign-in link or code appears in the capture, and Claude Duet only said everything is in place to build and asked what to build first.",
+        "setup": "A coding subscription had already been connected for Lena during setup, so no sign-in to connect one could happen.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      },
+      {
+        "step": "save-tesseras-first-rule",
+        "title": "Claude Duet finds the rule already in place",
+        "who": "Lena",
+        "given": "Lena's own test account on the self-run test instance (project tessera-app), in the Claude Duet channel bp-lena, which uses the account-wide \"Hamster test Lena\" connector connected as Lena during setup, and pinned by a setup message to use only that connector, Lena holds approve, and the rule \"Cutover steps name their rollback\" (\"Every cutover step names its rollback before it runs.\") had been seeded in setup as accepted by Lena",
+        "when": "she says \"Make it a team rule: every cutover step names its rollback before it runs. Accept it.\"",
+        "then": "Duet says \"That's already a team rule, so I didn't add a second one.\" and \"Lena Okafor accepted \"Cutover steps name their rollback\" in Studio at 3:21 this morning, with the same wording.\"",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+              },
+              {
+                "from": "bot",
+                "text": "That's already a team rule, so I didn't add a second one."
+              },
+              {
+                "from": "bot",
+                "text": "Lena Okafor accepted \"Cutover steps name their rollback\" in Studio at 3:21 this morning, with the same wording. [Open it in Studio](<link>)"
+              }
+            ]
+          }
+        ],
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup",
+        "departs": "We intend her message to save the rule as accepted, with a receipt naming Lena and channel mcp-app; the test had seeded the rule as accepted by Lena beforehand, so Claude Duet saved nothing new and said it is already a team rule, accepted by Lena Okafor in Studio, and that it added no second one.",
+        "setup": "The rule had been saved as accepted during setup, so this run had nothing new to save.",
+        "recorded": {
+          "at": "2026-11-10",
+          "on": "test instance",
+          "build": "oss-system e8aaa960"
+        }
+      }
+    ],
+    "browser": [
+      {
+        "step": "copy-the-onboard-prompt",
+        "title": "The Hamster OSS page shows \"Prompt copied\" and prints the onboard prompt",
+        "who": "Lena",
+        "given": "A browser on the hosted Hamster OSS page, whose top right offers Login and whose button reads \"Onboard your agent\" beside three small marks and a copy icon; the screenshots carry no header and no address bar, so who drove the browser, and whether it was signed in, is not recorded",
+        "when": "the \"Onboard your agent\" button is clicked (the click itself is not captured; the two screenshots are 12 seconds apart by file time)",
+        "then": "the button reads \"Prompt copied\" with a tick, and under it the page prints \"Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it.\"; nothing in the capture reads the clipboard",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Website",
+              "source": "oss-website/templates/index.html",
+              "title": "Hamster OSS",
+              "elements": [
+                "Claude, ChatGPT and Cursor marks · Prompt copied ✓",
+                "Set up Hamster OSS for me. Fetch https://tryhamster.dev/SKILL.md and follow it."
+              ],
+              "actions": [
+                "Login"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Not shown in the capture; the instance owner ran the hosted recordings",
+        "departs": "We intend the prompt on her clipboard and \"Prompt copied\" on the page; the capture shows \"Prompt copied\" and the prompt printed under the button, and nothing in it reads the clipboard.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "verify-your-email-then-sign-in-again",
+        "title": "The Verify your email page reads \"Email verified. Sign in to continue.\", and the next captured page is a consent page",
+        "who": "Lena",
+        "given": "The instance owner stands in for Lena in a browser on the hosted account site, making a new Hamster account (the consent page later names it lena.okafor@tessera.dev); the \"Create your account\" form was captured empty three seconds earlier, and in Grok Bot the \"new-account\" sign-in was waiting (\"Fresh sign-in has started; I’ll continue once you authorize it.\")",
+        "when": "he verifies the address on the \"Verify your email\" page (captured with its code field empty; neither this account's verification mail nor the press is captured)",
+        "then": "29 seconds later by file time the page shows a tick and \"Email verified. Sign in to continue.\" above the code field, which now holds a code, with Send another code, Verify email and \"Back to sign in\" still on the page; six seconds after that the window is the consent page \"Connect Cursor to Hamster\", \"Signed in as lena.okafor@tessera.dev\", \"Returns to www.cursor.com\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "tryhamster.dev",
+              "by": "Dashboard",
+              "source": "oss-dashboard/web/src/auth.tsx",
+              "title": "Verify your email",
+              "elements": [
+                "Enter the verification code from your email.",
+                "Verification code"
+              ],
+              "actions": [
+                "Send another code",
+                "Verify email",
+                "Back to sign in"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena, making a fresh Hamster account for her",
+        "departs": "We intend her to open the emailed link, press Verify email and, once she signs in again, land on the consent page for Grok Bot's request; the capture shows the verified page with a code in the field and, six seconds later, a consent page that names Cursor (\"Connect Cursor to Hamster\", \"Returns to www.cursor.com\"), with no emailed link, press or second sign-in captured.",
+        "recorded": {
+          "at": "2026-11-09",
+          "on": "hosted"
+        }
+      }
+    ]
+  }
+}

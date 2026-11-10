@@ -148,6 +148,13 @@ state nor admits prior native runs automatically. Only an operator-reviewed
 `ADAM_COMPATIBLE_DEPLOYMENTS_JSON` supplied through private configuration admits
 exact prior deployment IDs under Adam's existing contract.
 
+The sandbox lifecycle owner forwards this same optional installation setting into
+workspace and thread boot environments. `cargo dev` passes an explicitly configured
+value to that owner; omission retains current-build-only ownership. Review the
+prior build's workflow code and persisted step contract before admitting its exact
+ID. Retaining a workspace database alone does not authorize the new binary to
+resume its old runs. Project variables cannot override this installation setting.
+
 A package metadata correction must not create a new workflow owner or discard an
 installed vault. If an earlier candidate used the compiled manifest hash to label
 its state directory, retain that immutable package as evidence. At an operator

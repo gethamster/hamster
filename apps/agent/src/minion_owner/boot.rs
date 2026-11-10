@@ -66,6 +66,9 @@ impl Binding {
     pub fn sandbox_id(&self) -> &str {
         &self.sandbox_id
     }
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
     /// The thread a minion binding serves; `None` for a team workspace.
     pub fn thread_id(&self) -> Option<&str> {
         self.thread_id.as_deref()
@@ -390,6 +393,18 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     .collect::<String>();
     if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
+    }
+    // Only the installation operator admits reviewed prior builds. Project variables
+    // cannot set ADAM_* values, and an omitted list keeps Adam's current-build default.
+    if let Some(deployments) = std::env::var_os(adam::serve::COMPATIBLE_DEPLOYMENTS_ENV) {
+        let deployments = deployments
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("ADAM_COMPATIBLE_DEPLOYMENTS_JSON must be UTF-8"))?;
+        environment.push_str(&format!(
+            "{}={}\n",
+            adam::serve::COMPATIBLE_DEPLOYMENTS_ENV,
+            shell_quote(&deployments)
+        ));
     }
     environment.push_str(&codex_account_environment(activation));
     environment.push_str(&project_environment(activation)?);

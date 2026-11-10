@@ -53,7 +53,11 @@ pub(crate) fn definition(
     let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |_, ctx| {
         let fallback = fallback.clone();
         let packaged = packaged.clone();
-        Box::pin(async move { resolve(ctx, fallback, packaged).await.map_err(Into::into) })
+        Box::pin(async move {
+            resolve(ctx, fallback, packaged, specialist)
+                .await
+                .map_err(Into::into)
+        })
     });
     definition.model =
         DynamicDefinition::new(BTreeMap::from([(DynamicEvent::StepStarted, resolver)]))
@@ -69,12 +73,20 @@ async fn resolve(
     ctx: DynamicResolveContext,
     fallback: ModelSelection,
     packaged: serde_json::Value,
+    specialist: bool,
 ) -> anyhow::Result<ModelSelection> {
     let Some(auth) = ctx.session.auth.current.as_ref() else {
         return Ok(fallback);
     };
-    let client = crate::guidance::admitted_transport(auth, &ctx.session.id)?
-        .ok_or_else(|| anyhow::anyhow!("Model selection requires admitted runtime scope"))?;
+    let client = match crate::guidance::admitted_transport(auth, &ctx.session.id)? {
+        Some(client) => client,
+        // A resumed step need not replay turn admission. Revalidate the authored
+        // root through Studio instead of depending on a process-local cache.
+        None if !specialist => {
+            crate::capabilities::admit_root_client(auth, &ctx.session.id).await?
+        }
+        None => anyhow::bail!("Model selection requires admitted runtime scope"),
+    };
     // Only the admitted callback's canonical specialist identity can select a role;
     // Studio derives it again from its verified native claims.
     let scope = client.broker_scope();

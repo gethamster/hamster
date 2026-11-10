@@ -1,16 +1,37 @@
 #!/bin/sh
-# Boot exactly one owner-prepared generation of the thread minion.
-# The external lifecycle owner uploads boot/ after it starts this sandbox:
-# binding.json first, the ready marker (the generation) last. boot/ persists across
-# restarts, so a whole boot already here at start is an earlier generation's upload
-# that no entry consumed: it is discarded, and this start waits for the binding
-# uploaded for it. (Files an aborted upload left are overwritten, not removed.) The
-# agent reports the binding it loaded on its minion health route; the owner reports
-# a generation ready only when the binding moved into current/binding.json is its own.
-# Both exist while older thread images lack the route; the owner moves to it later.
+# Boot exactly one owner-prepared generation of a thread minion or team workspace.
+#
+# The lifecycle owner delivers this entry with the installed release's agent: the
+# sandbox command (`BOOTSTRAP` in apps/agent/src/minion_owner/delivery.rs) waits for the
+# owner to place the agent in /sandbox/.system-agent, verifies it against its digest and
+# runs `entry.sh thread` or `entry.sh workspace` from there. Images that still carry
+# their own agent run this file baked in as /usr/local/bin/system-minion-entry, with
+# the agent path (or nothing) as its argument.
+#
+# The owner uploads boot/ after it starts this sandbox: binding.json first, the ready
+# marker (the generation) last. boot/ persists across restarts, so a whole boot already
+# here at start is an earlier generation's upload that no entry consumed: it is
+# discarded (by the bootstrap for a delivered agent, before the owner delivers; here
+# for a baked one), and this start waits for the binding uploaded for it. (Files an
+# aborted upload left are overwritten, not removed.) The agent reports the binding it
+# loaded on its minion health route; the owner reports a generation ready only when the
+# binding moved into current/binding.json is its own.
 set -eu
 umask 077
-agent=${1:-/usr/local/bin/system-agent}
+case "${1:-}" in
+  thread | workspace)
+    role=$1
+    # The image's /usr/local/bin/system-agent runs the delivered agent beside this
+    # entry as its child, so the sandbox policy's binary rules still name that path.
+    bundle=$(cd "$(dirname "$0")/.." && pwd)
+    agent=/usr/local/bin/system-agent
+    ;;
+  *)
+    role=
+    bundle=/usr/local/share/system-minion
+    agent=${1:-/usr/local/bin/system-agent}
+    ;;
+esac
 state=/sandbox/.system-minion
 mkdir -p "$state"
 chmod 700 "$state"
@@ -21,12 +42,28 @@ whole() {
   [ -f "$state/boot/ready" ] && [ -f "$state/boot/binding.json" ] &&
     grep -q "\"generation\":$(cat "$state/boot/ready")[,}]" "$state/boot/binding.json"
 }
-if whole; then rm -rf "$state/boot"; fi
+if [ -z "${role:-}" ] && whole; then rm -rf "$state/boot"; fi
 until whole; do sleep 1; done
 rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"
 # boot:end
+# The delivered agent's compiled definitions: Delivery for a thread, Discovery for the
+# team workspace. They belong to the agent, so each start replaces the previous ones;
+# the rest of /sandbox/.adam (sessions and other runtime state) is kept.
+if [ -n "$role" ]; then
+  definitions=$bundle/discovery
+  [ "$role" = thread ] && definitions=$bundle/delivery
+  mkdir -p /sandbox/.adam
+  for part in compile discovery; do
+    if [ -e "/sandbox/.adam/$part" ]; then
+      chmod -R u+w "/sandbox/.adam/$part"
+      rm -rf "/sandbox/.adam/$part"
+    fi
+    cp -R "$definitions/$part" "/sandbox/.adam/$part"
+    chmod -R u+w "/sandbox/.adam/$part"
+  done
+fi
 # Knowledge the delegation bound, at its exact revision, read-only for this generation.
 if [ -d "$state/current/knowledge" ]; then
   if [ -d /sandbox/knowledge ]; then
@@ -110,9 +147,10 @@ fi
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
-if [ -d /usr/local/share/system-minion/app ] && [ ! -d /sandbox/app ]; then
+if [ "$role" != workspace ] && [ -d "$bundle/app" ] && [ ! -d /sandbox/app ]; then
   # Keep file times: a prepared build (a warm target/) looks stale to cargo after a plain copy.
-  cp -R --preserve=mode,timestamps /usr/local/share/system-minion/app /sandbox/app
+  cp -R --preserve=mode,timestamps "$bundle/app" /sandbox/app
+  chmod -R u+w /sandbox/app
   git -C /sandbox/app init --quiet --initial-branch=main
   git -C /sandbox/app add -A
   git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
@@ -122,11 +160,12 @@ SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
 # Native calls keep Studio model budgets for local providers too.
 SYSTEM_AGENT_NATIVE_BUDGETS=${SYSTEM_AGENT_NATIVE_BUDGETS:-1}
-# The model profile this image was compiled for (build arguments MODEL_PROVIDER/MODEL_ID).
-. /usr/local/share/system-minion/model.env
+# The model profile the definitions were compiled with.
+. "$bundle/model.env"
 SYSTEM_AGENT_SANDBOX_BACKEND=process
 ADAM_FROZEN_ARTIFACTS=1
-ADAM_COMPATIBLE_DEPLOYMENTS_JSON='[]'
+# Preserve the operator-reviewed list supplied by the lifecycle owner.
+ADAM_COMPATIBLE_DEPLOYMENTS_JSON="${ADAM_COMPATIBLE_DEPLOYMENTS_JSON-[]}"
 export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON

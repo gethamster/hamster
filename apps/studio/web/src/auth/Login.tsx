@@ -6,6 +6,7 @@ import { Button } from '../components/ui/button';
 import { Separator } from '../components/ui/separator';
 import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
+import { userMessage } from "../api-errors.mjs";
 
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
@@ -44,7 +45,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   async function readPasswordPolicy() {
     setPolicyError('');
     try { const policy = await loadPasswordPolicy(); if (alive.current) setPasswordPolicy(policy); }
-    catch (e) { if (alive.current) setPolicyError(e instanceof Error ? e.message : 'Password requirements are unavailable.'); }
+    catch (e) { if (alive.current) setPolicyError(userMessage(e, 'Password requirements are unavailable. Refresh the page.')); }
   }
   const [recovery, setRecovery] = useState(recoveryLink);
   const [invalidRecovery] = useState(() => /(?:^#|&)(?:invite|reset)=/.test(window.location.hash) && !recoveryLink());
@@ -56,7 +57,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   async function reload() {
     setLoading(true); setError('');
     try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); if (!value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
-    catch (e) { if (alive.current) setError(e instanceof Error ? e.message : 'Sign-in settings are unavailable.'); }
+    catch (e) { if (alive.current) setError(userMessage(e, 'Sign-in settings are unavailable. Refresh the page.')); }
     finally { if (alive.current) setLoading(false); }
   }
   useEffect(() => {
@@ -108,7 +109,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     catch (e) {
       if (!alive.current) return;
       if (bindingExpired(e)) restart();
-      setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : e instanceof Error ? e.message : 'Sign-in failed. Try again.');
+      setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   function submit(event: FormEvent) {
@@ -140,7 +141,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const expiresAt = expiry(challenge.expiresIn);
     const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
     const credential = await navigator.credentials.get({ publicKey: assertionOptions(value), mediation, signal: controller.signal }) as PublicKeyCredential | null;
-    if (!credential) throw new Error('Passkey sign-in cancelled.');
+    if (!credential) throw new Error('Passkey sign-in cancelled. Try again, or use your password.');
     controller.signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error('Passkey verification expired. Start passkey sign-in again.');
     return { binding, flowId: challenge.flowId, credential };
@@ -228,7 +229,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
               hint={newPassword ? passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…' : undefined} hintError={policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" icon={Ticket} type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
-            <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Please wait…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+            <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}

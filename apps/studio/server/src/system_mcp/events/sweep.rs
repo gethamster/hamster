@@ -39,6 +39,14 @@ const PROGRESS_GAP: chrono::Duration = chrono::Duration::seconds(30);
 pub(super) trait Observed: Serialize + DeserializeOwned {
     fn of(status: &Value) -> Self;
     fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str>;
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        _status: &Value,
+        _since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        Self::changes(previous, now)
+    }
     fn payload(change: &str, status: &Value) -> Value;
 }
 
@@ -55,6 +63,14 @@ impl Observed for InvocationKey {
 }
 
 impl Observed for ThreadKey {
+    fn recent_changes(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<&'static str> {
+        ThreadKey::recent_changes(previous, now, status, since)
+    }
     fn of(status: &Value) -> Self {
         ThreadKey::of(status)
     }
@@ -87,7 +103,7 @@ pub(super) struct Outgoing {
 
 /// Runs forever, one sweep per interval.
 pub async fn run(state: AppState) {
-    let sender = Sender::default();
+    let sender = Sender::for_config(&state.config);
     let mut interval = tokio::time::interval(INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -249,8 +265,7 @@ pub(super) async fn observe<K: Observed>(
         }
         _ => return Ok(()),
     };
-    // A connection with cards shows a delivered thread, or one whose change moved, on its card.
-    let cards = offer.name == THREAD_UPDATED
+    let cards = offer.name == DECISION_REQUESTED
         && !changed.is_empty()
         && mcp_apps::enabled(state, grant)
             .await
@@ -261,7 +276,10 @@ pub(super) async fn observe<K: Observed>(
             Some(status) => status,
             // The read tool's own operation: its authorization and status reducer, every time.
             None => {
-                let args = json!({ offer.args_key: resource });
+                let mut args = json!({ offer.args_key: resource });
+                if offer.name == DISCOVERY_UPDATED {
+                    args["questionOutcomes"] = json!(true);
+                }
                 match external_agents::execute(state, grant, offer.operation, &args).await {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
@@ -294,7 +312,7 @@ pub(super) async fn observe<K: Observed>(
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))
                 .map_err(anyhow::Error::from)?;
         }
-        if progress_held(state, subscription, resource, &observed, now).await? {
+        if progress_held(state, subscription, resource, &observed, &status, now).await? {
             continue;
         }
         let key = serde_json::to_string(&observed).map_err(anyhow::Error::from)?;
@@ -304,12 +322,12 @@ pub(super) async fn observe<K: Observed>(
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
-        for change in K::changes(previous.as_ref(), &observed) {
+        for change in K::recent_changes(previous.as_ref(), &observed, &status, since) {
             let id = event_id(&subscription.id, resource, revision, change);
             let mut data = K::payload(change, &status);
             describe(&subscription.event, change, &mut data, grant.actor_id);
             if cards {
-                with_card(&subscription.event, change, &mut data);
+                with_card(&subscription.event, &mut data);
             }
             if offer.name == THREAD_UPDATED {
                 data["studioUrl"] = json!(format!(
@@ -420,6 +438,7 @@ async fn decision_statuses(
     }
     for status in statuses.values_mut() {
         status["decider"] = json!(decider && named(status, grant));
+        status["awaited"] = json!(asks_by_name(status, grant));
         status["proposer"] = json!(proposed_by(status, grant));
     }
     statuses.retain(|resource, status| {
@@ -549,8 +568,8 @@ fn proposed_by(status: &Value, grant: &Grant) -> bool {
 
 /// What a new `decision.requested` subscription starts from: a key for every proposal the
 /// grant can read now, recorded with the subscription and without delivery, so proposals
-/// already waiting do not arrive as a burst. A member who cannot decide starts from nothing:
-/// they are never asked.
+/// already waiting do not arrive as a burst. Named participants without approval are
+/// tracked for outcomes, but are never asked to approve.
 pub(super) async fn seen(
     state: &AppState,
     grant: &Grant,
@@ -564,11 +583,10 @@ pub(super) async fn seen(
     {
         return Ok(seen);
     }
-    if acceptance::member_approval(state, grant).await?.is_none() {
-        return Ok(seen);
-    }
+    let can_approve = acceptance::member_approval(state, grant).await?.is_some();
     for (resource, mut status) in current(&scoped(state, grant), grant, only).await? {
-        status["decider"] = json!(named(&status, grant));
+        status["decider"] = json!(can_approve && named(&status, grant));
+        status["awaited"] = json!(asks_by_name(&status, grant));
         status["proposer"] = json!(proposed_by(&status, grant));
         // Asked of this member by name: sent once the subscription exists, not recorded.
         if asks_by_name(&status, grant) && DecisionKey::of(&status).waiting() {
@@ -596,6 +614,7 @@ async fn progress_held<K: Observed>(
     subscription: &Subscription,
     resource: Uuid,
     observed: &K,
+    status: &Value,
     now: DateTime<Utc>,
 ) -> AppResult<bool> {
     let Some((key, at)) = store::previous(&state.pool, &subscription.id, resource).await? else {
@@ -604,7 +623,13 @@ async fn progress_held<K: Observed>(
     let Ok(previous) = serde_json::from_str::<K>(&key) else {
         return Ok(false);
     };
-    Ok(K::changes(Some(&previous), observed) == ["progress"] && now - at < PROGRESS_GAP)
+    Ok(K::recent_changes(
+        Some(&previous),
+        observed,
+        status,
+        subscription.observed_through - OVERLAP,
+    ) == ["progress"]
+        && now - at < PROGRESS_GAP)
 }
 
 /// Send one event; 410 ends the subscription, 413 drops only this event.
@@ -627,15 +652,34 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     if let Some(value) = &subscription.auth_header {
         headers.push(("authorization", value.as_str()));
     }
-    let outcome = sender
-        .deliver(
+    let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
+    observation.attribute("mcp.event.type", json!(subscription.event));
+    observation.attribute("mcp.subscription.id", json!(subscription.id));
+    let outcome = observation
+        .scope(sender.deliver(
             &subscription.url,
             &event.id,
             &secret,
             &headers,
             event.body.as_bytes(),
-        )
+        ))
         .await;
+    match &outcome {
+        Delivery::Delivered | Delivery::Gone => {}
+        Delivery::TooLarge => observation.failure(
+            "rejected",
+            "http",
+            "413",
+            "MCP event receiver refused the event size",
+        ),
+        Delivery::Failed(failure) => observation.failure(
+            "provider_error",
+            "transport",
+            "delivery_failed",
+            failure.describe(),
+        ),
+    }
+    observation.finish(true);
     let error = match &outcome {
         Delivery::Delivered | Delivery::Gone => None,
         Delivery::TooLarge => Some("The receiver refused an event's size (413).".to_owned()),

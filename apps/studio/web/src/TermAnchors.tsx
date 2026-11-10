@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, request } from "./api";
+import { userMessage } from "./api-errors.mjs";
 
 type Resolved = { anchor: string; resolution: "resolved" | "dangling" | "invalid" | "unknown"; repo?: string; commit?: string; detail?: string };
 const LABEL: Record<Resolved["resolution"], string> = {
@@ -21,7 +22,7 @@ export function TermAnchors({ projectId, termId, active = true }: { projectId: s
       .catch(failure => {
         if (controller.signal.aborted) return;
         if (failure instanceof ApiError && [401, 403].includes(failure.status)) setAnchors(null);
-        setError(failure instanceof Error ? failure.message : "Anchors are unavailable.");
+        setError(userMessage(failure, "Anchors are unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [projectId, termId, active]);

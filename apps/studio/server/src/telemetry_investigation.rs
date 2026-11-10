@@ -60,6 +60,16 @@ pub async fn execute(
     )?;
     let client = crate::integrations::clients::Clients::configured(context.organization_id)?
         .within_signals_project(project);
+    if input.action == "errors" {
+        let query = error_query(&input.payload)?;
+        let query = query
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect::<Vec<_>>();
+        return client
+            .signals_read_query(&backend, &tenant, &["v1", "telemetry", "errors"], &query)
+            .await;
+    }
     let mut path = vec!["v1".to_string(), "investigations".to_string()];
     match input.action.as_str() {
         "claim" => {
@@ -137,6 +147,38 @@ pub async fn execute(
         .await?;
     }
     result
+}
+
+fn error_query(payload: &Value) -> AppResult<Vec<(String, String)>> {
+    let fields = payload
+        .as_object()
+        .ok_or_else(|| AppError::Invalid("Provide Signals error filters.".into()))?;
+    fields
+        .iter()
+        .map(|(key, value)| {
+            let value = value.as_str().filter(|value| value.len() <= 2048);
+            if !matches!(
+                key.as_str(),
+                "start"
+                    | "end"
+                    | "scope"
+                    | "environment"
+                    | "service"
+                    | "operation"
+                    | "fingerprint"
+                    | "cohort"
+                    | "track"
+                    | "code"
+                    | "cursor"
+            ) || value.is_none()
+            {
+                return Err(AppError::Invalid(
+                    "Choose a supported Signals error filter.".into(),
+                ));
+            }
+            Ok((key.clone(), value.unwrap_or_default().to_owned()))
+        })
+        .collect()
 }
 
 fn recorded_receipt(action: &str, value: &Value) -> Value {

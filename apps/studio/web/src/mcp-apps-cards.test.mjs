@@ -214,7 +214,7 @@ test("refusals become the error card, with the decision and unavailable copy", (
   assert.equal(cardModel("decisions", refusal("unavailable", "Knowledge is starting.")).hint, "Try again in a moment.");
   assert.equal(cardModel("guidance", refusal("forbidden", "No access.")).message, "No access.");
   assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
-  assert.equal(cardModel("decisions", refusal("invalid_input", "Invalid arguments for find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
+  assert.equal(cardModel("decisions", refusal("invalid_input", "These arguments don't fit find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
   assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
   assert.deepEqual(cardModel("decision", hostRefused()), { kind: "error", code: "host_refused", message: "This host couldn't run that.", hint: "Try again in a moment." });
 });

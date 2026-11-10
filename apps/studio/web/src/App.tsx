@@ -46,6 +46,7 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
+import { userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
@@ -59,7 +60,7 @@ function RetainedPage({ active, children }: { active: boolean; children: ReactNo
 }
 
 function conversationResource(node: ConversationNode | undefined): string {
-  if (!node) throw new Error("This thread is no longer available.");
+  if (!node) throw new Error("This thread is no longer available. Choose another thread.");
   if (node.object?.kind === "artifact") return node.object.recordId;
   if (node.object) return node.ownerId;
   return node.id;
@@ -200,7 +201,7 @@ function WorkspaceApp() {
           if(!beyond)setNextCursor(cursor);
           loadedRef.current=true;setLoading(false);setLoaded(true);
         }
-      } catch(error){if(!controller.signal.aborted){setNotice((error as Error).message);setLoading(false);}}
+      } catch(error){if(!controller.signal.aborted){setNotice(userMessage(error));setLoading(false);}}
     });
     void refresh();
     const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
@@ -215,7 +216,7 @@ function WorkspaceApp() {
       if(generation!==organizationGeneration.current)return;
       setItems(previous=>[...previous,...response.threads.filter(item=>!previous.some(value=>value.id===item.id))]);
       setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current)setNotice((error as Error).message);}
+    }catch(error){if(generation===organizationGeneration.current)setNotice(userMessage(error));}
     finally{setLoadingMore(false);}
   }
   useEffect(()=>{
@@ -267,7 +268,7 @@ function WorkspaceApp() {
       try {
         const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
         if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(!controller.signal.aborted)setNotice((error as Error).message);}
+      } catch(error){if(!controller.signal.aborted)setNotice(userMessage(error));}
     });
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
@@ -312,7 +313,7 @@ function WorkspaceApp() {
     const node=conversations.find(node=>node.id===target.id);
     const id=node?.ownerId||target.threadId;
     try{await dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{});}
-    catch(error){setNotice((error as Error).message);}
+    catch(error){setNotice(userMessage(error));}
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
@@ -355,7 +356,7 @@ function WorkspaceApp() {
       setPending(true);setCreateError("");
       const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
-    catch(error){if(generation === organizationGeneration.current)setCreateError((error as Error).message);}finally{if(generation === organizationGeneration.current)setPending(false);}
+    catch(error){if(generation === organizationGeneration.current)setCreateError(userMessage(error));}finally{if(generation === organizationGeneration.current)setPending(false);}
   }
   return (
     <div className="app-shell has-navigation">

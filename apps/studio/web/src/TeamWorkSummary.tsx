@@ -10,6 +10,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import type { AcceptedKnowledge, KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
+import { userMessage } from "./api-errors.mjs";
 /** Why the work is waiting, derived by Studio from stored state. */
 type WaitingFor = NonNullable<TeamWorkAttention["waitingFor"]>;
 // Questions, proposals, blocked progress and exhausted deliveries already render below.
@@ -32,7 +33,7 @@ export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [
     setPending(true); setError("");
     try {
       await command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action });
-    } catch (error) { setError(error instanceof Error ? error.message : "The decision could not be recorded."); }
+    } catch (error) { setError(userMessage(error, "The decision could not be recorded. Refresh the page.")); }
     finally { setPending(false); }
   }
   async function stop() {
@@ -40,7 +41,7 @@ export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [
     try {
       await command("stop");
       setConfirmingStop(false);
-    } catch (error) { setError(error instanceof Error ? error.message : "The work could not be stopped."); }
+    } catch (error) { setError(userMessage(error, "The work could not be stopped. Refresh the page.")); }
     finally { setPending(false); }
   }
   const stoppable = canStop(work);

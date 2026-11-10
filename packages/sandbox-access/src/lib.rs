@@ -2,6 +2,8 @@
 pub mod config;
 mod federation;
 pub mod fences;
+mod fixed_profiles;
+mod github;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;
@@ -58,9 +60,10 @@ pub mod proto {
 
 use axum::{
     Router,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use std::sync::Arc;
+use system_github_authority::wire::route;
 
 /// Shared server state; secrets are excluded from diagnostics.
 #[derive(Clone)]
@@ -72,6 +75,7 @@ pub struct App {
     pub upstream: proxy::Upstream,
     pub limits: limits::Limits,
     pub fences: fences::Fences,
+    pub github_apps: github::TenantApps,
 }
 
 impl App {
@@ -148,7 +152,24 @@ pub fn router(app: App) -> Router {
         )
         .route("/v1/owner/thread-image", get(thread_image::download))
         .route("/v1/owner/workloads", post(owner_workloads::refresh))
+        .route(
+            route::APP,
+            get(github::identity)
+                .put(github::set_app)
+                .delete(github::remove_app),
+        )
+        .route(route::LINK, post(github::link))
+        .route(route::LINKS, get(github::links))
+        .route(route::MEMBER, delete(github::unlink))
+        .route(route::REPOSITORIES, get(github::repositories))
+        .route(
+            route::INSTALLATION,
+            get(github::installation).delete(github::disconnect),
+        )
+        .route(route::TOKENS, post(github::token))
+        .route(route::CHECKS, post(github::checks))
         .route("/openshell.v1.OpenShell/{method}", post(proxy::forward))
+        .layer(axum::middleware::from_fn(platform_telemetry::observe_http))
         .with_state(app)
 }
 
@@ -157,6 +178,16 @@ pub fn router(app: App) -> Router {
 pub struct ApiError(pub axum::http::StatusCode, pub &'static str);
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
+        platform_telemetry::failure(
+            if self.0.is_server_error() {
+                "platform_error"
+            } else {
+                "rejected"
+            },
+            self.1,
+            "sandbox-access",
+            self.1,
+        );
         (
             self.0,
             axum::Json(serde_json::json!({"error":{"code":self.1,"message":self.1}})),

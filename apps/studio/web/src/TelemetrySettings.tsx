@@ -13,6 +13,7 @@ import { SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import './telemetry.css';
 import { Choice, Field, formClass } from './admin/AdminControls';
+import { userMessage } from "./api-errors.mjs";
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
@@ -38,7 +39,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
   useEffect(() => {
     const abort = new AbortController();
     ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false);
-    if (configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(failure.message); });
+    if (configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) setError(userMessage(failure)); });
     return () => { ++generation.current; abort.abort(); };
   }, [base, configured]);
   async function refresh(signal?: AbortSignal) {
@@ -49,7 +50,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
   async function act(work: () => Promise<void>) {
     if (busy) return;
     const current = generation.current; setBusy(true); setError('');
-    try { await work(); } catch (failure) { if (current === generation.current) setError((failure as Error).message); }
+    try { await work(); } catch (failure) { if (current === generation.current) setError(userMessage(failure)); }
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';

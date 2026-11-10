@@ -377,6 +377,8 @@ def build_component(plan, name, sources, work, cache, output, *, package_only=Fa
            "NEXT_OUTPUT_STANDALONE": "true", "NEXT_PUBLIC_IS_LOCAL_MODE": "false", "NEXT_PUBLIC_THEME": "clickstack",
            "NEXT_TELEMETRY_DISABLED": "1", "ADAM_MODEL_PROVIDER": "anthropic",
            "SOURCE_DATE_EPOCH": capture(["git", "show", "-s", "--format=%ct", "HEAD"], source)}
+    if name == "studio":
+        env["GIT_SHA"] = source_input["sourceCommit"]
     if not package_only:
         for cwd, argv in commands(name, component.get("execution")):
             run([argument.format(target=target, source=source, packages=packages) for argument in argv], source / cwd, env)

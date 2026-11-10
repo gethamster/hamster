@@ -52,6 +52,7 @@ pub(crate) fn relay(
         let mut usage = Usage::default();
         // Set once the provider's own failure event has reached the client.
         let mut reported = false;
+        let mut failure_code = "incomplete_stream";
         let outcome = loop {
             let chunk = tokio::select! { biased; _=send.closed()=>break Outcome::Cancelled, _=cancel.cancelled()=>break Outcome::Cancelled,chunk=upstream.next()=>chunk, };
             let Some(chunk) = chunk else {
@@ -65,7 +66,12 @@ pub(crate) fn relay(
                 break Outcome::Unknown;
             };
             bytes = bytes.saturating_add(chunk.len() as u64);
-            if bytes > lease.max_output_bytes || usage.push(&chunk, &lease.provider).is_err() {
+            if bytes > lease.max_output_bytes {
+                failure_code = "output_budget_exceeded";
+                break Outcome::Failed;
+            }
+            if usage.push(&chunk, &lease.provider).is_err() {
+                failure_code = "stream_decode";
                 break Outcome::Failed;
             }
             timing.chunk(usage.first_content);
@@ -77,6 +83,7 @@ pub(crate) fn relay(
             timing.downstream(downstream_started.elapsed());
             if usage.failed {
                 reported = true;
+                failure_code = "provider_error";
                 break Outcome::Failed;
             }
         };
@@ -91,10 +98,12 @@ pub(crate) fn relay(
         if !matches!(outcome, Outcome::Completed) && !reported {
             let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
         }
+        let timed_out =
+            matches!(outcome, Outcome::Cancelled) && proxy::now_ms() >= lease.deadline_unix_ms;
         timing.finish(
             match outcome {
                 Outcome::Completed => "completed",
-                Outcome::Cancelled if proxy::now_ms() >= lease.deadline_unix_ms => "timed_out",
+                Outcome::Cancelled if timed_out => "timed_out",
                 Outcome::Cancelled => "cancelled",
                 Outcome::Failed => "failed",
                 Outcome::Unknown => "unknown",
@@ -102,8 +111,21 @@ pub(crate) fn relay(
             bytes,
             usage.receipt(),
         );
+        timing.usage_detail(
+            usage.cache_read,
+            usage.cache_write,
+            usage.reasoning,
+            usage.cost,
+        );
+        match outcome {
+            Outcome::Failed => timing.failure("failed", failure_code),
+            Outcome::Unknown => timing.failure("unknown", "incomplete_stream"),
+            Outcome::Cancelled if timed_out => timing.failure("timed_out", "timeout"),
+            _ => {}
+        }
+        let error_code = timing.error_code();
         drop(timing);
-        complete(&tenant, &lease, outcome, bytes, usage.receipt()).await;
+        complete(&tenant, &lease, outcome, bytes, usage.receipt(), error_code).await;
     });
     async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
 }
@@ -113,6 +135,7 @@ pub(crate) async fn complete(
     outcome: Outcome,
     bytes: u64,
     usage: Option<(u64, u64)>,
+    error_code: Option<&'static str>,
 ) {
     if let Some(usage) = usage
         && platform_funded(tenant, lease)
@@ -130,7 +153,7 @@ pub(crate) async fn complete(
     };
     if tenant
         .authority
-        .post::<_, Value>("/internal/models/complete", &receipt)
+        .post_with_error_code::<_, Value>("/internal/models/complete", &receipt, error_code)
         .await
         .is_err()
     {
@@ -158,6 +181,10 @@ pub(crate) struct Usage {
     pub first_content: bool,
     input: Option<u64>,
     output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    reasoning: Option<u64>,
+    cost: Option<f64>,
 }
 impl Usage {
     pub fn receipt(&self) -> Option<(u64, u64)> {
@@ -199,6 +226,10 @@ impl Usage {
                     if let Some(usage) = value.get("usage") {
                         self.input = usage["prompt_tokens"].as_u64();
                         self.output = usage["completion_tokens"].as_u64();
+                        self.cache_read = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+                        self.reasoning =
+                            usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+                        self.cost = usage["cost"].as_f64();
                     }
                 }
                 self.first_content |= match value["type"].as_str() {
@@ -243,6 +274,8 @@ impl Usage {
                             n.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))
                         });
                         let thoughts = count("thoughtsTokenCount").unwrap_or(0);
+                        self.cache_read = count("cachedContentTokenCount");
+                        self.reasoning = count("thoughtsTokenCount");
                         // Google leaves out `candidatesTokenCount` when it generated nothing
                         // (a blocked prompt). Its own total then proves the count is zero;
                         // without that proof there is no receipt.
@@ -282,10 +315,18 @@ impl Usage {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.input = value["response"]["usage"]["input_tokens"].as_u64();
                         self.output = value["response"]["usage"]["output_tokens"].as_u64();
+                        self.cache_read =
+                            value["response"]["usage"]["input_tokens_details"]["cached_tokens"]
+                                .as_u64();
+                        self.reasoning =
+                            value["response"]["usage"]["output_tokens_details"]["reasoning_tokens"]
+                                .as_u64();
                         self.terminal = true;
                     }
                     ("anthropic.messages", Some("message_start")) => {
                         let usage = &value["message"]["usage"];
+                        self.cache_read = usage["cache_read_input_tokens"].as_u64();
+                        self.cache_write = usage["cache_creation_input_tokens"].as_u64();
                         self.input = usage["input_tokens"]
                             .as_u64()
                             .and_then(|n| {

@@ -3,7 +3,8 @@ import { BookOpen, CircleAlert, MessageCircleQuestion } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { INLINE_ROWS, type GuidanceCard, type GuidanceEntry } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
-import { Actions, CardFrame, Empty, Rows, Section, showAllAction, standingIcon, studioAction } from "./shared";
+import { EmptyList } from "@/components/EmptyList";
+import { Actions, CardFrame, Rows, Section, showAllAction, standingIcon, studioAction } from "./shared";
 
 /** Guidance rows. Inline, the why is the row's one-line subtitle; fullscreen gives it a full paragraph (`why="below"`). */
 function Entries({ entries, icon, why = "subtitle" }: { entries: GuidanceEntry[]; icon: ReactNode; why?: "subtitle" | "below" | "none" }) {
@@ -21,7 +22,7 @@ export function Guidance({ card, full }: { card: GuidanceCard; full: boolean }) 
   const empty = !card.decisions.length && !card.method.length;
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
     {!card.complete && <Incomplete />}
-    {empty && <Empty message="No accepted decisions apply yet." />}
+    {empty && <EmptyList message="No accepted decisions apply yet." />}
     {card.decisions.length > 0 && <Section label="Must follow"><Entries entries={card.decisions} icon={standingIcon("accepted")} why="below" /></Section>}
     {card.method.length > 0 && <Section label="Method"><Entries entries={card.method} icon={<BookOpen size={16} />} why="below" /></Section>}
     {card.openProposals.length > 0 && <Section label="Open proposals"><Entries entries={card.openProposals} icon={standingIcon("proposed")} why="none" /></Section>}
@@ -37,7 +38,7 @@ export function Guidance({ card, full }: { card: GuidanceCard; full: boolean }) 
   const more = card.decisions.length + card.method.length > decisions.length + method.length || card.openProposals.length + card.openQuestions.length > 0;
   return <CardFrame full={false}>
     {!card.complete && <Incomplete />}
-    {empty && <Empty message="No accepted decisions apply yet." />}
+    {empty && <EmptyList message="No accepted decisions apply yet." />}
     {decisions.length > 0 && <Section label="Must follow"><Entries entries={decisions} icon={standingIcon("accepted")} /></Section>}
     {method.length > 0 && <Section label="Method"><Entries entries={method} icon={<BookOpen size={16} />} /></Section>}
     <Actions actions={[studioAction(card.studioUrl), more && showAllAction()]} />

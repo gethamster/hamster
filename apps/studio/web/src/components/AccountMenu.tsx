@@ -6,6 +6,7 @@ import { Button } from "./ui/button";
 import { ActionMenuContent } from "./ActionMenuContent";
 import { initials as initialsOf } from "../initials.mjs";
 import "./account-menu.css";
+import { userMessage } from "../api-errors.mjs";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   orgId: string;
@@ -24,7 +25,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
     setError("");
     try { await logout(); }
     catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not sign out. Try again.");
+      setError(userMessage(cause, "Could not sign out. Try again."));
       setPending(false);
     }
   }

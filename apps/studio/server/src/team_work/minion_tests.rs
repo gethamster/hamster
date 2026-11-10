@@ -3,6 +3,8 @@
 use super::*;
 use sqlx::PgPool;
 
+#[path = "minion_tests/archived.rs"]
+mod archived;
 #[path = "minion_tests/model.rs"]
 mod model;
 #[path = "minion_tests/preview.rs"]
@@ -929,6 +931,53 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     let (code, saved) = checkpoint(commit.clone()).await;
     assert_eq!(code, axum::http::StatusCode::OK, "{saved}");
+    // Cross-thread reads require source visibility and matching project scope.
+    // This transport fixture uses an app-only manifest; archive restoration is
+    // exercised by the agent's real Git-bundle tests.
+    let mut app_commit = commit.clone();
+    app_commit["repositories"] = json!([{"dir":"app"}]);
+    assert_eq!(checkpoint(app_commit).await.0, axum::http::StatusCode::OK);
+    let mut restore_context =
+        crate::intelligence::browser_context(&state, actor, org, Some(unplaced)).await?;
+    restore_context.conversation_id = Some(unplaced_conversation);
+    restore_context.project_id = Some(project);
+    let request = json!({"checkpointId":saved["checkpointId"]});
+    let metadata =
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await?;
+    assert_eq!(metadata["sourceThreadId"], json!(thread));
+    let bytes = super::code_checkpoint::read_for_restore(
+        &state,
+        &restore_context,
+        unplaced,
+        &json!({"checkpointId":saved["checkpointId"],"part":0}),
+    )
+    .await?;
+    assert_eq!(bytes["sha256"], part(0, chunks[0])["sha256"]);
+    restore_context.project_id = Some(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.project_id = Some(project);
+    restore_context.audience.push(Uuid::new_v4());
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err()
+    );
+    restore_context.audience.pop();
+    assert_eq!(
+        checkpoint(commit.clone()).await.0,
+        axum::http::StatusCode::OK
+    );
+    assert!(
+        super::code_checkpoint::read_for_restore(&state, &restore_context, unplaced, &request)
+            .await
+            .is_err(),
+        "unmapped repository directories cannot be downloaded"
+    );
     // A re-commit of a committed digest only records the capture time: it does not
     // list or read the parts again (a corrupted part receipt would refuse a first commit).
     sqlx::query("UPDATE team_code_checkpoints SET created_at=now()-interval '1 hour' WHERE thread_id=$1 AND digest=$2")
@@ -1719,6 +1768,106 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         async move { stopped_thread(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
+    archived::archived_threads(&state, pool, org, actor, grant).await?;
+    archived_workspace(&state, pool, org, project, chief, actor).await?;
+    Ok(())
+}
+
+/// Archived work stops through the same owner handshake and cannot wake again.
+async fn archived_workspace(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    chief: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    let before: (i64, Option<String>) =
+        sqlx::query_as("SELECT generation,sandbox_id FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_ready","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    assert_eq!(desired_of(state, project).await?, wants("stop", "idle"));
+    let retained: (i64, Option<String>) =
+        sqlx::query_as("SELECT generation,sandbox_id FROM team_workspaces WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(retained, before, "archiving retains the physical workspace");
+    let active: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_workspace_bindings WHERE project_id=$1 AND state='active'",
+    )
+    .bind(project)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(active, 0);
+    assert!(matches!(
+        crate::team_work::workspace::route(state, chief).await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(
+        lifecycle_action(
+            state,
+            &json!({"action":"workspace_activate","projectId":project,"generation":before.0+1,
+            "sandboxId":"replacement","sandboxName":"tw-replacement",
+            "routeUrl":"http://127.0.0.1:18820/sandboxes/tw-replacement/"})
+        )
+        .await
+        .is_err()
+    );
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_acknowledge","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
+    lifecycle_action(
+        state,
+        &json!({"action":"workspace_stopped","projectId":project,"generation":before.0}),
+    )
+    .await?;
+    assert_eq!(desired_of(state, project).await?, None);
+    assert!(
+        lifecycle_action(
+            state,
+            &json!({"action":"workspace_ensure","projectId":project})
+        )
+        .await
+        .is_err()
+    );
+    // A pre-existing archive with no placement never allocates a new sandbox.
+    let empty = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,'Archived','archived',now())")
+        .bind(empty).bind(org).execute(pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(empty).bind(org).bind(actor).execute(pool).await?;
+    crate::team_work::workspace::ensure_all(state).await?;
+    let absent: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM team_workspaces WHERE project_id=$1)")
+            .bind(empty)
+            .fetch_one(pool)
+            .await?;
+    assert!(absent);
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2)")
+        .bind(empty)
+        .bind(org)
+        .execute(pool)
+        .await?;
+    assert_eq!(desired_of(state, empty).await?, None);
+    let phase: String = sqlx::query_scalar("SELECT phase FROM team_workspaces WHERE project_id=$1")
+        .bind(empty)
+        .fetch_one(pool)
+        .await?;
+    assert_eq!(phase, "suspended");
     Ok(())
 }
 
@@ -2039,6 +2188,9 @@ async fn stopped_thread(
         project_id: project,
         client_id: "other".into(),
     };
+    let question = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'stop-question','Which format?',$3)")
+        .bind(question).bind(thread).bind(actor).execute(pool).await?;
     let stop = json!({"threadId":thread,"operationId":"stop-1"});
     // A dispatch holds the queued message while the member stops: the stop skips it,
     // and the dispatch withdraws it before it commits, however its attempt ended.
@@ -2057,6 +2209,17 @@ async fn stopped_thread(
     dispatch.commit().await?;
     assert_eq!(stopped["state"], "stopped");
     assert_eq!(stopped["attention"]["stage"], "Execution stopped");
+    assert_eq!(stopped["questions"][0]["state"], "withdrawn");
+    assert!(stopped["questions"][0]["answer"].is_null());
+    assert_eq!(
+        super::super::read_pending_questions(state, thread).await?["questions"],
+        json!([])
+    );
+    assert_eq!(
+        crate::system_mcp::events::observe::thread_payload("stopped", &stopped)["questions"],
+        json!([])
+    );
+
     // The progress names the member, never their id.
     assert!(
         stopped["progress"]
@@ -2877,6 +3040,25 @@ async fn nul_history(
     assert_eq!(
         stdout,
         "==> src/app/favicon.ico <==\n\u{FFFD}\u{FFFD}\u{1}\u{FFFD}"
+    );
+    // Native delivery links the conversation through team_work even when the
+    // conversation-level thread ID is absent. Do not probe the lost session as
+    // a retained workspace: the harness conceals missing sessions with a 403.
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    let mut current = conversations::authorized(state, actor, conversation, "read").await?;
+    current.thread = None;
+    let mut replacement = route(state, conversation).await?.unwrap();
+    replacement.binding = Uuid::new_v4();
+    current.minion = Some(replacement);
+    conversations::transcripts::recover_workspace_session(state, &mut current, actor).await?;
+    assert_eq!(
+        conversations::transcripts::sync(state, &current, actor).await?,
+        conversations::transcripts::Sync::Lost,
+        "delivery replacement ends the old session without contacting the missing harness"
     );
     Ok(())
 }

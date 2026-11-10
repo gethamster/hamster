@@ -30,6 +30,7 @@ import {
   artifactReviews,
 } from "./jobs.mjs";
 import type { ThreadDetail } from "./thread-shapes";
+import { userMessage } from "./api-errors.mjs";
 type Props = {
   thread: ThreadDetail;
   command: ThreadCommand;
@@ -90,7 +91,7 @@ export function ContextPanel({ thread, command, onError }: Props) {
               setAdding(false);
               onError("");
             } catch (error) {
-              onError((error as Error).message);
+              onError(userMessage(error));
             }
           }}
           type="url"
@@ -173,9 +174,9 @@ function ArtifactDocument({
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
               onDecision={async (status,comment)=>{
                 try{await command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1});onError("");return true;}
-                catch(error){onError((error as Error).message);return false;}
+                catch(error){onError(userMessage(error));return false;}
               }}
-              onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError((error as Error).message);}}}
+              onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError(userMessage(error));}}}
             />
           ))}
           {!historical && canRequestReview && !record.deleted && <ArtifactApprovalAction
@@ -187,7 +188,7 @@ function ArtifactDocument({
               try {
                 await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
                 onError("");onOpenRecord?.(record.id);
-              }catch(error){onError((error as Error).message);}
+              }catch(error){onError(userMessage(error));}
             }}
           />
           }
@@ -295,7 +296,7 @@ export function ReleaseReview({
             review={{reviewerId:member.id,status:review?.decision?.replaceAll("-","_") || "pending",comment:review?.comment}}
             editable={!["deploying","verifying","verified"].includes(lifecycle.release.status)} cancellable={false}
             onCancel={() => {}}
-            onDecision={async (status,comment)=>{try{await command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision});onError("");return true;}catch(error){onError((error as Error).message);return false;}}}/>
+            onDecision={async (status,comment)=>{try{await command(status === "pending"?"withdraw_review":"review",{decision:status,comment,revision:thread.revision});onError("");return true;}catch(error){onError(userMessage(error));return false;}}}/>
         })}</div>
         </div>, toolbar
       )}

@@ -164,9 +164,90 @@ pub struct Config {
     pub admin_client_key_file: PathBuf,
     #[serde(default = "default_recheck")]
     pub authorization_recheck_seconds: u64,
+    /// The platform GitHub App this service alone holds the key of, for every
+    /// tenant's Studio. Absent, the GitHub routes answer `github_not_configured`.
+    #[serde(default)]
+    pub github_app: Option<GitHubAppConfig>,
+    /// The App loaded from `github_app` at startup.
+    #[serde(skip)]
+    pub github: Option<std::sync::Arc<system_github_authority::App>>,
 }
 fn default_recheck() -> u64 {
     30
+}
+
+/// Who GitHub sees calling for every App this service holds.
+pub(crate) const GITHUB_USER_AGENT: &str = "hamster-system-sandbox-access";
+
+/// The App's public identity and its privately mounted secrets.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHubAppConfig {
+    pub app_id: u64,
+    pub client_id: String,
+    /// The App's URL name, which Studios link to for installing it.
+    pub slug: String,
+    /// The one `https://<host>/api/v1/github/callback` every Studio's GitHub
+    /// authorization returns through. Absent, each Studio uses its own.
+    #[serde(default)]
+    pub callback_url: Option<String>,
+    /// Absolute path of an owner-only file holding the App's RSA private key PEM.
+    pub private_key_file: PathBuf,
+    /// Absolute path of an owner-only file holding the App's OAuth client secret.
+    pub client_secret_file: PathBuf,
+    #[serde(default = "default_github_api")]
+    pub api_url: String,
+    #[serde(default = "default_github_web")]
+    pub web_url: String,
+}
+fn default_github_api() -> String {
+    system_github_authority::DEFAULT_API.into()
+}
+fn default_github_web() -> String {
+    system_github_authority::DEFAULT_WEB.into()
+}
+impl GitHubAppConfig {
+    pub fn load(&self) -> anyhow::Result<system_github_authority::App> {
+        ensure!(
+            system_github_authority::valid_slug(&self.slug),
+            "GitHub App slug must be the App's URL name"
+        );
+        if let Some(callback) = &self.callback_url {
+            system_github_authority::check_shared_callback(callback)
+                .map_err(|why| anyhow::anyhow!("GitHub App callback URL {why}"))?;
+        }
+        let private = |path: &std::path::Path, name: &str| -> anyhow::Result<String> {
+            ensure!(
+                path.is_absolute(),
+                "GitHub App {name} path must be absolute"
+            );
+            let metadata =
+                std::fs::metadata(path).with_context(|| format!("read GitHub App {name}"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    metadata.is_file() && metadata.permissions().mode() & 0o077 == 0,
+                    "GitHub App {name} must be an owner-only file"
+                );
+            }
+            Ok(std::fs::read_to_string(path)
+                .with_context(|| format!("read GitHub App {name}"))?
+                .trim()
+                .to_owned())
+        };
+        system_github_authority::App::new(system_github_authority::Config {
+            app_id: self.app_id,
+            client_id: self.client_id.clone(),
+            slug: self.slug.clone(),
+            callback_url: self.callback_url.clone(),
+            client_secret: private(&self.client_secret_file, "client secret")?,
+            private_key_pem: private(&self.private_key_file, "private key")?,
+            api: self.api_url.clone(),
+            web: self.web_url.clone(),
+            user_agent: GITHUB_USER_AGENT.into(),
+        })
+        .map_err(|error| anyhow::anyhow!("invalid GitHub App: {error}"))
+    }
 }
 impl Config {
     /// Resolve a complete operator profile without accepting per-request overrides.
@@ -253,9 +334,15 @@ impl Config {
                     .map(|policy| (placement.template.clone(), policy.canonical()))
             })
             .collect::<anyhow::Result<_>>()?;
+        let github = config
+            .github_app
+            .as_ref()
+            .map(|app| app.load().map(std::sync::Arc::new))
+            .transpose()?;
         let loaded = Self {
             network_profile,
             owner_policies,
+            github,
             ..config
         };
         let config = loaded;
@@ -423,6 +510,10 @@ impl Config {
         if let Some(profile) = &self.network_profile {
             profile.canonical()?;
         }
+        ensure!(
+            self.github_app.is_some() == self.github.is_some(),
+            "the GitHub App must be loaded before startup"
+        );
         ensure!(
             (1..=30).contains(&self.authorization_recheck_seconds),
             "authorization recheck must be within 30 seconds"
@@ -839,6 +930,65 @@ mod tests {
             serde_json::from_value::<super::Config>(value).is_err(),
             "the loaded capability cannot be supplied as raw request/config data"
         );
+    }
+}
+
+#[cfg(test)]
+mod github_app_tests {
+    use super::GitHubAppConfig;
+
+    fn config(slug: &str, callback_url: Option<&str>) -> GitHubAppConfig {
+        serde_json::from_value(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "slug": slug,
+            "callback_url": callback_url,
+            "private_key_file": "/nonexistent/github/private-key",
+            "client_secret_file": "/nonexistent/github/client-secret",
+        }))
+        .expect("github_app")
+    }
+
+    fn refusal(config: &GitHubAppConfig) -> String {
+        match config.load() {
+            Ok(_) => panic!("loaded an App from missing files"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_slug_is_required_and_must_be_a_url_name() {
+        let missing = serde_json::from_value::<GitHubAppConfig>(serde_json::json!({
+            "app_id": 7,
+            "client_id": "Iv1.hamster",
+            "private_key_file": "/k",
+            "client_secret_file": "/s",
+        }));
+        assert!(missing.is_err());
+        for slug in ["", "hamster app", "hamster/app", "hamster?"] {
+            assert!(refusal(&config(slug, None)).contains("slug"), "{slug:?}");
+        }
+        // A valid slug and no callback pass on to the App's private files.
+        assert!(refusal(&config("hamster-system-dev", None)).starts_with("read GitHub App"));
+    }
+
+    #[test]
+    fn the_callback_is_an_exact_https_github_callback() {
+        let shared = "https://tryhamster.dev/api/v1/github/callback";
+        assert!(refusal(&config("hamster", Some(shared))).starts_with("read GitHub App"));
+        for callback in [
+            "tryhamster.dev/api/v1/github/callback",
+            "http://tryhamster.dev/api/v1/github/callback",
+            "https://tryhamster.dev/api/v1/github/other",
+            "https://tryhamster.dev/api/v1/github/callback?next=x",
+            "https://tryhamster.dev/api/v1/github/callback#x",
+            "https://user@tryhamster.dev/api/v1/github/callback",
+        ] {
+            assert!(
+                refusal(&config("hamster", Some(callback))).contains("callback URL"),
+                "{callback}"
+            );
+        }
     }
 }
 

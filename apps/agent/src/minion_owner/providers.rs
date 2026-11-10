@@ -201,6 +201,13 @@ impl Owner {
             else {
                 continue;
             };
+            // Retained records may outlive their allocation. Do not let a
+            // deleted sandbox block provider publication to its replacement,
+            // or detach credentials from a different sandbox reusing its name.
+            match self.placement.sandbox(&authority, &previous.name).await? {
+                Some(current) if current.id == id => {}
+                _ => continue,
+            }
             self.placement
                 .release_absent_providers(
                     &authority,

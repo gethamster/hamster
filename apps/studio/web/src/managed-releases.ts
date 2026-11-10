@@ -16,7 +16,7 @@ export type ReleaseConfiguration = {
   requiredChecks: string[]; environment?: string; variableNames?: string[]; secretNames?: string[]; publicationMethod?: 'destination' | 'recipe'; publicationSecretNames?: string[]; deploymentSecretNames?: string[]; source: { provider: string; repositoryId: string; branch: string };
 };
 export type ReleaseBuild = {
-  id: string; state: 'queued' | 'running' | 'succeeded' | 'failed';
+  id: string; state: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
   queued_at?: number; started_at?: number; finished_at?: number;
   source: { commit_sha: string; tree_sha: string; branch_ref: string };
   configuration?: { recipe?: string; platform?: string; environment?: string; source_inputs?: Record<string, { commit_sha?: string }>; artifact_inputs?: Record<string, { artifacts?: { name: string }[] }> };

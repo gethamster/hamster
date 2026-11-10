@@ -10,6 +10,7 @@ import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
 import { pageTitles, type AdminData, type OrganizationPage } from './admin-types';
+import { userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
 
 export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; projectId: string; page: OrganizationPage }) {
@@ -26,7 +27,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   }, [base]);
   const load = useCallback((signal?: AbortSignal) => refresh(signal).catch(failure => {
     if (signal?.aborted || !mounted.current) return;
-    setError(failure instanceof Error ? failure.message : 'Organization settings could not be loaded.');
+    setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
     setRetryable(isTransientError(failure));
   }), [refresh]);
   useEffect(() => {
@@ -47,7 +48,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       await refresh();
       return mounted.current;
     } catch (failure) {
-      if (mounted.current) setError(failure instanceof Error ? failure.message : 'The change could not be saved.');
+      if (mounted.current) setError(userMessage(failure, 'The change could not be saved. Refresh the page.'));
       return false;
     } finally { if (mounted.current) setBusy(false); }
   }

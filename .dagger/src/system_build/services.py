@@ -67,7 +67,7 @@ TENANT_RECIPES = {
 }
 
 
-def tenant_image(source, platform, variables):
+def tenant_image(source, platform, variables, *, source_commit=None):
     values = json.loads(variables)
     if platform not in {'linux/amd64', 'linux/arm64'} or set(values) != {'COMPONENT'}:
         raise ValueError('Select one Linux tenant service')
@@ -75,13 +75,15 @@ def tenant_image(source, platform, variables):
     if component not in TENANT_RECIPES:
         raise ValueError('Unknown tenant service')
     dockerfile, binary, arguments = TENANT_RECIPES[component]
+    if component == 'studio' and source_commit is not None:
+        arguments = {**arguments, 'SYSTEM_SOURCE_COMMIT': source_commit}
     image = source.docker_build(dockerfile=dockerfile, platform=dagger.Platform(platform),
                                 build_args=[dagger.BuildArg(name=key, value=value) for key, value in arguments.items()])
     return component, binary, image
 
 
-async def test_tenant_image(source, platform, variables):
-    component, binary, image = tenant_image(source, platform, variables)
+async def test_tenant_image(source, platform, variables, *, source_commit=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
     if await image.file(binary).size() <= 0 or await image.file('/usr/share/licenses/oss-system/LICENSE').size() <= 0:
         raise ValueError('The built image lacks its executable or license')
     if component == 'sandbox-access' and await image.file('/usr/local/bin/system-sandbox-credential-relay').size() <= 0:
@@ -95,8 +97,8 @@ async def test_tenant_image(source, platform, variables):
     return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
 
 
-def tenant_image_output(source, platform, variables):
-    component, binary, image = tenant_image(source, platform, variables)
+def tenant_image_output(source, platform, variables, *, source_commit=None):
+    component, binary, image = tenant_image(source, platform, variables, source_commit=source_commit)
     native_path = 'studio/bin/studio' if component == 'studio' else 'bin/' + binary.rsplit('/', 1)[1]
     native = (dag.directory().with_file(native_path, image.file(binary))
               .with_file('LICENSE', source.file('LICENSE')))

@@ -1,7 +1,7 @@
 //! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
 use super::state::Promotion;
-use super::{Create, ENTRY, Owner, Record, compact, text, workspace_key};
+use super::{Create, Owner, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
@@ -10,10 +10,7 @@ use sha2::{Digest, Sha256};
 const HELPER: &str = "/usr/local/bin/kata-workspace";
 
 /// Keep the transport alive after the controlled workload stops so the owner can export it.
-pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec<String>> {
-    if runtime == Runtime::Docker {
-        return Ok(argv.iter().map(|part| (*part).to_owned()).collect());
-    }
+pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -27,19 +24,25 @@ pub(super) fn command(name: &str, runtime: Runtime, argv: &[&str]) -> Result<Vec
 }
 
 /// Transfer preserves mutable runtime state, while these two directories belong to
-/// the destination image. Keep their snapshot until the owner commits the transfer.
+/// the destination image when it carries its own agent. Keep their snapshot until the
+/// owner commits the transfer. An image that takes a delivered agent seeds none: its
+/// entry installs the delivered definitions at every boot.
 fn definition_command(snapshot: &str, restore: bool) -> Vec<String> {
     let script = if restore {
         r#"test -f "$1/ready"
-rm -rf "$2/.adam/compile" "$2/.adam/discovery"
-cp -a "$1/compile" "$2/.adam/compile"
-cp -a "$1/discovery" "$2/.adam/discovery""#
+if [ -d "$1/compile" ]; then
+    rm -rf "$2/.adam/compile" "$2/.adam/discovery"
+    cp -a "$1/compile" "$2/.adam/compile"
+    cp -a "$1/discovery" "$2/.adam/discovery"
+fi"#
     } else {
         r#"if [ ! -f "$1/ready" ]; then
     rm -rf "$1"
     mkdir -m 700 "$1"
-    cp -a "$2/.adam/compile" "$1/compile"
-    cp -a "$2/.adam/discovery" "$1/discovery"
+    if [ -d "$2/.adam/compile" ]; then
+        cp -a "$2/.adam/compile" "$1/compile"
+        cp -a "$2/.adam/discovery" "$1/discovery"
+    fi
     touch "$1/ready"
 fi"#
     };
@@ -154,6 +157,21 @@ impl Owner {
                 // release after a broken one). The source still holds the workspace, so drop
                 // the stale target and transfer to the current image instead of refusing
                 // forever.
+                ensure!(
+                    self.config.workspace_image_revision.is_some(),
+                    "workspace image revision missing"
+                );
+                // Keep the destination if the source is no longer a safe retained copy.
+                let retained = self
+                    .placement
+                    .sandbox(&source_authority, &source.name)
+                    .await?
+                    .context("workspace transfer source is absent; preserve its destination")?;
+                ensure!(
+                    Some(&retained.id) == source.sandbox_id.as_ref()
+                        && retained.phase != super::placement::Phase::Deleting,
+                    "workspace transfer source changed; preserve its destination"
+                );
                 let target_authority = Authority {
                     runtime: source_authority.runtime,
                     ..source_authority.clone()
@@ -181,6 +199,8 @@ impl Owner {
                 intent.workspace_image_revision = self.config.workspace_image_revision.clone();
                 self.store.update(&key, |r| Record {
                     promotion: Some(intent),
+                    pending_deletion: None,
+                    start_image: None,
                     ..r
                 })?;
                 anyhow::bail!(
@@ -263,12 +283,12 @@ impl Owner {
             anyhow::bail!("promotion target is absent; retrying a fresh physical allocation");
         }
         if intent.target_id.is_none() {
-            let argv = if workspace {
-                vec![ENTRY, "/usr/local/bin/system-agent"]
+            let role = if workspace {
+                super::delivery::Role::Workspace
             } else {
-                vec![ENTRY]
+                super::delivery::Role::Thread
             };
-            let command = command(&intent.target_name, target_authority.runtime, &argv)?;
+            let command = command(&intent.target_name, &super::delivery::command(role))?;
             let command = command.iter().map(String::as_str).collect::<Vec<_>>();
             let (target, report) = self
                 .placement
@@ -301,14 +321,22 @@ impl Owner {
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        self.placement
-            .start(&target_authority, &intent.target_name, target_id)
-            .await?;
+        super::placement::start(
+            self.placement.as_ref(),
+            &target_authority,
+            &intent.target_name,
+            target_id,
+        )
+        .await?;
         // A retry may find the source main completed after quiescence. Start
         // that same generation; the retained freeze marker prevents replay.
-        self.placement
-            .start(&source_authority, &source.name, source_id)
-            .await?;
+        super::placement::start(
+            self.placement.as_ref(),
+            &source_authority,
+            &source.name,
+            source_id,
+        )
+        .await?;
         let definitions = format!("/tmp/system-image-{operation}");
         let transfer = async {
             if image_update {
@@ -344,7 +372,10 @@ impl Owner {
                     == b"openshell-kata-workspace/1\n",
                 "target helper protocol mismatch"
             );
-            if target_authority.runtime == Runtime::Docker {
+            // Docker promotion must prove the new build capability. A workspace
+            // image refresh preserves its runtime; a locally Docker-hosted
+            // Discovery workspace does not include the Delivery Docker CLI.
+            if !image_update && target_authority.runtime == Runtime::Docker {
                 self.placement
                     .exec(
                         &target_authority,
@@ -372,9 +403,13 @@ impl Owner {
         if let Err(error) = transfer {
             // Source files and identity remain authoritative. A retry uses the same target.
             let recovery = async {
-                self.placement
-                    .start(&source_authority, &source.name, source_id)
-                    .await?;
+                super::placement::start(
+                    self.placement.as_ref(),
+                    &source_authority,
+                    &source.name,
+                    source_id,
+                )
+                .await?;
                 self.placement
                     .exec(
                         &source_authority,
@@ -393,6 +428,7 @@ impl Owner {
         }
         let mut retained = source.clone();
         retained.promotion = None;
+        retained.pending_deletion = None;
         retained.replaced.clear();
         let mut replaced = source.replaced.clone();
         replaced.push(serde_json::to_value(retained)?);
@@ -402,6 +438,7 @@ impl Owner {
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority.clone()),
             promotion: None,
+            pending_deletion: self.store.get(&key)?.pending_deletion.clone(),
             workspace_image_revision: intent
                 .workspace_image_revision
                 .clone()
@@ -459,19 +496,13 @@ impl Owner {
 mod tests {
     use super::*;
     #[test]
-    fn standard_workloads_are_cancellable_without_ending_the_transport() {
-        let command = command("tm-test", Runtime::Standard, &[ENTRY]).unwrap();
+    fn workloads_are_cancellable_without_ending_the_transport() {
+        let argv = super::super::delivery::command(super::super::delivery::Role::Thread);
+        let command = command("tm-test", &argv).unwrap();
         assert_eq!(&command[..2], ["/bin/sh", "-c"]);
         assert!(command[2].contains("kata-workspace run"));
         assert!(command[2].contains("exec /usr/local/bin/kata-workspace hold"));
-        assert_eq!(
-            command,
-            super::command("tm-test", Runtime::Standard, &[ENTRY]).unwrap()
-        );
-        assert_eq!(
-            super::command("tm-test", Runtime::Docker, &[ENTRY]).unwrap(),
-            [ENTRY]
-        );
+        assert_eq!(command, super::command("tm-test", &argv).unwrap());
     }
 
     #[test]

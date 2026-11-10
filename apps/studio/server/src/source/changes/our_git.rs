@@ -9,6 +9,8 @@ use uuid::Uuid;
 
 #[path = "our_git_metadata.rs"]
 mod metadata;
+#[path = "our_git_reconcile.rs"]
+pub(super) mod reconcile;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
@@ -158,12 +160,13 @@ fn project_submission(row: &Value) -> Change {
         state: state.into(),
         merge_sha: row["merge"].as_str().map(str::to_owned),
         blockers: if state == "held" {
-            vec!["Source changed. Reconcile the thread and review its new revision.".into()]
+            vec!["The base branch moved after approval. Studio brings the thread up to date and returns it for approval unless the two conflict.".into()]
         } else {
             Vec::new()
         },
         can_review: state == "pending",
         can_approve: state == "pending",
+        can_reject: matches!(state, "pending" | "held"),
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -184,7 +187,8 @@ pub(super) async fn submission(
     let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let mut change = project_submission(&row);
-    if detail {
+    // A rejected change's thread branch is retired; its record stands without a diff.
+    if detail && change.state != "rejected" {
         let id = change
             .repository_id
             .parse()
@@ -300,8 +304,34 @@ async fn read_thread(
     );
     if detail {
         attach_diff(&mut change, checkout).await?;
+        if change.state == "held"
+            && let reconcile::Merge::Conflict(paths) = reconcile::merge(
+                checkout,
+                &change.base_branch,
+                thread,
+                change.base_sha.as_deref().unwrap_or_default(),
+                &change.head_sha,
+            )
+            .await?
+        {
+            change.blockers = vec![conflict_blocker(&change.base_branch, &paths)];
+        }
     }
     Ok(change)
+}
+
+/// A held thread that can't be brought up to date: where it conflicts and what to do next.
+fn conflict_blocker(base_branch: &str, paths: &[String]) -> String {
+    let listed = paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    let more = paths.len().saturating_sub(5);
+    let where_ = match (listed.is_empty(), more) {
+        (true, _) => String::new(),
+        (false, 0) => format!(" in {listed}"),
+        (false, more) => format!(" in {listed} and {more} more"),
+    };
+    format!(
+        "This thread conflicts with the current {base_branch}{where_}. Ask the thread to merge {base_branch}, resolve the conflicts and push again, or reject the change."
+    )
 }
 
 fn project_thread_change(
@@ -328,6 +358,7 @@ fn project_thread_change(
         blockers: Vec::new(),
         can_review: true,
         can_approve: false,
+        can_reject: true,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -336,19 +367,29 @@ fn project_thread_change(
         metadata::State::Merged => {
             change.state = "merged".into();
             change.can_review = false;
+            change.can_reject = false;
         }
         metadata::State::Held => {
             change.state = "held".into();
             change.can_review = false;
-            change.blockers.push("Reconcile this thread with the current source branch before submitting it for review.".into());
+            change.blockers.push(format!(
+                "{} moved after this thread started. Studio brings the thread up to date automatically unless they conflict.",
+                change.base_branch
+            ));
         }
         metadata::State::Available => {}
     }
     change
 }
 
+/// The thread's own changes: its head against where it last met the base branch, never
+/// against the base's current tip, whose newer commits would read as reverted.
 async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> {
-    let base = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let current = change.base_sha.as_deref().ok_or(AppError::NotFound)?;
+    let merge_base = checkout
+        .run(&["merge-base", current, &change.head_sha], None, None)
+        .await?;
+    let base = merge_base.as_str();
     let diff = checkout
         .run(
             &[

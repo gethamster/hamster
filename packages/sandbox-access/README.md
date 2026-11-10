@@ -125,13 +125,32 @@ runtime and optional owner User memberships. During migration, enrollment adds
 the registered memberships before removing the two deterministic subjects from
 the retired local signer; unrelated members remain a conflict.
 
-With `standard_runtime` configured, enrollment prepares the same workspace and
-registered memberships in two separate gateways. Existing `gateway_endpoint`,
-`sandbox_image`, and owner placements describe the Docker-capable gateway;
-`standard_runtime` supplies the normal gateway, image, capacity, owner placements,
-and optional project placements. Each normal owner placement has its own
-process-enforced policy. Hosted normal templates pin `pool=standard-workers`;
-Kata namespace admission is unchanged.
+Enrollment then imports the fixed provider profiles `github-user` and
+`github-installation` into the workspace, and linking a member's GitHub account
+imports any a workspace enrolled earlier still lacks. Studio writes providers of these types
+when a member links GitHub and when a project connects repositories, but it may
+neither read nor import their profiles. The profiles are the files in
+`apps/studio/server/examples/thread-minion/`, compiled into this service, so
+each Access build imports the profiles of its own System commit. Enrollment
+looks each one up with the operator identity and imports only an id the
+workspace lacks. It never updates or replaces a stored profile, including one an
+operator customised. If the gateway answers an import with "already exists",
+for example because a concurrent enrollment imported it first, enrollment checks
+that the profile is now stored and continues. A failed lookup or any other
+refused import fails the enrollment with 502 (`provider_profile_lookup_failed`,
+`invalid_provider_profile_response`, `provider_profile_import_failed` or
+`provider_profile_import_refused`; 500 `fixed_profiles_invalid` if the compiled-in
+files do not parse) before the binding is published, and a retry resumes safely.
+When a release changes one of these files, an operator still updates the stored
+copy on each gateway.
+
+With `standard_runtime` configured, enrollment prepares the same workspace,
+registered memberships and fixed provider profiles in two separate gateways.
+Existing `gateway_endpoint`, `sandbox_image`, and owner placements describe the
+Docker-capable gateway; `standard_runtime` supplies the normal gateway, image,
+capacity, owner placements, and optional project placements. Each normal owner
+placement has its own process-enforced policy. Hosted normal templates pin
+`pool=standard-workers`; Kata namespace admission is unchanged.
 
 New sandbox creation defaults to `standard`. Authenticated clients may request
 `x-openshell-runtime: standard` or `docker`; this chooses only an operator-owned
@@ -352,6 +371,144 @@ workers can import this archive without registry access.
 Tenant removal also retires owned project templates left by earlier installations.
 Existing running sandboxes retain their resources until their normal lifecycle
 ends. New placements accept only the configured thread and team templates.
+
+## Platform GitHub App
+
+With `github_app` in the configuration, this service alone holds the platform
+GitHub App's private key and client secret for every tenant's Studio. A Studio
+with no GitHub setting of its own learns the App from `GET /v1/github/app`:
+
+```json
+"github_app": {
+  "app_id": 123456,
+  "client_id": "Iv23liExample",
+  "slug": "hamster-system",
+  "callback_url": "https://tryhamster.dev/api/v1/github/callback",
+  "private_key_file": "/run/github-app/private-key.pem",
+  "client_secret_file": "/run/github-app/client-secret"
+}
+```
+
+`slug` is the App's URL name, which Studio links to for installing it.
+`callback_url` is optional: the one `https://<host>/api/v1/github/callback`
+every Studio's GitHub authorization returns through, for an App shared by Studios
+at `<label>.<host>`; without it each Studio uses its own callback. Both files must
+be absolute, owner-only regular files; the App loads once at startup, so a
+rotation replaces the files and restarts this service. `api_url` and `web_url`
+default to GitHub's, and must equal each tenant Studio's `STUDIO_GITHUB_API_URL`
+and `STUDIO_GITHUB_WEB_URL` (GitHub's when unset): Studio does not learn them. The client secret also goes, as secret refresh material, into each
+linked member's `github-user-<member>` provider in the Docker gateway, which
+refreshes their user token there; rotating the client secret needs each member
+to reconnect once.
+
+A tenant may hold its own GitHub App in place of the platform App. Its Studio
+gives it with `PUT /v1/github/app` (an installation administrator creates it
+from System's manifest in Studio Settings, or gives an App it already has), and
+returns to the platform App with `DELETE /v1/github/app`. This service keeps
+that App, its private key and client secret included, in
+`github-app-<sha256>.json` in the state directory (owner-only), deletes it with
+the tenant, and uses it for every one of that tenant's `/v1/github/*` calls, on
+the platform App's GitHub hosts (GitHub's without one). It has no shared
+callback, so GitHub returns to the tenant's own Studio. Nothing here is set by
+an operator, and no other tenant is affected.
+
+Only a tenant's registered Studio subject reaches `/v1/github/*`, and only for
+its own tenant. Per tenant, this service records only what it saw first-hand, in
+`github-<sha256>.json` in the state directory, deleted with the tenant under the
+same lock: each linked member's GitHub account, and what GitHub listed that
+member reaching with their own token at linking (per installation of this App,
+the repositories they can push to). Access keeps its own record of each member's
+link and reach because one App serves every tenant and a tenant's Studio must not
+be able to name another tenant's member or installation; Studio's copy only
+drives its own listing. An installation is connected for a tenant
+only while one of its linked members reaches it, and a member lists only what
+they reach, so an unlink leaves nothing that member brought. Which repositories a
+project uses stays Studio's record; every request names the binders it stands on
+and changes nothing here. The routes, bodies and every refusal's status and code
+live once in `system_github_authority::wire`, which this router, Studio's client
+and its test stand-in all use. This service cannot tell which member chose a
+repository: a Studio can stand only on members linked in its own tenant, on
+installations one of them reaches, and on repositories those members can push to
+at that moment, checked against GitHub's own name for the repository id being
+minted. Every `/v1/github/*` call but the App lookup counts in the tenant's own
+window of 120 calls a minute, apart from its lifecycle calls. The window counts
+calls, not the GitHub requests each makes, all against the rate limit of the App
+the tenant uses (its own, else the platform App), which GitHub's 429 or
+rate-limit 403 reports here as unavailable. A token request
+reads the installation, then makes up to three permission or user lookups per
+named binder, plus the mint, a coverage listing of up to 20 pages when GitHub
+omits it, and a revoke and a narrowed re-mint when a binder lost write. After a
+422 it adds a metadata mint, a listing of up to 20 pages, a revoke and the mint
+of what remains. A repository listing reads the installation, mints, reads up to
+20 pages and revokes.
+
+Only this service checks requested permissions against what the installation
+granted; a key-mode Studio asks only for its own fixed sets. Policy still lets a
+tenant Studio write `github-user-<member>` through the proxy, because key mode and
+the normal-gateway mirror both write it; this service never takes that provider
+as proof of a link.
+
+- `GET /v1/github/app` names the App held here for the tenant: its ID, client ID,
+  slug, shared callback, and `own`, whether it is the tenant's own App. It makes
+  no GitHub request and is not counted in the tenant's window. A Studio
+  with no GitHub setting of its own asks the first time it needs GitHub, keeps
+  the App it learns, and asks again whenever it shows the App or hands its slug,
+  client ID or callback to a person. After this answers `github_not_configured`,
+  Studio's token work waits 30 seconds before it asks again; a page that shows
+  the App asks at once. While this can't answer, a Studio that already knows its
+  App keeps using that App, and asks again 30 seconds later. A sandbox access
+  without `own` cannot hold a tenant's own App, and Studio refuses to give it one.
+- `PUT /v1/github/app` takes `{"manifest": {"code"}}`, the code GitHub returns
+  for an App created from System's manifest, which this service exchanges, or
+  `{"credentials": {"appId", "clientId", "slug", "privateKey", "clientSecret"}}`.
+  GitHub must answer `GET /app` signed with that key with that ID, client ID and
+  slug, and must know the client secret as that App's (a token request with no
+  code, which grants nothing); otherwise it answers 400 `github_app_refused` and
+  nothing changes. The App changes only while the tenant's record holds no
+  member's link: another App than the one held, or `DELETE` from the tenant's
+  own App, answers 409 `github_app_connected` while one is linked, decided and
+  written under the store's lock. A manifest code is not spent while a link
+  is already recorded. A link that is recorded while GitHub converts the code
+  still refuses the change, and that code is spent: GitHub then has an App
+  that this service does not hold. The same App with a new key or client
+  secret is always taken and keeps the record. `DELETE` returns the tenant
+  to the platform App.
+- `POST /v1/github/link` exchanges a member's authorization code, reads what they
+  reach, and imports the `github-user` and `github-installation` profiles into every
+  gateway whose workspace lacks them (as enrollment does). Then, under the
+  store's lock, it records the member and their reach (a relink replaces it)
+  and writes their `github-user-<member>` provider with refresh into the Docker
+  gateway. If the tenant's App changed since the link started, it writes
+  nothing and answers 409 `github_code_refused`: the member authorizes again.
+  A credential that fails to save leaves the link recorded, so it can be
+  unlinked.
+  The answer names the installations they can push in, for an organization flow
+  to connect. An installation GitHub cannot answer for fails the link, so a
+  relink never shrinks the stored reach on a passing error. Studio mirrors the
+  provider to the normal gateway.
+  `DELETE /v1/github/links/{member}` removes the member's provider from the
+  tenant's gateways, then forgets the member and all they reached, under the
+  same lock. A provider that is not there is removed. While a running sandbox
+  still uses it the answer is 409 `github_credential_attached`, and any other
+  failure is 502 `credential_store_failed`; the member stays linked.
+- `POST /v1/github/tokens` returns a one-hour token standing on the named binders,
+  within the installation's own permissions, with one outcome per binder. A binder
+  this tenant never linked is `notLinked` and never asked about. A linked binder
+  is checked on the repository GitHub lists for the minted token under that id,
+  and is `denied` when their account (asked under its current login) answers
+  `read` or `none`, or is gone. A binder whose repository is no longer in the
+  installation is `notCovered`: its scope changed, not the binder's access. The
+  token covers exactly the repositories with a `write` binder. A 403, 429, 5xx or
+  network failure mints nothing. `POST /v1/github/checks` decides the same
+  outcomes and returns no token. A refused authorization code answers 409.
+- `POST /v1/github/tokens` and `checks` name repository ids; one that has left the
+  installation makes GitHub refuse the whole mint (422), so it is `notCovered` and
+  the rest are minted.
+- `GET /v1/github/links` lists the linked members and the installations they
+  reach. `GET /v1/github/installations/{id}` answers only for an installation
+  connected for the tenant; `DELETE` on it drops it from every member's reach.
+  `GET /v1/github/links/{member}/installations/{id}/repositories` lists what that
+  member reaches there, current names from GitHub.
 
 ## Verification and limits
 

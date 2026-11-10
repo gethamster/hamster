@@ -2,16 +2,23 @@ use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use studio::{AppState, authz::Authorization, config::Config};
 use studio_db::MigrateMode;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, prelude::*};
 
 const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("studio=info,studio_db=info,tower_http=info")),
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                    EnvFilter::new("studio=info,studio_db=info,tower_http=info")
+                }),
+            ),
+        )
+        .with(
+            studio::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .init();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -133,7 +140,7 @@ async fn backfill() -> anyhow::Result<()> {
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     studio_identity::sandbox_access::require()?;
-    studio::github::require()?;
+    studio::github::start(config.origin())?;
     studio::team_work::capacity::require()?;
     let mode = match std::env::var("STUDIO_MIGRATE") {
         Ok(value) => value.parse()?,
@@ -156,6 +163,8 @@ async fn serve() -> anyhow::Result<()> {
         config: config.clone(),
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
+    let platform_telemetry = studio::platform_telemetry::start(pool.clone());
+    let telemetry_project = studio::telemetry::start_installation_project(state.clone());
     let team_state = state.clone();
     let team_dispatch = tokio::spawn(async move {
         loop {
@@ -234,8 +243,12 @@ async fn serve() -> anyhow::Result<()> {
     // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(studio::source::converge_policies(state.clone()));
+    // Members who accepted an email invitation before recovery verified addresses can
+    // still hold an unverified one, which Our Git refuses; verify them once.
+    let member_emails = tokio::spawn(studio::auth::email_verification::heal_at_startup(
+        state.clone(),
+    ));
     let update_poller = studio::system_updates::start_poller();
-    let platform_telemetry = studio::platform_telemetry::start(pool);
     let shutdown = shutdown()?;
     let listener = bind_listener(config.bind)?;
     tracing::info!(address = %config.bind, installation = %config.installation, "Studio listening");
@@ -246,9 +259,15 @@ async fn serve() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown)
     .await?;
     if let Some(exporter) = platform_telemetry {
+        if let Err(error) = studio::platform_telemetry::flush(&pool).await {
+            tracing::warn!(%error, "Final telemetry flush unavailable");
+        }
         exporter.abort();
     }
     team_dispatch.abort();
+    if let Some(task) = telemetry_project {
+        task.abort();
+    }
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();
@@ -264,6 +283,7 @@ async fn serve() -> anyhow::Result<()> {
     vocabulary_watch.abort();
     continuation_links.abort();
     our_git_policies.abort();
+    member_emails.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

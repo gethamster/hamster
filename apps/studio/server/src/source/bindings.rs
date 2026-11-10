@@ -317,9 +317,7 @@ pub(crate) async fn thread_source(
     } else {
         None
     };
-    if let Some(id) = checkout_id
-        && !recorded(&mut tx, thread).await?.1.contains_key(id)
-    {
+    if let Some(id) = checkout_id {
         let selected = available(state, &mut tx, context, project)
             .await?
             .into_iter()
@@ -457,6 +455,55 @@ pub(crate) async fn restore_sources(
         result.push(json!({"repository":binding,"directory":path(&binding,&paths)}));
     }
     Ok(json!(result))
+}
+
+/// A follow-up may restore only repositories still connected and checked out at
+/// the same paths in its own workspace, under its current readers' permissions.
+pub(crate) async fn checkpoint_directories(
+    state: &AppState,
+    tx: &mut PgConnection,
+    context: &crate::intelligence::ExecutionContext,
+    source: Uuid,
+    destination: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<String>> {
+    let (saved, saved_paths) = recorded(tx, source).await?;
+    if saved.is_empty() {
+        return Ok(vec!["app".to_owned()]);
+    }
+    let (checked_out, paths) = recorded(tx, destination).await?;
+    let current = project_selection(tx, project, context.organization_id).await?;
+    let mut directories = vec!["app".to_owned()];
+    for repository in saved {
+        let live = current
+            .iter()
+            .find(|r| same_repository(r, &repository))
+            .ok_or(AppError::Forbidden)?;
+        for actor in context.audience.iter().copied().chain([context.actor_id]) {
+            require_repository_access_in(
+                state,
+                tx,
+                actor,
+                context.organization_id,
+                project,
+                live,
+                "git_read",
+            )
+            .await?;
+        }
+        let directory = path(&repository, &saved_paths);
+        if !checked_out
+            .iter()
+            .any(|r| same_repository(r, &repository) && path(r, &paths) == directory)
+        {
+            return Err(AppError::Conflict(format!(
+                "Check out repository {} before restoring this checkpoint.",
+                repository.repository_id
+            )));
+        }
+        directories.push(format!("repos/{directory}"));
+    }
+    Ok(directories)
 }
 
 pub(super) async fn allowed_to_attach(

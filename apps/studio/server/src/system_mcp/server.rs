@@ -8,7 +8,7 @@ use crate::{
     agent_access::{self, Host},
     error::AppError,
     integrations::external_agents,
-    knowledge_files::{self, acceptance},
+    knowledge_files::acceptance,
 };
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
@@ -69,6 +69,45 @@ fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
     })
 }
 
+pub(super) fn invitation_handoff(
+    config: &crate::config::Config,
+    hosted: bool,
+    account_origin: Option<&str>,
+) -> Value {
+    let origin = config.origin();
+    let steps = if hosted {
+        let account = account_origin
+            .unwrap_or("the account site")
+            .trim_end_matches('/');
+        vec![
+            format!("An organization administrator opens {account}, then Settings > Team > Invite, and sends an email invitation."),
+            "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.".into(),
+            "An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.".into(),
+            format!("The teammate opens {origin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {origin}/#settings/access (Settings > Access)."),
+            "Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
+        ]
+    } else {
+        vec![
+            format!("An installation administrator opens {origin}/#settings/people, then Invitations > Invite a member > Create a new identity account."),
+            "The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.".into(),
+            "Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
+            "The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.".into(),
+            "Do not use Create an account on the login page to join this team. It creates a separate workspace.".into(),
+        ]
+    };
+    let mut handoff = serde_json::json!({
+        "mode": if hosted { "hosted" } else { "local" },
+        "message": "This connection cannot send invitations. No invitation was sent.",
+        "agentInstruction": "Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.",
+        "steps": steps,
+    });
+    if hosted && account_origin.is_none() {
+        handoff["accountSiteNote"] =
+            serde_json::json!("This instance has not supplied the account site's address.");
+    }
+    handoff
+}
+
 impl SystemMcp {
     /// This request's connection's host, when it gets the MCP Apps cards.
     async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> Option<Host> {
@@ -124,15 +163,28 @@ impl SystemMcp {
         let token = context.meta.get_progress_token();
         let wait = hold(fixed, token.is_some());
         let peer = context.peer.clone();
+        let observation = super::telemetry::Trace::from_context(context);
         let report = |elapsed: Duration, activity: Option<String>| {
-            let (token, peer) = (token.clone(), peer.clone());
+            let (token, peer, observation) = (token.clone(), peer.clone(), observation.clone());
             async move {
                 if let Some(token) = token {
                     let message = activity.unwrap_or_else(|| "Chief is working.".to_owned());
                     let progress = ProgressNotificationParam::new(token, elapsed.as_secs_f64())
                         .with_message(message);
+                    let started = std::time::Instant::now();
                     if let Err(error) = peer.notify_progress(progress).await {
+                        if let Some(trace) = &observation {
+                            trace.failure(
+                                "cancelled",
+                                "transport",
+                                "progress_delivery",
+                                "MCP progress notification could not be delivered",
+                            );
+                        }
                         tracing::debug!(%error, "System MCP progress notification not sent");
+                    }
+                    if let Some(trace) = observation {
+                        trace.duration("mcp.progress_delivery.duration_ms", started.elapsed());
                     }
                 }
             }
@@ -250,6 +302,44 @@ impl SystemMcp {
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
         Ok(match tools::route(verb, arguments) {
+            Err(mut refused)
+                if refused["structuredContent"]["error"]["code"] == "method_not_allowed"
+                    && refused["structuredContent"]["error"]["ontology"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("## invitations\n")) =>
+            {
+                match self.invitations() {
+                    Ok(handoff) => {
+                        let mut structured = refused["structuredContent"].take();
+                        structured["error"]["message"] = handoff["message"].clone();
+                        let mut recovery = String::from("Read invitations.");
+                        for text in [&handoff["message"], &handoff["agentInstruction"]]
+                            .into_iter()
+                            .chain(handoff["steps"].as_array().into_iter().flatten())
+                            .chain(handoff.get("accountSiteNote"))
+                            .filter_map(Value::as_str)
+                        {
+                            recovery.push('\n');
+                            recovery.push_str(text);
+                        }
+                        structured["error"]["recovery"] = Value::String(recovery);
+                        structured["error"]["handoff"] = handoff;
+                        tools::result(structured, true)
+                    }
+                    Err(error) => {
+                        let (status, message) = tools::failure(error);
+                        tools::result(
+                            tools::error(
+                                tools::code(status),
+                                status,
+                                &message,
+                                "Ask the instance administrator to check the identity configuration.",
+                            ),
+                            true,
+                        )
+                    }
+                }
+            }
             Err(refused) => refused,
             Ok(tools::Resolved::Ontology) => {
                 // The ontology names no document types; the team's own come from what it has
@@ -284,8 +374,42 @@ impl SystemMcp {
                 }
                 result
             }
+            Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
+                tools::outcome(&call, self.invitations())
+            }
             Ok(tools::Resolved::Call(call)) if call.operation() == tools::DECIDE_OPERATION => {
-                tools::outcome(&call, self.decide_on_request(&call, access).await?)
+                let outcome = self.decide_on_request(&call, access).await?;
+                match tools::settle(&call, outcome) {
+                    Ok(receipt) => tools::result(receipt, false),
+                    Err(mut refused) => {
+                        if refused["error"]["code"] == "conflict" {
+                            let id = &call.arguments["id"];
+                            refused["error"]["documentId"] = id.clone();
+                            refused["error"]["readWith"] = serde_json::json!({
+                                "tool": "read", "arguments": {"path": format!("knowledge/{}", id.as_str().unwrap_or_default())}
+                            });
+                            // Read through the same guarded boundary as a normal MCP read;
+                            // a conflict never grants access to additional knowledge.
+                            if let Ok(guard) =
+                                agent_access::operation_guard(&self.state, access.grant.id).await
+                            {
+                                if let Ok(current) = external_agents::perform(
+                                    &self.state,
+                                    guard,
+                                    &access.grant,
+                                    "knowledge.get",
+                                    &serde_json::json!({"id": id}),
+                                )
+                                .await
+                                {
+                                    refused["error"]["current"] = current;
+                                    refused["error"]["untrusted"] = serde_json::json!(["current"]);
+                                }
+                            }
+                        }
+                        tools::result(refused, true)
+                    }
+                }
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
@@ -299,6 +423,18 @@ impl SystemMcp {
                 .contains(&call.operation()) =>
             {
                 tools::outcome(&call, self.project_repositories(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if [
+                    tools::CHANGES_LIST,
+                    tools::CHANGES_GET,
+                    tools::CHANGES_SUBMIT,
+                    tools::CHANGES_APPROVE,
+                    tools::CHANGES_REJECT,
+                ]
+                .contains(&call.operation()) =>
+            {
+                tools::outcome(&call, self.changes(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call))
                 if [
@@ -320,8 +456,39 @@ impl SystemMcp {
         })
     }
 
+    fn invitations(&self) -> Result<Value, AppError> {
+        let identity = crate::auth::identity::IdentityConfig::from_env()?;
+        let hosted = identity.as_ref().is_some_and(|identity| identity.hosted)
+            || self.state.config.federation.mode == crate::auth::federation::config::Mode::Tenant;
+        let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
+        let environment_origin = if hosted && configured_origin.is_none() {
+            studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
+        } else {
+            None
+        };
+        let account_origin = configured_origin
+            .or(environment_origin.as_deref())
+            .filter(|origin| !origin.trim().is_empty());
+        if hosted && let Some(origin) = account_origin {
+            crate::auth::federation::config::origin(
+                origin,
+                self.state.config.federation.allow_loopback,
+            )
+            .map_err(|_| {
+                AppError::Unavailable(
+                    "The account site's public address is not configured correctly.".into(),
+                )
+            })?;
+        }
+        Ok(invitation_handoff(
+            &self.state.config,
+            hosted,
+            account_origin,
+        ))
+    }
+
     /// `update knowledge/<documentId>/decision`: the decision the person asked their agent
-    /// for, at the current revision, with their own approve authority, audited as an agent
+    /// for, at the revision they reviewed, with their own approve authority, audited as an agent
     /// operation. The decision adapts to the document's standing (`acceptance::decide_tx`).
     async fn decide_on_request(
         &self,
@@ -365,9 +532,14 @@ impl SystemMcp {
         let action = acceptance::action_named(words).ok_or_else(|| {
             AppError::Invalid("Say accept, reject or retire as the first line of the body.".into())
         })?;
-        let revision = knowledge_files::head(&self.state, project)
-            .await?
-            .ok_or(AppError::NotFound)?;
+        let revision = arguments["revision"]
+            .as_str()
+            .and_then(|revision| uuid::Uuid::parse_str(revision).ok())
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Include revision=<reviewed revision> from read knowledge/<documentId>.".into(),
+                )
+            })?;
         let input = acceptance::Decide {
             file_id,
             revision,
@@ -552,6 +724,7 @@ impl SystemMcp {
                         &change_id,
                         head_sha,
                         base_sha,
+                        None,
                         operation,
                     )
                     .await?
@@ -607,6 +780,108 @@ impl SystemMcp {
                 }))
             }
         }
+    }
+
+    /// `read changes`, `read changes/<changeId>` and `update changes/<changeId>/submission`,
+    /// `/approval` and `/rejection`: the project's Source changes under the member's own Git
+    /// permissions, for the grant's project only, audited as an agent operation. Unlike the
+    /// card's `submit_change` and `approve_change`, these need no card approval: any
+    /// connection holding the member's grant may take them, at the exact head it names.
+    async fn changes(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = self.changes_now(call, access).await;
+        // The row names the change, so "which connection moved this change" is answered by
+        // the record and not by matching the member and the time: the id and head the call
+        // named, the Source operation its key derives (a submission's or rejection's own id,
+        // a pull request's review operation) and, once it succeeded, the change it left (a
+        // thread's change becomes `submission:<id>`).
+        let mut subject = serde_json::Map::new();
+        for name in ["changeId", "headSha", "baseSha"] {
+            if let Some(value) = call.arguments[name].as_str() {
+                subject.insert(name.to_owned(), serde_json::json!(value));
+            }
+        }
+        if let Some(key) = call.arguments["operationId"].as_str() {
+            let operation = tools::change_operation(call.operation(), &access.grant, key);
+            subject.insert("sourceOperationId".to_owned(), serde_json::json!(operation));
+        }
+        if let Some(left) = outcome.as_ref().ok().and_then(|done| done.get("changeId")) {
+            subject.insert("resultChangeId".to_owned(), left.clone());
+        }
+        let recorded = agent_access::audit_operation_on(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            subject,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        })
+    }
+
+    async fn changes_now(&self, call: &tools::Call, access: &Access) -> Result<Value, AppError> {
+        let (grant, origin) = (&access.grant, self.state.config.origin());
+        let text = |name: &str| call.arguments[name].as_str().map(str::to_owned);
+        let linked = |change: &mut Value, id: &str| {
+            change["studioUrl"] = serde_json::json!(links::change(origin, grant.project_id, id));
+        };
+        if call.operation() == tools::CHANGES_LIST {
+            let mut listed = crate::source::changes_as_member(&self.state, grant).await?;
+            for change in listed["changes"].as_array_mut().into_iter().flatten() {
+                let id = change["id"].as_str().unwrap_or_default().to_owned();
+                linked(change, &id);
+            }
+            return Ok(listed);
+        }
+        let change_id = text("changeId").ok_or(AppError::NotFound)?;
+        if call.operation() == tools::CHANGES_GET {
+            let mut change =
+                crate::source::change_as_member(&self.state, grant, &change_id).await?;
+            linked(&mut change, &change_id);
+            return Ok(change);
+        }
+        let head_sha = text("headSha").ok_or(AppError::NotFound)?;
+        let operation = tools::change_operation(
+            call.operation(),
+            grant,
+            call.arguments["operationId"].as_str().unwrap_or_default(),
+        );
+        let mut receipt = match call.operation() {
+            tools::CHANGES_SUBMIT => {
+                crate::source::submit_as_member(&self.state, grant, &change_id, head_sha, operation)
+                    .await?
+            }
+            tools::CHANGES_APPROVE => {
+                crate::source::approve_as_member(
+                    &self.state,
+                    grant,
+                    &change_id,
+                    head_sha,
+                    text("baseSha"),
+                    text("mergeMethod"),
+                    operation,
+                )
+                .await?
+            }
+            _ => {
+                crate::source::reject_as_member(&self.state, grant, &change_id, head_sha, operation)
+                    .await?
+            }
+        };
+        let changed = receipt["changeId"]
+            .as_str()
+            .unwrap_or(&change_id)
+            .to_owned();
+        linked(&mut receipt, &changed);
+        Ok(receipt)
     }
 
     /// GitHub connect, a Claude, Codex or Cursor sign-in, and creating a project: the member's own
@@ -796,49 +1071,67 @@ impl ServerHandler for SystemMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let arguments = Value::Object(request.arguments.unwrap_or_default());
-        let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
-        let result = match tools::Verb::parse(&request.name) {
-            Some(verb) => {
-                let access = access(&context).ok_or_else(unavailable)?;
-                self.path(verb, &arguments, access, &context).await?
-            }
-            None if request.name == feedback::NAME => {
-                let access = access(&context).ok_or_else(unavailable)?;
-                self.feedback(&arguments, access, &context).await?
-            }
-            None if request.name == mcp_apps::DECIDE => {
-                let access = access(&context).ok_or_else(unknown)?;
-                match self.gate(access, mcp_apps::decides, &request.name).await {
-                    Ok(_) => self.decide(&arguments, access).await?,
-                    Err(refusal) => refusal?,
+        let dispatch_started = std::time::Instant::now();
+        let observation = super::telemetry::Trace::from_context(&context);
+        let future = async {
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            let unknown = || ErrorData::invalid_params(tools::unknown_tool(&request.name), None);
+            let result = match tools::Verb::parse(&request.name) {
+                Some(verb) => {
+                    let access = access(&context).ok_or_else(unavailable)?;
+                    self.path(verb, &arguments, access, &context).await?
                 }
-            }
-            None => {
-                let access = access(&context).ok_or_else(unknown)?;
-                if let Some(action) = mcp_apps::ChangeAction::parse(&request.name) {
+                None if request.name == feedback::NAME => {
+                    let access = access(&context).ok_or_else(unavailable)?;
+                    self.feedback(&arguments, access, &context).await?
+                }
+                None if request.name == mcp_apps::DECIDE => {
+                    let access = access(&context).ok_or_else(unknown)?;
                     match self.gate(access, mcp_apps::decides, &request.name).await {
-                        Ok(_) => self.change(action, &arguments, access).await?,
-                        Err(refusal) => refusal?,
-                    }
-                } else {
-                    let card = mcp_apps::Card::parse(&request.name).ok_or_else(unknown)?;
-                    match self.gate(access, mcp_apps::cards, &request.name).await {
-                        Ok(host) => self.card(card, &host, &arguments, access, &context).await?,
+                        Ok(_) => self.decide(&arguments, access).await?,
                         Err(refusal) => refusal?,
                     }
                 }
+                None => {
+                    let access = access(&context).ok_or_else(unknown)?;
+                    if let Some(action) = mcp_apps::ChangeAction::parse(&request.name) {
+                        match self.gate(access, mcp_apps::decides, &request.name).await {
+                            Ok(_) => self.change(action, &arguments, access).await?,
+                            Err(refusal) => refusal?,
+                        }
+                    } else {
+                        let card = mcp_apps::Card::parse(&request.name).ok_or_else(unknown)?;
+                        match self.gate(access, mcp_apps::cards, &request.name).await {
+                            Ok(host) => {
+                                self.card(card, &host, &arguments, access, &context).await?
+                            }
+                            Err(refusal) => refusal?,
+                        }
+                    }
+                }
+            };
+            if let Some(trace) = &observation {
+                trace.result(&result);
             }
+            let modern = context
+                .protocol_version()
+                .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
+            let result = tools::for_era(result, modern);
+            let result: CallToolResult = serde_json::from_value(result).map_err(|error| {
+                tracing::error!(%error, "System MCP tool result did not serialize");
+                ErrorData::internal_error("The server could not complete this tool call.", None)
+            })?;
+            Ok(result.into())
         };
-        let modern = context
-            .protocol_version()
-            .is_some_and(|version| version.as_str() >= ANY_STRUCTURED_CONTENT);
-        let result = tools::for_era(result, modern);
-        let result: CallToolResult = serde_json::from_value(result).map_err(|error| {
-            tracing::error!(%error, "System MCP tool result did not serialize");
-            ErrorData::internal_error("The server could not complete this tool call.", None)
-        })?;
-        Ok(result.into())
+        let result = if let Some(trace) = &observation {
+            trace.scope(future).await
+        } else {
+            future.await
+        };
+        if let Some(trace) = observation {
+            trace.duration("mcp.dispatch.duration_ms", dispatch_started.elapsed());
+        }
+        result
     }
 
     async fn list_resources(

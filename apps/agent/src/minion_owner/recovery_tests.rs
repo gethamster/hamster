@@ -46,6 +46,7 @@ struct Scripted {
     /// Deletion is refused, as when a driver operation is still pending.
     delete_fails: Mutex<bool>,
     delete_pending: Mutex<bool>,
+    delete_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     delete_transport_fails: Mutex<bool>,
     delete_rejected: Mutex<bool>,
     delete_requests: Mutex<Vec<String>>,
@@ -60,6 +61,7 @@ struct Scripted {
     exec_refused: Mutex<bool>,
     transfer_fails: Mutex<bool>,
     restore_definitions_fails: Mutex<bool>,
+    docker_cli_missing: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
     /// The `binding.json` the entry moved into `current/` and the agent serves.
@@ -68,6 +70,9 @@ struct Scripted {
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
     start_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// The gateway refuses to start a sandbox in Error until it is stopped, as
+    /// after its container exited outside a failed main process.
+    error_needs_stop: Mutex<bool>,
 }
 
 impl Scripted {
@@ -132,6 +137,13 @@ impl Placement for Scripted {
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
+        }
+        if command
+            .get(2)
+            .is_some_and(|script| script.contains("system-sandbox/contract"))
+        {
+            // An image that still carries its own agent: nothing to deliver.
+            return Ok(b"\n\n".to_vec());
         }
         Ok(b"openshell-kata-workspace/1\n".to_vec())
     }
@@ -241,6 +253,17 @@ impl Placement for Scripted {
         if let Some(gate) = gate {
             gate.notified().await;
         }
+        let failed =
+            self.sandboxes.lock().unwrap().get(name) == Some(&(id.to_owned(), Phase::Failed));
+        if failed && *self.error_needs_stop.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(
+                    "sandbox must be Stopped, Suspended, Completed, or a failed main-process \
+                     Error to start (current phase: Error); stop the sandbox before retrying start",
+                ),
+            ));
+        }
         if *self.start_fails.lock().unwrap() {
             self.set(name, id, Phase::Failed)?;
             if *self.start_fails_unanswered.lock().unwrap() {
@@ -307,6 +330,10 @@ impl Placement for Scripted {
             .lock()
             .unwrap()
             .push(request_id.to_owned());
+        let gate = self.delete_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if *self.delete_transport_fails.lock().unwrap() {
             self.log(format!("delete {name}"));
             bail!("OpenShell request timed out");
@@ -332,6 +359,11 @@ impl Placement for Scripted {
         command: Vec<String>,
         stdin: Vec<u8>,
     ) -> Result<()> {
+        ensure!(
+            command.first().map(String::as_str) != Some("docker")
+                || !*self.docker_cli_missing.lock().unwrap(),
+            "docker: command not found"
+        );
         if command
             .get(4)
             .is_some_and(|value| value.starts_with("/tmp/system-image-"))
@@ -480,6 +512,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
     let policy = system_sandbox_placement_policy::SandboxPolicy::parse("version: 1\n").unwrap();
     Config {
         workspace_image_revision: None,
+        sandbox_agent: None,
         retain_replaced_workspaces: false,
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
@@ -667,6 +700,11 @@ async fn a_planned_stop_is_left_alone() {
 #[tokio::test]
 async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
     let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tm-old".into(), ("sandbox-old".into(), Phase::Stopped));
     h.owner
         .store
         .update(THREAD, |record| {
@@ -699,6 +737,28 @@ async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
     assert!(
         h.placement.calls().is_empty(),
         "unchanged providers stay put"
+    );
+    // A deleted retained allocation must not block the current one. A reused
+    // name belongs to a different allocation and must not be modified either.
+    for replacement in [None, Some(("different-id".into(), Phase::Stopped))] {
+        h.placement.sandboxes.lock().unwrap().remove("tm-old");
+        if let Some(replacement) = replacement {
+            h.placement
+                .sandboxes
+                .lock()
+                .unwrap()
+                .insert("tm-old".into(), replacement);
+        }
+        h.placement.calls.lock().unwrap().clear();
+        h.owner.released_stopped_providers.clear();
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(h.placement.calls(), vec!["release tm-thread1 []"]);
+    }
+    *h.placement.unreachable.lock().unwrap() = true;
+    h.owner.released_stopped_providers.clear();
+    assert!(
+        h.owner.converge(&env).await.is_err(),
+        "unknown presence remains retryable"
     );
 }
 
@@ -1320,6 +1380,50 @@ fn active_workspace() -> Value {
 }
 
 #[tokio::test]
+async fn a_running_workspace_moves_to_the_installed_agent_only_once_quiet() {
+    let installed = "b".repeat(64);
+    for (booted, quiet, upgrades) in [
+        ("a".repeat(64), Some(299), false),
+        ("a".repeat(64), None, false),
+        (installed.clone(), Some(3600), false),
+        ("a".repeat(64), Some(300), true),
+    ] {
+        let mut h =
+            Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+        h.owner.config.sandbox_agent = Some(super::delivery::SandboxAgent::fixture(&installed));
+        let key = workspace_key("project-1");
+        let mut record = h.owner.store.get(THREAD).unwrap().clone();
+        record.kind = Some("workspace".into());
+        record.name = "tw-project1".into();
+        record.generation = Some(3);
+        record.agent_digest = Some(booted.clone());
+        let prior = h.placement.sandboxes.lock().unwrap().remove(NAME).unwrap();
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .insert(record.name.clone(), prior);
+        h.owner.store.remove(THREAD).unwrap();
+        h.owner.store.put(&key, record).unwrap();
+        let mut env = active_workspace();
+        env["quietSeconds"] = json!(quiet);
+        h.owner.converge(&env).await.unwrap();
+        let lost = h.sent("workspace_lost").await;
+        assert_eq!(
+            lost.len(),
+            usize::from(upgrades),
+            "{booted:.4} quiet {quiet:?}"
+        );
+        if upgrades {
+            assert_eq!(
+                lost[0]["reason"],
+                "installed agent changed while the workspace was quiet"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_gone_or_failed_workspace_is_reported_lost_although_its_commands_fail() {
     for (phase, reason) in [
         (None, "provider confirmed the sandbox is missing"),
@@ -1457,6 +1561,7 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
     use crate::openshell::runtime::Runtime;
     for runtime in [Runtime::Standard, Runtime::Docker] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        *h.placement.docker_cli_missing.lock().unwrap() = true;
         let key = standard_workspace(&mut h);
         h.owner
             .store
@@ -1508,6 +1613,81 @@ async fn workspace_image_transfer_retries_before_committing_for_both_runtimes() 
             1
         );
     }
+}
+
+#[tokio::test]
+async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let key = standard_workspace(&mut h);
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    let work = json!({"kind":"workspace","projectId":"project-1", "organizationId":"org-1","generation":3});
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    let first = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(first.name, "tw-project1");
+    assert_eq!(
+        first.promotion.as_ref().unwrap().target_name,
+        "tw-project1-4"
+    );
+    h.owner.config.workspace_image_revision = Some("image-3".into());
+    // Without the retained source, the destination could be the only remaining copy.
+    let source = h
+        .placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .remove("tw-project1")
+        .unwrap();
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1-4")
+    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tw-project1".into(), source);
+    *h.placement.transfer_fails.lock().unwrap() = false;
+    // Reproduce a cleanup acknowledged on the previous owner's pass.
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            record.pending_deletion = Some(state::PendingDeletion {
+                name: "tw-project1-4".into(),
+                sandbox_id: "tw-project1-4-id".into(),
+                request_id: "earlier-target-cleanup".into(),
+                acknowledged: true,
+            });
+            record
+        })
+        .unwrap();
+    // The first pass retargets; the next refuses activation after the new target commits.
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    let current = h.owner.store.get(&key).unwrap();
+    assert_eq!(current.name, "tw-project1-5");
+    assert_eq!(current.workspace_image_revision.as_deref(), Some("image-3"));
+    assert!(current.promotion.is_none());
+    assert!(current.pending_deletion.is_none());
+    let retained: Record = serde_json::from_value(current.replaced[0].clone()).unwrap();
+    assert!(retained.pending_deletion.is_none());
+    assert_eq!(current.replaced.len(), 1);
+    assert!(
+        !h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1-4")
+    );
+    let requests = h.placement.create_requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_ne!(requests[0], requests[1]);
 }
 
 #[tokio::test]
@@ -2104,6 +2284,58 @@ async fn deleting_cleanup_replays_transport_failure_but_not_a_received_rejection
     let requests = h.placement.delete_requests.lock().unwrap();
     assert_eq!(requests[1], requests[2]);
     assert_ne!(requests[2], requests[3]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_cleanup_yields_without_replaying_or_forgetting_the_request() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let (name, id) = promotion_target(&mut h);
+    let authority = h.owner.authority(THREAD).unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *h.placement.delete_gate.lock().unwrap() = Some(gate.clone());
+    for _ in 0..2 {
+        let error = h
+            .owner
+            .delete_before_reallocation(THREAD, &authority, &name, &id)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("still in flight"));
+        assert!(
+            h.owner
+                .store
+                .get(THREAD)
+                .unwrap()
+                .pending_deletion
+                .is_some()
+        );
+    }
+    assert_eq!(h.placement.delete_requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .promotion
+            .as_ref()
+            .unwrap()
+            .target_name,
+        name
+    );
+    gate.notify_one();
+    h.owner
+        .delete_before_reallocation(THREAD, &authority, &name, &id)
+        .await
+        .unwrap();
+    assert!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .pending_deletion
+            .is_none()
+    );
+    assert!(h.owner.deletions.is_empty());
+    assert_eq!(h.placement.delete_requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -2880,6 +3112,83 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
 }
 
 #[tokio::test]
+async fn a_starting_workspace_keeps_its_runtime_when_a_driver_operation_is_pending() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let retained = h.owner.store.get(&key).unwrap().clone();
+    let result = h
+        .owner
+        .replaceable(
+            &key,
+            anyhow::anyhow!(
+                "previous driver operation is still pending; retry and deletion are blocked"
+            ),
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "an unsettled start does not authorize replacement"
+    );
+    assert_eq!(h.owner.store.get(&key).unwrap(), &retained);
+    assert!(h.placement.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_workspace_in_an_error_that_refuses_start_is_stopped_and_started_in_place() {
+    // The container exited, so the gateway refuses a start until the sandbox stops.
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    standard_workspace(&mut h);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    let work = json!({"projectId":"project-1", "organizationId":"org-1", "generation":3});
+    h.owner.provision_workspace(&work).await.unwrap();
+    // This fixture refuses activation, after the sandbox is running again.
+    let _ = complete_workspace_steps(&mut h, &work).await;
+    assert_eq!(
+        h.placement.calls(),
+        ["start tw-project1", "stop tw-project1", "start tw-project1"]
+    );
+    assert_eq!(
+        h.placement.sandboxes.lock().unwrap()["tw-project1"],
+        (SANDBOX.to_owned(), Phase::Ready)
+    );
+    assert_eq!(
+        h.owner.store.get(&workspace_key("project-1")).unwrap().name,
+        "tw-project1"
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_from_a_source_in_error_stops_it_and_moves_to_the_ready_target() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.workspace_image_revision = Some("image-2".into());
+    let work = json!({"kind":"workspace","projectId":"project-1",
+        "organizationId":"org-1","generation":3});
+    // This fixture refuses activation, after the fully transferred target is committed.
+    assert!(h.owner.provision_workspace(&work).await.is_err());
+    let current = h.owner.store.get(&key).unwrap();
+    assert_eq!(current.name, "tw-project1-4");
+    assert!(current.promotion.is_none());
+    assert_eq!(current.workspace_image_revision.as_deref(), Some("image-2"));
+    let calls = h.placement.calls();
+    let stop = calls
+        .iter()
+        .position(|call| call == "stop tw-project1")
+        .unwrap();
+    assert_eq!(
+        &calls[stop - 1..=stop + 1],
+        ["start tw-project1", "stop tw-project1", "start tw-project1"]
+    );
+    assert!(
+        calls.contains(&"transfer tw-project1 tw-project1-4".to_owned()),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_blocked_workspace_stop_does_not_delay_another_workspace_recovery() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
     standard_workspace(&mut h);
@@ -3129,4 +3438,58 @@ async fn a_changed_generation_cannot_activate_after_its_inflight_start() {
     assert_eq!(h.placement.calls(), ["start tw-project1"]);
     assert!(h.sent("workspace_activate").await.is_empty());
     assert_eq!(h.owner.store.get(&key).unwrap().generation, Some(3));
+}
+
+#[tokio::test]
+async fn prior_allocation_cleanup_requires_confirmed_absence() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.pending_deletion = Some(state::PendingDeletion {
+                name: "tm-thread1-old".into(),
+                sandbox_id: "old-sandbox".into(),
+                request_id: "original-cleanup".into(),
+                acknowledged: true,
+            });
+            record
+        })
+        .unwrap();
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tm-thread1-old".into(),
+        ("old-sandbox".into(), Phase::Deleting),
+    );
+    assert!(h.owner.reconcile_prior_cleanup(THREAD).await.is_err());
+    assert!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .pending_deletion
+            .is_some()
+    );
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .remove("tm-thread1-old");
+    *h.placement.unreachable.lock().unwrap() = true;
+    assert!(h.owner.reconcile_prior_cleanup(THREAD).await.is_err());
+    assert!(
+        h.owner
+            .store
+            .get(THREAD)
+            .unwrap()
+            .pending_deletion
+            .is_some()
+    );
+    *h.placement.unreachable.lock().unwrap() = false;
+    h.owner.reconcile_prior_cleanup(THREAD).await.unwrap();
+    let record = h.owner.store.get(THREAD).unwrap();
+    assert!(record.pending_deletion.is_none());
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    assert!(
+        h.placement.calls().is_empty(),
+        "must not delete the current allocation"
+    );
 }

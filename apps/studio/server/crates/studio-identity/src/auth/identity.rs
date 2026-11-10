@@ -15,8 +15,7 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 });
 
 /// What a person signing in is told when Zitadel could not complete it for now.
-const SIGN_IN_TRY_AGAIN: &str =
-    "The identity service could not complete sign-in. Please try again.";
+const SIGN_IN_TRY_AGAIN: &str = "Sign-in did not finish. Try again in a few minutes.";
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -90,6 +89,18 @@ pub async fn installation_admin(
 ) -> AppResult<bool> {
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
     Ok(allowed)
+}
+/// Refuse a session that did not sign in within the last five minutes, as
+/// changing identity security or the installation's GitHub App requires.
+pub async fn require_recent_authentication(
+    pool: &sqlx::PgPool,
+    user: &CurrentUser,
+) -> AppResult<()> {
+    let recent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2 AND authentication_time>now()-interval '5 minutes')").bind(user.session_id).bind(user.user_id).fetch_one(pool).await?;
+    if !recent {
+        return Err(AppError::ReauthenticationRequired);
+    }
+    Ok(())
 }
 pub(super) fn validate_origin(value: &str, private: bool) -> AppResult<()> {
     let u =
@@ -173,7 +184,11 @@ impl ZitadelClient {
             config,
             client: HTTP
                 .as_ref()
-                .map_err(|_| AppError::Unavailable("Identity transport unavailable.".into()))?
+                .map_err(|_| {
+                    AppError::Unavailable(
+                        "Sign-in is unavailable. Try again in a few minutes.".into(),
+                    )
+                })?
                 .clone(),
         })
     }
@@ -188,9 +203,10 @@ impl ZitadelClient {
                 OnceLock::new();
             let key = tokio::fs::read_to_string(path)
                 .await
-                .map_err(|_| AppError::Unavailable("Identity signing key unavailable.".into()))?;
-            let key: Value = serde_json::from_str(&key)
-                .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?;
+                .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
+            let key: Value = serde_json::from_str(&key).map_err(|_| {
+                AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into())
+            })?;
             let user = value_string(&key, "/userId")?;
             let kid = value_string(&key, "/keyId")?;
             let cache_key = format!(
@@ -213,9 +229,13 @@ impl ZitadelClient {
                 &header,
                 &json!({"iss":user,"sub":user,"aud":self.config.issuer,"iat":now,"exp":now+60}),
                 &jsonwebtoken::EncodingKey::from_rsa_pem(value_string(&key, "/key")?.as_bytes())
-                    .map_err(|_| AppError::Unavailable("Invalid identity signing key.".into()))?,
+                    .map_err(|_| {
+                        AppError::Unavailable(
+                            "Sign-in is unavailable. Try again in a few minutes.".into(),
+                        )
+                    })?,
             )
-            .map_err(|_| AppError::Unavailable("Identity signing failed.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
             let issuer =
                 url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
             let scope = match audience {
@@ -292,10 +312,12 @@ impl ZitadelClient {
         }
         let t = tokio::fs::read_to_string(&self.config.service_token_file)
             .await
-            .map_err(|_| AppError::Unavailable("Identity credential unavailable.".into()))?;
+            .map_err(|_| AppError::Unavailable("Sign-in is not set up correctly. Ask an administrator to check the identity service.".into()))?;
         let t = t.trim();
         if t.len() < 20 || t.bytes().any(|b| b.is_ascii_whitespace()) {
-            return Err(AppError::Unavailable("Identity credential invalid.".into()));
+            return Err(AppError::Unavailable(
+                "Sign-in is unavailable. Try again in a few minutes.".into(),
+            ));
         }
         Ok(t.into())
     }
@@ -483,7 +505,9 @@ impl ZitadelClient {
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
-            return Err(AppError::Invalid("Invalid identity resource.".into()));
+            return Err(AppError::Invalid(
+                "Studio cannot read this sign-in request. Start sign-in again.".into(),
+            ));
         }
         let issuer = url::Url::parse(&self.config.issuer).map_err(|_| AppError::Unauthorized)?;
         let mut req = self
@@ -501,20 +525,17 @@ impl ZitadelClient {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let mut r = req
-            .send()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity service is unavailable.".into()))?;
+        let mut r = req.send().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })?;
         let status = r.status();
         let mut bytes = Vec::new();
-        while let Some(chunk) = r
-            .chunk()
-            .await
-            .map_err(|_| AppError::Unavailable("Identity response unavailable.".into()))?
-        {
+        while let Some(chunk) = r.chunk().await.map_err(|_| {
+            AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+        })? {
             if bytes.len() + chunk.len() > 524288 {
                 return Err(AppError::Unavailable(
-                    "Identity response exceeds limit.".into(),
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -564,14 +585,17 @@ impl ZitadelClient {
                         "Identity request was rejected. Check the supplied information.".into()
                     }
                 }),
-                _ => AppError::Unavailable("Identity service is unavailable.".into()),
+                _ => AppError::Unavailable(
+                    "Sign-in is unavailable. Try again in a few minutes.".into(),
+                ),
             });
         }
         if bytes.is_empty() {
             Ok(json!({}))
         } else {
-            serde_json::from_slice(&bytes)
-                .map_err(|_| AppError::Unavailable("Invalid identity response.".into()))
+            serde_json::from_slice(&bytes).map_err(|_| {
+                AppError::Unavailable("Sign-in is unavailable. Try again in a few minutes.".into())
+            })
         }
     }
     pub async fn verify_jwt(&self, token: &str, audience: &str) -> AppResult<Value> {
@@ -886,7 +910,9 @@ pub fn segment(s: &str) -> AppResult<String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
     {
-        Err(AppError::Invalid("Invalid identity identifier.".into()))
+        Err(AppError::Invalid(
+            "Studio cannot read this sign-in request. Start sign-in again.".into(),
+        ))
     } else {
         Ok(s.into())
     }
@@ -986,7 +1012,9 @@ async fn password_login(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     if i.login_name.len() > 320 || i.password.len() > 1024 {
-        return Err(AppError::Invalid("Credentials exceed limits.".into()));
+        return Err(AppError::Invalid(
+            "The email or password is too long. Enter a shorter one.".into(),
+        ));
     }
     let z = ZitadelClient::for_state(&s)?;
     let v = z
@@ -2030,6 +2058,26 @@ struct RecoveryFinish {
     login_token: String,
     email_code: Option<String>,
 }
+/// A completed recovery proves the member's address, as an invitation does: its reset code
+/// was emailed there or issued by an identity administrator. An invitation link carries its
+/// own email code; a recovery link does not, and an invitation's email code can expire before
+/// its reset code is used. Either way the address is verified with a code issued now, since
+/// an unverified address is refused by services that require one (Our Git).
+async fn verify_recovered_email(
+    z: &ZitadelClient,
+    id: &str,
+    email_code: Option<String>,
+) -> AppResult<()> {
+    if let Some(code) = email_code
+        && super::email_verification::verify_code(z, id, &code)
+            .await
+            .is_ok()
+    {
+        return Ok(());
+    }
+    super::email_verification::verify_with_issued_code(z, id).await?;
+    Ok(())
+}
 async fn recovery_finish(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -2039,14 +2087,7 @@ async fn recovery_finish(
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
     z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
-    if let Some(code) = i.email_code {
-        z.request(
-            HttpMethod::POST,
-            &format!("/v2/users/{id}/email/verify"),
-            Some(json!({"verificationCode":code})),
-        )
-        .await?;
-    }
+    verify_recovered_email(&z, &id, i.email_code).await?;
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":"3600s"}))).await?;
     let result = complete(
         &s,
@@ -2608,5 +2649,106 @@ mod creation_tests {
                 Err(AppError::Unauthorized)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod recovery_email_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    /// A Zitadel holding one member whose email is VERIFIED; it records each user call.
+    async fn member(
+        verified: bool,
+    ) -> (
+        ZitadelClient,
+        Arc<Mutex<Vec<String>>>,
+        tempfile::NamedTempFile,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let app = axum::Router::new().fallback(move |method: axum::http::Method, uri: axum::http::Uri, body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(format!("{method} {} {body}", uri.path()));
+                match (method.as_str(), uri.path()) {
+                    ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})).into_response(),
+                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
+                    ("POST", "/v2/users/member/email/verify") if body.contains("expired") => (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is expired"}))).into_response(),
+                    _ => Json(json!({})).into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut credential = tempfile::NamedTempFile::new().unwrap();
+        writeln!(credential, "disposable-mock-token-no-provider-authority").unwrap();
+        let z = ZitadelClient::new(IdentityConfig {
+            api_url: format!("http://{address}"),
+            issuer: format!("http://{address}"),
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "fixture".into(),
+            client_secret_file: None,
+            org_id: "fixture".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })
+        .unwrap();
+        (z, calls, credential)
+    }
+
+    #[tokio::test]
+    async fn a_recovery_verifies_an_unverified_email_with_a_fresh_code() {
+        let (z, calls, _credential) = member(false).await;
+        verify_recovered_email(&z, "member", None).await.unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[1].starts_with("POST /v2/users/member/email/resend")
+                && calls[1].contains("returnCode")
+        );
+        assert!(
+            calls[2].starts_with("POST /v2/users/member/email/verify")
+                && calls[2].contains("issued-email-code")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_verified_email_is_left_alone_and_an_invitation_uses_its_own_code() {
+        let (z, calls, _credential) = member(true).await;
+        verify_recovered_email(&z, "member", None).await.unwrap();
+        assert_eq!(
+            calls.lock().unwrap().clone(),
+            vec!["GET /v2/users/member ".to_string()]
+        );
+        calls.lock().unwrap().clear();
+        verify_recovered_email(&z, "member", Some("invitation-email-code".into()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].starts_with("POST /v2/users/member/email/verify")
+                && calls[0].contains("invitation-email-code")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expired_invitation_email_code_falls_back_to_a_fresh_code() {
+        let (z, calls, _credential) = member(false).await;
+        verify_recovered_email(&z, "member", Some("expired-invitation-code".into()))
+            .await
+            .unwrap();
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4);
+        assert!(
+            calls[3].starts_with("POST /v2/users/member/email/verify")
+                && calls[3].contains("issued-email-code")
+        );
     }
 }

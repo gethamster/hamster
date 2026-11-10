@@ -47,11 +47,28 @@ holds every message from `suspend_requested` until then. Each wake activates the
 next System generation; System refuses stale or concurrent activations, and the
 owner holds an exclusive lock on its runtime so a second owner cannot start.
 
-After each provider start the owner uploads the generation's boot: `binding.json`
-first, the ready marker (the generation) last. The sandbox entry
-(`thread-minion/entry.sh`) consumes a boot once the two agree. A boot that already
-agrees when the entry starts is an earlier generation's upload that no entry
-consumed, so the entry discards it; an upload still in progress is kept. The
+After each provider start the owner first delivers the installed release's agent
+(`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
+system, toolchains and dependency caches and declare an image contract in
+`/usr/local/share/system-sandbox/contract`. The sandbox command waits for the owner
+to place the agent bundle the release packaged beside the owner
+(`<package>/sandbox/agent.tar.gz`, built by `apps/agent/scripts/sandbox_bundle.py`)
+in `/sandbox/.system-agent`, read-only, verifies every file against the bundle
+digest and the contract, and runs the delivered entry (`apps/agent/sandbox/entry.sh`).
+The bundle stays in `/sandbox` across restarts and is uploaded again only when the
+installed digest differs. A restarted or replacement sandbox therefore always runs the
+agent installed now, and a new or woken thread starts with it at once. A running thread
+keeps the agent it started with until its next start: threads are short and stop when
+settled. The always-on team workspace moves to a newly installed agent once Studio has
+seen it quiet for five minutes (`quietSeconds`, the signal idle stopping uses): the owner
+ends that generation and reboots the same sandbox in place, keeping its files and Chief's
+sessions, so no Chief turn is interrupted. The image's `/usr/local/bin/system-agent` runs
+the delivered agent as its child, so the policies' binary rules still name that path.
+
+Then the owner uploads the generation's boot: `binding.json` first, the ready marker
+(the generation) last. The entry consumes a boot once the two agree. A boot already
+in `boot/` when the sandbox starts is an earlier generation's upload that no entry
+consumed, so it is discarded before delivery; an upload still in progress is kept. The
 agent's `/internal/minion/health` route reports the binding it loaded. The owner
 reports a generation ready only when the binding the entry moved into
 `current/binding.json` is the generation's own; otherwise it clears the unconsumed
@@ -81,7 +98,7 @@ access. Each call carries the owner's token and the Studio context of the thread
 actor); access admits only the operator-pinned image and policy pairs and asks
 Studio to authorize the exact `tm-`/`tw-` name. Images and resources come from the
 `thread-minion` and `team-workspace` templates access enrolled; both images are built
-by `sandboxes/environments/Dockerfile`. Studio reaches each environment at
+by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). Studio reaches each environment at
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes replaced workspace
 environments and retires finished threads: completed ones once their previews go
@@ -192,6 +209,17 @@ unavailable rather than waking it. The lifecycle contract itself is covered by
 `team_work::minion_tests` (run with `TEST_DATABASE_URL`).
 
 ## Code checkpoints
+
+A follow-up delivery can explicitly call `restore_code_checkpoint` with a retained
+checkpoint ID after checking out its repositories. Studio reauthorizes every
+`team.code_checkpoint.read` request against the source thread, the destination's
+readers, the same project, and current repository access. Repository paths must
+match the destination's recorded checkouts. The agent verifies each part and the
+complete archive, refuses restoration while a coding session runs, and uses the
+same pristine-clone/absent-app safeguards as boot-time restoration. Inspect each
+repository's restore report: `kept_existing` means existing work was preserved,
+not that the checkpoint replaced it. Restoration does not publish, merge, accept
+guidance, or complete delivery; validate and publish through the normal tools.
 
 A thread's code survives the loss of its sandbox. After every
 `coding_session` call (at most once a minute while a session is still

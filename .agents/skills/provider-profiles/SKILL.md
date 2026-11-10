@@ -64,8 +64,13 @@ OAuth. Then:
 2. Make the environment policy (`thread-minion/policy.yaml` or
    `team-workspace/policy.yaml`) allow the same endpoints for the same binary with
    L7 inspection; injection needs TLS termination, so never `tls: skip` there.
-3. Import the profile into each tenant workspace as an operator step (cargo dev's
-   `gateway::ensure_profiles`; SRE in hosted installations).
+3. Import the profile into each tenant workspace. Sandbox access enrollment
+   imports `github-user` and `github-installation` itself, on every gateway, only
+   when missing (`packages/sandbox-access/src/fixed_profiles.rs`, which compiles in
+   the example files; extending the set means editing its `FILES` and lowering).
+   Every other profile is an operator step (cargo dev's `gateway::ensure_profiles`;
+   SRE in hosted installations). Updating a stored profile is always an operator
+   step: enrollment never overwrites one.
 4. Decide who writes providers: member credentials go through Studio and sandbox
    access (extend the narrow provider rule in `packages/sandbox-access/src/policy.rs`
    and Studio's `authorize_credential`); installation credentials are created by

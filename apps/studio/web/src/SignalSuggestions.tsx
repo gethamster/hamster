@@ -7,6 +7,7 @@ import { SignalResults } from "./SignalResults";
 import { metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
 import type { SignalSuggestion } from "./signals-types";
+import { userMessage } from "./api-errors.mjs";
 
 const suggestionLabels: Record<string, string> = {
   pending: "Investigating", suggested: "Suggested", insufficient_evidence: "Insufficient evidence",
@@ -75,7 +76,7 @@ function Suggestion({ item, base, project, onChanged }: {
       setStarted(next);
       onChanged();
     } catch (cause) {
-      setError((cause as Error).message);
+      setError(userMessage(cause));
     } finally {
       active.current = false;
       setBusy(false);

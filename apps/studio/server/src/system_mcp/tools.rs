@@ -56,19 +56,19 @@ impl Verb {
                 "Search Studio by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Studio by path: delivery threads, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
+                r#"Read one item or list a collection in Studio by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Studio link where the item has one."#
             }
             Verb::Create => {
                 "Create something new in Studio by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Each call carries ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Studio by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Studio link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; its sandbox is deleted and it takes no more messages), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Studio by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
                 "Send a message to an agent conversation by path, with the message as body: steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -209,7 +209,10 @@ const REPLACED: [(&str, &str); 14] = [
 mod route;
 pub(super) use route::percent_encode;
 use route::{Body, Empty, Retry, Route, Seg};
-pub use route::{DECIDE_OPERATION, route};
+pub use route::{
+    CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
+    route,
+};
 #[cfg(test)]
 use route::{Query, ROUTES};
 
@@ -232,6 +235,9 @@ fn schemas() -> Vec<(&'static str, Value)> {
     let key =
         || json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9._:-]+$"});
     let text = || json!({"type":"string","minLength":1});
+    // A change's id as results give it, and a full commit id (SHA-1 or SHA-256).
+    let change = || json!({"type":"string","maxLength":128,"pattern":"^(thread|submission|revision|github):[A-Za-z0-9:-]+$"});
+    let sha = || json!({"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"});
     let standing =
         || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
     let strings = || json!({"type":"array","items":{"type":"string"}});
@@ -253,7 +259,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "chief.get",
-            object(json!({"invocationId":uuid()}), &["invocationId"]),
+            object(
+                json!({"invocationId":uuid(),"requestId":text(),"questionOutcomes":{"type":"boolean"}}),
+                &["invocationId"],
+            ),
         ),
         ("chief.waiting", object(json!({}), &[])),
         (
@@ -296,10 +305,21 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "collaboration.feature",
+            object(json!({"id":uuid()}), &["id"]),
+        ),
+        (
+            "collaboration.decisions",
+            object(
+                json!({"group":{"type":"string","enum":["mine","waitingOnOthers","recent"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0},"snapshot":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
+                &[],
+            ),
+        ),
+        (
             "knowledge.decide",
             object(
-                json!({"operationId":key(),"id":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
-                &["operationId", "id", "action"],
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"action":{"type":"string","minLength":1,"maxLength":4100}}),
+                &["operationId", "id", "revision", "action"],
             ),
         ),
         (
@@ -367,7 +387,34 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["threadId", "deliveryId", "operationId"],
             ),
         ),
+        (CHANGES_LIST, object(json!({}), &[])),
+        (
+            CHANGES_GET,
+            object(json!({"changeId":change()}), &["changeId"]),
+        ),
+        (
+            CHANGES_SUBMIT,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_APPROVE,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha(),"baseSha":sha(),"mergeMethod":{"type":"string","enum":["squash","merge","rebase"]}}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
+        (
+            CHANGES_REJECT,
+            object(
+                json!({"changeId":change(),"operationId":key(),"headSha":sha()}),
+                &["changeId", "operationId", "headSha"],
+            ),
+        ),
         ("help.get", object(json!({}), &[])),
+        ("invitations.help", object(json!({}), &[])),
         ("source.get", object(json!({}), &[])),
         (
             crate::system_mcp::source::LIST_OPERATION,
@@ -686,13 +733,17 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             "Only an organization admin can create a project. Tell the person an admin has to do it."
                 .into()
         }
+        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin can set up the project's source. Tell the person an admin has to connect GitHub and choose the repositories (read source gives the Studio link); once it is done, read source again.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin can connect GitHub. Tell the person an admin has to do it, then read source again.".into(),
         ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
+        ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
+        ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
+        ("conflict", _) if route.entity() == "changes" => "Nothing changed. Read changes/<changeId> (or read changes) for its current id, state, headSha and blockers, then call again with that exact head, or a new key if this one named a different change.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Studio, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
@@ -705,7 +756,13 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
 
 /// Fields of a Discovery ask, and of a delivery thread, that an agent or a person wrote. Tool
 /// results and event payloads (`events/observe.rs`) name the ones they carry from these.
-pub(super) const DISCOVERY_UNTRUSTED: [&str; 3] = ["result", "error", "inputRequests"];
+pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
+    "result",
+    "error",
+    "inputRequests",
+    "answeredRequests",
+    "question",
+];
 pub(super) const THREAD_UNTRUSTED: [&str; 12] = [
     "title",
     "results",
@@ -782,11 +839,25 @@ pub fn thread_next_step(status: &Value) -> String {
             None => format!("Needs attention: {review}"),
         })
     };
+    // The path call that takes the change's next step, when the status names the change.
+    // Approving a pull request also names the base it was reviewed against.
+    let act = |step: &str| {
+        let id = link(&change["id"]).unwrap_or("<changeId>");
+        let head = link(&change["headSha"]).unwrap_or("<headSha>");
+        let base = match link(&change["baseSha"]) {
+            Some(base) if step == "approval" && change["provider"] == "github" => {
+                format!("&base={base}")
+            }
+            _ => String::new(),
+        };
+        format!("update changes/{id}/{step}?key=<key>&head={head}{base}")
+    };
     // As on the card: a person allowed to approve who can't yet is told what blocks it, and
     // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
-            "The change is awaiting your approval — open it in Studio to approve and merge it: {review}"
+            "The change is awaiting your approval — approve and merge it with {}, or in Studio: {review}",
+            act("approval")
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
@@ -802,7 +873,8 @@ pub fn thread_next_step(status: &Value) -> String {
         }),
         Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
-            "Delivered. The change is ready to submit for review — open it in Studio to submit it: {review}"
+            "Delivered. The change is ready to submit for review — submit it with {}, or in Studio: {review}",
+            act("submission")
         )),
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
@@ -828,7 +900,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
         && let Some(text) = result["content"][0]["text"].as_str()
     {
         result["content"][0]["text"] = json!(format!(
-            "{text}\n## Ask the person first\n\nThis connection does not receive Studio updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}\n## Ask the person first\n\nThis connection does not receive Supabuild updates yet. Ask the person this one time, as suggestion.howToAsk says, and follow suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -859,9 +931,23 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
         "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
         "chief.waiting" => &["asks"],
+        "collaboration.feature" => &[
+            "feature",
+            "knowledgeContext",
+            "threads",
+            "attention",
+            "unlinkedProjectQuestions",
+        ],
+        "collaboration.decisions" => &["mine", "waitingOnOthers", "recent"],
         "team.get" | "team.message" | "team.answer" | "team.retry" | "team.stop" => {
             &THREAD_UNTRUSTED
         }
+        // A change's title, branch and author are the thread's or the pull request's own
+        // words, and its files and patch are the code under review.
+        CHANGES_LIST => &["changes", "errors"],
+        CHANGES_GET => &[
+            "title", "branch", "author", "blockers", "checks", "files", "diff",
+        ],
         "knowledge.get" => &["document", "receipts", "proposedBy"],
         "knowledge.search" => &["results"],
         "knowledge.list" => &["documents"],
@@ -945,6 +1031,32 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             Err(refusal(call.route, status, &message))
         }
     }
+}
+
+/// The operation id of a change route's `?key=`, which Source takes as a UUID (a submission's
+/// own id, a pull request's review operation, a rejection's record): the same member,
+/// project, step and key always name the same operation, so a retry replays it, and no other
+/// member, project or step can name it.
+pub fn change_operation(
+    operation: &str,
+    grant: &crate::agent_access::Grant,
+    key: &str,
+) -> uuid::Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [
+        "system-mcp-change",
+        operation,
+        &grant.project_id.to_string(),
+        &grant.actor_id.to_string(),
+        key,
+    ] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
 /// Connection-era clients (before 2026-07-28) require structured content to be an object,

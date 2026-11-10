@@ -101,8 +101,11 @@ pub fn from_env() -> AppResult<Option<Config>> {
             "Hosted model configuration must be complete.".into(),
         ));
     };
-    let policy = serde_json::from_str(&policy)
-        .map_err(|_| AppError::Invalid("Invalid hosted model policy.".into()))?;
+    let policy = serde_json::from_str(&policy).map_err(|_| {
+        AppError::Invalid(
+            "Studio cannot use the hosted model limits. Ask an administrator to check them.".into(),
+        )
+    })?;
     if crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .as_ref()

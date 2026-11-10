@@ -83,6 +83,8 @@ pub struct Selection {
     pub dependencies: Vec<(Uuid, Value)>,
     /// Proposed documents a binding link names: visible, not guidance.
     pub pending_constraints: Vec<(Uuid, Value)>,
+    /// Proposed records matching the work scope: context only, never binding.
+    pub scoped_proposals: Vec<(Uuid, Value)>,
     /// Gaps that prevent a complete binding.
     pub unresolved: Vec<Value>,
     /// Accepted vocabulary terms that apply, with reasons. Supporting context, never a gap.
@@ -367,6 +369,11 @@ pub fn select_for(
         .collect();
     let relevance: BTreeMap<Uuid, f64> = relevant.iter().copied().collect();
     for node in graph.nodes.values() {
+        if graph.status(node.id) == Some(Status::Proposed)
+            && let Some(reason) = key_match(&applies_to(graph, node.id), &work)
+        {
+            out.scoped_proposals.push((node.id, reason));
+        }
         if graph.status(node.id) != Some(Status::Accepted) || seed_ids.contains(&node.id) {
             continue;
         }

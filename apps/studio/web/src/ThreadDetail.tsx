@@ -66,6 +66,7 @@ import {
   insertMention,
   mentionSegments,
 } from "./mentions.mjs";
+import { userMessage } from "./api-errors.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -240,7 +241,7 @@ export function Detail({
     if (!query) return;
     const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
-      setError("The message is too long to add this mention.");
+      setError("The message is too long to add this mention. Shorten the message.");
       return;
     }
     setDraft(next.text);
@@ -299,7 +300,7 @@ export function Detail({
     if(pending)return;
     setPending(true);
     try { await onRetryMessage(message); setError(""); }
-    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError((error as Error).message); }
+    catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError(userMessage(error)); }
     finally{ setPending(false); }
   }
   async function act(action: string, next?: View) {
@@ -309,7 +310,7 @@ export function Detail({
       if(action === "message") await onMessage(draft, files.ids);
       else {
         const commit = currentPrototype?.commit;
-        if(action === "revise" && !commit)throw new Error("This preview is unavailable for revision.");
+        if(action === "revise" && !commit)throw new Error("This preview is unavailable for revision. Select another version.");
         await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit} : {text:draft});
       }
       if(action === "message"){setDraft("");files.clear();}
@@ -319,7 +320,7 @@ export function Detail({
         // The sign-in screen replaces this page; keep the message so it is restored after sign-in.
         if(action==="message")keepExpiredDraft(sessionStorage,apiSession()?.user.id,conversation.id,draft);
         setSessionExpired(true);setError("");
-      }else setError((error as Error).message);
+      }else setError(userMessage(error));
     }finally{setPending(false);}
   }
   const transcript = displayedConversation.messages
@@ -355,7 +356,7 @@ export function Detail({
       const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
       if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
       setError("");return true;
-    }catch(error){setError((error as Error).message);return false;}
+    }catch(error){setError(userMessage(error));return false;}
   }
   const pageTitle =
     view === "prototype"

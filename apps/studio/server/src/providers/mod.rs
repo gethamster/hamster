@@ -25,6 +25,43 @@ use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 
+/// Import an operator-selected Codex sign-in into the local team fixture.
+/// This is not an HTTP endpoint; normal installations retain browser sign-in.
+pub async fn import_local_codex(
+    state: &AppState,
+    actor: Uuid,
+    path: &std::path::Path,
+    operation: Uuid,
+) -> AppResult<()> {
+    if state.config.installation != "team-alignment" || !state.config.bind.ip().is_loopback() {
+        return Err(AppError::Forbidden);
+    }
+    let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE id=$1 AND owner_user_id=$2 AND library_id='codex' AND state='active')")
+        .bind(operation).bind(actor).fetch_one(&state.pool).await?;
+    if active {
+        return Ok(());
+    }
+    let auth = std::fs::read_to_string(path)
+        .map_err(|_| invalid("Could not read the selected local Codex sign-in file."))?;
+    mutations::create_connection(
+        state,
+        &CurrentUser {
+            user_id: actor,
+            session_id: Uuid::nil(),
+        },
+        mutations::Create {
+            operation_id: operation,
+            library_id: "codex".into(),
+            method: "subscription".into(),
+            scope: "personal".into(),
+            name: "Local development Codex".into(),
+            values: [("authJson".into(), auth)].into(),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 fn tenant() -> AppResult<String> {
     studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").map_err(|_| {
         AppError::Unavailable("Providers are unavailable for this installation.".into())

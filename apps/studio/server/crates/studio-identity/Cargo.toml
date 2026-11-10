@@ -6,6 +6,9 @@ edition = "2024"
 publish = false
 description = "Studio sign-in, federation, authorization, agent access and application state"
 
+[features]
+test-util = []
+
 [dependencies]
 system-provider-library = { path = "../../../../../packages/provider-library" }
 system-identity.workspace = true

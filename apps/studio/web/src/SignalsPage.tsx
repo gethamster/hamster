@@ -19,6 +19,7 @@ import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "
 import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
+import { userMessage } from "./api-errors.mjs";
 
 type Route = ReturnType<typeof signalsRoute> & Partial<Record<"project" | "start" | "end" | "scope" | "environment" | "span" | "service" | "aggregation" | "attribute" | "attribute_value" | "group_by", string>>;
 const tabs: { value: SignalTab; label: string }[] = [
@@ -161,7 +162,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
       setQueued(suggestion);
       if (current.current.route === route) openSuggestions();
     } catch (cause) {
-      setActionError((cause as Error).message);
+      setActionError(userMessage(cause));
       setFailedInvestigation(input);
     } finally {
       suggesting.current = false;

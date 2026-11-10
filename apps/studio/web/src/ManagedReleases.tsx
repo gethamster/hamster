@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Circle, GitMerge, X } from 'lucide-react';
+import { Ban, Check, Circle, GitMerge, X } from 'lucide-react';
 import { ApiError, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
@@ -9,6 +9,7 @@ import { PageHeader } from './components/PageHeader';
 import { PageTabs } from './components/PageTabs';
 import { ChangeCollection } from './ChangeCollection';
 import { EmptyList } from './components/EmptyList';
+import { ConfirmInline } from './components/ConfirmInline';
 import { ImportedSourceReview } from './ImportedSourceReview';
 import { LoadingPulse } from './components/LoadingPulse';
 import { StatusRegion } from './components/StatusRegion';
@@ -19,6 +20,7 @@ import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
+import { userMessage } from "./api-errors.mjs";
 
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
@@ -54,6 +56,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [error, setError] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const [detailCycle, setDetailCycle] = useState(0);
   const [sourceProvider, setSourceProvider] = useState<string | null>(null);
   const pending = useRef(false);
@@ -91,7 +94,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           loadedReview.current = "";
           setDetail(null);
         }
-        setError((failure as Error).message);
+        setError(userMessage(failure));
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
@@ -141,11 +144,11 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     }).catch(failure => {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && [401, 403].includes(failure.status)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
-      setError((failure as Error).message);
+      setError(userMessage(failure));
     });
     return () => controller.abort();
   }, [orgId, projectId, selected, detailCycle, active]);
-  async function act(action: 'review' | 'approve') {
+  async function act(action: 'review' | 'approve' | 'reject') {
     if (!detail || busy) return;
     setBusy(true); setError('');
     try {
@@ -158,10 +161,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       } else {
         refreshedAt.current = 0;
       }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
-    finally { if (alive.current) setBusy(false); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
+    finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
-  const close = () => navigateReleases(projectId, { change: null, file: null, imported: false });
+  const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
   return <div className="release-workspace" aria-busy={busy}>
@@ -174,12 +177,16 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           <div className="release-detail-actions">
             <Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge>
             {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Approving…' : 'Approve and merge'}</Button>
-              : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}>{busy ? 'Preparing…' : 'Prepare approval'}</Button>}
+              : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}><Check />{busy ? 'Accepting…' : 'Accept'}</Button>}
+            {detail.canReject && !rejecting && <Button variant="outline" disabled={busy} onClick={() => setRejecting(true)}><Ban />Reject</Button>}
             <Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button>
           </div>
         </header>
         {newerRevision && <div className="release-notice" role="status"><span>A newer revision is available.</span><Button variant="outline" size="sm" disabled={busy} onClick={() => setDetailCycle(value => value + 1)}>Review latest revision</Button></div>}
-        {detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <p className="text-sm text-muted-foreground">Prepare approval to pin this revision before merging.</p>}
+        {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
+          message={`Reject ${detail.title}? Studio records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
+          confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
+        {detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <p className="text-sm text-muted-foreground">Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.</p>}
         {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
         {(detail.checks.length > 0 || detail.url || detail.threadId || detail.mergeSha) && <div className="release-review-context">
           <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>
@@ -189,7 +196,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
             {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null, repository: detail.repositoryId })}>View builds</Button>}
           </div>
         </div>}
-        <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />
+        {detail.state === 'rejected' ? <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>
+          : <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />}
       </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{error && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
         {!error && <LoadingPulse label="Loading review…" />}</>
       : null}

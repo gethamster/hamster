@@ -3,13 +3,19 @@ use std::{path::PathBuf, sync::Arc};
 use system_sandbox_access::{
     App, config::Config, identity::Identity, proxy::Upstream, store::Store,
 };
+use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_filter(tracing_subscriber::EnvFilter::from_default_env()),
+        )
+        .with(platform_telemetry::ErrorLayer)
         .init();
+    platform_telemetry::start("sandbox-access");
     let path = std::env::var_os("SANDBOX_ACCESS_CONFIG")
         .map(PathBuf::from)
         .context("SANDBOX_ACCESS_CONFIG must name the private configuration file")?;
@@ -32,6 +38,7 @@ async fn main() -> anyhow::Result<()> {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
     axum::serve(listener, system_sandbox_access::router(app))

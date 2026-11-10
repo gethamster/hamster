@@ -6,7 +6,7 @@ export type ReleaseChange = {
   repositoryId: string; repository: string; branch: string; baseBranch: string;
   headSha: string; baseSha?: string; threadId?: string; url?: string; author?: string;
   state: ChangeState;
-  mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean;
+  mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
@@ -21,7 +21,7 @@ export const loadChange = (org: string, project: string, id: string, signal?: Ab
 const pendingOperations = new Map<string, string>();
 
 // An uncertain response must survive reload with the same operation and reviewed revision.
-export async function changeAction(org: string, project: string, change: ReleaseChange, action: 'review' | 'approve') {
+export async function changeAction(org: string, project: string, change: ReleaseChange, action: 'review' | 'approve' | 'reject') {
   const key = `studio:${apiSession()?.user.id}:release:${org}:${project}:${change.id}:${action}:${change.headSha}:${change.baseSha ?? ''}`;
   let operationId: string | null = pendingOperations.get(key) ?? null;
   try { operationId ??= sessionStorage.getItem(key); } catch { /* Storage is optional. */ }

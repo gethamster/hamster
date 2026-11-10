@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ApiError, request } from "./api";
+import { userMessage } from "./api-errors.mjs";
 
 export const SignalActivity = createContext(true);
 
@@ -18,7 +19,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
         if (!controller.signal.aborted) setResult({ url: path, data, error: "" });
       } catch (cause) {
         if (!controller.signal.aborted) {
-          setResult(previous => ({ url: path, data: !(cause instanceof ApiError && [401, 403].includes(cause.status)) && previous?.url === path ? previous.data : null, error: (cause as Error).message }));
+          setResult(previous => ({ url: path, data: !(cause instanceof ApiError && [401, 403].includes(cause.status)) && previous?.url === path ? previous.data : null, error: userMessage(cause) }));
         }
       } finally {
         if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path), pollMs);
@@ -62,7 +63,7 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
       const page = await request<Page<T>>(`${url}${url.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal });
       if (!controller.signal.aborted) setMore({ ...state, items: [...state.items, ...(page[collection] ?? [])], cursor: page.next_cursor ?? null });
     } catch (cause) {
-      if (!controller.signal.aborted) setMore({ ...state, error: (cause as Error).message });
+      if (!controller.signal.aborted) setMore({ ...state, error: userMessage(cause) });
     } finally {
       if (pending.current === controller) {
         pending.current = null;

@@ -212,10 +212,11 @@ pub async fn create_thread_in_context(
     validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
     attachments::check_ids(&input.attachment_ids)?;
     if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
-        return Err(AppError::Invalid("Invalid thread type.".into()));
+        return Err(AppError::Invalid(
+            "Studio does not support this thread type. Choose another type.".into(),
+        ));
     }
     let mut tx = state.pool.begin().await?;
-    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     if let Some(parent) = parent {
         let project: Option<Uuid> = sqlx::query_scalar(
             "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind IN ('organization','business_unit','project','thread','conversation')",
@@ -224,6 +225,14 @@ pub async fn create_thread_in_context(
             return Err(AppError::Forbidden);
         }
     }
+    // Delivery belongs to its team even when initiated from private Discovery.
+    // Goals and initiatives retain their explicit parent scope.
+    let parent = if input.thread_kind == "work" {
+        Some(input.project_id.unwrap_or(input.org_id))
+    } else {
+        parent
+    };
+    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
     state
         .authz
         .check_in_tx(&mut tx, actor, input.org_id, scope, "create")
@@ -365,7 +374,7 @@ pub(crate) async fn claim_operation(
     let row=sqlx::query("SELECT kind,payload_hash,result,state FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 FOR UPDATE").bind(org).bind(actor).bind(operation).fetch_one(&mut **tx).await?;
     if row.get::<String, _>("kind") != kind || row.get::<String, _>("payload_hash") != hash {
         return Err(AppError::Conflict(
-            "This operation ID was already used with different content.".into(),
+            "Studio already used this request with different content. Reload the page and try again.".into(),
         ));
     }
     if let Some(result) = row.get::<Option<Value>, _>("result") {

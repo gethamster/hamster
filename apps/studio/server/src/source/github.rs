@@ -5,7 +5,12 @@ use crate::{
     auth::CurrentUser,
     authz::Authorization,
     error::{AppError, AppResult},
-    github::{GitHubApp, app::Repository, tokens},
+    github::{
+        GitHubApp,
+        app::{GitHubAccount, Repository},
+        authority::{BinderRow, Binding, Grant, binder_columns, binder_join},
+        tokens,
+    },
 };
 use axum::{
     Json,
@@ -14,6 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use system_github_authority::Outcome;
 use uuid::Uuid;
 
 /// Most repositories a GitHub project can link.
@@ -41,7 +47,7 @@ pub(super) async fn select(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Selection>,
 ) -> AppResult<Json<Value>> {
-    let saved = replace(&state, user.user_id, org, project, input.repositories).await?;
+    let saved = save(&state, user.user_id, org, project, input.repositories).await?;
     let detail = saved["repositories"]
         .as_array()
         .map(|names| {
@@ -59,18 +65,52 @@ pub(super) async fn select(
     Ok(Json(saved))
 }
 
-/// Replace a project's repositories, as `actor` with `manage_org`. Every one must come
-/// from a single installation this organization connected, and be granted to it right now.
-pub(crate) async fn replace(
+/// Set a project's repositories, as `actor` with `manage_org`. Only what the actor
+/// changes changes: a repository already selected keeps its binder, whether or
+/// not the actor reaches it; one left out is removed; a new one binds to the
+/// actor, who must be able to push to it now. So a manager takes over a waiting
+/// repository by removing it and choosing it again. Every one comes from a single
+/// installation this organization connected.
+pub(crate) async fn save(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     repositories: Vec<Selected>,
 ) -> AppResult<Value> {
-    let input = Selection { repositories };
     state.authz.check(actor, org, org, "manage_org").await?;
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
+    save_with(state, &app, actor, org, project, repositories).await
+}
+
+const RECONNECT: &str =
+    "Connect your GitHub account, or reconnect it once, before choosing repositories.";
+
+/// A repository the project has now, with its binder.
+#[derive(sqlx::FromRow)]
+struct Current {
+    #[sqlx(flatten)]
+    binder: BinderRow,
+    default_branch: String,
+    branch: String,
+}
+
+/// A repository newly chosen by this save, bound to the actor.
+struct Bind {
+    repository: Repository,
+    branch: Option<String>,
+}
+
+/// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
+async fn save_with(
+    state: &AppState,
+    app: &GitHubApp,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    repositories: Vec<Selected>,
+) -> AppResult<Value> {
+    let input = Selection { repositories };
     if input.repositories.len() > MAX_PROJECT_REPOSITORIES {
         return Err(AppError::Invalid(format!(
             "A project can work on at most {MAX_PROJECT_REPOSITORIES} repositories."
@@ -86,48 +126,157 @@ pub(crate) async fn replace(
             "Choose repositories from one GitHub account per project.".into(),
         ));
     }
-    let granted: Vec<Repository> = match installation {
-        Some(id) => {
-            let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1 AND installation_id=$2)")
-                .bind(org).bind(id).fetch_one(&state.pool).await?;
-            if !connected {
-                return Err(AppError::NotFound);
-            }
-            app.repositories(id as u64).await?
-        }
-        None => Vec::new(),
-    };
-    let mut chosen = Vec::new();
+    let current: Vec<Current> = sqlx::query_as(concat!(
+        "SELECT ",
+        binder_columns!(),
+        ",p.default_branch,COALESCE(p.base_branch,p.default_branch) AS branch FROM project_repositories p ",
+        binder_join!(),
+        " WHERE p.org_id=$1 AND p.project_id=$2"
+    ))
+    .bind(org)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?;
+    // Unchanged rows keep their binder; only their base branch may change.
+    let mut kept: Vec<(&Current, Option<String>)> = Vec::new();
+    let mut bound: Vec<Bind> = Vec::new();
+    let mut reach: Option<Vec<Repository>> = None;
+    let mut ids: Vec<i64> = Vec::new();
     for selected in &input.repositories {
-        let repository = granted
+        if ids.contains(&selected.repository_id) {
+            continue;
+        }
+        ids.push(selected.repository_id);
+        let branch = selected.base_branch.clone();
+        if branch
+            .as_deref()
+            .is_some_and(|branch| !valid_base_branch(branch))
+        {
+            return Err(AppError::Invalid(
+                "Use a valid source base branch with letters, numbers, '.', '_', '-', or '/'."
+                    .into(),
+            ));
+        }
+        match current
             .iter()
-            .find(|r| r.id as i64 == selected.repository_id)
-            .ok_or_else(|| {
-                AppError::Invalid("That repository isn't granted to the GitHub App.".into())
-            })?;
-        let branch = selected.base_branch.as_deref();
-        if let Some(branch) = branch {
-            if !valid_base_branch(branch) {
-                return Err(AppError::Invalid(
-                    "Use a valid source base branch with letters, numbers, '.', '_', '-', or '/'."
-                        .into(),
-                ));
+            .find(|row| row.binder.repository_id == selected.repository_id)
+        {
+            Some(row) => {
+                // A kept row stays in the installation it was chosen from.
+                if row.binder.installation_id != selected.installation_id {
+                    return Err(AppError::Invalid(
+                        "Choose repositories from one GitHub account per project.".into(),
+                    ));
+                }
+                let changed = branch.filter(|branch| *branch != row.branch);
+                if let Some(branch) = &changed
+                    && *branch != row.default_branch
+                {
+                    // Checked with the binder's own standing, which does not change.
+                    let grant = row.binder.grant().map_err(|_| {
+                        AppError::Invalid(format!(
+                            "{} waits for the member who chose it. To change its base branch, remove it, save, and choose it again, which binds it to you.",
+                            row.binder.full_name
+                        ))
+                    })?;
+                    if !app.branch_exists(&grant, &existing(row), branch).await? {
+                        return Err(AppError::Invalid(
+                            "That source base branch does not exist in the selected repository."
+                                .into(),
+                        ));
+                    }
+                }
+                kept.push((row, changed));
             }
-            if branch != repository.default_branch
-                && !app
-                    .branch_exists(selected.installation_id as u64, repository, branch)
-                    .await?
-            {
-                return Err(AppError::Invalid(
-                    "That source base branch does not exist in the selected repository.".into(),
-                ));
+            None => {
+                if reach.is_none() {
+                    let id = selected.installation_id;
+                    let connected: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1 AND installation_id=$2)")
+                        .bind(org).bind(id).fetch_one(&state.pool).await?;
+                    if !connected {
+                        return Err(AppError::NotFound);
+                    }
+                    // A new choice comes only from what the actor reaches.
+                    reach = Some(
+                        app.authority
+                            .repositories(&state.pool, id as u64, actor)
+                            .await
+                            .map_err(|error| match error {
+                                AppError::MustLinkGitHub => AppError::Invalid(RECONNECT.into()),
+                                error => error,
+                            })?,
+                    );
+                }
+                let repository = reach
+                    .iter()
+                    .flatten()
+                    .find(|r| r.id as i64 == selected.repository_id)
+                    .cloned()
+                    .ok_or_else(|| AppError::Invalid(NOT_REACHED.into()))?;
+                bound.push(Bind { repository, branch });
             }
         }
-        if !chosen
-            .iter()
-            .any(|(r, _): &(&Repository, Option<&str>)| r.id == repository.id)
-        {
-            chosen.push((repository, branch));
+    }
+    if let (Some(installation), false) = (installation, bound.is_empty()) {
+        // The actor becomes each newly chosen repository's binder, so their
+        // own GitHub account must be able to push to it now. Checking records nothing.
+        let linked: Option<(i64, String)> = sqlx::query_as(
+            "SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1",
+        )
+        .bind(actor)
+        .fetch_optional(&state.pool)
+        .await?;
+        let (id, login) = linked.ok_or_else(|| AppError::Invalid(RECONNECT.into()))?;
+        let binder = GitHubAccount {
+            github_user_id: id as u64,
+            login,
+        };
+        let grant = Grant {
+            installation: installation as u64,
+            binders: bound
+                .iter()
+                .map(|bind| Binding {
+                    repository_id: bind.repository.id,
+                    member: actor,
+                    account: binder.clone(),
+                })
+                .collect(),
+        };
+        let outcomes = app.authority.check(&grant).await?;
+        for (bind, outcome) in bound.iter().zip(&outcomes) {
+            let name = &bind.repository.full_name;
+            match outcome {
+                Outcome::Write => {}
+                Outcome::Denied => {
+                    return Err(AppError::Invalid(format!(
+                        "You need write access to {name} on GitHub to add it."
+                    )));
+                }
+                Outcome::NotCovered => {
+                    return Err(AppError::Invalid(format!(
+                        "{name} is no longer in the GitHub App's installation."
+                    )));
+                }
+                Outcome::NotLinked => return Err(AppError::Invalid(RECONNECT.into())),
+            }
+            if let Some(branch) = &bind.branch
+                && *branch != bind.repository.default_branch
+            {
+                let one = Grant {
+                    installation: grant.installation,
+                    binders: grant
+                        .binders
+                        .iter()
+                        .filter(|binding| binding.repository_id == bind.repository.id)
+                        .cloned()
+                        .collect(),
+                };
+                if !app.branch_exists(&one, &bind.repository, branch).await? {
+                    return Err(AppError::Invalid(
+                        "That source base branch does not exist in the selected repository.".into(),
+                    ));
+                }
+            }
         }
     }
     let mut tx = state.pool.begin().await?;
@@ -149,32 +298,57 @@ pub(crate) async fn replace(
         .bind(project)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM project_repositories WHERE org_id=$1 AND project_id=$2")
+    sqlx::query("DELETE FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND NOT (repository_id = ANY($3))")
         .bind(org)
         .bind(project)
+        .bind(&ids)
         .execute(&mut *tx)
         .await?;
-    for (repository, branch) in &chosen {
+    for (row, branch) in &kept {
+        if let Some(branch) = branch {
+            sqlx::query("UPDATE project_repositories SET base_branch=$4 WHERE org_id=$1 AND project_id=$2 AND repository_id=$3")
+                .bind(org)
+                .bind(project)
+                .bind(row.binder.repository_id)
+                .bind(branch)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    for bind in &bound {
         sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by,base_branch) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
             .bind(project)
             .bind(org)
             .bind(installation)
-            .bind(repository.id as i64)
-            .bind(&repository.full_name)
-            .bind(&repository.default_branch)
+            .bind(bind.repository.id as i64)
+            .bind(&bind.repository.full_name)
+            .bind(&bind.repository.default_branch)
             .bind(actor)
-            .bind(branch)
+            .bind(&bind.branch)
             .execute(&mut *tx)
             .await?;
     }
-    let names: Vec<&str> = chosen.iter().map(|(r, _)| r.full_name.as_str()).collect();
+    let names: Vec<&str> = kept
+        .iter()
+        .map(|(row, _)| row.binder.full_name.as_str())
+        .chain(bound.iter().map(|bind| bind.repository.full_name.as_str()))
+        .collect();
+    let base_branches: Vec<Value> = kept
+        .iter()
+        .map(|(row, changed)| {
+            json!({"repository": row.binder.full_name, "branch": changed.as_deref().unwrap_or(&row.branch)})
+        })
+        .chain(bound.iter().map(|bind| {
+            json!({"repository": bind.repository.full_name, "branch": bind.branch.as_deref().unwrap_or(&bind.repository.default_branch)})
+        }))
+        .collect();
     Authorization::bump_in_tx(
         &mut tx,
         org,
         actor,
         project,
         "project.repositories",
-        json!({"repositories": names, "baseBranches":chosen.iter().map(|(repository,branch)|json!({"repository":repository.full_name,"branch":branch.unwrap_or(&repository.default_branch)})).collect::<Vec<_>>()}),
+        json!({"repositories": names, "baseBranches": base_branches}),
     )
     .await?;
     tx.commit().await?;
@@ -182,6 +356,18 @@ pub(crate) async fn replace(
         tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
     }
     Ok(json!({"projectId": project, "repositories": names}))
+}
+
+const NOT_REACHED: &str = "That repository isn't one you could push to when you last connected GitHub. Reconnect GitHub to refresh what you can choose.";
+
+/// A selected repository as GitHub named it when it was chosen.
+fn existing(row: &Current) -> Repository {
+    Repository {
+        id: row.binder.repository_id as u64,
+        full_name: row.binder.full_name.clone(),
+        default_branch: row.default_branch.clone(),
+        private: true,
+    }
 }
 
 /// The GitHub providers a thread's environment attaches: its project's
@@ -202,13 +388,19 @@ pub(crate) async fn github_providers_in(
     };
     let mut providers = Vec::new();
     if row.get::<bool, _>("repositories") {
-        providers.push(crate::github::tokens::repo_provider(row.get("project_id")));
+        providers.push(system_github_authority::repo_provider(
+            row.get("project_id"),
+        ));
         if row.get::<bool, _>("linked") {
-            providers.push(crate::github::tokens::user_provider(actor));
+            providers.push(system_github_authority::user_provider(actor));
         }
     }
     Ok(providers)
 }
+
+#[cfg(test)]
+#[path = "github_guard_tests.rs"]
+mod guard_tests;
 
 #[cfg(test)]
 mod branch_tests {

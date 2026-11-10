@@ -43,7 +43,7 @@ export function togglePin(pins, target) {
     : [...pins, target];
   if (!decodePins(JSON.stringify(next)))
     throw new Error(
-      "Could not pin this item. The menu supports up to 200 pins.",
+      "Could not pin this item. The menu supports up to 200 pins. Unpin an item first.",
     );
   return next;
 }

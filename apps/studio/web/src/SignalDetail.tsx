@@ -10,6 +10,7 @@ import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
 import { inferenceReference, metricKey, signalDuration, signalKey, signalLabel, signalsHash } from "./signals.mjs";
 import type { IncidentWork, LegacySignalView, MetricEvidence, SignalIssue, SignalRecord } from "./signals-types";
+import { userMessage } from "./api-errors.mjs";
 
 type Section = "overview" | "history" | "investigations" | "fixes";
 const timings = [
@@ -54,7 +55,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       issue.refresh();
       work.refresh();
     } catch (cause) {
-      setError((cause as Error).message);
+      setError(userMessage(cause));
     } finally {
       setBusy(false);
     }

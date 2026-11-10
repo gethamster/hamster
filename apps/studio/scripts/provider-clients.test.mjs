@@ -122,7 +122,8 @@ test('the shipped manifest pins both clients for every Studio image platform', (
   assert.equal(shipped.schema_version, 1);
   assert.deepEqual(Object.keys(shipped.clients).sort(), ['claude', 'codex']);
   for (const client of Object.values(shipped.clients)) {
-    assert.deepEqual(Object.keys(client.platforms).sort(), ['linux/amd64', 'linux/arm64']);
+    // Both Studio image platforms; `cargo dev` also reads a developer machine's own platform.
+    for (const platform of ['linux/amd64', 'linux/arm64']) assert.ok(client.platforms[platform], platform);
     for (const pin of Object.values(client.platforms)) {
       assert.match(pin.url, /^https:\/\//);
       assert.ok(pin.url.includes(client.version));

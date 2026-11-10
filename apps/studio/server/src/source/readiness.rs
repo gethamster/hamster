@@ -1,5 +1,5 @@
 //! Source setup and coding subscription status for System MCP.
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -45,7 +45,14 @@ pub(crate) async fn delivery(
             "studioUrl": studio_url,
         }));
     }
-    let app_configured = crate::github::GitHubApp::get().is_some();
+    // A shared callback that cannot return here, or a sandbox access that can't
+    // answer yet, makes the App unusable, not missing.
+    let app = crate::github::GitHubApp::current().await;
+    let unusable = crate::github::app::unusable(&app);
+    // Sandbox access can't say which App it holds yet: whether one is configured
+    // is unknown, and nothing needs setting up.
+    let unavailable = matches!(&app, Err(error) if !matches!(error, AppError::NotConfigured(_)));
+    let app_configured = app.is_ok() && unusable.is_none();
     let connected: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM github_installations WHERE org_id=$1)")
             .bind(org)
@@ -62,7 +69,9 @@ pub(crate) async fn delivery(
     .fetch_all(pool)
     .await?;
     let mut missing = missing_steps(connected, !linked.is_empty());
-    if !app_configured {
+    if let Some(problem) = &unusable {
+        missing.insert(0, problem.as_str());
+    } else if !app_configured {
         missing.insert(0, APP_MISSING);
     }
     Ok(json!({
@@ -70,7 +79,8 @@ pub(crate) async fn delivery(
         "sourceReady": missing.is_empty(),
         "provider": "github",
         "githubConnected": connected,
-        "appConfigured": app_configured,
+        "appConfigured": if unavailable { Value::Null } else { json!(app_configured) },
+        "githubUnavailable": unavailable,
         "repositories": repositories(linked),
         "missing": [],
         "sourceMissing": missing,
@@ -97,14 +107,22 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
+/// Without a known origin the step names the page and gives no link: a relative link
+/// opens nothing from the person's chat.
 fn subscription_step(origin: &str) -> String {
-    format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    if origin.is_empty() {
+        format!("{SUBSCRIPTION_STEP}.")
+    } else {
+        format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    }
 }
 const SUBSCRIPTION_STEP: &str =
     "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
 
 /// Studio can't reach GitHub at all until an operator configures its GitHub App.
 pub(crate) const APP_MISSING: &str = "Studio's GitHub App isn't configured on this installation: an operator has to set it up before GitHub can be connected. Settings cannot create it.";
+/// Studio can't learn its GitHub App right now; it asks again by itself.
+const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
 const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Studio.";
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
@@ -173,7 +191,9 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 }
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
-    if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
+    if readiness["githubUnavailable"] == true {
+        format!("{GITHUB_UNAVAILABLE} Continue the coding subscription in this chat.")
+    } else if readiness["appConfigured"] == false && super::our_git::installation_base().is_ok() {
         format!(
             "an organization admin can connect Our Git in Studio at {url}. {APP_MISSING} Tell the person once, and continue the coding subscription in this chat."
         )
@@ -266,6 +286,14 @@ mod tests {
                 && !blocked.contains("Our Git"),
             "{blocked}"
         );
+        // While sandbox access can't answer, the step is to try again, not an operator.
+        let mut unavailable = json!({"ready": true, "sourceReady": false, "appConfigured": null, "githubUnavailable": true, "studioUrl": "u", "sourceMissing": ["GitHub is unavailable. Try again."]});
+        for_member(&mut unavailable, false);
+        let retry = unavailable["nextStep"].as_str().unwrap();
+        assert!(
+            retry.contains("try again") && !retry.contains("operator has to"),
+            "{retry}"
+        );
         let mut our_git = json!({"ready": true, "sourceReady": false, "provider": "our_git", "studioUrl": "u", "sourceMissing": [OUR_GIT_UNAVAILABLE]});
         for_member(&mut our_git, true);
         assert!(our_git["nextStep"].as_str().unwrap().contains("Our Git"));
@@ -300,6 +328,14 @@ mod tests {
             own.starts_with(&format!("{OWN_SUBSCRIPTION_ONLY} {SETUP_FIRST}"))
                 && own.contains("Waiting for setup:"),
             "{own}"
+        );
+        // Without a known origin the step names the page and never a relative link.
+        let mut no_origin = json!({"ready": true, "codingSubscription": false, "studioUrl": ""});
+        for_member(&mut no_origin, false);
+        let next = no_origin["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("Settings → Providers") && !next.contains("/#settings"),
+            "{next}"
         );
     }
 }

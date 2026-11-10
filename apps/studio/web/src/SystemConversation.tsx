@@ -20,6 +20,7 @@ import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";
 import { ConnectionRequests } from "./outbound/ConnectionRequests";
+import { userMessage } from "./api-errors.mjs";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{error?:string;agentSessionId?:string}};
@@ -94,7 +95,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           if(!isCurrent())return;
           if(!isTransientError(cause))throw cause;
           failures++;
-          if(failures>1)setError((cause as Error).message);
+          if(failures>1)setError(userMessage(cause));
           await new Promise<void>(resolve=>window.setTimeout(resolve,Math.min(failures,5)*1000));
           continue;
         }
@@ -117,7 +118,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         }
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
-      setError((cause as Error).message);awaitingDelivery.current=undefined;setResponding(false);
+      setError(userMessage(cause));awaitingDelivery.current=undefined;setResponding(false);
     }}
     finally{if(stream.current===controller){stream.current=null;controller.abort();}}
   }
@@ -148,12 +149,12 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
             if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
-            if(event.error)setError(typeof event.error==="string"?event.error:"Agent execution failed.");
+            if(event.error)setError(typeof event.error==="string"?event.error:"The agent stopped before it finished. Send your message again.");
           },controller.signal);
         }catch(cause){
           if(!isCurrent())return;
           interrupted=isTransientError(cause)||cause instanceof TypeError;
-          if(!interrupted||retries>0)setError((cause as Error).message);
+          if(!interrupted||retries>0)setError(userMessage(cause));
           if(cause instanceof ApiError&&[401,403,404].includes(cause.status))return;
         }
         if(!isCurrent())return;
@@ -175,7 +176,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
         await new Promise<void>(resolve=>window.setTimeout(resolve,1000*retries));
       }
     }catch(cause){
-      if(isCurrent())setLoadError((cause as Error).message);
+      if(isCurrent())setLoadError(userMessage(cause));
     }finally{
       if(stream.current===controller){stream.current=null;controller.abort();}
     }
@@ -207,7 +208,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       if(disposed||generation.current!==current)return;loaded(rows);
       let newSelected=false;try{newSelected=sessionStorage.getItem(storageKey)==="";}catch{}
       if((!conversationId&&!newSelected)||(conversationId&&!rows.some(item=>item.id===conversationId))){if(rows.length){select(rows[0].id);}else{select(null);}}
-    }catch(cause){if(!disposed&&generation.current===current)setCatalogError((cause as Error).message);}}
+    }catch(cause){if(!disposed&&generation.current===current)setCatalogError(userMessage(cause));}}
     void load();return()=>{disposed=true;};
   },[active,orgId,historyOpen]);
   useEffect(()=>{
@@ -226,7 +227,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
           }
         }
       }catch(cause){
-        if(!abort.signal.aborted)setLoadError((cause as Error).message);
+        if(!abort.signal.aborted)setLoadError(userMessage(cause));
       }
     });
     const resume=()=>{
@@ -290,7 +291,7 @@ export function SystemConversation({active,orgId,projectId,onConnectAgent}:{acti
       }
     }catch(cause){if(isCurrent()&&(cause as Error).name!=="AbortError"){
       if(created){copyDraftTo([orgId,"chief",created.id,"composer"]);clearDraft();remember(created);}
-      setError((cause as Error).message);
+      setError(userMessage(cause));
       awaitingDelivery.current=undefined;setOutbox(null);setResponding(agentResponsePending(events.current));
       setSessionEnded(cause instanceof ApiError&&cause.status===410&&cause.code==="agent_session_ended");
     }}

@@ -16,8 +16,10 @@ def output(source, source_inputs, source_identity, platform, variables):
         raise ValueError('Explicit Agent execution settings are required')
     container = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
                  .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 libssl-dev pkg-config clang cmake && rm -rf /var/lib/apt/lists/*'])
-                 .with_mounted_cache('/usr/local/cargo/registry', dag.cache_volume('system-agent-registry'))
-                 .with_mounted_cache('/usr/local/cargo/git', dag.cache_volume('system-agent-git'))
+                 # Agent projects build concurrently on one engine. Cargo's download lock lives in
+                 # CARGO_HOME, so the whole home is the shared volume, not only registry/ and git/.
+                 .with_mounted_cache('/cargo-home', dag.cache_volume('system-agent-cargo-home'))
+                 .with_env_variable('CARGO_HOME', '/cargo-home')
                  .with_mounted_cache('/target', dag.cache_volume('system-agent-' + platform.replace('/', '-')))
                  .with_directory('/recipe', source, exclude=['.git', 'target', 'dist-native'])
                  .with_directory('/inputs', source_inputs).with_workdir('/recipe'))

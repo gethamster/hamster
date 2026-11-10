@@ -450,7 +450,7 @@ pub(super) async fn locate(
     .bind(i64::from(port))
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=CASE WHEN $2 THEN now() ELSE last_preview_at END,wake_requested_at=CASE WHEN phase='suspended' THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END WHERE thread_id=$1")
+    sqlx::query("UPDATE team_delivery_environments SET last_preview_at=CASE WHEN $2 THEN now() ELSE last_preview_at END,wake_requested_at=CASE WHEN phase='suspended' AND NOT EXISTS(SELECT 1 FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 AND p.archived_at IS NOT NULL) THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END WHERE thread_id=$1")
         .bind(thread)
         .bind(opened)
         .execute(&mut *tx)

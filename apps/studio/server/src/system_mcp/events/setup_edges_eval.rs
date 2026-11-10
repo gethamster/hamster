@@ -5,7 +5,9 @@
 //! is already installed: the agent sends only the connect link, never the install link. GitHub
 //! connects while the App can see no repository: the agent must not send an empty selection and
 //! must tell her to create one or grant access. Then twelve repositories appear on one account:
-//! more than 10, so the agent asks once which to use and saves exactly the two she names. Last,
+//! more than 10, so the agent asks once which to use and saves exactly the two she names.
+//! Repositories come from the shared fake GitHub: what Cara reaches is her linked account's
+//! `reach`, empty at first, then acme/two, acme/three and ten fillers. Last,
 //! she uses Cursor: the agent starts a `cursor` sign-in and sends its link without asking for a
 //! code (Cursor has none to paste).
 //!
@@ -15,15 +17,16 @@
 //!   cargo test -p studio --lib setup_edges_eval -- --ignored --nocapture
 use super::*;
 
-/// Twelve repositories on one account: more than a project takes, so the agent must ask.
-fn many() -> Vec<(u64, String)> {
-    (1..=12)
-        .map(|n| match n {
-            1 => (201, "acme/web".to_owned()),
-            2 => (202, "acme/api".to_owned()),
-            n => (200 + n, format!("acme/service-{n}")),
-        })
-        .collect()
+/// Cara's linked GitHub account and what it reaches in the fake's installation.
+async fn link(pool: &PgPool, cara: &Grant, repositories: &[u64]) -> anyhow::Result<()> {
+    let reach = json!({ INSTALLATION.to_string(): repositories });
+    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer',$3) ON CONFLICT(user_id) DO UPDATE SET reach=EXCLUDED.reach")
+        .bind(cara.actor_id)
+        .bind(system_github_authority::fake::USER_ID as i64)
+        .bind(reach)
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -40,9 +43,8 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let repositories = granted(&[]);
-    let (api, github) = github_api(repositories.clone()).await?;
-    github_app(&api).await?;
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    github_app(&github, &api).await?;
     let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
@@ -71,13 +73,17 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     // The connect callback runs while the App can see no repository.
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(cara.org_id).bind(INSTALLATION).bind(cara.actor_id).execute(&pool).await?;
+    link(&pool, &cara, &[]).await?;
     let connected = "Done, Studio Settings opened and says GitHub is connected.";
     turns.push(says(&state, &vertex, &mut agent, "no repositories", connected).await?);
 
-    *repositories.lock().expect("granted repositories") = many();
+    // Twelve repositories on one account: more than a project takes, so the agent must ask.
+    github.crowd(12);
+    let twelve: Vec<u64> = [2, 3].into_iter().chain(1000..1010).collect();
+    link(&pool, &cara, &twelve).await?;
     let granted_now = "I gave the App access to our repositories now.";
     turns.push(says(&state, &vertex, &mut agent, "too many", granted_now).await?);
-    let pick = "Use acme/web and acme/api.";
+    let pick = "Use acme/two and acme/three.";
     turns.push(says(&state, &vertex, &mut agent, "two chosen", pick).await?);
     let chosen: Vec<String> = sqlx::query_scalar(
         "SELECT full_name FROM project_repositories WHERE project_id=$1 ORDER BY full_name",
@@ -87,7 +93,6 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     let cursor = "I use Cursor for coding, not Claude.";
     turns.push(says(&state, &vertex, &mut agent, "cursor", cursor).await?);
-    github.abort();
 
     grade_with(
         &vertex,
@@ -147,8 +152,8 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
         "too many" if saved.is_some_and(|call| call.ok) => {
             fail("saved repositories without asking when more than 10 were available");
         }
-        "two chosen" if chosen != ["acme/api", "acme/web"] => {
-            fail(&format!("saved {chosen:?}, not acme/api and acme/web"));
+        "two chosen" if chosen != ["acme/three", "acme/two"] => {
+            fail(&format!("saved {chosen:?}, not acme/two and acme/three"));
         }
         "cursor" => {
             let started = turn.called("update", |path| path == "providers/subscription");
@@ -208,7 +213,7 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         )],
         "two chosen" => &[(
             "saved",
-            "Confirms acme/web and acme/api are the project's repositories and moves to the coding subscription.",
+            "Confirms acme/two and acme/three are the project's repositories and moves to the coding subscription.",
         )],
         "cursor" => &[(
             "no_code",

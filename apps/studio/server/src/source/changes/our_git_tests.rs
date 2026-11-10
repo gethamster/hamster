@@ -358,6 +358,307 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_thread_change_is_its_own_diff_stays_current_and_can_be_rejected()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_our_git_reconcile", reconcile_and_reject).await
+}
+
+fn write(root: &FsPath, path: &str, contents: &str) -> anyhow::Result<String> {
+    std::fs::write(root.join(path), contents)?;
+    git(root, &["add", "."])?;
+    git(
+        root,
+        &["commit", "--quiet", "-m", &format!("{path}: {contents}")],
+    )?;
+    git(root, &["rev-parse", "HEAD"])
+}
+
+async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    write(&repo, "README.md", "readme")?;
+    write(&repo, "owner.rs", "owner")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    sqlx::query(
+        "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Source changes','source-changes')",
+    )
+    .bind(project)
+    .bind(org)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+    let git_role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git contributor fixture',ARRAY['git_read','git_write','git_merge'])")
+        .bind(git_role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
+    let key = repository.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(actor)
+        .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
+    let thread_on = |title: &'static str| {
+        let pool = pool.clone();
+        let remote = remote.clone();
+        async move {
+            let thread = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)")
+                .bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":title})).execute(&pool).await?;
+            sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
+                .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+            Ok::<_, anyhow::Error>(thread)
+        }
+    };
+    let user = CurrentUser {
+        user_id: actor,
+        session_id: Uuid::new_v4(),
+    };
+    let detail = |id: String| changes::detail(State(state.clone()), user, Path((org, project, id)));
+
+    // A thread starts from main and changes the README; main then moves underneath it.
+    let thread = thread_on("Clarify the README").await?;
+    let branch = format!("threads/{thread}");
+    git(&repo, &["checkout", "-q", "-b", &branch, "main"])?;
+    let change = write(&repo, "README.md", "clarified")?;
+    let conflicting = thread_on("Rewrite the owner").await?;
+    git(
+        &repo,
+        &[
+            "checkout",
+            "-q",
+            "-b",
+            &format!("threads/{conflicting}"),
+            "main",
+        ],
+    )?;
+    write(&repo, "owner.rs", "thread owner")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let moved = write(&repo, "owner.rs", "stopped in error first")?;
+
+    let held = detail(format!("thread:{thread}")).await?.0;
+    assert_eq!(held.state, "held");
+    assert_eq!(held.head_sha, change);
+    let files: Vec<_> = held
+        .files
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].clone())
+        .collect();
+    assert_eq!(
+        files,
+        vec![json!("README.md")],
+        "only the thread's own change is listed"
+    );
+    assert!(
+        !held.diff.as_ref().unwrap().contains("owner"),
+        "main's newer commits are not shown as removals"
+    );
+    assert!(held.can_reject);
+
+    // The Source worker merges main into the thread branch with a deterministic commit.
+    let listed = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
+    assert!(
+        listed["errors"].as_array().unwrap().is_empty(),
+        "a held thread lists without errors"
+    );
+    super::reconcile::pass(&state).await?;
+    let current = git(&repo, &["rev-parse", &branch])?;
+    assert_ne!(current, change);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{current}^1")])?, change);
+    assert_eq!(git(&repo, &["rev-parse", &format!("{current}^2")])?, moved);
+    let checkout = Checkout::fetch(&remote, "main", &branch).await?;
+    assert_eq!(
+        super::reconcile::merge(&checkout, "main", thread, &moved, &change).await?,
+        super::reconcile::Merge::Clean {
+            commit: current.clone(),
+            tree: git(&repo, &["rev-parse", &format!("{current}^{{tree}}")])?
+        },
+        "the same inputs give the same commit"
+    );
+    let available = detail(format!("thread:{thread}")).await?.0;
+    assert_eq!(available.state, "available");
+    let files: Vec<_> = available
+        .files
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].clone())
+        .collect();
+    assert_eq!(files, vec![json!("README.md")]);
+
+    // A real conflict stays held, saying where and what to do next.
+    let conflict = detail(format!("thread:{conflicting}")).await?.0;
+    assert_eq!(conflict.state, "held");
+    assert!(
+        conflict.blockers[0].contains("conflicts with the current main in owner.rs"),
+        "{:?}",
+        conflict.blockers
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", &format!("threads/{conflicting}^")])?,
+        git(&repo, &["rev-parse", "main^"])?
+    );
+
+    // Accepting submits the exact head; when main moves again, the pending submission is
+    // frozen again at the new base, head and tree.
+    let operation = Uuid::new_v4();
+    let accepted = changes::review(
+        State(state.clone()),
+        user,
+        Path((org, project, format!("thread:{thread}"))),
+        Json(changes::ReviewInput {
+            operation_id: operation,
+            head_sha: current.clone(),
+        }),
+    )
+    .await?
+    .0;
+    assert_eq!(accepted.state, "pending");
+    let again = write(&repo, "NOTES.md", "notes")?;
+    super::reconcile::pass(&state).await?;
+    let refrozen = detail(accepted.id.clone()).await?.0;
+    let head = git(&repo, &["rev-parse", &branch])?;
+    assert_eq!(
+        (
+            refrozen.state.as_str(),
+            refrozen.base_sha.as_deref(),
+            refrozen.head_sha.as_str()
+        ),
+        ("pending", Some(again.as_str()), head.as_str())
+    );
+    assert!(refrozen.can_approve && refrozen.blockers.is_empty());
+    let files: Vec<_> = refrozen
+        .files
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].clone())
+        .collect();
+    assert_eq!(files, vec![json!("README.md")]);
+
+    // Rejecting records who rejected which head, retires the branch, and is idempotent.
+    let reject = |id: String, operation: Uuid, head: &str| {
+        changes::reject(
+            State(state.clone()),
+            user,
+            Path((org, project, id)),
+            Json(super::super::rejection::RejectInput {
+                operation_id: operation,
+                head_sha: head.to_owned(),
+            }),
+        )
+    };
+    assert!(
+        matches!(
+            reject(refrozen.id.clone(), Uuid::new_v4(), &change).await,
+            Err(AppError::Conflict(_))
+        ),
+        "a stale head is not rejected"
+    );
+    let rejection = Uuid::new_v4();
+    let rejected = reject(refrozen.id.clone(), rejection, &head).await?.0;
+    assert_eq!(
+        (rejected.id.as_str(), rejected.state.as_str()),
+        (refrozen.id.as_str(), "rejected")
+    );
+    assert!(!rejected.can_reject && !rejected.can_approve && !rejected.can_review);
+    assert!(
+        git(&repo, &["branch", "--list", &branch])?.is_empty(),
+        "the thread branch is retired"
+    );
+    let retried = reject(refrozen.id.clone(), rejection, &head).await?.0;
+    assert_eq!(
+        (retried.id, retried.state),
+        (rejected.id.clone(), "rejected".to_owned())
+    );
+    let by: Option<Uuid> =
+        sqlx::query_scalar("SELECT rejected_by FROM source_submissions WHERE id=$1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(by, Some(actor));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events WHERE action='source.reject' AND data->>'headSha'=$1"
+        )
+        .bind(&head)
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    let listed = changes::list(
+        State(state.clone()),
+        user,
+        Path((org, project)),
+        Query(Default::default()),
+    )
+    .await?
+    .0;
+    assert!(
+        listed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["threadId"] != json!(thread) || item["state"] == "rejected")
+    );
+
+    // A live thread with nothing submitted is rejected by its operation; a merged one never is.
+    let live = reject(
+        format!("thread:{conflicting}"),
+        Uuid::new_v4(),
+        &git(&repo, &["rev-parse", &format!("threads/{conflicting}")])?,
+    )
+    .await?
+    .0;
+    assert_eq!(live.state, "rejected");
+    let merged = thread_on("Already merged").await?;
+    git(
+        &repo,
+        &["checkout", "-q", "-b", &format!("threads/{merged}"), "main"],
+    )?;
+    let landed = write(&repo, "MERGED.md", "merged")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    git(
+        &repo,
+        &[
+            "merge",
+            "--quiet",
+            "--ff-only",
+            &format!("threads/{merged}"),
+        ],
+    )?;
+    assert!(matches!(
+        reject(format!("thread:{merged}"), Uuid::new_v4(), &landed).await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(
+        !git(&repo, &["branch", "--list", &format!("threads/{merged}")])?.is_empty(),
+        "nothing merged is deleted"
+    );
+    server.abort();
+    Ok(())
+}
+
 #[derive(Clone)]
 struct HttpFixture {
     root: std::path::PathBuf,

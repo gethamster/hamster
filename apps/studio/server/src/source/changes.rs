@@ -18,6 +18,14 @@ mod accepted;
 mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 mod our_git;
+mod rejection;
+pub(super) use rejection::reject;
+
+/// One pass of the Source worker that brings settled delivery threads up to date with their
+/// base branch when they don't conflict.
+pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
+    our_git::reconcile::pass(state).await
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +52,8 @@ pub(super) struct Change {
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
+    #[serde(default)]
+    can_reject: bool,
     checks: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
@@ -114,6 +124,7 @@ impl Permissions {
             return Change {
                 can_review: false,
                 can_approve: false,
+                can_reject: false,
                 ..change
             };
         }
@@ -123,6 +134,7 @@ impl Permissions {
         Change {
             can_review: change.can_review && self.write,
             can_approve: change.can_approve && self.merge,
+            can_reject: change.can_reject && self.write,
             ..change
         }
     }
@@ -238,27 +250,40 @@ pub(super) async fn list(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Query(query): Query<ChangeListQuery>,
 ) -> AppResult<Json<Value>> {
-    let permissions = authorize(&state, user.user_id, org, project).await?;
+    let (changes, errors) = list_as(&state, user.user_id, org, project, query.recorded).await?;
+    Ok(Json(json!({"changes":changes,"errors":errors})))
+}
+
+/// The project's changes `actor` may see, each with what they may do to it, and the
+/// notices of sources that could not be read.
+async fn list_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    recorded: bool,
+) -> AppResult<(Vec<Change>, Vec<String>)> {
+    let permissions = authorize(state, actor, org, project).await?;
     let (our, github, accepted) = tokio::join!(
         async {
             if !permissions.read {
                 Ok((vec![], vec![]))
-            } else if query.recorded {
-                our_git::recorded(&state, org, project)
+            } else if recorded {
+                our_git::recorded(state, org, project)
                     .await
                     .map(|changes| (changes, vec![]))
             } else {
-                our_git::list(&state, user.user_id, org, project).await
+                our_git::list(state, actor, org, project).await
             }
         },
         async {
-            if permissions.github && !query.recorded {
-                github::list(&state, org, project).await
+            if permissions.github && !recorded {
+                github::list(state, org, project).await
             } else {
                 Ok((vec![], vec![]))
             }
         },
-        accepted::list(&state, org, project),
+        accepted::list(state, org, project),
     );
     let mut changes = Vec::new();
     let mut errors = Vec::new();
@@ -291,19 +316,19 @@ pub(super) async fn list(
             || !represented.contains(&(change.repository_id.clone(), change.head_sha.clone()))
     });
     // An authorization change while the list is being read must not leak a result.
-    let current = authorize(&state, user.user_id, org, project).await?;
+    let current = authorize(state, actor, org, project).await?;
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
     }
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(&state, user.user_id, org, project, &change, current).await {
+        match visible_change(state, actor, org, project, &change, current).await {
             Ok(access) => visible.push(access.apply(change)),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
     }
-    Ok(Json(json!({"changes":visible,"errors":errors})))
+    Ok((visible, errors))
 }
 
 fn public_error(error: &AppError) -> String {
@@ -311,6 +336,7 @@ fn public_error(error: &AppError) -> String {
         AppError::Unavailable(message)
         | AppError::Conflict(message)
         | AppError::Invalid(message) => message.clone(),
+        AppError::BinderWaiting(_) | AppError::MustLinkGitHub => error.to_string(),
         _ => "Some source changes could not be loaded. Refresh to try again.".into(),
     }
 }
@@ -320,12 +346,25 @@ pub(super) async fn detail(
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, String)>,
 ) -> AppResult<Json<Change>> {
-    let id = ChangeId::parse(&id)?;
-    require_change(&state, user.user_id, org, project, &id).await?;
-    let value = load(&state, org, project, id, true).await?;
-    let permissions = authorize(&state, user.user_id, org, project).await?;
-    let access = visible_change(&state, user.user_id, org, project, &value, permissions).await?;
-    Ok(Json(access.apply(value)))
+    detail_as(&state, user.user_id, org, project, &id)
+        .await
+        .map(Json)
+}
+
+/// One change with its files and patch, as `actor` may see and act on it.
+async fn detail_as(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: &str,
+) -> AppResult<Change> {
+    let id = ChangeId::parse(id)?;
+    require_change(state, actor, org, project, &id).await?;
+    let value = load(state, org, project, id, true).await?;
+    let permissions = authorize(state, actor, org, project).await?;
+    let access = visible_change(state, actor, org, project, &value, permissions).await?;
+    Ok(access.apply(value))
 }
 
 async fn require_change(
@@ -724,8 +763,51 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     })
 }
 
-/// A member's review from a card in their agent host, on their own policy: the change's exact
-/// commit submitted for approval as `operation`, which names the submission.
+/// The project's changes as the grant's member sees them from their agent, on their own
+/// policy: open and recent changes with what the member may do to each, without files or
+/// patches.
+pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let (changes, errors) = list_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        false,
+    )
+    .await?;
+    let changes: Vec<Change> = changes
+        .into_iter()
+        .map(|change| Change {
+            files: None,
+            diff: None,
+            ..change
+        })
+        .collect();
+    Ok(json!({"changes": changes, "errors": errors}))
+}
+
+/// One change as the grant's member sees it from their agent, on their own policy, with its
+/// files and patch.
+pub(crate) async fn change_as_member(
+    state: &AppState,
+    grant: &Grant,
+    change: &str,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let change = detail_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        change,
+    )
+    .await?;
+    serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+}
+
+/// A member's review from their agent host, on their own policy: the change's exact commit
+/// submitted for approval as `operation`, which names the submission.
 pub(crate) async fn submit_as_member(
     state: &AppState,
     grant: &Grant,
@@ -750,15 +832,16 @@ pub(crate) async fn submit_as_member(
     Ok(receipt(&change))
 }
 
-/// A member's approval from a card in their agent host, on their own policy, at the exact
-/// submitted commit, or a pull request's exact head and base (`operation` keys its review
-/// operation).
+/// A member's approval from their agent host, on their own policy, at the exact submitted
+/// commit, or a pull request's exact head and base with the merge method they chose
+/// (`operation` keys its review operation).
 pub(crate) async fn approve_as_member(
     state: &AppState,
     grant: &Grant,
     change: &str,
     head_sha: String,
     base_sha: Option<String>,
+    merge_method: Option<String>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -766,7 +849,7 @@ pub(crate) async fn approve_as_member(
         operation_id: operation,
         head_sha,
         base_sha,
-        merge_method: None,
+        merge_method,
     };
     let change = approve_as(
         &member,
@@ -780,7 +863,34 @@ pub(crate) async fn approve_as_member(
     Ok(receipt(&change))
 }
 
-/// What a card's review or approval reports: the change it left, and where it now stands.
+/// A member's rejection of a thread's change from their agent host, on their own policy, at
+/// its exact head. `operation` names the rejection, so retrying it returns the same record.
+pub(crate) async fn reject_as_member(
+    state: &AppState,
+    grant: &Grant,
+    change: &str,
+    head_sha: String,
+    operation: Uuid,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let input = rejection::RejectInput {
+        operation_id: operation,
+        head_sha,
+    };
+    let change = rejection::reject_as(
+        &member,
+        grant.actor_id,
+        grant.org_id,
+        grant.project_id,
+        change,
+        input,
+    )
+    .await?;
+    Ok(receipt(&change))
+}
+
+/// What a review, approval or rejection from an agent host reports: the change it left, and
+/// where it now stands.
 fn receipt(change: &Change) -> Value {
     json!({"changeId": change.id, "state": change.state, "headSha": change.head_sha, "mergeSha": change.merge_sha})
 }
@@ -840,6 +950,7 @@ mod tests {
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,
+            can_reject: false,
             checks: Vec::new(),
             files: Some(files.clone()),
             diff: Some("secret patch".into()),

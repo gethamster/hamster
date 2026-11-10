@@ -53,11 +53,12 @@ routines are Cursor automations whose webhook URLs look like
    **Connect agent**.
 3. Ask Grok Bot anything, or "read help". Grok Bot reads `help` at the start: expect
    `client: cursor`, no webhooks, and a `suggestion`. Grok Bot asks you one yes-or-no
-   question: "Do you want Supabuild updates in this chat? …", with "Supabuild" as the
+   question: "Do you want Supabuild updates in this chat? …", with "Supabuild updates" as the
    routine's name.
 4. Answer yes (optionally with another name). Grok Bot creates the routine with a webhook
-   trigger. Grok Bot's platform shows the routine's URL and key only to you, so Grok Bot gives you links to both in the same message, without being asked;
-   open them and paste both into the chat. Grok Bot then calls `update webhook?url=<its URL>` with its `Authorization` value as body.
+   trigger. In the next message, without being asked, Grok Bot says the routine exists but is not connected yet and gives you one link that opens the routine where its webhook URL and key are shown.
+   Copy both and paste them into the chat. Grok Bot then calls `update webhook?url=<its URL>` with the key as body.
+   A bare key, `Bearer <key>`, and `Authorization: Bearer <key>` are stored as the Authorization header.
    Studio sends a signed `webhook.test` event, which the routine must accept; Grok Bot then
    tells you the host (`api2.cursor.sh`).
 5. Check the Studio side: **Settings → Agents → Cursor → Webhook** shows the same webhook,
@@ -119,11 +120,12 @@ subscribed are not sent; only ones published afterwards are.
    names the proposal and what it asks, and ends with the Studio link. The payload carries facts only:
    `documentId`, `title`, `proposedBy`, `canDecide`, `studioUrl` and `readWith`, and no
    instruction. Dots tells you in text, as you approved: the title, who proposed it, what it
-   asks, and the Studio link, so you can decide in the chat, and offers to open it. It calls `show_decision` (the card) only when you
-   ask it to open the proposal. A Dot can wake without the event's data
+   asks, and the Studio link, so you can decide in the chat. A Dot can wake without the event's data
    (openai/codex#50714); the event's description names `read knowledge?standing=proposed`,
    which lists what is waiting.
-3. Ask Dots to open it, then accept it on the card (or in Studio). Each client reports `accepted`. Propose another
+3. Accept it in the chat, with your reason, or in Studio. A card asked for in a dot does not
+   render (observed with every app, 2026-11-05); `show_decision` renders the card in a Work chat
+   or a Chat. Each client reports `accepted`. Propose another
    and reject it: `rejected`. A proposal that leaves the knowledge graph, or that the
    connection can no longer read, is reported as `withdrawn` with no title.
 4. A member who may not decide (an invited Editor) hears none of these.

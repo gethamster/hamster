@@ -2,12 +2,13 @@
 //! manager installs (or reconfigures) the App. Both end at one callback, which
 //! always authenticates the member with GitHub so an installation is only
 //! connected when that member can access it on GitHub.
-use super::{GitHubApp, tokens};
+use super::{GitHubApp, app::Account, authority::Authority, tokens};
 use crate::{
     AppState,
     auth::CurrentUser,
     authz::Authorization,
     error::{AppError, AppResult},
+    sandbox_access::SandboxAccess,
 };
 use axum::{
     Json,
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use system_github_authority::wire;
 use uuid::Uuid;
 
 const FLOW_MINUTES: i64 = 10;
@@ -27,18 +29,11 @@ fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))
 }
 
-fn random_state() -> AppResult<String> {
+pub(super) fn random_state() -> AppResult<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
         .map_err(|_| AppError::Unavailable("GitHub connections are unavailable.".into()))?;
     Ok(hex::encode(bytes))
-}
-
-fn redirect_uri(state: &AppState) -> String {
-    format!(
-        "{}/api/v1/github/callback",
-        state.config.public_origin.trim_end_matches('/')
-    )
 }
 
 fn no_store(value: Value) -> Response {
@@ -50,7 +45,7 @@ fn no_store(value: Value) -> Response {
 }
 
 /// The organization a member's own credentials are authorized within.
-async fn member_organization(state: &AppState, member: Uuid) -> AppResult<Uuid> {
+pub(super) async fn member_organization(state: &AppState, member: Uuid) -> AppResult<Uuid> {
     sqlx::query_scalar(
         "SELECT org_id FROM memberships WHERE user_id=$1 AND active ORDER BY org_id LIMIT 1",
     )
@@ -62,48 +57,135 @@ async fn member_organization(state: &AppState, member: Uuid) -> AppResult<Uuid> 
 
 async fn start(
     state: &AppState,
+    app: &GitHubApp,
     member: Uuid,
     org: Option<Uuid>,
     installation: Option<i64>,
 ) -> AppResult<String> {
-    let flow = random_state()?;
+    let flow = app.flow_state(&random_state()?)?;
+    record_flow(&state.pool, &flow, member, org, installation).await?;
+    Ok(flow)
+}
+
+/// Store a flow for one member; only its hash is kept.
+async fn record_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+    org: Option<Uuid>,
+    installation: Option<i64>,
+) -> AppResult<()> {
+    let purpose = if org.is_some() { "install" } else { "link" };
+    insert_flow(pool, flow, member, org, purpose, installation).await
+}
+
+/// Store a flow that creates this Studio's own App from its manifest.
+pub(super) async fn record_app_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+) -> AppResult<()> {
+    insert_flow(pool, flow, member, None, "app", None).await
+}
+
+async fn insert_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+    org: Option<Uuid>,
+    purpose: &str,
+    installation: Option<i64>,
+) -> AppResult<()> {
     sqlx::query("DELETE FROM github_flows WHERE expires_at < now()")
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
     sqlx::query("INSERT INTO github_flows(state_hash,user_id,org_id,purpose,installation_id,expires_at) VALUES($1,$2,$3,$4,$5,now()+make_interval(mins=>$6))")
-        .bind(hash(&flow))
+        .bind(hash(flow))
         .bind(member)
         .bind(org)
-        .bind(if org.is_some() { "install" } else { "link" })
+        .bind(purpose)
         .bind(installation)
         .bind(FLOW_MINUTES as i32)
-        .execute(&state.pool)
+        .execute(pool)
         .await?;
-    Ok(flow)
+    Ok(())
+}
+
+/// Consume a link or install flow: once, unexpired, and only by the member
+/// who started it.
+async fn take_flow(
+    pool: &sqlx::PgPool,
+    flow: &str,
+    member: Uuid,
+) -> AppResult<(Option<Uuid>, Option<i64>)> {
+    let row = sqlx::query("DELETE FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND purpose<>'app' AND expires_at>now() RETURNING org_id,installation_id")
+        .bind(hash(flow))
+        .bind(member)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(AppError::LoginExpired)?;
+    Ok((row.get("org_id"), row.get("installation_id")))
+}
+
+/// Consume an App manifest flow, as [`take_flow`] consumes the others.
+pub(super) async fn take_app_flow(pool: &sqlx::PgPool, flow: &str, member: Uuid) -> AppResult<()> {
+    let taken = sqlx::query("DELETE FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND purpose='app' AND expires_at>now()")
+        .bind(hash(flow))
+        .bind(member)
+        .execute(pool)
+        .await?;
+    if taken.rows_affected() == 0 {
+        return Err(AppError::LoginExpired);
+    }
+    Ok(())
 }
 
 pub(super) async fn account(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Response> {
-    let row = sqlx::query("SELECT login,linked_at FROM member_github_accounts WHERE user_id=$1")
-        .bind(user.user_id)
-        .fetch_optional(&state.pool)
-        .await?;
+    let row = sqlx::query(
+        "SELECT login,linked_at,reach IS NOT NULL AS reached FROM member_github_accounts WHERE user_id=$1",
+    )
+    .bind(user.user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    // Two different reasons to link once more. Here but never where the key is
+    // held (after a switch to access mode): nothing they bound is minted. Linked
+    // before Studio recorded what they reach: nothing is listed for them to
+    // choose, while what they already bound keeps minting.
+    let app = GitHubApp::current().await;
+    let unusable = super::app::unusable(&app);
+    let relink_to_mint = match (&app, &row) {
+        (Ok(app), Some(_)) => match app.authority.links().await {
+            Ok(links) => links.is_some_and(|links| !links.linked(user.user_id)),
+            Err(error) => {
+                tracing::warn!(%error, "sandbox access GitHub links unavailable");
+                false
+            }
+        },
+        _ => false,
+    };
+    let relink_to_list = row
+        .as_ref()
+        .is_some_and(|row| !row.get::<bool, _>("reached"));
     Ok(no_store(json!({
-        "configured": GitHubApp::get().is_some(),
+        "configured": app.is_ok() && unusable.is_none(),
+        "unusable": unusable,
         "account": row.map(|row| json!({
             "login": row.get::<String, _>("login"),
             "linkedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at").to_rfc3339(),
+            "relinkToMint": relink_to_mint,
+            "relinkToList": relink_to_list,
         })),
     })))
 }
 
 pub(super) async fn link(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
-    let app = GitHubApp::configured()?;
-    let flow = start(&state, user.user_id, None, None).await?;
+    let app = GitHubApp::current().await?;
+    let flow = start(&state, &app, user.user_id, None, None).await?;
     Ok(no_store(
-        json!({"redirectUrl": app.authorize_url(&flow, &redirect_uri(&state))}),
+        json!({"redirectUrl": app.authorize_url(&flow, app.redirect_uri()?)}),
     ))
 }
 
@@ -111,55 +193,79 @@ pub(super) async fn unlink(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<StatusCode> {
-    GitHubApp::configured()?;
+    let app = GitHubApp::configured().await?;
     let organization = member_organization(&state, user.user_id).await?;
+    unlink_member(
+        &state,
+        &app.authority,
+        &tokens::access()?,
+        user.user_id,
+        organization,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Unlink `member`'s GitHub account: their credential in the gateway, their
+/// link, what they bound, and what `authority` saw of them. While a running
+/// thread holds the credential, the link is set aside until the thread
+/// releases it, and put back if it does not.
+async fn unlink_member(
+    state: &AppState,
+    authority: &Authority,
+    access: &SandboxAccess,
+    member: Uuid,
+    organization: Uuid,
+) -> AppResult<()> {
     // The row identifies this link. A reconnect updates `linked_at`, and this
     // handler must not delete that replacement or the credential it stored.
     let existing = sqlx::query(
         "SELECT github_user_id, linked_at FROM member_github_accounts WHERE user_id=$1",
     )
-    .bind(user.user_id)
+    .bind(member)
     .fetch_optional(&state.pool)
     .await?;
     // A sandbox that still lists this provider makes OpenShell refuse the
     // delete. Drop this link's row only after that refusal, then retry once
     // the owner detaches. If a reconnect inserts a row during the retry,
     // leave that credential and do not write this row back over it.
-    if let Err(error) = tokens::delete_member(user.user_id, organization).await {
+    if let Err(error) = tokens::delete_member(access, member, organization).await {
         if !tokens::credential_attached(&error) {
             return Err(error);
         }
         let removed = if let Some(row) = existing.as_ref() {
             let removed = sqlx::query(
-                "DELETE FROM member_github_accounts WHERE user_id=$1 AND github_user_id=$2 AND linked_at=$3 RETURNING github_user_id, login, linked_at",
+                "DELETE FROM member_github_accounts WHERE user_id=$1 AND github_user_id=$2 AND linked_at=$3 RETURNING github_user_id, login, linked_at, reach",
             )
-            .bind(user.user_id)
+            .bind(member)
             .bind(row.get::<i64, _>("github_user_id"))
             .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
             .fetch_optional(&state.pool)
             .await?;
             if removed.is_none() {
-                return Ok(StatusCode::NO_CONTENT);
+                return Ok(());
             }
             removed
         } else {
             None
         };
-        match tokens::delete_member_released(&state.pool, user.user_id, organization).await {
+        match tokens::delete_member_released(&state.pool, access, member, organization).await {
             Ok(tokens::MemberRelease::Removed) => {
-                tracing::info!(member = %user.user_id, "unlinked GitHub account");
-                return Ok(StatusCode::NO_CONTENT);
+                forget(state, authority, member).await?;
+                tracing::info!(%member, "unlinked GitHub account");
+                return Ok(());
             }
-            Ok(tokens::MemberRelease::Relinked) => return Ok(StatusCode::NO_CONTENT),
+            Ok(tokens::MemberRelease::Relinked) => return Ok(()),
             Err(error) => {
                 if let Some(row) = removed {
                     sqlx::query(
-                        "INSERT INTO member_github_accounts(user_id,github_user_id,login,linked_at) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING",
+                        "INSERT INTO member_github_accounts(user_id,github_user_id,login,linked_at,reach) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO NOTHING",
                     )
-                    .bind(user.user_id)
+                    .bind(member)
                     .bind(row.get::<i64, _>("github_user_id"))
                     .bind(row.get::<String, _>("login"))
                     .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
+                    .bind(row.get::<Option<serde_json::Value>, _>("reach"))
                     .execute(&state.pool)
                     .await?;
                 }
@@ -171,14 +277,26 @@ pub(super) async fn unlink(
         sqlx::query(
             "DELETE FROM member_github_accounts WHERE user_id=$1 AND github_user_id=$2 AND linked_at=$3",
         )
-        .bind(user.user_id)
+        .bind(member)
         .bind(row.get::<i64, _>("github_user_id"))
         .bind(row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at"))
         .execute(&state.pool)
         .await?;
     }
-    tracing::info!(member = %user.user_id, "unlinked GitHub account");
-    Ok(StatusCode::NO_CONTENT)
+    forget(state, authority, member).await?;
+    tracing::info!(%member, "unlinked GitHub account");
+    Ok(())
+}
+
+/// The member unlinked GitHub: every repository they bound is removed, and
+/// whoever holds the key forgets their account. If forgetting fails, nothing
+/// stands on it: Studio, which names every binder, no longer has the account.
+async fn forget(state: &AppState, authority: &Authority, member: Uuid) -> AppResult<()> {
+    tokens::unbind_member(state, member).await?;
+    if let Err(error) = authority.unlink(member).await {
+        tracing::warn!(%member, %error, "sandbox access still records an unlinked GitHub account");
+    }
+    Ok(())
 }
 
 pub(super) async fn install(
@@ -193,12 +311,12 @@ pub(super) async fn install(
 /// `installUrl` is GitHub's install page, which does not call Studio back.
 /// `redirectUrl` is the connect flow, which does.
 pub(crate) async fn begin_install(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::current().await?;
     state.authz.check(member, org, org, "manage_org").await?;
-    let flow = start(state, member, Some(org), None).await?;
+    let flow = start(state, &app, member, Some(org), None).await?;
     Ok(json!({
         "installUrl": app.install_url(),
-        "redirectUrl": app.authorize_url(&flow, &redirect_uri(state)),
+        "redirectUrl": app.authorize_url(&flow, app.redirect_uri()?),
         "expiresInMinutes": FLOW_MINUTES,
     }))
 }
@@ -217,11 +335,22 @@ pub(super) async fn callback(
 ) -> Response {
     // Return to the settings page that started the flow: an organization's
     // installations, or the member's own account link.
-    let scope = match organization_flow(&state, &user, input.state.as_deref()).await {
+    let mut scope = match organization_flow(&state, &user, input.state.as_deref()).await {
         Ok(true) => "&githubScope=organization",
         _ => "",
     };
-    let location = match complete(&state, &user, input).await {
+    let result = match complete(&state, &user, input).await {
+        // The flow is single use, so a reload, a prefetch or a second tab after
+        // a successful connect finds it gone. Report the finished connection.
+        Err(AppError::LoginExpired)
+            if matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
+        {
+            scope = "&githubScope=organization";
+            Ok(Next::Done)
+        }
+        result => result,
+    };
+    let location = match result {
         Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
         Ok(Next::Authorize(url)) => url,
         Err(AppError::Conflict(_)) => format!("/?githubConnectionError=conflict{scope}"),
@@ -256,12 +385,26 @@ pub(super) async fn callback(
 /// What the person's agent tells them after a failed connect: the next step, not a code.
 fn failure_detail(code: &str) -> String {
     match code {
-        "not-installed" => "The GitHub App is not installed on any account this GitHub user can access. Install it with installUrl first, then open a new redirectUrl from update github/installations.",
+        "not-installed" => "This GitHub user has write access to no repository the App is installed on. Install it with installUrl on an account where they can push, or give them write access to one of its repositories, then open a new redirectUrl from update github/installations. If they asked an organization owner to install it, open a new redirectUrl from update github/installations once the owner approves.",
         "expired" => "The connect link was already used or expired (it works once, for 10 minutes). Get a new one with update github/installations.",
-        "forbidden" => "This GitHub user cannot access that installation, or the member is not an organization admin.",
+        "forbidden" => "This GitHub user needs write access to at least one repository in that installation, or the member is not an organization admin.",
         _ => "GitHub did not finish connecting. Get a new link with update github/installations and try again.",
     }
     .to_owned()
+}
+
+/// Whether this member finished connecting an organization's installation
+/// within the last flow window: they linked GitHub then, and an installation
+/// they connected is still there.
+async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM member_github_accounts a JOIN github_installations i ON i.connected_by=a.user_id
+         WHERE a.user_id=$1 AND a.linked_at>now()-make_interval(mins=>$2))",
+    )
+    .bind(member)
+    .bind(FLOW_MINUTES as i32)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether the callback's flow belongs to an organization's installations.
@@ -287,89 +430,79 @@ enum Next {
 }
 
 async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppResult<Next> {
-    let app = GitHubApp::configured()?;
+    let app = GitHubApp::current().await?;
     let flow = input.state.ok_or(AppError::LoginExpired)?;
     // One use, bound to the signed-in member who started it.
-    let row = sqlx::query("DELETE FROM github_flows WHERE state_hash=$1 AND user_id=$2 AND expires_at>now() RETURNING org_id,installation_id")
-        .bind(hash(&flow))
-        .bind(user.user_id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::LoginExpired)?;
-    let org: Option<Uuid> = row.get("org_id");
-    let installation = input
-        .installation_id
-        .or(row.get::<Option<i64>, _>("installation_id"));
+    let (org, stored_installation) = take_flow(&state.pool, &flow, user.user_id).await?;
+    let installation = input.installation_id.or(stored_installation);
     let Some(code) = input.code else {
         // An installation without user authorization: authenticate the member first.
         let Some(org) = org else {
             return Err(AppError::LoginExpired);
         };
-        let flow = start(state, user.user_id, Some(org), installation).await?;
+        let flow = start(state, &app, user.user_id, Some(org), installation).await?;
         return Ok(Next::Authorize(
-            app.authorize_url(&flow, &redirect_uri(state)),
+            app.authorize_url(&flow, app.redirect_uri()?),
         ));
     };
-    let token = app.exchange(&code, &redirect_uri(state)).await?;
-    let github = app.user(&token.access_token).await?;
     let organization = match org {
         Some(org) => org,
         None => member_organization(state, user.user_id).await?,
     };
-    tokens::save_member(app, user.user_id, organization, &token).await?;
-    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET github_user_id=EXCLUDED.github_user_id,login=EXCLUDED.login,linked_at=now()")
-        .bind(user.user_id)
-        .bind(github.id as i64)
-        .bind(&github.login)
-        .execute(&state.pool)
+    let named = installation
+        .map(u64::try_from)
+        .transpose()
+        .map_err(|_| AppError::Forbidden)?;
+    let linked = app
+        .authority
+        .link(
+            wire::LinkRequest {
+                code,
+                redirect_uri: app.redirect_uri()?.to_owned(),
+                member: user.user_id,
+                installation: named,
+            },
+            organization,
+        )
         .await?;
+    record_link(&state.pool, user.user_id, &linked).await?;
+    tokens::recheck_waiting();
     tracing::info!(member = %user.user_id, "linked GitHub account");
     if let Some(org) = org {
-        // Connect the installation GitHub named, or every installation of the
-        // App this member can access on GitHub.
-        let installations = match installation {
-            Some(id) => vec![id],
-            None => app
-                .user_installations(&token.access_token)
-                .await?
-                .into_iter()
-                .filter_map(|id| i64::try_from(id).ok())
-                .collect(),
-        };
-        if installations.is_empty() {
+        if linked.forbidden {
+            return Err(AppError::Forbidden);
+        }
+        if linked.installations.is_empty() {
             return Err(AppError::NotFound);
         }
-        for installation in installations {
-            connect_installation(
-                state,
-                app,
-                user.user_id,
-                org,
-                installation,
-                &token.access_token,
-            )
-            .await?;
+        for found in &linked.installations {
+            let id = i64::try_from(found.id).map_err(|_| AppError::Forbidden)?;
+            record_installation(state, user.user_id, org, id, &found.account).await?;
         }
     }
     Ok(Next::Done)
 }
 
-async fn connect_installation(
+/// The member's account and what GitHub listed them reaching; a relink
+/// replaces both.
+async fn record_link(pool: &sqlx::PgPool, member: Uuid, linked: &wire::Linked) -> AppResult<()> {
+    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET github_user_id=EXCLUDED.github_user_id,login=EXCLUDED.login,reach=EXCLUDED.reach,linked_at=now()")
+        .bind(member)
+        .bind(linked.account.github_user_id as i64)
+        .bind(&linked.account.login)
+        .bind(sqlx::types::Json(&linked.reach))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn record_installation(
     state: &AppState,
-    app: &GitHubApp,
     member: Uuid,
     org: Uuid,
     installation: i64,
-    user_token: &str,
+    account: &Account,
 ) -> AppResult<()> {
-    let id = u64::try_from(installation).map_err(|_| AppError::Forbidden)?;
-    if !app.user_installations(user_token).await?.contains(&id) {
-        return Err(AppError::Forbidden);
-    }
-    let found = app.installation(id).await?;
-    if found.app_id != app.app_id || found.id != id {
-        return Err(AppError::Forbidden);
-    }
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -378,8 +511,8 @@ async fn connect_installation(
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,installation_id) DO UPDATE SET account_login=EXCLUDED.account_login,account_type=EXCLUDED.account_type")
         .bind(org)
         .bind(installation)
-        .bind(&found.account.login)
-        .bind(&found.account.kind)
+        .bind(&account.login)
+        .bind(&account.kind)
         .bind(member)
         .execute(&mut *tx)
         .await?;
@@ -389,9 +522,13 @@ async fn connect_installation(
         member,
         org,
         "github.installation.connect",
-        json!({"installationId": installation, "account": found.account.login}),
+        json!({"installationId": installation, "account": account.login}),
     )
     .await?;
     tx.commit().await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "flows_tests.rs"]
+mod tests;

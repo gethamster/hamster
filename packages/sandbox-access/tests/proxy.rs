@@ -44,11 +44,15 @@ pub(crate) mod signer;
 
 #[derive(Clone)]
 struct ClientAuthenticated(bool);
+/// Which of the fixture's two gateway listeners served a request: `docker` or `standard`.
 #[derive(Clone)]
-struct HeaderHold {
-    method: &'static str,
-    entered: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
+struct Gateway(&'static str);
+/// Holds the gateway's answer to `method` between `entered` and `release`.
+#[derive(Clone)]
+pub(crate) struct HeaderHold {
+    pub(crate) method: &'static str,
+    pub(crate) entered: Arc<tokio::sync::Notify>,
+    pub(crate) release: Arc<tokio::sync::Notify>,
 }
 /// The authorization request of a Studio release before project snapshots,
 /// with its `deny_unknown_fields`.
@@ -71,6 +75,9 @@ struct LegacyAuthorization {
     template_project: Option<Value>,
 }
 
+type ProviderWrites =
+    Arc<std::sync::Mutex<Vec<(String, String, std::collections::HashMap<String, String>)>>>;
+
 #[derive(Clone)]
 pub(crate) struct ServerState {
     allowed: Arc<AtomicBool>,
@@ -88,7 +95,7 @@ pub(crate) struct ServerState {
     input_closed: Arc<AtomicBool>,
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
-    header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
+    pub(crate) header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     authorities: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     pub(crate) members: Arc<
@@ -116,6 +123,32 @@ pub(crate) struct ServerState {
             >,
         >,
     >,
+    /// Provider profiles each gateway stores, keyed `{gateway}/{workspace}/{id}`.
+    pub(crate) profiles: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::v1::ProviderProfile,
+            >,
+        >,
+    >,
+    /// Every stored profile import, by the same key, in order.
+    pub(crate) profile_imports: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Answers this many upcoming profile lookups as missing, as a lookup that
+    /// raced another enrollment's import would see.
+    pub(crate) profile_lookup_misses: Arc<std::sync::Mutex<usize>>,
+    /// Refuses imports with a validation diagnostic and stores nothing.
+    pub(crate) profile_import_refused: Arc<AtomicBool>,
+    /// Answers imports with this gRPC status and stores nothing.
+    pub(crate) profile_import_status: Arc<std::sync::Mutex<Option<u32>>>,
+    /// Every operator provider write: method, provider, credentials or refresh material.
+    #[allow(dead_code)]
+    pub(crate) provider_writes: ProviderWrites,
+    /// Answers the operator's calls of a provider method with this gRPC status
+    /// and stores nothing: on every gateway by the method's name, or on one
+    /// by `{gateway}/{method}`.
+    #[allow(dead_code)]
+    pub(crate) provider_refusals: Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
 }
 pub(crate) struct Fixture {
     pub(crate) app: App,
@@ -123,6 +156,10 @@ pub(crate) struct Fixture {
     server: tokio::task::JoinHandle<()>,
     pub(crate) state: ServerState,
     pub(crate) token: String,
+    /// A second gateway endpoint on the same fixture, for the normal runtime.
+    /// Only the crate's unit tests read it, not this integration test.
+    #[allow(dead_code)]
+    pub(crate) standard_endpoint: String,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -206,6 +243,16 @@ pub(crate) async fn fixture() -> Fixture {
         .expect("listener");
     let address = listener.local_addr().expect("listener address");
     let base = format!("https://localhost:{}", address.port());
+    let standard_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("standard listener");
+    let standard_endpoint = format!(
+        "https://localhost:{}",
+        standard_listener
+            .local_addr()
+            .expect("standard listener address")
+            .port()
+    );
     let state = ServerState {
         key: Arc::new(
             jsonwebtoken::EncodingKey::from_ed_pem(
@@ -230,6 +277,13 @@ pub(crate) async fn fixture() -> Fixture {
         initial_policy: Default::default(),
         authorities: Default::default(),
         members: Default::default(),
+        profiles: Default::default(),
+        profile_imports: Default::default(),
+        profile_lookup_misses: Default::default(),
+        profile_import_refused: Default::default(),
+        profile_import_status: Default::default(),
+        provider_writes: Default::default(),
+        provider_refusals: Default::default(),
     };
     let routes = Router::new()
         .route("/.well-known/openid-configuration", get(|State(s):State<ServerState>| async move { Json(json!({"issuer":s.issuer,"jwks_uri":format!("{}/keys",s.issuer),"token_endpoint":format!("{}/token",s.issuer),"introspection_endpoint":format!("{}/introspect",s.issuer)})) }))
@@ -300,26 +354,10 @@ pub(crate) async fn fixture() -> Fixture {
     tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
     let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await.expect("test fixture succeeds");
-            let acceptor = acceptor.clone();
-            let routes = routes.clone();
-            tokio::spawn(async move {
-                let socket = acceptor
-                    .accept(socket)
-                    .await
-                    .expect("test fixture succeeds");
-                let authenticated = socket
-                    .get_ref()
-                    .1
-                    .peer_certificates()
-                    .is_some_and(|chain| !chain.is_empty());
-                let routes = routes.layer(Extension(ClientAuthenticated(authenticated)));
-                let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(socket), TowerToHyperService::new(routes))
-                    .await;
-            });
-        }
+        tokio::join!(
+            serve(listener, acceptor.clone(), routes.clone(), "docker"),
+            serve(standard_listener, acceptor, routes, "standard"),
+        );
     });
     let secret = dir.path().join("secret");
     std::fs::write(&secret, "fixture-secret").expect("valid test fixture");
@@ -364,6 +402,8 @@ pub(crate) async fn fixture() -> Fixture {
         admin_client_cert_file: client_cert,
         admin_client_key_file: client_key,
         authorization_recheck_seconds: 1,
+        github_app: None,
+        github: None,
     };
     config.validate().expect("test fixture succeeds");
     let ca = std::fs::read(cert).expect("test fixture succeeds");
@@ -407,6 +447,7 @@ pub(crate) async fn fixture() -> Fixture {
         config: Arc::new(config),
         limits: Default::default(),
         fences: Default::default(),
+        github_apps: Default::default(),
     };
     Fixture {
         app,
@@ -414,6 +455,37 @@ pub(crate) async fn fixture() -> Fixture {
         server,
         state,
         token,
+        standard_endpoint,
+    }
+}
+
+async fn serve(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    routes: Router,
+    gateway: &'static str,
+) {
+    loop {
+        let (socket, _) = listener.accept().await.expect("test fixture succeeds");
+        let acceptor = acceptor.clone();
+        let routes = routes.clone();
+        tokio::spawn(async move {
+            let socket = acceptor
+                .accept(socket)
+                .await
+                .expect("test fixture succeeds");
+            let authenticated = socket
+                .get_ref()
+                .1
+                .peer_certificates()
+                .is_some_and(|chain| !chain.is_empty());
+            let routes = routes
+                .layer(Extension(ClientAuthenticated(authenticated)))
+                .layer(Extension(Gateway(gateway)));
+            let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(socket), TowerToHyperService::new(routes))
+                .await;
+        });
     }
 }
 
@@ -430,6 +502,7 @@ pub(crate) fn mint(state: &ServerState, subject: &str) -> String {
 async fn upstream(
     State(state): State<ServerState>,
     Extension(authenticated): Extension<ClientAuthenticated>,
+    Extension(gateway): Extension<Gateway>,
     request: Request,
 ) -> Response<Body> {
     use system_sandbox_access::proto::openshell::v1 as v;
@@ -460,8 +533,19 @@ async fn upstream(
     .contains(&method.as_str())
         || (method == "DeleteSandbox" && authenticated.0);
     let no_bearer = !request.headers().contains_key("authorization");
-    // Access looks up an abandoned create with its operator identity, without a bearer.
-    let admin = admin || (method == "GetSandbox" && authenticated.0 && no_bearer);
+    // Access looks up an abandoned create with its operator identity, without a bearer,
+    // and enrollment ensures the fixed provider profiles the same way.
+    let operator_lookup = matches!(
+        method.as_str(),
+        "GetSandbox"
+            | "GetProviderProfile"
+            | "ImportProviderProfiles"
+            | "CreateProvider"
+            | "UpdateProvider"
+            | "DeleteProvider"
+            | "ConfigureProviderRefresh"
+    );
+    let admin = admin || (operator_lookup && authenticated.0 && no_bearer);
     let claims = if admin {
         serde_json::Value::Null
     } else {
@@ -528,6 +612,19 @@ async fn upstream(
             "admin RPC must authenticate with a client certificate"
         );
         assert!(no_bearer, "operator mTLS must not carry Authorization");
+        let refused = {
+            let refusals = state
+                .provider_refusals
+                .lock()
+                .expect("fixture provider refusals");
+            refusals
+                .get(method.as_str())
+                .or_else(|| refusals.get(&format!("{}/{method}", gateway.0)))
+                .copied()
+        };
+        if let Some(status) = refused {
+            return grpc(Vec::new(), status);
+        }
         return match method.as_str() {
             "GetWorkspace" => {
                 let request = v::GetWorkspaceRequest::decode(&body[5..]).expect("get workspace");
@@ -801,6 +898,166 @@ async fn upstream(
                     .encode_to_vec(),
                     0,
                 )
+            }
+            "GetProviderProfile" => {
+                let request =
+                    v::GetProviderProfileRequest::decode(&body[5..]).expect("profile lookup");
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.id
+                );
+                let missed = {
+                    let mut misses = state
+                        .profile_lookup_misses
+                        .lock()
+                        .expect("fixture profile lookup misses");
+                    let missed = *misses > 0;
+                    *misses = misses.saturating_sub(1);
+                    missed
+                };
+                let profile = if missed {
+                    None
+                } else {
+                    state.profiles.lock().await.get(&key).cloned()
+                };
+                match profile {
+                    Some(profile) => grpc(
+                        v::ProviderProfileResponse {
+                            profile: Some(profile),
+                        }
+                        .encode_to_vec(),
+                        0,
+                    ),
+                    None => grpc(Vec::new(), 5),
+                }
+            }
+            "ImportProviderProfiles" => {
+                let request =
+                    v::ImportProviderProfilesRequest::decode(&body[5..]).expect("profile import");
+                if let Some(status) = *state
+                    .profile_import_status
+                    .lock()
+                    .expect("fixture profile import status")
+                {
+                    return grpc(Vec::new(), status);
+                }
+                let workspace = selected_workspace(request.workspace_scope);
+                let [item] = request.profiles.as_slice() else {
+                    panic!("Access imports one profile at a time");
+                };
+                let profile = item.profile.clone().expect("imported profile");
+                let key = format!("{}/{workspace}/{}", gateway.0, profile.id);
+                let mut profiles = state.profiles.lock().await;
+                // Like the gateway, an existing id or an invalid profile is refused
+                // with a diagnostic and never overwrites what is stored.
+                let refusal = if state.profile_import_refused.load(Ordering::SeqCst) {
+                    Some(("endpoints[0]", "invalid endpoint".to_owned()))
+                } else if profiles.contains_key(&key) {
+                    Some((
+                        "id",
+                        format!("custom provider profile '{}' already exists", profile.id),
+                    ))
+                } else {
+                    None
+                };
+                if let Some((field, message)) = refusal {
+                    return grpc(
+                        v::ImportProviderProfilesResponse {
+                            diagnostics: vec![v::ProviderProfileDiagnostic {
+                                source: item.source.clone(),
+                                profile_id: profile.id,
+                                field: field.into(),
+                                message,
+                                severity: "error".into(),
+                            }],
+                            profiles: Vec::new(),
+                            imported: false,
+                        }
+                        .encode_to_vec(),
+                        0,
+                    );
+                }
+                profiles.insert(key.clone(), profile.clone());
+                state
+                    .profile_imports
+                    .lock()
+                    .expect("fixture profile imports")
+                    .push(key);
+                grpc(
+                    v::ImportProviderProfilesResponse {
+                        diagnostics: Vec::new(),
+                        profiles: vec![profile],
+                        imported: true,
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "CreateProvider" | "UpdateProvider" => {
+                let provider = if method == "CreateProvider" {
+                    v::CreateProviderRequest::decode(&body[5..])
+                        .expect("provider create")
+                        .provider
+                } else {
+                    v::UpdateProviderRequest::decode(&body[5..])
+                        .expect("provider update")
+                        .provider
+                }
+                .expect("provider");
+                let name = provider.metadata.clone().expect("provider name").name;
+                let mut writes = state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes");
+                // As the gateway: a provider is created once, then only updated,
+                // until it is deleted.
+                let exists = writes
+                    .iter()
+                    .rev()
+                    .find(|(written, existing, _)| {
+                        *existing == name && written != "ConfigureProviderRefresh"
+                    })
+                    .is_some_and(|(written, ..)| written != "DeleteProvider");
+                if method == "CreateProvider" && exists {
+                    return grpc(Vec::new(), 6);
+                }
+                writes.push((method.clone(), name, provider.credentials.clone()));
+                drop(writes);
+                grpc(
+                    v::ProviderResponse {
+                        provider: Some(provider),
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "DeleteProvider" => {
+                let request =
+                    v::DeleteProviderRequest::decode(&body[5..]).expect("provider delete");
+                assert!(request.allow_missing, "a missing provider is removed");
+                state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes")
+                    .push((
+                        method.clone(),
+                        request.name,
+                        [("gateway".to_owned(), gateway.0.to_owned())].into(),
+                    ));
+                grpc(Vec::new(), 0)
+            }
+            "ConfigureProviderRefresh" => {
+                let request = v::ConfigureProviderRefreshRequest::decode(&body[5..])
+                    .expect("provider refresh");
+                state
+                    .provider_writes
+                    .lock()
+                    .expect("fixture provider writes")
+                    .push((method.clone(), request.provider, request.material));
+                grpc(Vec::new(), 0)
             }
             _ => grpc(Vec::new(), 12),
         };

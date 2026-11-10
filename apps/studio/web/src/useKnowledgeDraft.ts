@@ -5,6 +5,7 @@ import { splitFrontmatter } from "./markdown.mjs";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { useActionFeedback } from "./components/ActionFeedback";
 import type { DocumentView } from "./knowledge-types";
+import { userMessage } from "./api-errors.mjs";
 
 type Edit = { expectedRevision: string; title: string; content: string };
 export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved: (view: DocumentView) => void) {
@@ -49,7 +50,7 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
           if (latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
         } catch { if (alive.current) feedback("Changes saved, but the latest document could not be loaded. Refresh to see its activity."); }
       }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setVersion(value => value + 1); }
   }
   const flush = useRef(save); flush.current = save;
@@ -69,7 +70,7 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
       clearOperation(identity); clearTitle(); clearContent();
       baseline.current = { title: updated.document.title || "", content: splitFrontmatter(updated.document.content).body, revision: updated.revision };
       if (alive.current) { onSaved(updated); setError(""); }
-    } catch (failure) { if (alive.current) setError((failure as Error).message); }
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
   return { title: editable ? title : view.document.title || "", content: editable ? content : body,
     setTitle, setContent, save, error, locked, discard };

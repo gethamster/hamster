@@ -6,8 +6,8 @@ import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ListRow } from '@/components/ListRow';
-import { SettingsRow } from '@/components/SettingsSection';
-import { Choice, Empty, FormActions, NameField, formClass, formValue } from './AdminControls';
+import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
+import { Choice, FormActions, NameField, formClass, formValue } from './AdminControls';
 import { actionLabels, personLabel, permissions, type PageProps, type Role } from './admin-types';
 
 export function GroupsPage({ data, base, busy, mutate }: PageProps) {
@@ -31,14 +31,14 @@ export function GroupsPage({ data, base, busy, mutate }: PageProps) {
     <PanelContentHeader title="Groups" actions={!group && <PanelAddAction label="Add group" open={adding} disabled={busy} onToggle={() => setAdding(!adding)} />} />
     {adding && !group && <form onSubmit={create} className={formClass}><fieldset disabled={busy} className="grid gap-4"><NameField /><FormActions busy={busy} label="Create" /></fieldset></form>}
     {!group && <>
-      {!data.groups.length && <Empty>No groups yet.</Empty>}
+      {!data.groups.length && <SettingsStatus label="No groups yet." />}
       <DividedList as="div" card>{data.groups.map(item => <ListRow key={item.id} icon={<Users size={16} />} title={item.name} onClick={() => { setSelected(item.id); setAdding(false); setAddingMember(false); }} />)}</DividedList>
     </>}
     {group && <section className="grid gap-4">
       <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => setSelected(null)}>Back to groups</Button>
       <PanelContentHeader title={group.name} actions={<PanelAddAction label="Add person" open={addingMember} disabled={busy || (!addingMember && !available.length)} onToggle={() => setAddingMember(!addingMember)} />} />
       {addingMember && <form onSubmit={addMember} className={formClass}><fieldset disabled={busy} className="grid gap-4"><Choice label="Person" name="person" items={available.map(person => ({ id: person.id, name: personLabel(person) }))} disabled={busy} /><FormActions busy={busy} label="Add" /></fieldset></form>}
-      {!members.length && <Empty>No people in this group.</Empty>}
+      {!members.length && <SettingsStatus label="No people in this group." />}
       <DividedList card>{members.map(person => <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name} meta={[person.email, !person.active && 'Suspended'].filter(Boolean).join(' · ') || undefined} actions={<Button size="sm" variant="secondary" disabled={busy} aria-label={`Remove ${person.name} from ${group.name}`} onClick={() => void mutate(`${base}/groups/${group.id}/members`, { userId: person.id, remove: true })}>Remove</Button>} />)}</DividedList>
     </section>}
   </>;
@@ -68,7 +68,7 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
         <FormActions busy={busy} label={role ? 'Save' : 'Create'} />
       </fieldset>
     </form>}
-    {!data.roles.length && <Empty>No roles yet.</Empty>}
+    {!data.roles.length && <SettingsStatus label="No roles yet." />}
     <DividedList card>{data.roles.map(item => <DetailRow key={item.id} icon={<Shield size={16} />} title={item.name} meta={permissions(item.actions)} actions={item.builtin ? <span className="text-xs text-muted-foreground">Built-in</span> : <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setEditing(item); setValidation(''); }}>Edit</Button>} />)}</DividedList>
   </>;
 }

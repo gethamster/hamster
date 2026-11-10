@@ -7,6 +7,13 @@ use super::*;
 /// it. Checked before routing.
 /// The route a person's decision takes; `SystemMcp::path` runs it itself.
 pub const DECIDE_OPERATION: &str = "knowledge.decide";
+/// The project's Source changes, read and moved along by the member's agent under the
+/// member's own Git permissions; `SystemMcp::path` runs them itself.
+pub const CHANGES_LIST: &str = "changes.list";
+pub const CHANGES_GET: &str = "changes.get";
+pub const CHANGES_SUBMIT: &str = "changes.submit";
+pub const CHANGES_APPROVE: &str = "changes.approve";
+pub const CHANGES_REJECT: &str = "changes.reject";
 
 pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
     (
@@ -147,6 +154,11 @@ const FACT: Seg = Seg::Id {
     name: "factId",
     arg: "factId",
 };
+const CHANGE: Seg = Seg::Name {
+    name: "changeId",
+    arg: "changeId",
+};
+const HEAD: Query = Query::Text("head", "headSha");
 const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
@@ -166,7 +178,9 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 44] = [
+pub(super) static ROUTES: [Route; 53] = [
+    base(&[Seg::Lit("invitations")], "invitations.help"),
+    base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
@@ -225,7 +239,7 @@ pub(super) static ROUTES: [Route; 44] = [
             "team.retry",
         )
     },
-    // Ending a thread's work: its sandbox is deleted and it takes no more messages.
+    // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
         verb: Verb::Delete,
         key: Some("operationId"),
@@ -274,6 +288,18 @@ pub(super) static ROUTES: [Route; 44] = [
             "chief.get",
         )
     },
+    base(
+        &[
+            Seg::Lit("discovery"),
+            INVOCATION,
+            Seg::Lit("requests"),
+            Seg::Name {
+                name: "requestId",
+                arg: "requestId",
+            },
+        ],
+        "chief.get",
+    ),
     Route {
         verb: Verb::Update,
         body: Body::Optional("text"),
@@ -366,6 +392,7 @@ pub(super) static ROUTES: [Route; 44] = [
         verb: Verb::Update,
         key: Some("operationId"),
         body: Body::Required("action"),
+        query: &[REVISION],
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("decision")],
             DECIDE_OPERATION,
@@ -386,6 +413,54 @@ pub(super) static ROUTES: [Route; 44] = [
                 },
             ],
             "knowledge.create",
+        )
+    },
+    Route {
+        query: &[
+            Query::Text("group", "group"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+            Query::Text("snapshot", "snapshot"),
+        ],
+        ..base(&[Seg::Lit("decisions")], "collaboration.decisions")
+    },
+    // The project's Source changes. Any connection holding the member's grant reads them and,
+    // at the exact head it read, submits, approves or rejects one under the member's own Git
+    // permissions: no card and no further consent, including for a change this agent wrote.
+    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("submission")],
+            CHANGES_SUBMIT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[
+            HEAD,
+            Query::Text("base", "baseSha"),
+            Query::Text("method", "mergeMethod"),
+        ],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("approval")],
+            CHANGES_APPROVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        query: &[HEAD],
+        requires: Some("head"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("rejection")],
+            CHANGES_REJECT,
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.
@@ -641,7 +716,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
     if !issues.is_empty() {
         return Err(invalid(
             &format!(
-                "Invalid arguments for {}: {}",
+                "These arguments don't fit {}: {}",
                 verb.name(),
                 issues.join("; ")
             ),
@@ -749,9 +824,9 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!(
-                "No path {path} exists. Paths start with discovery, threads, knowledge or memory."
+                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory or invitations."
             ),
-            r#"Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            r#"For inviting a teammate or questions about people, members or access, read invitations. It gives instructions, not a people directory. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -779,6 +854,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             .collect();
         let names: Vec<&str> = allow.iter().map(|verb| verb.name()).collect();
         let recovery = match (entity, verb) {
+            ("invitations", _) => "System MCP cannot send an invitation. No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
             ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),

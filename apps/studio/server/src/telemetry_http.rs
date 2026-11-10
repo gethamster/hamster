@@ -10,8 +10,12 @@ use std::{
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
+mod agent;
+pub(crate) use agent::native_agent;
+
 static EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 static INFERENCE_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
+static DELIVERY_EXPORT: OnceLock<Option<mpsc::Sender<Value>>> = OnceLock::new();
 
 fn exporter() -> Option<&'static mpsc::Sender<Value>> {
     EXPORT
@@ -25,9 +29,7 @@ fn exporter() -> Option<&'static mpsc::Sender<Value>> {
 fn inference_exporter() -> Option<&'static mpsc::Sender<Value>> {
     INFERENCE_EXPORT
         .get_or_init(|| {
-            let Some(path) = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE") else {
-                return exporter().cloned();
-            };
+            let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")?;
             let sender = start_exporter(path);
             if sender.is_err() {
                 tracing::warn!("Studio inference telemetry configuration unavailable");
@@ -35,6 +37,36 @@ fn inference_exporter() -> Option<&'static mpsc::Sender<Value>> {
             sender.ok()
         })
         .as_ref()
+}
+
+pub(crate) fn export_system(body: Value) -> bool {
+    exporter().is_some_and(|sender| sender.try_send(body).is_ok())
+}
+
+pub(crate) fn export_inference(body: Value) -> bool {
+    inference_exporter().is_some_and(|sender| sender.try_send(body).is_ok())
+}
+
+pub(crate) fn export_delivery(body: Value) -> bool {
+    let exporter = DELIVERY_EXPORT.get_or_init(|| {
+        std::env::var_os("SYSTEM_DELIVERY_TELEMETRY_TOKEN_FILE")
+            .and_then(|path| start_exporter(path).ok())
+    });
+    if exporter
+        .as_ref()
+        .is_some_and(|sender| sender.try_send(body).is_ok())
+    {
+        return true;
+    }
+    crate::platform_telemetry::record_error(
+        "delivery",
+        "telemetry.export",
+        "unavailable",
+        "telemetry.unavailable",
+        "Delivery telemetry exporter is unconfigured or cannot accept a sample",
+        None,
+    );
+    false
 }
 
 fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
@@ -221,7 +253,7 @@ fn native_span(
     }
     let attributes = span["attributes"]
         .as_array()
-        .filter(|v| v.len() <= 20)
+        .filter(|v| v.len() <= 40)
         .ok_or_else(deny)?;
     let mut accepted = Vec::new();
     for attr in attributes {
@@ -236,6 +268,7 @@ fn native_span(
             | "model.upstream_headers.duration_ms"
             | "inference.max_chunk_gap_ms"
             | "inference.downstream_wait_ms"
+            | "inference.first_byte_ms"
             | "inference.first_token_ms"
             | "inference.waiting_first_token_ms" => {
                 let n = value["doubleValue"].as_f64().ok_or_else(deny)?;
@@ -243,6 +276,25 @@ fn native_span(
                     return Err(deny());
                 }
                 accepted.push(json!({"key":key,"value":{"doubleValue":n}}));
+            }
+            "gen_ai.usage.input_tokens"
+            | "gen_ai.usage.cache_read_tokens"
+            | "gen_ai.usage.cache_write_tokens"
+            | "gen_ai.usage.output_tokens"
+            | "gen_ai.usage.reasoning_tokens" => {
+                let n = value["intValue"]
+                    .as_str()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .or_else(|| value["intValue"].as_u64())
+                    .ok_or_else(deny)?;
+                accepted.push(json!({"key":key,"value":{"intValue":n.to_string()}}));
+            }
+            "agent.role" => {
+                let role = value["stringValue"].as_str().ok_or_else(deny)?;
+                if !matches!(role, "discovery" | "delivery") {
+                    return Err(deny());
+                }
+                accepted.push(json!({"key":key,"value":{"stringValue":role}}));
             }
             "gen_ai.provider.name"
             | "gen_ai.request.model"
@@ -285,9 +337,19 @@ fn native_span(
     }
     span["attributes"] = json!(accepted);
     // Reconstruct the span so unrecognized fields cannot carry payloads into telemetry.
+    let outcome = accepted_outcome(&span["attributes"]);
     let safe = json!({"name":"gen_ai.client.inference","traceId":span["traceId"],"spanId":span["spanId"],
-        "kind":3,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":span["attributes"]});
+        "kind":3,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":span["attributes"],
+        "status":{"code":if outcome == "completed" { 1 } else { 2 }}});
     Ok(safe)
+}
+
+fn accepted_outcome(attributes: &Value) -> &str {
+    attributes
+        .as_array()
+        .and_then(|attrs| attrs.iter().find(|a| a["key"] == "inference.outcome"))
+        .and_then(|a| a["value"]["stringValue"].as_str())
+        .unwrap_or("unknown")
 }
 
 pub(crate) fn native_inference(
@@ -297,11 +359,190 @@ pub(crate) fn native_inference(
     span: Value,
 ) -> crate::error::AppResult<()> {
     let safe = native_span(context, session, binding, span)?;
-    if let Some(exporter) = inference_exporter()
-        && exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
-        tracing::warn!("Studio native telemetry queue full; sample dropped");
+    let Some(exporter) = inference_exporter() else {
+        return Err(crate::error::AppError::Unavailable(
+            "Inference telemetry export is unavailable.".into(),
+        ));
+    };
+    if exporter.try_send(json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.native.inference"},"spans":[safe]}]}]})).is_err() {
+        tracing::warn!("Studio native telemetry queue full");
+        return Err(crate::error::AppError::Unavailable("Inference telemetry export is busy.".into()));
     }
     Ok(())
+}
+
+/// The broker uses its existing lease authority. Ownership is taken from the
+/// committed call, so its shared process never selects a tenant's OTLP token.
+pub(crate) fn broker_inference(
+    row: &sqlx::postgres::PgRow,
+    spans: &[Value],
+) -> crate::error::AppResult<bool> {
+    use crate::error::AppError;
+    use sqlx::Row;
+    if spans.is_empty() || spans.len() > 33 {
+        return Err(AppError::Forbidden);
+    }
+    let mut accepted = Vec::with_capacity(spans.len());
+    for span in spans {
+        let name = span["name"].as_str().ok_or(AppError::Forbidden)?;
+        if !matches!(
+            name,
+            "gen_ai.client.inference"
+                | "model.admission"
+                | "model.credentials"
+                | "model.upstream_headers"
+        ) {
+            return Err(AppError::Forbidden);
+        }
+        let hex = |key: &str, length| {
+            span[key]
+                .as_str()
+                .is_some_and(|s| s.len() == length && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        if !hex("traceId", 32) || !hex("spanId", 16) {
+            return Err(AppError::Forbidden);
+        }
+        let nanos = |key: &str| {
+            span[key]
+                .as_str()
+                .and_then(|s| s.parse::<u128>().ok())
+                .ok_or(AppError::Forbidden)
+        };
+        let start = nanos("startTimeUnixNano")?;
+        let end = nanos("endTimeUnixNano")?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        if end < start
+            || end - start > 3_600_000_000_000
+            || end > now + 60_000_000_000
+            || start < now.saturating_sub(86_400_000_000_000)
+        {
+            return Err(AppError::Forbidden);
+        }
+        let mut attributes = Vec::new();
+        for attr in span["attributes"].as_array().into_iter().flatten() {
+            let key = attr["key"].as_str().ok_or(AppError::Forbidden)?;
+            let value = &attr["value"];
+            match key {
+                "model.admission.duration_ms"
+                | "model.credentials.duration_ms"
+                | "model.upstream_headers.duration_ms"
+                | "inference.first_byte_ms"
+                | "inference.first_token_ms"
+                | "inference.waiting_first_token_ms"
+                | "inference.max_chunk_gap_ms"
+                | "inference.downstream_wait_ms"
+                | "inference.output_bytes"
+                | "gen_ai.usage.input_tokens"
+                | "gen_ai.usage.output_tokens"
+                | "gen_ai.usage.cache_read_tokens"
+                | "gen_ai.usage.cache_write_tokens"
+                | "gen_ai.usage.reasoning_tokens"
+                | "gen_ai.usage.cost_usd"
+                | "http.response.status_code" => {
+                    let number = value["doubleValue"]
+                        .as_f64()
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .ok_or(AppError::Forbidden)?;
+                    attributes.push(json!({"key":key,"value":{"doubleValue":number}}));
+                }
+                "inference.outcome" => {
+                    let outcome = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
+                    if !matches!(
+                        outcome,
+                        "completed" | "failed" | "cancelled" | "timed_out" | "unknown" | "rejected"
+                    ) {
+                        return Err(AppError::Forbidden);
+                    }
+                    attributes.push(json!({"key":key,"value":{"stringValue":outcome}}));
+                }
+                "error.type" => {
+                    let code = value["stringValue"].as_str().ok_or(AppError::Forbidden)?;
+                    if !matches!(
+                        code,
+                        "provider_error"
+                            | "incomplete_stream"
+                            | "timeout"
+                            | "upstream_outcome_unknown"
+                            | "upstream_unavailable"
+                            | "invalid_stream"
+                            | "stream_decode"
+                            | "output_budget_exceeded"
+                            | "authorization"
+                            | "billing_rejected"
+                            | "billing_unavailable"
+                    ) {
+                        return Err(AppError::Forbidden);
+                    }
+                    attributes.push(json!({"key":key,"value":{"stringValue":code}}));
+                }
+                // These are authenticated below, rather than copied from a shared process.
+                "app.tenant_id"
+                | "app.organization_id"
+                | "conversation.id"
+                | "model.call_id"
+                | "model.connection_id"
+                | "agent.session.id"
+                | "agent.invocation.id"
+                | "gen_ai.provider.name"
+                | "gen_ai.request.model" => {}
+                _ => return Err(AppError::Forbidden),
+            }
+        }
+        for (key, value) in [
+            ("app.tenant_id", row.get::<String, _>("tenant_id")),
+            (
+                "app.organization_id",
+                row.get::<Uuid, _>("org_id").to_string(),
+            ),
+            (
+                "conversation.id",
+                row.get::<Uuid, _>("conversation_id").to_string(),
+            ),
+            ("model.call_id", row.get::<Uuid, _>("call_id").to_string()),
+            ("agent.session.id", row.get::<String, _>("session_id")),
+            ("gen_ai.provider.name", row.get::<String, _>("provider")),
+            ("gen_ai.request.model", row.get::<String, _>("model_id")),
+        ] {
+            attributes.push(json!({"key":key,"value":{"stringValue":value}}));
+        }
+        let outcome = accepted_outcome(&json!(attributes)).to_owned();
+        if name == "gen_ai.client.inference" {
+            let code = attributes
+                .iter()
+                .find(|a| a["key"] == "error.type")
+                .and_then(|a| a["value"]["stringValue"].as_str())
+                .unwrap_or("");
+            // Committed settlement owns the operation count. Retried telemetry
+            // delivery must not count the same model call a second time.
+            if !code.is_empty() {
+                crate::platform_telemetry::record_error(
+                    "inference",
+                    "model_call",
+                    code,
+                    code,
+                    &format!("Model broker reported {code}"),
+                    span["traceId"].as_str(),
+                );
+            }
+        }
+        let mut safe = json!({"name":name,"traceId":span["traceId"],"spanId":span["spanId"],
+            "kind":3,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.to_string(),"attributes":attributes,
+            "status":{"code":if outcome == "completed" { 1 } else if name == "gen_ai.client.inference" { 2 } else { 0 }}});
+        if hex("parentSpanId", 16) {
+            safe["parentSpanId"] = span["parentSpanId"].clone();
+        }
+        accepted.push(safe);
+    }
+    Ok(inference_exporter().is_some_and(|sender| {
+        sender
+            .try_send(json!({"resourceSpans":[{
+        "resource":{"attributes":[{"key":"service.name","value":{"stringValue":"model-broker"}}]},
+        "scopeSpans":[{"scope":{"name":"system.model-broker"},"spans":accepted}]}]}))
+            .is_ok()
+    }))
 }
 
 #[cfg(test)]

@@ -20,9 +20,8 @@ pub(super) async fn prepare(
             "Ask a teammate from a private Chief conversation; the question reaches them through their own agent connection.".into(),
         ));
     };
-    if !ctx.audience.contains(&input.respondent_id) {
-        return Err(AppError::Forbidden);
-    }
+    // The recipient need not read this private conversation. The route checks
+    // their project access, connection and disclosed sources separately.
     mcp::prepare(
         state,
         ctx,

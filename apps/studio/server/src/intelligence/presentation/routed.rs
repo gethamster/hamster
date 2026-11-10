@@ -161,14 +161,20 @@ async fn private_routed(
     actor: Uuid,
     project: Uuid,
     id: Uuid,
+    refresh: bool,
 ) -> AppResult<(conversations::Conversation, ExecutionContext)> {
     let asker = outreach::private_asker(state, id, actor, project)
         .await?
         .ok_or(AppError::NotFound)?;
-    let conversation = conversations::load(state, asker, id, "read").await?;
-    let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
-    owner.conversation_id = Some(id);
-    capture_native_inputs(state, &owner, &conversation).await?;
+    let conversation = if refresh {
+        let conversation = conversations::load(state, asker, id, "read").await?;
+        let mut owner = browser_context(state, asker, conversation.org, Some(id)).await?;
+        owner.conversation_id = Some(id);
+        capture_native_inputs(state, &owner, &conversation).await?;
+        conversation
+    } else {
+        conversations::authorized(state, asker, id, "read").await?
+    };
     let context = private_respondent_context(state, actor, &conversation).await?;
     Ok((conversation, context))
 }
@@ -182,7 +188,27 @@ pub(crate) async fn routed_requests(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    routed_requests_with(state, actor, project, id, true).await
+}
+
+/// Read persisted routed questions with live authorization, without contacting their agent.
+pub(crate) async fn stored_routed_requests(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    routed_requests_with(state, actor, project, id, false).await
+}
+
+async fn routed_requests_with(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+    refresh: bool,
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id, refresh).await?;
     let rows = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
         .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
     let mut requests = vec![];
@@ -199,6 +225,36 @@ pub(crate) async fn routed_requests(
     Ok(requests)
 }
 
+/// A previously shared question and its committed answer, never the private ask's result.
+/// Reuse the live route/source checks even after the input is resolved.
+pub(crate) async fn routed_outcomes(
+    state: &AppState,
+    actor: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Vec<Value>> {
+    let (conversation, context) = private_routed(state, actor, project, id, false).await?;
+    let rows = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND respondent_id=$4 AND reply_value IS NOT NULL ORDER BY created_at,input_request_id")
+        .bind(conversation.org).bind(id).bind(&conversation.session).bind(actor).fetch_all(&state.pool).await?;
+    let mut outcomes = Vec::new();
+    for row in rows {
+        let reason = input_reason(state, &context, &conversation, &row).await?;
+        if reason.is_none() || reason == Some("This question has already been answered.") {
+            outcomes.push(question_outcome(&row));
+        }
+    }
+    Ok(outcomes)
+}
+
+fn question_outcome(row: &PgRow) -> Value {
+    let request: Value = row.get("native_request");
+    json!({"requestId":row.get::<String,_>("input_request_id"),"state":"answered",
+        "prompt":request["prompt"],"answer":row.get::<Option<Value>,_>("reply_value"),
+        "respondentId":row.get::<Uuid,_>("respondent_id"),"repliedBy":row.get::<Option<Uuid>,_>("replied_by"),
+        "repliedAt":row.get::<Option<chrono::DateTime<chrono::Utc>>,_>("replied_at"),
+        "deliveryState":row.get::<String,_>("state")})
+}
+
 /// One answer a teammate gives: request ID, idempotent operation ID, and the answer text.
 pub(crate) struct RoutedAnswer<'a> {
     pub request_id: &'a str,
@@ -207,7 +263,7 @@ pub(crate) struct RoutedAnswer<'a> {
 }
 
 /// Answer questions routed to teammate `actor` from someone else's private Chief conversation,
-/// resolving the conversation and capturing its questions once for all answers.
+/// Use captured questions so completed receipts remain recoverable without a running agent.
 pub(crate) async fn routed_replies(
     state: &AppState,
     actor: Uuid,
@@ -215,7 +271,9 @@ pub(crate) async fn routed_replies(
     id: Uuid,
     answers: &[RoutedAnswer<'_>],
 ) -> AppResult<Vec<Value>> {
-    let (conversation, context) = private_routed(state, actor, project, id).await?;
+    // The client is answering a persisted request. Refreshing agent history here would
+    // make even a completed receipt depend on runtime availability.
+    let (conversation, context) = private_routed(state, actor, project, id, false).await?;
     let mut results = Vec::new();
     for answer in answers {
         let request:Value=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 AND session_id=$3 AND input_request_id=$4 AND respondent_id=$5").bind(id).bind(conversation.org).bind(&conversation.session).bind(answer.request_id).bind(actor).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
@@ -227,19 +285,31 @@ pub(crate) async fn routed_replies(
         } else {
             json!({"text":answer.answer})
         };
-        results.push(
-            reply_in(
-                state,
-                &context,
-                &conversation,
-                Reply {
-                    input_request_id: answer.request_id.into(),
-                    operation_id: answer.operation.into(),
-                    value,
-                },
-            )
-            .await?,
-        );
+        let reply = reply_in(
+            state,
+            &context,
+            &conversation,
+            Reply {
+                input_request_id: answer.request_id.into(),
+                operation_id: answer.operation.into(),
+                value,
+            },
+        )
+        .await;
+        match reply {
+            Ok(reply) => results.push(reply),
+            Err(error @ AppError::Conflict(_)) => {
+                let outcome = routed_outcomes(state, actor, project, id)
+                    .await?
+                    .into_iter()
+                    .find(|outcome| outcome["requestId"] == answer.request_id);
+                let Some(outcome) = outcome else {
+                    return Err(error);
+                };
+                results.push(json!({"alreadyAnswered":true,"outcome":outcome}));
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(results)
 }

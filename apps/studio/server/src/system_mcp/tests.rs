@@ -365,6 +365,170 @@ async fn call_tool(name: &str, arguments: Value) -> anyhow::Result<Value> {
 }
 
 #[tokio::test]
+async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -> anyhow::Result<()>
+{
+    let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let account_origin = format!("http://{}", identity.local_addr()?);
+    for hosted in [false, true] {
+        let mut state = state().await?;
+        let config = Arc::make_mut(&mut state.config);
+        config.public_origin = format!("{ORIGIN}/");
+        config.federation.mode = if hosted {
+            crate::auth::federation::config::Mode::Tenant
+        } else {
+            crate::auth::federation::config::Mode::Off
+        };
+        config.federation.dashboard_origin = Some(account_origin.clone());
+        config.federation.allow_loopback = true;
+        config.federation.dashboard_api_origin = Some("http://private-api.invalid".into());
+        let grant = grant_for("claude-code");
+        let read = call_as(
+            state.clone(),
+            grant.clone(),
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        let handoff = &read["result"]["structuredContent"];
+        assert_eq!(read["result"]["isError"], false, "{read}");
+        assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" });
+        assert_eq!(
+            handoff["message"],
+            "This connection cannot send invitations. No invitation was sent."
+        );
+        let text = handoff.to_string();
+        assert!(text.contains(ORIGIN), "{read}");
+        assert!(text.contains("Do not ask for a password"), "{read}");
+        assert!(!text.contains("private-api.invalid"), "{read}");
+        if hosted {
+            assert!(text.contains(&account_origin), "{read}");
+            assert!(text.contains("Settings > Team > Invite"), "{read}");
+            assert!(text.contains("Access > Grant access"), "{read}");
+            assert!(text.contains("Viewer with read-only access"), "{read}");
+            assert!(
+                text.contains(&format!("{ORIGIN}/#settings/access")),
+                "{read}"
+            );
+            assert!(!text.contains("Create a new identity account"), "{read}");
+            assert!(!text.contains("private invitation link"), "{read}");
+        } else {
+            assert!(
+                text.contains(&format!("{ORIGIN}/#settings/people")),
+                "{read}"
+            );
+            assert!(text.contains("Create a new identity account"), "{read}");
+            assert!(text.contains("Editor and Executor"), "{read}");
+            assert!(!text.contains("Settings > Team > Invite"), "{read}");
+            assert!(!text.contains(&account_origin), "{read}");
+        }
+        for verb in ["create", "update", "delete", "search", "message"] {
+            let refused = call_as(
+                state.clone(),
+                grant.clone(),
+                None,
+                verb,
+                json!({"path":"/invitations/?key=invite-1","body":"teammate@example.com"}),
+            )
+            .await?;
+            let error = &refused["result"]["structuredContent"]["error"];
+            assert_eq!(refused["result"]["isError"], true, "{refused}");
+            assert_eq!(error["code"], "method_not_allowed", "{refused}");
+            assert_eq!(error["allow"], json!(["read"]));
+            assert_eq!(error["retryable"], false);
+            assert_eq!(error["handoff"], *handoff);
+            let recovery = error["recovery"].as_str().unwrap();
+            for step in handoff["steps"].as_array().unwrap() {
+                assert!(recovery.contains(step.as_str().unwrap()), "{refused}");
+            }
+            assert!(
+                recovery.contains(handoff["message"].as_str().unwrap()),
+                "{refused}"
+            );
+            assert!(
+                recovery.contains(handoff["agentInstruction"].as_str().unwrap()),
+                "{refused}"
+            );
+        }
+    }
+    // The lazy database and missing operation guard cannot perform writes. No identity
+    // or account-site request is made either, even for create with a key and body.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), identity.accept())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosted_identity_handoff_without_an_account_address_does_not_invent_a_link()
+-> anyhow::Result<()> {
+    let state = state().await?;
+    let handoff = server::invitation_handoff(&state.config, true, None);
+    let text = handoff.to_string();
+    assert_eq!(handoff["mode"], "hosted");
+    assert!(
+        text.contains("opens the account site, then Settings > Team > Invite"),
+        "{handoff}"
+    );
+    assert!(
+        text.contains("has not supplied the account site's address"),
+        "{handoff}"
+    );
+    assert!(!text.contains("Create a new identity account"), "{handoff}");
+    assert!(!text.contains("/accounts/"), "{handoff}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_invitations", |pool| async move {
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        let member = member(&state, "Member").await?;
+        let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let account_origin = format!("http://{}", identity.local_addr()?);
+        let before: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM identity_invitations), (SELECT count(*) FROM federation_invitations), (SELECT count(*) FROM browser_invitations)",
+        ).fetch_one(&pool).await?;
+        for hosted in [false, true] {
+            let config = Arc::make_mut(&mut state.config);
+            config.federation.mode = if hosted {
+                crate::auth::federation::config::Mode::Tenant
+            } else {
+                crate::auth::federation::config::Mode::Off
+            };
+            config.federation.dashboard_origin = Some(account_origin.clone());
+            config.federation.allow_loopback = true;
+            for (verb, arguments) in [
+                ("read", json!({"path":"invitations"})),
+                ("create", json!({"path":"invitations?key=invite-1","body":"teammate@example.com"})),
+            ] {
+                let guard = agent_access::operation_guard(&state, member.id).await?;
+                let reply = call_as(state.clone(), member.clone(), Some(guard), verb, arguments).await?;
+                assert_eq!(reply["result"]["isError"], verb == "create", "{reply}");
+                if verb == "create" {
+                    assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "method_not_allowed");
+                }
+            }
+        }
+        let after: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM identity_invitations), (SELECT count(*) FROM federation_invitations), (SELECT count(*) FROM browser_invitations)",
+        ).fetch_one(&pool).await?;
+        assert_eq!(after, before, "read and refused create leave all invitation rows unchanged");
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), identity.accept())
+                .await
+                .is_err(),
+            "handoff does not call the account or identity service"
+        );
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
 async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> {
     // A tools call always carries the grant's guard; without one, read / is an internal error.
     let root = call_tool("read", json!({"path":"/"})).await?;
@@ -903,7 +1067,8 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a top-level status still lands as proposed: {read}"
     );
 
-    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1"),"body":"Accept\n\nAgreed in chat."});
+    let revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let decide = json!({"path":format!("knowledge/{document}/decision?key=accept-1&revision={revision}"),"body":"Accept\n\nAgreed in chat."});
     let decided = call("update", decide.clone()).await?;
     assert_eq!(decided["isError"], false, "{decided}");
     assert_eq!(
@@ -913,27 +1078,65 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(decided["structuredContent"]["studioUrl"].is_string());
     let replay = call("update", decide).await?;
     assert_eq!(replay["structuredContent"]["replayed"], true, "{replay}");
+    for field in ["fileId", "action", "reviewedRevision", "revision"] {
+        assert_eq!(
+            replay["structuredContent"][field], decided["structuredContent"][field],
+            "retry must preserve the original {field} even though acceptance moved the head"
+        );
+    }
     let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
     assert_eq!(
         read["structuredContent"]["document"]["standing"], "accepted",
         "{read}"
     );
 
+    let current_revision = read["structuredContent"]["revision"].as_str().unwrap();
+    let stale = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=stale-1&revision={revision}"),"body":"reject"}),
+    ).await?;
+    assert_eq!(stale["isError"], true, "{stale}");
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"], "conflict",
+        "{stale}"
+    );
+
+    assert_eq!(stale["structuredContent"]["error"]["documentId"], document);
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["revision"],
+        current_revision
+    );
+    assert_eq!(
+        stale["structuredContent"]["error"]["current"]["document"]["standing"],
+        "accepted"
+    );
+
     // Asking again changes nothing, and rejecting accepted guidance retires it.
     let again = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=accept-2"),"body":"accept"}),
+        json!({"path":format!("knowledge/{document}/decision?key=accept-2&revision={current_revision}"),"body":"accept"}),
     )
     .await?;
     assert_eq!(again["structuredContent"]["unchanged"], true, "{again}");
     let rejected = call(
         "update",
-        json!({"path":format!("knowledge/{document}/decision?key=reject-1"),"body":"reject"}),
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
     )
     .await?;
     assert_eq!(
         rejected["structuredContent"]["action"], "retire",
         "{rejected}"
+    );
+    let retire_replay = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=reject-1&revision={current_revision}"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(retire_replay["structuredContent"]["replayed"], true);
+    assert_eq!(retire_replay["structuredContent"]["action"], "retire");
+    assert_eq!(
+        retire_replay["structuredContent"]["reviewedRevision"],
+        rejected["structuredContent"]["reviewedRevision"]
     );
     let audited: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation'='mcp.decide'",
@@ -941,6 +1144,6 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .bind(owner.id.to_string())
     .fetch_one(&pool)
     .await?;
-    assert_eq!(audited, 4, "each decision call is audited");
+    assert_eq!(audited, 6, "each decision call is audited");
     Ok(())
 }

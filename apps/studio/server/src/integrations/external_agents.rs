@@ -215,7 +215,28 @@ pub(crate) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    let started = std::time::Instant::now();
+    let result = execute_observed(state, grant, operation, args).await;
+    let component = if operation.starts_with("team.") {
+        "delivery"
+    } else if operation.starts_with("chief.") {
+        "discovery"
+    } else {
+        "studio"
+    };
+    crate::platform_telemetry::result(component, operation, started.elapsed(), &result);
+    result
+}
+
+async fn execute_observed(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
     match operation {
+        "collaboration.decisions" => decisions::read(state, grant, args).await,
+        "collaboration.feature" => features::read(state, grant, args).await,
         "team.start" | "team.get" | "team.answer" | "team.message" | "team.retry" | "team.stop" => {
             crate::team_work::external(state, grant, operation, args).await
         }
@@ -379,6 +400,8 @@ pub(crate) async fn execute(
 }
 
 mod chief;
+pub(crate) mod decisions;
+pub(crate) mod features;
 pub(crate) use chief::{
     ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
 };

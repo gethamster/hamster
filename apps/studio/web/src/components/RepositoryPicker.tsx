@@ -3,7 +3,8 @@ import { Field, formClass } from '../admin/AdminControls';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 
-export type PickerRepository = { key: string; fullName: string; defaultBranch: string };
+/** `locked`: selected and bound to someone else, so this person cannot choose it again; its base branch can still change and it can still be removed. Says why. */
+export type PickerRepository = { key: string; fullName: string; defaultBranch: string; locked?: string };
 export type PickedRepository = { key: string; branch: string };
 
 /**
@@ -43,6 +44,7 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" disabled={busy} checked={chosen.includes(repository.key)} onChange={() => toggle(repository.key)} />
           <span>{repository.fullName}</span>
+          {repository.locked && <span className="text-xs text-muted-foreground">{repository.locked}</span>}
         </label>
         {chosen.includes(repository.key) && <Field label="Base branch">
           <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}

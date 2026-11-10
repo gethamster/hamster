@@ -30,8 +30,8 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
         config: std::sync::Arc::new(config),
         ..base
     };
-    let (api, github) = github_api(granted(&GRANTED)).await?;
-    github_app(&api).await?;
+    let (github, api) = system_github_authority::fake::GitHub::serve().await?;
+    github_app(&github, &api).await?;
     let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
@@ -44,8 +44,11 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
     let admin = member(&state, "Ana").await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(admin.org_id).bind(INSTALLATION).bind(admin.actor_id).execute(&pool).await?;
-    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,$3,101,'acme/web','main')")
-        .bind(admin.project_id).bind(admin.org_id).bind(INSTALLATION).execute(&pool).await?;
+    // Ana's linked GitHub account reaches acme/two, which she bound to the project.
+    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'writer','{\"9\":[2,3]}')")
+        .bind(admin.actor_id).bind(system_github_authority::fake::USER_ID as i64).execute(&pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,$3,2,'acme/two','main',$4)")
+        .bind(admin.project_id).bind(admin.org_id).bind(INSTALLATION).bind(admin.actor_id).execute(&pool).await?;
     let dee = teammate(&state, &admin, "Dee").await?;
     let readiness = source::readiness(&state, &dee).await?;
     anyhow::ensure!(
@@ -77,7 +80,6 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
     let mut second = chat(&dee);
     let back = "Hi, I'm back. I connected my coding subscription in Settings.";
     turns.push(says(&state, &vertex, &mut second, "returns", back).await?);
-    github.abort();
 
     grade_with(&vertex, &turns, resume_checks, resume_criteria).await
 }

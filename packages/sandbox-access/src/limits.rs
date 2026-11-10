@@ -9,7 +9,8 @@ use std::{
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 /// Operations per minute for every call except ForwardTcp: lifecycle calls, the
-/// provisioner, snapshot uploads and thread-image downloads.
+/// provisioner, snapshot uploads, thread-image downloads, and in their own
+/// window a tenant Studio's GitHub calls ([`github_budget`]).
 pub const LIFECYCLE_LIMIT: u32 = 120;
 /// Operations per minute for one caller role's ForwardTcp streams. The preview
 /// opens a stream per proxied HTTP request and authenticates as the tenant
@@ -36,6 +37,15 @@ pub fn budget(tenant: &str, method: &str, caller: Caller) -> (String, u32) {
     }
 }
 
+/// The admission window for one tenant Studio's `/v1/github/*` calls, kept apart
+/// from its lifecycle calls. It counts calls, not the GitHub requests each makes,
+/// all against the rate limit of the App the tenant uses: its own, else the
+/// platform App. The App lookup makes no GitHub request and is not counted. The
+/// README lists what each call makes.
+pub fn github_budget(tenant: &str) -> (String, u32) {
+    (format!("{tenant}:github"), LIFECYCLE_LIMIT)
+}
+
 /// Fixed-window admission. Keys are only enrolled tenants or the provisioner.
 #[derive(Clone)]
 pub struct Limits {
@@ -55,10 +65,11 @@ impl Limits {
     pub async fn admit(&self, key: &str, limit: u32) -> Result<OwnedSemaphorePermit, ApiError> {
         let mut windows = self.windows.lock().await;
         windows.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
-        // Each identity can hold four windows: its own and one forward budget per
-        // caller role (runtime, owner, studio). Policy rejects ForwardTcp from
-        // Studio, but admission runs before policy, so a Studio key still counts.
-        if windows.len() > 4002 && !windows.contains_key(key) {
+        // Each identity can hold five windows: its own, one forward budget per
+        // caller role (runtime, owner, studio), and its Studio's GitHub calls.
+        // Policy rejects ForwardTcp from Studio, but admission runs before policy,
+        // so a Studio key still counts.
+        if windows.len() > 5002 && !windows.contains_key(key) {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "rate_limited"));
         }
         let entry = windows.entry(key.to_owned()).or_insert((Instant::now(), 0));

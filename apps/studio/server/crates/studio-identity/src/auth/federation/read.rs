@@ -22,7 +22,9 @@ pub(super) async fn registration(
 ) -> AppResult<Response> {
     super::super::handoff::platform(&state, &headers)?;
     if !super::super::config::identifier(&id) {
-        return Err(AppError::Invalid("Invalid tenant ID.".into()));
+        return Err(AppError::Invalid(
+            "Studio cannot confirm this sign-in. Start sign-in again.".into(),
+        ));
     }
     let Some(row) = sqlx::query("SELECT tenant_id,org_id,origin,active,token_hash FROM federation_tenants WHERE tenant_id=$1")
         .bind(&id).fetch_optional(&state.pool).await? else {

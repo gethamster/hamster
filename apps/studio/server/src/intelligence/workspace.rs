@@ -186,25 +186,13 @@ pub async fn execute(
                 }
                 "document_revisions" => {
                     let document = id(&args, "id")?;
-                    audience_read(state, context, document).await?;
-                    crate::knowledge_files::artifacts::list_revisions(
-                        state,
-                        context.actor_id,
-                        document,
-                    )
-                    .await
+                    crate::knowledge_files::native_history(state, context, document, None).await
                 }
                 "document_revision" => {
                     let document = id(&args, "id")?;
-                    audience_read(state, context, document).await?;
                     let revision = id(&args, "revision").or_else(|_| id(&args, "checkpointId"))?;
-                    crate::knowledge_files::artifacts::get_revision(
-                        state,
-                        context.actor_id,
-                        document,
-                        revision,
-                    )
-                    .await
+                    crate::knowledge_files::native_history(state, context, document, Some(revision))
+                        .await
                 }
                 _ => Err(AppError::Invalid("Unknown context type.".into())),
             }

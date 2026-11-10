@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, Fr
 import { setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { LoadingPulse } from '../components/LoadingPulse'
+import { userMessage } from "../api-errors.mjs";
 export type { Session } from '../api'
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
@@ -33,7 +34,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       setExpired(false)
       setError('')
     } catch (failure) {
-      if (requestGeneration === generation.current) setError(failure instanceof Error ? failure.message : 'Could not load your account.')
+      if (requestGeneration === generation.current) setError(userMessage(failure, 'Could not load your account. Refresh the page.'))
     } finally { if (requestGeneration === generation.current) setLoading(false) }
   }, [])
   useEffect(() => {

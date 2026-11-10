@@ -82,6 +82,45 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
+`read invitations` is a read-only human handoff, not an invitation API. It returns
+guidance for the installation's invitation mode; it neither sends an invitation nor
+changes membership or starts a Discovery ask. Mutation verbs, including
+`create invitations`, return `method_not_allowed` with recovery to `read invitations`.
+The read includes this message:
+
+> This connection cannot send invitations. No invitation was sent.
+
+Its agent instruction is:
+
+> Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
+
+The returned steps substitute this installation's public origin for `{studioOrigin}`
+and the public account-site origin for `{accountOrigin}`. Never use a private API
+origin or manufacture account/instance deep links: Studio does not know the account
+ID, and its federation organization UUID is not that ID. If no public account-site
+origin is available, hosted guidance names the account site without a fabricated
+link and returns `accountSiteNote`:
+"This instance has not supplied the account site's address."
+
+Local:
+
+1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
+2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.
+3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.
+4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
+5. Do not use Create an account on the login page to join this team. It creates a separate workspace.
+
+Hosted (federation tenant or hosted dedicated identity):
+
+1. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, and sends an email invitation.
+2. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there.
+3. An instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.
+4. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).
+5. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.
+
+This path adds no first-run offer and leaves `read /` and `read help` suggestions
+and their ordering unchanged.
+
 A retry is a `create`: each call records a new keyed retry, and for failed work starts a
 new session and sends the latest message again as a new delivery, or, when the latest
 never reached the agent (such as System's recovery notices after a lost environment),
@@ -145,6 +184,12 @@ answer returns the moment the turn ends. A request with `_meta.progressToken` re
 running. Reusing the key with the same body returns the same ask and, once finished, its
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
+
+For a question routed to a teammate, the asker's `inputRequests` entry includes
+`outreach`: `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`,
+and `guidance`. These describe the current route and fallback, not callback
+success, readership or an answer. Missing notifications leave the question
+available for polling; an unavailable route does not resolve the question.
 
 `message discovery/<invocationId>?key=<key>` sends a follow-up into a finished
 ask's conversation so the agent keeps its context; the result keeps that
@@ -290,9 +335,7 @@ untrusted content (`summary` is listed in `untrusted` when it quotes them). The 
 says nothing about how to respond. As data, the payload also carries the System calls for it: `readWith`, the read that returns the current state,
 and the call that acts on the change: `answerWith` for a question asked of the grant's
 member (or a Discovery ask's input), `messageWith` when a thread is ready and `retryWith`
-for a blocked delivery. On a connection with cards, a delivered thread, or one whose change
-moved, also carries `showWith`, the `show_thread` call for its card, the only place a chat
-shows its walkthrough images. The summary stays the message for the person and does not name that call. Each is `{tool, arguments}`. A thread question asked of a teammate
+for a blocked delivery. Each is `{tool, arguments}`. A thread question asked of a teammate
 carries no `answerWith`; `messageWith` and `retryWith` still need `execute` on the thread.
 
 Payloads hold facts, not instructions: OpenAI's MCP Events guide says not to add
@@ -390,3 +433,15 @@ instructions a Studio-configured routine is given.
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after
   the change is stored.
+
+
+A `discovery.updated` event may report `answered` for a routed teammate question.
+Its `answeredRequests` contains only that recipient's previously shared questions,
+committed answers and attribution, never the initiating private conversation's
+result or progress. Its `readWith` points to
+`read discovery/<invocationId>/requests/<requestId>` for authorized outcome
+readback after the question closes. A competing response returns
+`alreadyAnswered: true` and the committed outcome; it neither replaces that answer
+nor resumes the work again. A saved answer's `deliveryState` distinguishes its
+commitment from delivery to the waiting agent. Current route and source permissions
+still apply to reads, retries and event delivery.
