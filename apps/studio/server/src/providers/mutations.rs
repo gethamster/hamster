@@ -165,7 +165,7 @@ pub(super) async fn connect(
         None => context_org(&state.pool, actor).await?,
     };
     let access = crate::sandbox_access::SandboxAccess::from_env()
-        .ok_or_else(|| AppError::Unavailable("OpenShell is unavailable.".into()))?;
+        .ok_or_else(|| connection_error(crate::sandbox_access::Error::NotConfigured))?;
     access
         .connect_provider(
             &name,
@@ -181,18 +181,34 @@ pub(super) async fn connect(
         .map_err(connection_error)
 }
 
+/// The credentials were accepted (an API key, or a finished sign-in); the
+/// failure is in saving them to the sandbox gateway. Say what failed and what
+/// helps, and log the cause (never the credentials).
 pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError {
-    tracing::warn!(%error, "provider connection failed");
+    use crate::sandbox_access::Error;
+    use tonic::Code;
+    tracing::warn!(%error, step = "save_to_sandbox_gateway", "provider connection failed");
     let message = match error {
-        crate::sandbox_access::Error::ExecutionScopeMismatch => {
-            "This provider uses a different execution scope. Disconnect it and create a new connection for this installation."
+        Error::ExecutionScopeMismatch => {
+            "This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".to_owned()
         }
-        crate::sandbox_access::Error::Status(tonic::Code::ResourceExhausted) => {
-            "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect."
+        Error::Status(Code::ResourceExhausted) => {
+            "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect.".to_owned()
         }
-        _ => "Could not connect this provider. Check the credentials and retry.",
+        Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted) => {
+            "Could not save the credentials: the sandbox gateway did not respond. Retry in a moment.".to_owned()
+        }
+        Error::NotConfigured | Error::Status(Code::Unauthenticated | Code::PermissionDenied) => {
+            "Could not save the credentials: this installation's sandbox access is not set up. An administrator needs to check sandbox access.".to_owned()
+        }
+        Error::Status(Code::InvalidArgument | Code::FailedPrecondition) => {
+            "Could not save the credentials: the sandbox gateway rejected them. Check them, or sign in again.".to_owned()
+        }
+        Error::Status(code) => format!(
+            "Could not save the credentials to the sandbox gateway ({code:?}). Retry, and report it if it keeps failing."
+        ),
     };
-    AppError::Unavailable(message.into())
+    AppError::Unavailable(message)
 }
 pub(super) async fn select(state: &AppState, id: Uuid) -> AppResult<()> {
     activate(state, id, false).await

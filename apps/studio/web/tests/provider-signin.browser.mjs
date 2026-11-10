@@ -7,7 +7,7 @@ import { createServer } from 'vite';
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
 const page = await context.newPage();
 page.setDefaultTimeout(10000);
 const errors = [];
@@ -63,6 +63,16 @@ try {
   await providers.getByText('ABCD-1234', { exact: true }).waitFor();
   assert.equal(await providers.getByRole('textbox', { name: /Paste the code/ }).count(), 0);
   assert.equal(await providers.getByRole('button', { name: 'Continue', exact: true }).count(), 0);
+  await providers.getByRole('button', { name: 'Copy code', exact: true }).click();
+  await providers.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'ABCD-1234');
+  // Once sign-in finishes, saving to the workspace shows its own stage and can't be cancelled.
+  status = 'saving';
+  await providers.getByRole('status').filter({ hasText: 'Signed in with Codex. Saving to your workspace…' }).waitFor();
+  assert.ok(await providers.getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
+  assert.equal(await openSignIn.count(), 0);
+  status = 'pending';
+  await providers.getByRole('status').filter({ hasText: 'Finish signing in with Codex.' }).waitFor();
   await providers.getByRole('button', { name: 'Cancel', exact: true }).click();
   await providers.getByRole('button', { name: 'Sign in with Codex', exact: true }).waitFor();
   await providers.getByRole('button', { name: 'Back to providers' }).click();

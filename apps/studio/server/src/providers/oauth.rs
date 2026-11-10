@@ -52,6 +52,9 @@ impl Drop for Attempt {
 }
 enum Phase {
     Pending,
+    /// Sign-in finished; the credentials are being saved to the sandbox gateway.
+    /// The phase lock is released meanwhile so status polls can report it.
+    Saving,
     Connected,
     Error(String),
     Cancelled,
@@ -191,7 +194,7 @@ pub(crate) async fn start_for_member(
     .await
 }
 
-/// The sign-in attempt's `pending`, `connected`, `error` or `cancelled` state.
+/// The sign-in attempt's `pending`, `saving`, `connected`, `error` or `cancelled` state.
 pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<Value> {
     let user = CurrentUser {
         user_id: actor,
@@ -201,6 +204,7 @@ pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<V
     let phase = attempt.phase.lock().await;
     Ok(match &*phase {
         Phase::Pending => json!({"status":"pending"}),
+        Phase::Saving => json!({"status":"saving"}),
         Phase::Connected => json!({"status":"connected"}),
         Phase::Error(message) => json!({"status":"error","message":message}),
         Phase::Cancelled => json!({"status":"cancelled"}),
@@ -293,7 +297,7 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
             .filter(|item| {
                 item.user.user_id == user.user_id
                     && match item.phase.try_lock() {
-                        Ok(phase) => matches!(*phase, Phase::Pending),
+                        Ok(phase) => matches!(*phase, Phase::Pending | Phase::Saving),
                         Err(_) => true,
                     }
             })
@@ -354,6 +358,7 @@ async fn status(
     let phase = attempt.phase.lock().await;
     Ok(routes::response(match &*phase {
         Phase::Pending => json!({"status":"pending"}),
+        Phase::Saving => json!({"status":"saving"}),
         Phase::Connected => json!({"status":"connected"}),
         Phase::Error(message) => json!({"status":"error","message":message}),
         Phase::Cancelled => json!({"status":"cancelled"}),
@@ -374,7 +379,7 @@ async fn cancel(user: CurrentUser, Path(id): Path<Uuid>) -> AppResult<Response> 
         }
     }
     Ok(routes::response(
-        json!({"status":if matches!(*phase,Phase::Connected) {"connected"} else {"cancelled"}}),
+        json!({"status":match *phase { Phase::Connected => "connected", Phase::Saving => "saving", _ => "cancelled" }}),
     ))
 }
 #[derive(Deserialize)]
@@ -443,7 +448,11 @@ async fn callback(
     let result = if query.error.is_some() {
         Err(invalid("Sign-in was cancelled. You can close this tab."))
     } else {
-        exchange_and_save(&state, &attempt, query.code.as_deref()).await
+        *phase = Phase::Saving;
+        drop(phase);
+        let result = exchange_and_save(&state, &attempt, query.code.as_deref()).await;
+        phase = attempt.phase.lock().await;
+        result
     };
     let success = result.is_ok();
     *phase = match result {
@@ -601,7 +610,13 @@ async fn finish_native(
         return;
     }
     let result = match result {
-        Ok(values) => save(&state, &attempt, values).await,
+        Ok(values) => {
+            *phase = Phase::Saving;
+            drop(phase);
+            let saved = save(&state, &attempt, values).await;
+            phase = attempt.phase.lock().await;
+            saved
+        }
         Err(error) => Err(error),
     };
     let (ok, detail, next) = match result {
