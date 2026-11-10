@@ -1263,6 +1263,12 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         assert!(h.sent(action).await.is_empty(), "failed sync must not ack");
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = false;
+        // A failed refresh waits before it spends access calls again.
+        h.owner.converge(&env).await.unwrap();
+        assert_eq!(h.placement.calls().len(), 1, "the retry is paced");
+        assert!(h.sent(action).await.is_empty());
+        h.owner.next_check.clear();
+        h.owner.provider_refreshes.elapse(&key);
         h.owner.converge(&env).await.unwrap();
         let receipts = h.sent(action).await;
         assert_eq!(receipts.len(), 1);

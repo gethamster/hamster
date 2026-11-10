@@ -93,7 +93,10 @@ pub async fn forward(
             None
         };
     let (window, limit) = crate::limits::budget(&binding.tenant_id, &method, caller);
-    let permit = app.limits.admit(&window, limit).await?;
+    let permit = app
+        .limits
+        .admit_as(&window, limit, &crate::limits::spender(caller, &method))
+        .await?;
     let context = ContextClaims::parse(headers)?;
     let expected_id = match headers.get("x-openshell-sandbox-id") {
         Some(value) => {

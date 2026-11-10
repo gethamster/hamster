@@ -12,6 +12,60 @@ pub(super) fn bindings_changed(environment: &Value) -> bool {
     }
 }
 
+/// A provider refresh that keeps failing is tried again this often at most.
+const REFRESH_RETRY_CAP: Duration = Duration::from_secs(300);
+
+/// Paces provider refreshes that keep failing, per environment. A refresh spends
+/// the tenant's access limit (120 calls a minute, shared with Studio and the
+/// runtime) on every attempt, and one that cannot succeed, such as a provider
+/// whose credential expired, would otherwise be tried at every check. A failed
+/// refresh waits 5s doubling to five minutes; a new desired revision is tried at once.
+pub(super) struct RefreshPacing {
+    backoff: backoff::Backoff,
+    /// The desired revision each failing environment last failed on.
+    failing: HashMap<String, String>,
+}
+
+impl Default for RefreshPacing {
+    fn default() -> Self {
+        Self {
+            backoff: backoff::Backoff::capped(REFRESH_RETRY_CAP),
+            failing: HashMap::new(),
+        }
+    }
+}
+
+impl RefreshPacing {
+    /// Whether the environment's refresh of `revision` may be tried now.
+    pub(super) fn due(&mut self, key: &str, revision: &str, now: Instant) -> bool {
+        if self
+            .failing
+            .get(key)
+            .is_some_and(|failed| failed != revision)
+        {
+            self.succeeded(key);
+        }
+        self.backoff.ready(key, now)
+    }
+
+    /// Records a failed refresh of `revision` and returns the delay before the next.
+    pub(super) fn failed(&mut self, key: &str, revision: &str, now: Instant) -> Duration {
+        self.failing.insert(key.to_owned(), revision.to_owned());
+        self.backoff.failed(key, now)
+    }
+
+    /// Ends the environment's current delay, as if it had passed.
+    #[cfg(test)]
+    pub(super) fn elapse(&mut self, key: &str) {
+        self.backoff.elapse(key);
+    }
+
+    pub(super) fn succeeded(&mut self, key: &str) {
+        self.failing.remove(key);
+        self.backoff.succeeded(key);
+    }
+}
+
 impl Owner {
     pub(super) async fn migrate_legacy_providers(&self) -> Result<()> {
         let origin = self.config.system_url.trim_end_matches('/');
@@ -225,3 +279,37 @@ impl Owner {
 // Works in retained images too. The only token written is an identity-bound
 // OpenShell reference; gateway policy owns real expiry, refresh and revocation.
 const CODEX_FILE: &str = r#"const fs=require('fs'); const ref=process.env.SYSTEM_CODEX_ACCESS_TOKEN||''; const prefix=['openshell:resolve:env:','sk-OPENSHELL-RESOLVE-ENV-'].find(p=>ref.startsWith(p)); if(!prefix)process.exit(1); const id=ref.slice(prefix.length); if(!/^[A-Za-z0-9_-]+$/.test(id))process.exit(1); const account=process.env.CODEX_ACCOUNT_ID||process.argv[1]; if(!account)process.exit(1); const encode=v=>Buffer.from(JSON.stringify(v)).toString('base64url'); const claims={exp:4102444800,'https://api.openai.com/auth':{chatgpt_account_id:account}}; const token=encode({alg:'none'})+'.'+encode(claims)+'.OPENSHELL-RESOLVE-ENV-'+id; const home='/sandbox/.coding/codex-home'; fs.mkdirSync(home,{recursive:true,mode:448}); fs.writeFileSync(home+'/auth.json',JSON.stringify({auth_mode:'chatgptAuthTokens',OPENAI_API_KEY:null,tokens:{id_token:token,access_token:token,refresh_token:'',account_id:account},last_refresh:new Date().toISOString()}),{mode:384});"#;
+
+#[cfg(test)]
+mod pacing_tests {
+    use super::*;
+
+    #[test]
+    fn a_failing_refresh_waits_longer_each_time_and_a_new_revision_is_tried_at_once() {
+        let mut pacing = RefreshPacing::default();
+        let now = Instant::now();
+        assert!(pacing.due("w", "1", now));
+        let first = pacing.failed("w", "1", now);
+        assert!(first >= Duration::from_millis(2500) && first <= Duration::from_secs(5));
+        assert!(!pacing.due("w", "1", now));
+        assert!(pacing.due("w", "1", now + first));
+        assert!(
+            pacing.due("other", "1", now),
+            "environments pace independently"
+        );
+        let mut last = first;
+        for _ in 0..12 {
+            last = pacing.failed("w", "1", now);
+        }
+        assert!(last >= REFRESH_RETRY_CAP / 2 && last <= REFRESH_RETRY_CAP);
+        assert!(!pacing.due("w", "1", now + Duration::from_secs(60)));
+        assert!(
+            pacing.due("w", "2", now),
+            "a new desired revision is tried at once"
+        );
+        let again = pacing.failed("w", "2", now);
+        assert!(again <= Duration::from_secs(5), "and paced from the start");
+        pacing.succeeded("w");
+        assert!(pacing.due("w", "2", now));
+    }
+}
