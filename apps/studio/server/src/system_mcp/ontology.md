@@ -305,7 +305,7 @@ change membership, or start a Discovery ask.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available human handoff. Nothing is sent or changed. |
+| read | `invitations` | none | Returns this installation's mode-specific invitation guidance and the available invitation handoff. Nothing is sent or changed. |
 
 This connection cannot send invitations. No invitation was sent.
 

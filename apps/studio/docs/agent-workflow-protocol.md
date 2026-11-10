@@ -82,7 +82,7 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-`read invitations` is a read-only human handoff, not an invitation API. It returns
+`read invitations` is a read-only invitation handoff, not an invitation API. It returns
 guidance for the installation's invitation mode; it neither sends an invitation nor
 changes membership or starts a Discovery ask. Mutation verbs, including
 `create invitations`, return `method_not_allowed` with recovery to `read invitations`.
