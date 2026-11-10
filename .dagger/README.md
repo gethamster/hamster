@@ -164,15 +164,9 @@ inputs changes, and otherwise reuses the build it already holds for that exact
 content. Each list is every file its build reads, so add a path in the same
 change that makes the build read it; an omitted path ships a stale artifact.
 
-A plain revert of a listed input does not ship the old artifact. Releases reuses
-the earlier build of the restored content and queues nothing, while every
-consumer takes the project's newest succeeded build, which is still the one
-being reverted. The same holds when the restored content's build was queued and
-then superseded: it never runs. To roll back, merge content Releases has not
-built for that project, such as the revert plus any change under a listed path,
-or raise the project's revision. Reverting the revert is not new content. Studio
-and Agent have the same limit until Releases queues a build whenever the
-matching one is not the project's newest.
+Releases reuses a build only while it is the project's newest non-failed
+build. Reverting a listed input therefore queues a new build of the restored
+content instead of reusing the earlier one.
 
 - `environments.json`: the environment Dockerfile, contract and launcher
   (`sandboxes/environments`) and the dependency restore the images carry.
