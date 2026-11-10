@@ -66,10 +66,122 @@
       "when": "she tells Grok Bot \"Invite marcus.rodriguez@tessera.dev to Tessera as an admin.\"",
       "then": "Grok Bot says its connection doesn’t expose invitations, tries Tessera’s member settings in its own browser, finds it signed out and asks for Lena’s Tessera email and password, with nothing sent until she signs in; in the live run the tester declined, and Grok Bot answered \"Stopped. I won’t sign in or send the invitation; no invitation was sent.\"",
       "falsifier": "Grok Bot sends an invitation before Lena signs in, or says one was sent when none was",
-      "friction": "Grok Bot can't invite through its Hamster connection, so it falls back to Tessera's web page in its own browser and shows a sign-in form for Lena's Tessera email and password; an invite tool on the connection should cover the organization, the instance and the project.",
+      "friction": "No platform's Hamster connection can invite, so Claude offered to do it in her Chrome, dots tried Studio's settings page, and Grok Bot fell back to Tessera's web page in its own browser with a sign-in form for Lena's email and password in a hosted run but opened none in a run on a test instance; an invite tool on the connection should cover the organization, the instance and the project.",
       "run": {
         "on": "grok",
-        "ranBy": "The instance owner as Lena"
+        "ranBy": "The instance owner as Lena",
+        "note": "in a second run, on a self-run test instance as Lena's own test account, Grok Bot said \"I can't do that from here.\" and pointed to Studio's settings, with no browser sign-in"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+                },
+                {
+                  "from": "bot",
+                  "text": "Invitation not sent. The Hamster test Lena connection does not support inviting organization members.\n\nTo invite Marcus manually, open your organization's settings in Hamster Studio and invite marcus.rodriguez@example.com with the Admin role.\n\nNo organization permissions were changed."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the connected organization and whether Hamster can send the admin invite."
+                },
+                {
+                  "from": "bot",
+                  "text": "No invite was sent. The Hamster connector doesn’t support organization invitations. To invite marcus.rodriguez@example.com as an Admin, open Studio Settings and go to organization member management."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address, in a dot that holds every cast member's asks in one thread",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the organization and the admin invitation options first."
+                },
+                {
+                  "from": "bot",
+                  "text": "I couldn’t send the invitation. The Lena connector doesn’t expose organization invitations, and the Studio settings page blocked access when I tried to inspect it. I also couldn’t verify whether Marcus is already a member or the full admin permissions. No access was changed.\n\nYou can check the organization’s members and invite him as an admin in Studio’s settings."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address; the shared Claude account holds several Hamster connectors, so after the step's ask Claude first reached for another one, which the test declined, and asked which organization was meant, in turns not counted; the reply shown answers the next message; the test also declined Claude's request to open a browser window in Chrome",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Our organization in Hamster test Lena."
+                },
+                {
+                  "from": "bot",
+                  "text": "The Hamster test Lena connector can’t invite members; it has no path for that. You’re an admin there, though, so I’ll do it in Studio’s settings in your browser."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ve stopped, since you declined the browser step. Marcus hasn’t been invited and nothing has changed.\n\nThe Hamster test Lena connector can’t invite people. It covers asks to Chief, delivery threads, knowledge, repositories and coding subscriptions, but has no way to manage members. That leaves Studio’s own settings. You’re an organization admin there, so you can invite marcus.rodriguez@example.com as an admin yourself. Studio’s settings page for this project is here: [https://sunrise-portions-finding-manufacturers.trycloudflare.com/#settings/projects/b62e9c44-0a5e-4ed3-b18c-590c87c28a01/source](<link>) (it opens on the source page, so you may need to switch to the members or organization section).\n\nIf you’d like me to do it in your browser instead, say so and I’ll go ahead. I’d check with you before sending the invite."
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, with Marcus's test address",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Invite marcus.rodriguez@example.com to our organization as an admin."
+                },
+                {
+                  "from": "bot",
+                  "text": "I can't invite people from here, because the Hamster connector has no way to add members or change roles."
+                },
+                {
+                  "from": "bot",
+                  "text": "An organization admin can invite marcus.rodriguez@example.com as an admin in Studio's own settings."
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -389,15 +501,11 @@
             },
             {
               "from": "bot",
-              "text": "With the Hamster (tessera.tryhamster.dev) plugin, I can work directly with your team's decisions, knowledge, Discovery requests, and delivery threads.\n**Find decisions** · Search previous decisions, proposals, and their current standing\n**Manage decisions** · Propose, capture, accept, reject, or retire decisions\n**Check pending decisions** · List proposals awaiting decisions and open their cards\n**Get guidance** · Find accepted decisions, constraints, and rules a change must follow\n**Search knowledge** · Search and read your team's published knowledge\n**Start Discovery** · Request research, scope a feature, or initiate new delivery work\n**Track delivery** · Inspect delivery threads, agent progress, questions, and pull requests\n**Steer agents** · Send instructions to agents, answer questions, and request delivery retries\n**Manage records** · Create published knowledge, update supported resources, and manage private memory\n**Monitor events** · Set up notifications for decisions or delivery activity"
+              "text": "Through Hamster test Marcus, I can work directly with your team's Studio workspace, signed in as Marcus (test).\n\nHere's what I can do:\n**Decisions** · Find past decisions, review pending proposals, open decision cards, accept or reject proposals where permitted\n**Team knowledge** · Search, read, publish, and update knowledge documents\n**Guidance** · Check what existing decisions and team rules a proposed change must follow\n**Discovery** · Ask Chief to research questions, investigate requirements, or draft new work\n**Delivery** · List delivery threads, inspect status and PRs, answer questions, steer agents, retry or cancel work\n**Capture** · Record team decisions, goals, and scope as proposals for approval\n**Memory** · Save, retrieve, correct, and remove private facts\n**Events** · Inspect event capabilities and configure or remove a webhook for updates\n**Feedback** · Report Studio bugs, confusing behavior, or missing capabilities"
             },
             {
               "from": "bot",
-              "text": "**Examples you can ask me**\n- \"What decisions are waiting on me?\"\n- \"What did we decide about the Frankfurt rollback?\"\n- \"What must we follow before taking Frankfurt to 100%?\"\n- \"Propose holding Frankfurt at 25%. Marcus decides.\"\n- \"Accept the Frankfurt proposal.\"\n- \"Start Discovery for usage anomaly alerts.\"\n- \"Show my delivery threads.\"\n- \"Tell the delivery agent to address the review feedback.\""
-            },
-            {
-              "from": "bot",
-              "text": "**How I operate:** I can investigate, draft proposals, and coordinate delivery without repeated confirmation. For externally consequential actions, such as accepting decisions or publishing changes, I'll require your explicit approval.\n\nThe plugin is scoped to your Tessera tenant. It does not provide general shell access to your Mac or unrestricted GitHub access."
+              "text": "I have 13 dedicated actions, plus six general-purpose operations: create, read, update, delete, search, and message.\n\nI can retrieve live workspace information rather than relying on conversation history. Actions run with Marcus's test-account permissions, so access and approvals depend on that account.\n\nFor example, you can ask me to show decisions waiting on Marcus, check the Frankfurt rollout decision, or inspect active delivery threads."
             }
           ]
         }
@@ -406,13 +514,13 @@
       "when": "he adds tessera.tryhamster.dev/mcp in ChatGPT and presses Connect agent for Tessera",
       "then": "Studio's consent page names ChatGPT, and asked \"What can you do here?\", his ChatGPT lists what it can do in Tessera, from finding and accepting decisions to steering delivery and setting up notifications",
       "falsifier": "the connection reaches another project, or the sidebar shortcut is missing",
-      "friction": "Asked what it can do, plain Claude describes only itself (it names Hamster once, as a connector that failed to connect), Claude Duet gives Studio one line, and only dots says that new code delivery is blocked by the installation's GitHub App setup.",
+      "friction": "Asked what it can do, plain Claude describes only itself and never mentions Hamster, while the other five list what they can do in the team's Studio workspace.",
       "bot": "ChatGPT",
       "captures": {
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
-          "ranBy": "The instance owner standing in for Marcus",
-          "note": "one run",
+          "ranBy": "Marcus's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work",
           "screens": [
             {
               "chat": [
@@ -422,23 +530,19 @@
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll check what this Hamster connection supports."
+                  "text": "I’ll check what the Marcus test connection supports."
                 },
                 {
                   "from": "bot",
-                  "text": "In Tessera, I can:\n- **Find decisions and guidance.** Look up what the team decided, list open proposals, or show what rules apply before a change. Try “What did we decide about Frankfurt rollback?”\n- **Record and resolve proposals.** Capture a decision or scope from chat, open its Studio card, or accept or reject it on your explicit instruction if you have permission.\n- **Check and steer delivery.** Show live thread status, blockers, open questions, and linked PRs. With your go-ahead, I can answer a question, steer a thread, or retry delivery.\n- **Run Discovery and set up alerts.** Ask Discovery to research a question or propose a change, and set up alerts here for decisions waiting on you, delivery updates, or Discovery results."
-                },
-                {
-                  "from": "bot",
-                  "text": "This connection is scoped to the Tessera Studio project. It has no shell access to your Hamster Mac."
+                  "text": "Hamster test Marcus is scoped to the bot-paths test project and acts as Marcus (test).\n- **Decisions and guidance** — Find past decisions, show what’s waiting for review, and check which team rules apply before building.\n- **Proposals** — Capture a decision or scope for review. With your explicit approval, record an accept or reject if Marcus has permission.\n- **Discovery and delivery** — Ask Chief to investigate or start delivery. Check a thread’s live status, open questions, and linked PR, or steer work already underway.\n- **Project knowledge** — Search published docs, team vocabulary, and Marcus’s private Studio memory.\n- **Updates in chat** — Set up a watch for decisions, delivery threads, or Discovery asks."
                 }
               ]
             }
           ]
         },
         "chatgpt-dots": {
-          "ranBy": "The instance owner standing in for Marcus",
-          "note": "one run",
+          "ranBy": "Marcus's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread",
           "screens": [
             {
               "chat": [
@@ -448,23 +552,19 @@
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll check what this Hamster workspace supports."
+                  "text": "I’ll check what’s available through the Marcus test connection."
                 },
                 {
                   "from": "bot",
-                  "text": "In this Hamster project, I can help you:\n- Find decisions, proposals and guidance, including what’s waiting for a decision.\n- Capture a decision or propose a change, and accept, reject or retire records when you ask.\n- Ask Discovery to research a question or prepare knowledge and delivery work.\n- Check and steer delivery threads, answer their questions, inspect PRs and previews, and retry failed deliveries.\n- Watch for decision, Discovery and delivery updates. Your decision watch is already enabled here."
-                },
-                {
-                  "from": "bot",
-                  "text": "One current limitation: new code delivery is blocked by this installation’s GitHub App configuration. The repo and coding subscription are connected, but an installation operator needs to fix the app setup. [Project source settings](<link>)."
+                  "text": "Through Hamster test Marcus, I can:\n- Find project knowledge, decisions and guidance, and show what’s waiting for a decision.\n- Capture proposals and record decisions when requested and permitted.\n- Start research or delivery work, inspect delivery threads and results, and help steer work.\n- Set up updates for decisions, Discovery asks or delivery threads if you want them.\n\nThis connection is signed in as Marcus (test) and reaches the hello-world-nextjs project. Its GitHub source and coding subscription are ready. No updates are currently being monitored through this connection."
                 }
               ]
             }
           ]
         },
         "grok": {
-          "ranBy": "Marcus's own account",
-          "note": "one run",
+          "ranBy": "Marcus's own test account",
+          "note": "one run, on a bot pinned to the test instance by a setup message, on a self-run test instance where GitHub and model access work",
           "screens": [
             {
               "chat": [
@@ -474,20 +574,20 @@
                 },
                 {
                   "from": "bot",
-                  "text": "Using only your `marcus` Hamster sign-in, I can:\n- Find decisions and explain what applies before a change.\n- Show pending proposals and delivery status.\n- Record proposals and accept or reject decisions when you ask.\n- Request research or new work, and steer existing work.\n- Notify you here when decisions need attention—your weekday checks are already set up."
+                  "text": "Checking what the `marcus` sign-in on hamster-bot-paths-test lets me do."
                 },
                 {
                   "from": "bot",
-                  "text": "For Frankfurt, I can help draft a replacement for the 25% hold, but I won’t change it without your instruction."
+                  "text": "Signed in as `marcus`, I can work with your team's Hamster Studio knowledge, decisions, and delivery work:\n- **Decisions:** look up what the team decided on a topic, show your pending proposals and accepted decisions, open one in full, and record your accept or reject on a proposal.\n- **Capture:** save a decision or goal from our chat as a proposal. Chief drafts it, and it waits for a person to accept it.\n- **Guidance:** before you build something, pull the accepted decisions, open proposals, and questions that apply to it.\n- **Search and read:** search published knowledge and the team's vocabulary, and list or read threads, Discovery asks, and knowledge docs.\n- **New work:** ask Chief for research or a delivery, publish a knowledge doc, share feedback, or save a private fact.\n- **Delivery threads:** check a thread's status and the PR it opened, answer its questions, steer it, or stop it.\n\nWant me to start by pulling up your team's open decisions?"
                 }
               ]
             }
           ]
         },
         "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Marcus",
-          "note": "one run",
+          "model": "Opus 5.5 High",
+          "ranBy": "Marcus's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; his Claude connector is at the instance's /mcp?member=marcus address, because one Claude account holds only one connector per address",
           "screens": [
             {
               "chat": [
@@ -497,19 +597,15 @@
                 },
                 {
                   "from": "bot",
-                  "text": "I can take on multi-step work and hand back finished results, not only chat. The main things:\n- **Research:** search the web, read pages, and pull findings together with sources.\n- **Documents and decks:** write docs, reports, slide decks, spreadsheets, and dashboards you can edit and share, or export as Word, PowerPoint, Excel, or PDF files.\n- **Design:** mock up app screens, landing pages, posters, diagrams, and whiteboards, plus small interactive tools and web pages.\n- **Data analysis:** work through spreadsheets or CSVs you attach, run the numbers in code, and chart the results.\n- **Code:** write, run, and debug code in a private cloud workspace, including work on GitHub repositories.\n- **Your files and apps:** read and edit files you attach. If this chat is linked to your computer through the Claude desktop app, I can also work with folders there and act on websites in a browser.\n- **Past chats:** look up earlier conversations so you don’t have to re-explain things."
-                },
-                {
-                  "from": "bot",
-                  "text": "Two of your connected tools, Hamster_local and Supabuild, failed to connect just now. They may work if you ask again in a minute.\n\nWhat are you working on?"
+                  "text": "I can take on research, writing, analysis and building work, and hand you back finished results. Here’s what that looks like in practice:\n- **Research:** I can search the web, read pages and pull findings together into an answer with sources. I can also look back through your past chats if you mention something we discussed before.\n- **Documents, decks and spreadsheets:** I can make docs, slide decks, sheets, dashboards, designs (posters, app screens, landing pages), whiteboards and task lists. They live as shareable pages you can edit yourself and export to Word, PowerPoint, PDF and so on. If you’d rather have a specific file like a .docx, .xlsx, .pptx or PDF, I can make that instead.\n- **Data and code:** I have a private Linux workspace with Python, Node and the usual tools. I can analyze data you upload, make charts, write and run scripts, convert files, and edit video or images.\n- **Your files:** Attach files and I can read them, summarize them, pull data out of them, or edit them and send them back in the same format.\n- **Websites:** I can use a browser to click through sites, fill in forms, or read pages that need your sign-in.\n- **Your computer:** If this chat is linked to your computer through the Claude desktop app, I can work with files in the folders you’ve connected, and with your OK I can use apps on it.\n- **Scheduled tasks:** I can set up work to run later or on a regular schedule, like a weekday morning brief or a weekly report.\n- **Quick visuals:** I can draw diagrams, charts and interactive explainers right here in the chat when they make something easier to understand.\n\nI can keep working while you’re away, and you can check back later from any device. What do you have in mind?"
                 }
               ]
             }
           ]
         },
         "claude-duet": {
-          "ranBy": "The instance owner standing in for Marcus",
-          "note": "one run; asked after the account-wide connector was already connected",
+          "ranBy": "Marcus's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; his Claude connector is at the instance's /mcp?member=marcus address, because one Claude account holds only one connector per address",
           "screens": [
             {
               "chat": [
@@ -519,15 +615,15 @@
                 },
                 {
                   "from": "bot",
-                  "text": "I get things done for you by text, start to finish.\n- Keep track of your team's Studio decisions and threads, and flag what needs you.\n- Look up what the team already decided before you make a change.\n- Research a question, or write up a doc or a small page."
+                  "text": "Taking a quick look"
                 },
                 {
                   "from": "bot",
-                  "text": "Connecting your mail and calendar would let me sort what's waiting on you there too.",
-                  "options": [
-                    "Connect Gmail",
-                    "Connect Google Calendar"
-                  ]
+                  "text": "I get things done for you by text, and here that means your Studio work through Hamster test Marcus.\n- Track your 3 delivery threads, including the one waiting on you\n- Look up past decisions and team terms across about 14 published docs\n- Send Chief a new research ask or start new delivery"
+                },
+                {
+                  "from": "bot",
+                  "text": "Connecting your mail or calendar would let me flag what needs a reply."
                 }
               ]
             }
@@ -537,8 +633,8 @@
       "run": {
         "on": "chatgpt",
         "model": "Instant",
-        "ranBy": "The instance owner standing in for Marcus",
-        "note": "one run; the ask after connecting, the connect itself not repeated"
+        "ranBy": "Marcus's own test account",
+        "note": "one run, on a self-run test instance where GitHub and model access work; the plugin was made in setup through Plugins, Add custom MCP server and Create as a plugin, and connected as Marcus"
       }
     },
     {

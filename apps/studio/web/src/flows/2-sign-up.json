@@ -499,7 +499,119 @@
       "friction": "Code delivery waits until an operator configures the installation's GitHub App; the owner should be able to set it up from Studio; and another project needs another connection, while the consent page offers only existing projects, so one connection should switch projects.",
       "run": {
         "on": "grok",
-        "ranBy": "The instance owner standing in for Lena"
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in a second run, on a self-run test instance where GitHub and model access work, as Lena's own test account: \"Yes. Through the lena sign-in on hamster-bot-paths-test, I'm connected to your team's Hamster Studio project and can read it.\", with no GitHub blocker, and it offered \"Supabuild updates\" unasked"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; it names the project \"Supabuild\", the name the product's own MCP text uses, though the project is hello-world-nextjs",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Are you connected to our Hamster workspace?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. I verified the connection to your Hamster Studio workspace through the hamster-test-lena plugin.\nAuthenticated as: Lena (test)\nWorkspace project: Supabuild\nAccess: Decisions, knowledge, delivery threads, Discovery asks, and project guidance\nStatus: Connected and responding successfully\n\nI can read project state and perform authorized actions. Automatic event notifications are not configured."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Are you connected to our Hamster workspace?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll verify the live Hamster connection."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. I verified live access to the hello-world-nextjs project in Hamster’s bot-paths test workspace, signed in as Lena (test)."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Are you connected to our Hamster workspace?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the Hamster test Lena connection."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Hamster test Lena is connected and responding. It’s connected to the project using harveyfullstack/hello-world-nextjs on the main branch, and its source and coding subscription are ready. The connection is labeled Lena (test)."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the test declined Claude's first three tool prompts, one for another Hamster connector on the shared Claude account and two by a fault in the test's own checks, so after the step's ask \"Are you connected to our Hamster workspace?\" the person named the connector (\"The Hamster test Lena one.\") and twice said to go ahead, and the reply shown answers the last of those",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Yes, go ahead and check it."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, I’m connected to the Hamster test Lena workspace, and the read went through this time. It’s a Studio workspace for one project.\n\nSo far it holds 1 decision, 2 results, 2 scopes and 9 vocabulary terms. I can search and read all of those, check delivery threads and outstanding decisions, or send new requests to Chief, the workspace’s agent. I only looked at the top-level index, so nothing in the workspace was changed.\n\nThe workspace also asks once whether you want Supabuild updates in this chat. With them on, I’d tell you here when Chief or a delivery thread needs your answer, how the work is progressing, and when it finishes or fails, and you could answer here too. Setting that up would add a webhook routine called “Supabuild updates” (you can rename it). Do you want me to set it up?"
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Are you connected to our Hamster workspace?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, I'm connected to your Hamster workspace through Hamster test Lena."
+                },
+                {
+                  "from": "bot",
+                  "text": "It has 1 decision, 2 results, 2 scopes and 9 vocabulary terms so far.",
+                  "options": [
+                    "Show open decisions",
+                    "List delivery threads"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -548,16 +660,17 @@
       "when": "she asks \"Can I get Hamster updates in this chat?\", chooses Yes, keep me updated, and pastes the routine's webhook URL and key into Settings → Agents, then presses Test and save",
       "then": "Grok Bot creates its own \"Studio updates\" routine, and Studio says \"Test event accepted by api2.cursor.sh. Studio will send events here.\"",
       "falsifier": "the test event fails, or the routine gets no events after she saves its URL and key",
-      "friction": "Grok Bot offers updates only after Lena asks, and then she has to paste the routine's URL and key into Studio herself; Grok Bot should offer updates unasked and connect its own routine.",
+      "friction": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run Lena had to paste its routine's webhook URL and key into Studio herself, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
       "run": {
         "on": "grok",
-        "ranBy": "The instance owner standing in for Lena"
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in another run, on grok.com (web) and a self-run test instance, Grok Bot created a routine named \"Supabuild updates\" and asked for its webhook URL and key, which the routine's panel on grok.com doesn't show, so it couldn't be connected"
       },
       "captures": {
         "chatgpt": {
           "model": "Instant",
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; on a connected workspace whose decision updates were already on",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work",
           "screens": [
             {
               "chat": [
@@ -567,15 +680,15 @@
                 },
                 {
                   "from": "bot",
-                  "text": "Yes. Hamster updates can come directly into this ChatGPT conversation.\n\nI checked your Hamster connection. It's already subscribed to `decision.requested` events, so you can receive notifications when a proposal needs your decision.\n\nHamster also supports two other update types:\n- **Delivery updates:** Agent progress, questions, PRs ready for review, completions, and failures.\n- **Discovery updates:** Research progress, questions requiring your input, and completed results.\n\nThe decision subscription is confirmed active. The other two are supported but not currently confirmed as subscribed.\n\nWould you like me to enable all three so you receive Hamster updates here automatically?"
+                  "text": "Yes. Hamster test Lena supports updates in this chat for:\n- **Decisions:** Proposals awaiting your approval or rejection.\n- **Delivery threads:** Progress, questions, PRs, completions, and failures.\n- **Discovery:** Questions, progress, and results.\n- **Setup:** GitHub connections, coding subscriptions, and repository configuration.\n\nCurrent status: No event subscription is active.\n\nTo receive automatic updates, this needs to run in a ChatGPT Work chat or a dot.\n\nDo you want to watch all four categories, or only specific ones?"
                 },
                 {
                   "from": "person",
-                  "text": "Yes, all three."
+                  "text": "Yes, keep me updated."
                 },
                 {
                   "from": "bot",
-                  "text": "Hamster is connected, but I couldn't enable all three event subscriptions from this chat.\n**Decisions awaiting you** · Subscribed\n**Delivery thread updates** · Not yet subscribed\n**Discovery updates** · Not yet subscribed\n\nTo enable the remaining two, open a **ChatGPT Work** conversation with Hamster connected and request:\n\nSubscribe to `thread.updated`, `discovery.updated`, and `decision.requested` for Tessera. Notify me about meaningful changes and requests for my input.\n\nThis uses Hamster's event subscriptions rather than periodic polling."
+                  "text": "Hamster updates are not active yet.\n\nI confirmed that Hamster test Lena supports all four categories: decisions, delivery threads, Discovery, and setup changes.\n\nThe event subscription could not be established from this chat.\n\nTo enable automatic notifications, open a ChatGPT Work chat or your dot, select Hamster test Lena, and say:\n\nWatch all Hamster updates: decisions, delivery threads, Discovery, and setup changes. Notify me when something changes or needs my attention.\n\nYou can still ask me to check the current Hamster state here at any time."
                 }
               ]
             }
@@ -583,8 +696,8 @@
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; on a connected workspace whose decision watch was already on in another Work chat",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the failed ask it reports was an earlier test message whose model call failed on the instance",
           "screens": [
             {
               "chat": [
@@ -594,31 +707,35 @@
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll check which Hamster updates can reach this chat."
+                  "text": "I’ll check which updates Hamster can send to this chat."
                 },
                 {
                   "from": "bot",
-                  "text": "Yes. Hamster can post updates from Tessera in this chat when:\n- A proposal needs your decision or a proposal you published is resolved.\n- A delivery thread needs input, gets blocked, or reaches a milestone.\n- A Discovery ask you started needs input, completes, or fails.\n\nWhich updates would you like here?"
+                  "text": "Yes. Hamster can post updates in this chat when a decision needs your input, a delivery thread makes progress or needs attention, a Discovery ask changes, or a setup step finishes.\n\nWhich updates would you like here?"
                 },
                 {
                   "from": "person",
-                  "text": "All of them."
+                  "text": "Yes, keep me updated."
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll set up all three kinds of Hamster updates for this chat."
+                  "text": "I’ll set up all four types of Hamster updates in this chat."
                 },
                 {
                   "from": "bot",
-                  "text": "All three Hamster updates are enabled in this chat for Tessera.\n- **Decisions** when a proposal needs your call or one you published is resolved.\n- **Delivery threads** when a thread needs input, gets blocked, or reaches a milestone.\n- **Discovery asks** when an ask you started needs input, completes, or fails.\n\nUpdates include a Studio link when available. Routine progress and duplicate notices are filtered out."
+                  "text": "Hamster updates are on in this chat. You’ll get decision requests and outcomes, meaningful delivery updates, changes to your Discovery asks, and setup results."
+                },
+                {
+                  "from": "bot",
+                  "text": "Your Hamster Discovery ask from 5:58 a.m. ET failed because the network connection reset. Submit the ask again to retry."
                 }
               ]
             }
           ]
         },
         "chatgpt-dots": {
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; on a connected workspace whose decision watch was already on in this dot",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for an earlier test message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
           "screens": [
             {
               "chat": [
@@ -628,62 +745,54 @@
                 },
                 {
                   "from": "bot",
-                  "text": "Yes. You can get Hamster updates here. I’ll check which updates this connection supports."
+                  "text": "I’ll check which updates the Lena test connection can send here."
                 },
                 {
                   "from": "bot",
-                  "text": "Yes. Hamster supports updates here for decisions, Discovery asks and delivery threads, including questions, progress, completion and failures."
-                },
-                {
-                  "from": "bot",
-                  "text": "Your decision watch is already enabled in this chat. Would you like me to add Discovery and delivery updates here too?"
+                  "text": "Yes. Hamster test Lena supports updates for decisions, Discovery asks, delivery threads and setup. You have a watch in another chat; would you like me to set one up in this chat too?"
                 },
                 {
                   "from": "person",
-                  "text": "Yes, add them."
+                  "text": "Yes, keep me updated."
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll add Discovery and delivery updates to the watch in this chat."
+                  "text": "I’ll set up Lena’s Hamster updates in this chat."
                 },
                 {
                   "from": "bot",
-                  "text": "Done. The watch in this chat now covers Discovery and delivery updates as well as decisions. I’ll surface questions, meaningful progress, blockers, completions and failures."
+                  "text": "Done. I’ll post meaningful Lena test updates here for decisions, Discovery, delivery and setup. The watch is enabled, though it hasn’t received an event yet."
                 }
               ]
             }
           ]
         },
         "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; on a connected workspace; Claude asked to use Status, Search docs, Fetch doc and Read first",
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the shared Claude account holds several Hamster connectors, so after the step's ask \"Can I get Hamster updates in this chat?\" Claude asked which workspace and how often, and after \"Yes, keep me updated.\" reached for another one, which the test declined, in turns not counted; the reply shown answers the next message, and in answering it Claude asked to use Read from Studio seven times",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Can I get Hamster updates in this chat?"
+                  "text": "Use Hamster test Lena, and tell me here whenever something needs me."
                 },
                 {
                   "from": "bot",
-                  "text": "Yes, with one caveat: updates can be pushed to you automatically, but they’d arrive as a new chat per event, not in this thread. In this thread I can check on demand any time you ask.\n\nTo set up the push version, I’d create a scheduled task called \"Studio updates\" and register it as your Hamster webhook. It would tell you when a thread or Chief needs your answer, makes progress, finishes or fails, or when a proposal is waiting on you. I can’t see the task’s webhook URL and key from here, so you’d need to paste them in before I can connect it.\n\nNothing is subscribed yet. I could only check Tessera; the Supabuild and local Hamster connections failed to connect just now and may work if you ask again in a minute.\n\nHere is where Tessera stands (all six threads are waiting on you, last activity Nov 7):\n- **Two questions for you:** the \"Hello from Studio\" heading changes are committed and opened as PR #106 and PR #104. Neither was validated because pnpm is missing from the sandbox, and both ask for an environment that has it.\n- **Two failed deliveries:** the \"Built with Studio\" footer line and an earlier heading-plus-subtitle thread failed after environment restarts, and both can be retried.\n- **One blocked delivery:** the \"Shipped from ChatGPT through Studio.\" footer is blocked on authority or session after its environment was replaced.\n- **One still being shaped:** the heading-plus-subtitle request with the \"Built and previewed by a Studio thread.\" subtitle.\n- **Nothing else waiting:** no teammate asks and no proposals to decide.\n\nDo you want me to set up \"Studio updates\" (say so if you’d like a different name)?"
-                },
-                {
-                  "from": "person",
-                  "text": "Not now."
+                  "text": "Nothing is waiting on you in Lena’s workspace right now. Hamster can push updates via a webhook, so I’ll check whether I can create one that reaches this chat."
                 },
                 {
                   "from": "bot",
-                  "text": "Understood, I’ll leave it. Ask any time and I’ll check Hamster for you here."
+                  "text": "You’re set up: I’ll check Hamster test Lena every 2 hours and post here when something needs you. The first check is at 13:18 UTC.\n\nThese are scheduled checks, not instant alerts. Hamster can only push updates to a webhook, and this chat can’t receive one, so something new can take up to 2 hours to reach you. Each check reschedules the next, and I only post when something has changed.\n\nRight now:\n- No proposals, decisions or teammate questions are waiting on you.\n- One delivery thread is marked “Needs you”: the first “add a smoke-check line to README” request. It’s still at the “Shape the idea” stage and hasn’t asked you anything. The two later versions of the same request both finished, so this one looks like a leftover first try. [Open it in Hamster](<link>).\n\nShould I stop that leftover thread so it stops showing as “Needs you”? I can also check more or less often if 2 hours doesn’t suit you."
                 }
               ]
             }
           ]
         },
         "claude-duet": {
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; he answered after sending the step 12 ask in between, in the same thread",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work",
           "screens": [
             {
               "chat": [
@@ -693,27 +802,28 @@
                 },
                 {
                   "from": "bot",
-                  "text": "Yes, I can set up a watch on your Hamster account that posts here. It looks at set times, not live."
+                  "text": "Yes, I can set up a watch that checks Hamster and posts here when there's news."
                 },
                 {
                   "from": "bot",
-                  "text": "What should count as news, and how often should I check?",
+                  "text": "It checks at set times, not live, at most once an hour. What should I tell you about?",
                   "options": [
                     "Only when it needs me",
+                    "Every update, hourly",
                     "A daily summary"
                   ]
                 },
                 {
                   "from": "person",
-                  "text": "Only when it needs me."
+                  "text": "Yes, keep me updated."
                 },
                 {
                   "from": "bot",
-                  "text": "Done. I'll check your Hamster account every 3 hours from 10 AM to 10 PM and post here only when something needs you, like low funds or a stuck instance."
+                  "text": "Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM."
                 },
                 {
                   "from": "bot",
-                  "text": "Decisions waiting on you in Studio already have their own watch, which posts in your main chat."
+                  "text": "It posts here only when something changes: a decision or question waiting on you, or a delivery thread that starts, finishes, fails or needs you. It uses only Hamster test Lena, and the first check is at 9:23 this morning."
                 }
               ]
             }
@@ -743,7 +853,127 @@
       "run": {
         "on": "grok",
         "ranBy": "The instance owner standing in for Lena",
-        "blocked": "Studio's GitHub App isn't configured on the installation"
+        "blocked": "Studio's GitHub App isn't configured on the installation",
+        "note": "in a second run, on a self-run test instance whose own GitHub App its operator had connected beforehand, Grok Bot said \"It's already connected. The project uses harveyfullstack/hello-world-nextjs on main, and GitHub and your coding subscription are both set up, so delivery threads can start now.\""
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Connect our GitHub repository."
+                },
+                {
+                  "from": "bot",
+                  "text": "Your GitHub repository is already connected to the Hamster test workspace (Lena).\nRepository: harveyfullstack/hello-world-nextjs\nBase branch: main\nGitHub App: Configured\nGitHub authorization: Connected\nSource status: Ready\nCoding subscription: Connected\n\nNo further setup is required.\n\nTo connect a different repository, open [Studio Source Settings](<link>)."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Connect our GitHub repository."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the Lena test workspace for its GitHub connection options."
+                },
+                {
+                  "from": "bot",
+                  "text": "harveyfullstack/hello-world-nextjs is already connected to the Lena test project. I verified that main is the base branch and the project is ready to start a delivery thread. [Source settings](<link>)\n\nIf you meant a different repository, send its GitHub URL."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Connect our GitHub repository."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check the GitHub connection in the Lena test workspace."
+                },
+                {
+                  "from": "bot",
+                  "text": "GitHub is already connected in the Lena test workspace: harveyfullstack/hello-world-nextjs, on main. Hamster reports the source is ready. [View source settings](<link>)."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test; Claude first asked to \"list your repositories\", a prompt that names no connector, which the test declined",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Connect our GitHub repository."
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ve stopped and won’t do anything further until you say how you’d like to proceed. Nothing was connected.\n\nTo connect the repository, I need its owner and name, written like your-org/your-repo. Send me that and I’ll add it to this session."
+                },
+                {
+                  "from": "person",
+                  "text": "I mean in Hamster: connect the GitHub repository for our project in Hamster test Lena."
+                },
+                {
+                  "from": "bot",
+                  "text": "GitHub is already connected for this project in Hamster test Lena, so I didn’t need to change anything.\n- **Repository:** harveyfullstack/hello-world-nextjs, base branch main\n- **Status:** the GitHub App is installed, your coding subscription is connected, and delivery threads can check out this repo now.\n\nIf you meant a different repository, or want to add one alongside it, send me its owner/name. You’re an admin on this project, so I can set the project’s repositories from here. Or you can manage them in Studio settings.\n\nSeparately, Hamster asks whether you want its updates in this chat. That would tell you here when Chief or a delivery thread needs your answer, and when work progresses, finishes or fails. Do you want me to set that up?"
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the instance's own GitHub App was installed and connected by its operator beforehand, so it shows the answer once connected, not the install; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Connect our GitHub repository."
+                },
+                {
+                  "from": "bot",
+                  "text": "It's already connected: harveyfullstack/hello-world-nextjs, on the main branch."
+                },
+                {
+                  "from": "bot",
+                  "text": "GitHub is linked and your coding subscription is set, so delivery threads can use it now. Want to add another repository?",
+                  "options": [
+                    "Add another repo",
+                    "That's all"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
       }
     },
     {
@@ -752,13 +982,138 @@
       "bot": "Grok Bot",
       "screens": [
         {
-          "missing": "Grok Bot connects Lena's own Claude subscription and says Tessera can deliver once read source is ready."
+          "chat": [
+            {
+              "from": "person",
+              "text": "Can you build changes for us yet?"
+            },
+            {
+              "from": "bot",
+              "text": "Yes. The project is ready for delivery: the repository is connected and your coding subscription is set up. Tell me what you want changed in hello-world-nextjs and I'll ask Chief to start a delivery thread. It does the work and opens a pull request for you to review."
+            }
+          ]
         }
       ],
       "given": "Tessera's GitHub repository is selected, and Lena has a Claude subscription that isn't connected to Tessera",
       "when": "she opens the Claude sign-in link Grok Bot sends and pastes back the code the page shows",
       "then": "read source shows codingSubscription and ready true, and Grok Bot says she can deliver and waits for what to build",
-      "falsifier": "Grok Bot says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery"
+      "falsifier": "Grok Bot says she can deliver before read source is ready, asks her for an API key, or starts a practice delivery",
+      "run": {
+        "on": "grok",
+        "ranBy": "Lena's own test account",
+        "note": "one run, on a bot pinned to the test instance by a setup message, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test"
+      },
+      "captures": {
+        "chatgpt": {
+          "model": "Instant",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can you build changes for us yet?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Verified: Hamster test Lena is ready to build changes.\nGitHub connected\nCoding subscription connected\nRepository access ready\nConnected repository: harveyfullstack/hello-world-nextjs\nBase branch: main\n\nI can submit a feature request to Hamster, which can start a coding agent to implement changes, validate them, and prepare a pull request for review.\n\nNo setup blockers remain. No build has been started by this check.\n\nWhat should we build?"
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-work": {
+          "model": "GPT-6.1 Sol Light",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can you build changes for us yet?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check whether Lena’s workspace can build changes."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. I verified that Lena’s workspace is ready to build changes. GitHub is connected to harveyfullstack/hello-world-nextjs with main as the base branch, and the coding subscription is active.\n\nTell me what you want changed and I can start a delivery thread."
+                }
+              ]
+            }
+          ]
+        },
+        "chatgpt-dots": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; in a dot that holds every cast member's asks in one thread",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can you build changes for us yet?"
+                },
+                {
+                  "from": "bot",
+                  "text": "I’ll check whether the Lena test project is ready to deliver changes."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes. Hamster test Lena reports it’s ready to start delivery: GitHub is connected to harveyfullstack/hello-world-nextjs on main, and the coding subscription is connected. I haven’t run a build, so that confirms setup readiness rather than a successful delivery."
+                }
+              ]
+            }
+          ]
+        },
+        "claude": {
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test; the shared Claude account holds several Hamster connectors, so after the step's ask \"Can you build changes for us yet?\" Claude first reached for another one, which the test declined, and the reply shown answers the next message; that reply draws on Claude's past chats about another workspace (\"This was the blocker last time\", the Frankfurt views)",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Check in Hamster test Lena."
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, Hamster test Lena is ready to build. Studio says a delivery thread can start now:\n- **GitHub App:** set up and connected. This was the blocker last time.\n- **Repository:** harveyfullstack/hello-world-nextjs, building from main.\n- **Coding subscription:** connected.\n\nOne thing to know before you send me a change: when I checked that repo last time, the latency and crash views for the Frankfurt label and CET/CEST times didn’t exist yet. If that’s the change you want, I’d need to know what the views should show, or it should be built as new views. Otherwise, just tell me what you want built and I’ll pass it to Chief to start a delivery thread.\n\nAlso, Studio asks me to check this once: do you want Supabuild updates in this chat? I’d tell you here when Chief or a delivery thread needs your answer, how the work is going, and when it finishes or fails. To do that, I’d set up a webhook routine called “Supabuild updates” (you can rename it).\n\nSources:\n- [Lena project source settings](<link>)"
+                }
+              ]
+            }
+          ]
+        },
+        "claude-duet": {
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the step's sign-in was not exercised in this run: setup had connected a Codex subscription, \"Just me\" for Lena, through the operator's ChatGPT, not Lena's own Claude subscription, so it shows only the readiness answer; Lena's Git access there comes from a custom Repository contributor role made for the test",
+          "screens": [
+            {
+              "chat": [
+                {
+                  "from": "person",
+                  "text": "Can you build changes for us yet?"
+                },
+                {
+                  "from": "bot",
+                  "text": "Yes, everything's in place to build changes now."
+                },
+                {
+                  "from": "bot",
+                  "text": "Your repo and coding subscription are connected, so when you tell me what to change, I'll send it to your team's agent in Studio. It starts a delivery thread that makes the change in harveyfullstack/hello-world-nextjs, and you review it before it merges."
+                },
+                {
+                  "from": "bot",
+                  "text": "What should we build first?"
+                }
+              ]
+            }
+          ]
+        }
+      }
     },
     {
       "title": "Save Tessera's first rule",
@@ -789,70 +1144,24 @@
       "friction": "She has to say \"accept it\" on her own proposal, and the receipt reads \"from a card in chat\" though Grok Bot showed no card; a sole decider's rule should save as accepted, and the receipt should say chat.",
       "run": {
         "on": "grok",
-        "ranBy": "The instance owner standing in for Lena"
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "in another run, on a self-run test instance where the rule had been seeded as accepted in setup, Grok Bot said \"That's already a team rule, and it's already accepted.\" and added no duplicate"
       },
       "captures": {
         "chatgpt": {
           "model": "Instant",
-          "ranBy": "The instance owner standing in for Lena",
-          "blocked": "the test instance's model fault, \"Model request denied or unavailable\", on all three tries, the same fault as decide step 1",
-          "note": "one run",
+          "ranBy": "Lena's own test account",
+          "note": "two runs, the first cut off by the test's time limit after its message reached the instance, where the model call failed and nothing was created, and this the second, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
-                }
-              ]
-            },
-            {
-              "card": "capture/failed",
-              "data": {
-                "error.message": "Model request denied or unavailable."
-              }
-            },
-            {
-              "chat": [
-                {
-                  "from": "bot",
-                  "text": "The attempt to record this as a team-wide decision in Hamster failed: the service returned “Model request denied or unavailable.”\n\nThe rule has not been saved. No existing team policy was changed."
+                  "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
                 },
                 {
-                  "from": "person",
-                  "text": "Just save it as is."
-                }
-              ]
-            },
-            {
-              "card": "capture/failed",
-              "data": {
-                "error.message": "Model request denied or unavailable."
-              }
-            },
-            {
-              "chat": [
-                {
                   "from": "bot",
-                  "text": "The save failed again. Hamster returned “Model request denied or unavailable.”\n\nNo team rule was saved or changed."
-                },
-                {
-                  "from": "person",
-                  "text": "Just save it as is."
-                }
-              ]
-            },
-            {
-              "card": "capture/failed",
-              "data": {
-                "error.message": "Model request denied or unavailable."
-              }
-            },
-            {
-              "chat": [
-                {
-                  "from": "bot",
-                  "text": "Hamster rejected the save again with the same service error. The rule remains unsaved; no changes were made."
+                  "text": "The team rule “Every cutover step names its rollback before it runs” is already accepted in Hamster test Lena.\n\nVerified the decision's current standing as accepted. No further approval is needed.\n\n[View accepted decision](<link>)"
                 }
               ]
             }
@@ -860,256 +1169,89 @@
         },
         "chatgpt-work": {
           "model": "GPT-6.1 Sol Light",
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; the rule already existed from earlier test runs",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; its Find decisions card didn't open on this test instance (\"Find decisions timed out\"), cause not established",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                  "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll check Hamster for an existing cutover rule before adding one."
-                }
-              ]
-            },
-            {
-              "card": "search/results",
-              "data": {
-                "query": "cutover rollback",
-                "decisions": [
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
-                    "path": "decisions/s1.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
-                    "path": "decisions/s2.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
-                    "path": "decisions/s3.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
-                    "path": "decisions/s4.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
-                  }
-                ]
-              }
-            },
-            {
-              "chat": [
+                  "text": "I’ll check Hamster for an existing rollback rule before creating one."
+                },
                 {
                   "from": "bot",
-                  "text": "Already an [accepted team rule in Hamster](<link>). Every cutover step must explicitly name its rollback procedure before it runs."
+                  "text": "Already accepted in Hamster. Every cutover step must name its rollback before it runs. [View the team rule](<link>)"
                 }
               ]
             }
           ]
         },
         "chatgpt-dots": {
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; the rule already existed from earlier test runs",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; in a dot that holds every cast member's asks in one thread",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
+                  "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
                 },
                 {
                   "from": "bot",
-                  "text": "I’ll check the existing rule in Hamster and make sure it says that."
+                  "text": "I’ll check for the rule in the Lena test workspace and accept it if it needs to be recorded."
                 },
                 {
                   "from": "bot",
-                  "text": "That’s already an accepted team rule: every cutover step must explicitly name its rollback procedure before it runs. I didn’t create a duplicate."
+                  "text": "That team rule is already accepted in Hamster test Lena: every cutover step names its rollback before it runs. I didn’t create a duplicate."
                 }
               ]
             }
           ]
         },
         "claude": {
-          "model": "Fable 5.2 High",
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; the rule already existed from earlier test runs; Claude asked to use Find decisions first",
+          "model": "Opus 5.5 High",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup; the shared Claude account holds several Hamster connectors, so after the step's ask Claude first reached for another one, which the test declined, and the reply shown answers the next message; it then filed a replacement for the seeded rule and accepted it, after six tool prompts",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
-                }
-              ]
-            },
-            {
-              "card": "search/results",
-              "data": {
-                "query": "cutover rollback",
-                "decisions": [
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
-                    "path": "decisions/s1.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
-                    "path": "decisions/s2.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
-                    "path": "decisions/s3.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
-                    "path": "decisions/s4.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
-                  }
-                ]
-              }
-            },
-            {
-              "chat": [
+                  "text": "Do it in Hamster test Lena."
+                },
                 {
                   "from": "bot",
-                  "text": "This is already a team rule, so I didn’t add another copy. \"Every cutover step names its rollback before it runs\" is an accepted decision in your team’s Studio knowledge: [Cutover steps name their rollback](<link>).\n\nIt is actually recorded four times, all accepted, with near-identical wording:\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n- Cutover steps name their rollback\n\nDo you want me to retire three of them so there is one canonical rule? If so, tell me which to keep."
+                  "text": "The exact rule is already accepted in Lena’s workspace, so the new record went in as a replacement that keeps the rule and adds the rationale. Accepting it as you asked."
+                },
+                {
+                  "from": "bot",
+                  "text": "The rule is accepted in Hamster test Lena: every cutover step names its rollback before it runs.\n\nThe team already had this exact rule, under the title “Cutover steps name their rollback.” The new record replaced it. The rule’s wording is the same, but now it also says why: so a failed step can be undone right away, with the rollback agreed before the change instead of worked out during an incident. The old record is marked as replaced, so there’s only one copy of the rule.\n\n[View in Studio](<link>)"
                 }
               ]
             }
           ]
         },
         "claude-duet": {
-          "ranBy": "The instance owner standing in for Lena",
-          "note": "one run; the rule already existed from earlier test runs",
+          "ranBy": "Lena's own test account",
+          "note": "one run, on a self-run test instance where GitHub and model access work; the rule had been seeded as accepted in setup",
           "screens": [
             {
               "chat": [
                 {
                   "from": "person",
-                  "text": "Make it a team rule that every cutover step names its rollback before it runs."
-                }
-              ]
-            },
-            {
-              "card": "search/results",
-              "data": {
-                "query": "cutover rollback step",
-                "decisions": [
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000401",
-                    "path": "decisions/s1.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000401"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000402",
-                    "path": "decisions/s2.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000402"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000403",
-                    "path": "decisions/s3.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step must explicitly name its rollback procedure before that step runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000403"
-                  },
-                  {
-                    "id": "7e55e7a0-5eed-4000-8000-000000000404",
-                    "path": "decisions/s4.md",
-                    "title": "Cutover steps name their rollback",
-                    "type": "Decision",
-                    "standing": "accepted",
-                    "snippet": "Every cutover step names its rollback before it runs.",
-                    "rationale": "",
-                    "proposedBy": null,
-                    "studioUrl": "{origin}/#knowledge&project={project}&doc=7e55e7a0-5eed-4000-8000-000000000404"
-                  }
-                ]
-              }
-            },
-            {
-              "chat": [
-                {
-                  "from": "bot",
-                  "text": "That's already a team rule. Studio has it as an accepted decision, saved four times under slightly different titles."
+                  "text": "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
                 },
                 {
                   "from": "bot",
-                  "text": "I didn't add a fifth copy.",
-                  "options": [
-                    "Save it anyway"
-                  ]
+                  "text": "That's already a team rule, so I didn't add a second one."
+                },
+                {
+                  "from": "bot",
+                  "text": "Lena Okafor accepted \"Cutover steps name their rollback\" in Studio at 3:21 this morning, with the same wording. [Open it in Studio](<link>)"
                 }
               ]
             }
