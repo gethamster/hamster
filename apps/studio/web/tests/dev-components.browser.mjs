@@ -82,20 +82,19 @@ try {
   console.log('PASS: no sideways page scroll at 1568, 1440, 1280 or 1024; lanes scroll inside themselves, evenly, unclipped');
 
   const flow = FLOWS.find(item => item.id === 'ship');
-  await page.getByRole('button', { name: `${flow.title}, step 4: ${flow.steps[3].title}`, exact: true }).click();
+  await page.getByRole('button', { name: `${flow.title}, step 3: ${flow.steps[2].title}`, exact: true }).click();
   const board = page.getByRole('region', { name: flow.title, exact: true });
   const at = async step => {
     await board.getByRole('article', { name: flow.steps[step - 1].title, exact: true }).waitFor();
     assert.match(page.url(), step === 1 ? /\?flow=ship$/ : new RegExp(`flow=ship&step=${step}$`));
   };
-  await at(4);
-  await board.getByRole('button', { name: 'Next step', exact: true }).click();
-  await at(5);
-  await page.keyboard.press('ArrowLeft');
-  await at(4);
-  await board.getByRole('button', { name: 'Previous step', exact: true }).click();
   await at(3);
+  await board.getByRole('button', { name: 'Next step', exact: true }).click();
+  await at(4);
   await page.keyboard.press('ArrowLeft');
+  await at(3);
+  await board.getByRole('button', { name: 'Previous step', exact: true }).click();
+  await at(2);
   await page.keyboard.press('ArrowLeft');
   await at(1);
   await board.getByText(`1 of ${flow.steps.length}`, { exact: true }).waitFor();

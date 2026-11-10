@@ -66,7 +66,7 @@
       "when": "she opens the change from its Studio link and presses Approve and merge",
       "then": "Studio approves the head she reviewed on GitHub and merges the pull request at that head, and the change shows Merged",
       "falsifier": "a different head commit is merged than the one she reviewed, or a member without manage_org can approve it",
-      "friction": "Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (Ask for a change, see it, ship it, steps 4 and 5)."
+      "friction": "Grok Bot can't approve a change, because the change actions are card-only, so Lena leaves the chat for Studio, and no change has reached this step on a hosted instance yet (Ask for a change, see it, ship it, step 3)."
     }
   ]
 }
