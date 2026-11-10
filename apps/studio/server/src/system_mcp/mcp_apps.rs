@@ -106,9 +106,11 @@ pub fn routed(host: &agent_access::Host) -> bool {
 /// and the change actions) from its model, showing them only to the person on the card.
 /// Studio can't see who clicked: an agent on a host that ignored visibility could call them
 /// with the member's authority. `decide_proposal` matches what the person can already ask
-/// their agent for (`update knowledge/<documentId>/decision`). The change actions go further
-/// (merging, or a message Studio records as the person's own), so each also needs the card's
-/// one-time approval (`approvals`), which only the card sees.
+/// their agent for (`update knowledge/<documentId>/decision`), and submitting or approving a
+/// change matches `update changes/<changeId>/submission` and `/approval`. The card's change
+/// actions are the person's own click (and `ask_for_changes` a message Studio records as the
+/// person's own), so each also needs the card's one-time approval (`approvals`), which only
+/// the card sees.
 pub fn decides(host: &agent_access::Host) -> bool {
     routed(host)
 }

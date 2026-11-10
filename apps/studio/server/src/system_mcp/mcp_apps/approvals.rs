@@ -1,12 +1,18 @@
 //! A thread card's one-time approvals. `submit_change` and `approve_change` act with the
-//! person's own Git access, and `ask_for_changes` sends a message Studio records as theirs;
-//! only their card may call them: hosts hide card tools from the model, and a host that
-//! leaked one would let the model merge, or speak for the person. So `show_thread` mints an
+//! person's own Git access, and `ask_for_changes` sends a message Studio records as theirs.
+//! These card tools stay the card's own: hosts hide them from the model, and a host that
+//! leaked one would let the model press the person's button, or speak for the person. So
+//! `show_thread` mints an
 //! approval for each change action its person may take, bound to them, the project, the
 //! change and its head (a finished thread, for asking), and hands it to the card alone, in
 //! widget-only `_meta`
 //! (`APPROVAL_META`). The action needs it: it expires after `LIFETIME`, and its first
 //! operation spends it, so only a replay of that operation passes again.
+//!
+//! This guards the card tools only. The path routes `update changes/<changeId>/submission`,
+//! `/approval` and `/rejection` (`tools/route.rs`) are model-callable on every connection
+//! and take no approval: an agent holding a member's grant submits, approves and rejects
+//! with that member's own Git permissions.
 use super::ChangeAction;
 use crate::{
     agent_access::Grant,
