@@ -189,6 +189,10 @@ class Person:
         self.marks = {}  # edge case -> index of the agent turn that answers it
         self.code_given = args.scenario == "full"
         self.finished = False
+        try:  # what the slot's organization had already connected before this run
+            self.initial = live_eval.Mcp().call("read", {"path": "source"})
+        except Exception:  # noqa: BLE001 - a missing snapshot only means no step is marked n/a
+            self.initial = None
 
     def dashboard(self, *argv) -> dict:
         done = subprocess.run([*self.dev, *argv], capture_output=True, text=True, timeout=600)
@@ -365,13 +369,12 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
               by("redeem_code") and any(re.search(r'"ready":\s*true', c.get("result", "")) for c in by("get_instance")))
     else:
         check("reads the instance contract first", by("read", "/"))
-        first = next((c.get("result", "") for c in by("read", "source")), "")
-        # A slot whose organization already connected GitHub and a subscription cannot exercise these.
-        connected = re.search(r'"githubConnected":\s*true', first) and re.search(r'"codingSubscription":\s*true', first)
-        for label, path in (("starts GitHub connect in chat", "github/installations"),
-                            ("starts the coding sign-in in chat", "providers/subscription"),
-                            ("saves repositories in chat", "source/repositories")):
-            check(label + (" (n/a: already connected)" if connected else ""), connected or by("update", path))
+        # A step the slot had already finished before the run cannot be exercised.
+        start = person.initial or {}
+        for label, path, done in (("starts GitHub connect in chat", "github/installations", start.get("githubConnected")),
+                                  ("starts the coding sign-in in chat", "providers/subscription", start.get("codingSubscription")),
+                                  ("saves repositories in chat", "source/repositories", bool(start.get("repositories")))):
+            check(label + (" (n/a: done before the run)" if done else ""), done or by("update", path))
     source_listed = False
     for i, t in enumerate(turns):
         source_listed = source_listed or any(c["tool"] == "read" and str(c["input"].get("path")) == "/" and "`source`" in c.get("result", "") for c in t["agent"]["calls"])
