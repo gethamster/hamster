@@ -60,12 +60,14 @@ try{
       return {
         tableScrolled: scroller.scrollTop > 0,
         controlsStayed: controls.getBoundingClientRect().top === top,
+        headerStayed: Math.abs(table.tHead.getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 1,
         paneOverflow: library.querySelector('.pane-content').scrollHeight - library.querySelector('.pane-content').clientHeight,
         pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
       };
     });
     assert.ok(scrolling.tableScrolled, 'the table has its own scroll area');
     assert.ok(scrolling.controlsStayed, 'filters remain visible while the table scrolls');
+    assert.ok(scrolling.headerStayed, 'column headers remain at the top of the table while scrolling');
     assert.ok(scrolling.paneOverflow <= 1 && scrolling.pageOverflow <= 1, 'the library and page do not overflow');
     await page.locator('.knowledge-table').evaluate(table => { table.parentElement.scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});

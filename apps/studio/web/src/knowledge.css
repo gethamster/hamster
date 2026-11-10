@@ -65,6 +65,7 @@
 .knowledge-standing { height: auto; min-height: 20px; white-space: normal; text-align: start; line-height: 1.4; }
 .knowledge-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; font-size: var(--text-meta); line-height: 1.6; font-weight: var(--weight-regular); color: var(--text-muted); }
 .knowledge-table { table-layout: fixed; }
+.knowledge-table thead { position: sticky; top: 0; z-index: 1; background: var(--surface-panel); box-shadow: 0 1px 0 var(--stroke-default); }
 .knowledge-table th:first-child { width: 60%; }
 .knowledge-table th:nth-child(2) { width: 17%; }
 .knowledge-table th:last-child { width: 23%; }
