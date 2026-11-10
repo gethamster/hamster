@@ -451,6 +451,15 @@ pub(super) async fn complete(
     cfg: &config::Config,
     args: &Value,
 ) -> AppResult<Value> {
+    complete_with_error(state, cfg, args, None).await
+}
+
+pub(super) async fn complete_with_error(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    error_code: Option<&str>,
+) -> AppResult<Value> {
     let call = id(args, "call_id")?;
     let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1")
         .bind(call)
@@ -507,12 +516,32 @@ pub(super) async fn complete(
     crate::telemetry_http::model_call(&row, outcome);
     let created: DateTime<Utc> = row.get("created_at");
     let duration = (Utc::now() - created).to_std().unwrap_or_default();
-    let terminal = match outcome {
-        "completed" => "success",
-        "cancelled" => "cancelled",
-        _ => "unknown",
+    let (terminal, error_code) = match (outcome, error_code) {
+        ("completed", _) => ("success", ""),
+        ("cancelled", Some("timeout")) => ("platform_error", "timeout"),
+        ("cancelled", _) => ("cancelled", ""),
+        ("failed", Some("provider_error")) => ("provider_error", "provider_error"),
+        (
+            "failed",
+            Some(code @ ("upstream_unavailable" | "stream_decode" | "billing_unavailable")),
+        ) => ("platform_error", code),
+        (
+            "failed",
+            Some(code @ ("authorization" | "billing_rejected" | "output_budget_exceeded")),
+        ) => ("rejected", code),
+        (
+            "unknown",
+            Some(code @ ("incomplete_stream" | "invalid_stream" | "upstream_outcome_unknown")),
+        ) => ("unknown", code),
+        _ => ("unknown", ""),
     };
-    crate::platform_telemetry::record_operation("inference", "model_call", terminal, "", duration);
+    crate::platform_telemetry::record_operation(
+        "inference",
+        "model_call",
+        terminal,
+        error_code,
+        duration,
+    );
     Ok(json!({"settled":true}))
 }
 

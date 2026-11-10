@@ -279,7 +279,12 @@ async fn complete(
             "output_tokens",
         ],
     )?;
-    Ok(private(permits::complete(&state, &cfg, &args).await?))
+    let error_code = headers
+        .get("x-hamster-model-error-code")
+        .and_then(|value| value.to_str().ok());
+    Ok(private(
+        permits::complete_with_error(&state, &cfg, &args, error_code).await?,
+    ))
 }
 
 async fn telemetry(
