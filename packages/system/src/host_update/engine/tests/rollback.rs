@@ -394,3 +394,47 @@ fn a_receipt_cannot_override_signed_current_backward_compatibility() {
     assert!(fixture.host.calls.borrow().is_empty());
     assert!(!engine.state.path("journal.json").expect("journal").exists());
 }
+
+#[test]
+fn ordinary_restore_collects_obsolete_content_and_reports_cleanup_holds() -> Result<()> {
+    for held in [false, true] {
+        let fixture = Fixture::new();
+        let engine = fixture.engine();
+        let initial = engine.initialise()?.current.context("initial selection")?;
+        stage::catalog(
+            &fixture.source,
+            &engine.state,
+            &initial.catalog,
+            &initial.artifacts,
+            &fixture.config.release_dir,
+        )?;
+        engine.apply(
+            &fixture.config.update_manifest_uri,
+            &Request::default(),
+            &BTreeMap::new(),
+        )?;
+        let roots = safety::retained_roots(&engine)?;
+        let obsolete = if held {
+            let path = engine.state.path("cache")?.join("unknown-owner");
+            fs::write(&path, b"unowned")?;
+            path
+        } else {
+            safety::obsolete_cache(&engine, 4096)?
+        };
+        let result = engine.rollback()?;
+        assert_eq!(result["status"], "ready");
+        assert_eq!(result["rolled_back_to"], "r1");
+        assert_eq!(engine.host.health()?["healthy"], true);
+        if held {
+            assert!(result["cleanup_held"].is_string());
+            assert_eq!(fs::read(obsolete)?, b"unowned");
+        } else {
+            assert!(result["cleanup_held"].is_null());
+            assert!(!obsolete.exists());
+        }
+        safety::assert_preserved(&roots);
+        assert!(!engine.state.path("journal.json")?.exists());
+        engine.initialise()?;
+    }
+    Ok(())
+}

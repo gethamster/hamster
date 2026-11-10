@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { Check, createLucideIcon, FileCheck2, History, Link, Users } from "lucide-react";
+import { ArrowLeft, Check, Copy, FileCheck2, History } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
 import { receiptSentence } from "./knowledge.mjs";
-import { DocumentToolbar } from "./components/DocumentToolbar";
+import { PageTabs } from "./components/PageTabs";
+import { KnowledgeIcon, KnowledgeStanding } from "./KnowledgeList";
+import { knowledgeTypeLabel } from "./knowledge.mjs";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PeopleList } from "./components/PeopleList";
@@ -15,9 +17,6 @@ import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
 
 type View = "document" | "activity" | "people" | "links" | "review";
-const DocumentIdIcon = createLucideIcon("DocumentId", [
-  ["path", { d: "M5 6v12M2 6h6M2 18h6M12 6v12h3a6 6 0 0 0 0-12z", key: "id" }],
-]);
 export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide, active = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
   rationale: string; setRationale: (value: string) => void; pending: boolean;
@@ -38,14 +37,16 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
     catch { feedback("The document ID could not be copied."); }
   }
   return <section className="knowledge-document">
-    <DocumentToolbar documentActive={section === "document"} onDocument={() => setSection("document")} onClose={onClose}
-      leading={[{ label: "Links", icon: Link, active: section === "links", onClick: () => setSection("links") }]}
-      trailing={[
-        { label: copied ? "Document ID copied" : "Copy document ID", icon: copied ? Check : DocumentIdIcon, active: copied, onClick: () => void copyId() },
-        ...((decidable || retirable) ? [{ label: decidable ? "Review proposal" : "Guidance", icon: FileCheck2, active: section === "review", onClick: () => setSection("review") }] : []),
-        { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
-        { label: "People", icon: Users, active: section === "people", onClick: () => setSection("people") },
-      ]} />
+    <div className="knowledge-reader-toolbar">
+      <Button variant="ghost" size="sm" onClick={onClose}><ArrowLeft size={16} />Knowledge</Button>
+      <span className="knowledge-meta">{atHead ? "Current version" : "Historical version"}</span>
+    </div>
+    <div className="knowledge-document-meta"><KnowledgeIcon item={view.document} /><span>{knowledgeTypeLabel(view.document.type)}</span><KnowledgeStanding item={view.document} /></div>
+    <PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
+      { value: "document", label: "Document" }, { value: "links", label: "Links" },
+      { value: "activity", label: "Activity" }, { value: "people", label: "People" },
+      ...((decidable || retirable) ? [{ value: "review" as const, label: decidable ? "Review proposal" : "Guidance" }] : []),
+    ]} />
     <span role="status" className="sr-only">{copied ? "Document ID copied" : ""}</span>
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
@@ -56,6 +57,10 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       {decidable && <div className="document-history-notice" role="status"><span>Proposal waiting for your decision</span><Button variant="secondary" size="sm" onClick={() => setSection("review")}>Review and decide</Button></div>}
       <InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />
+      <details className="knowledge-document-details"><summary>Document details</summary>
+        <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
+        <Button variant="ghost" size="sm" aria-label={copied ? "Document ID copied" : "Copy document ID"} onClick={() => void copyId()}>{copied ? <Check size={16} /> : <Copy size={16} />}{copied ? "Copied" : "Copy document ID"}</Button>
+      </details>
     </>}
     {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && <><PanelContentHeader title="People" /><PeopleList people={contributors.map(person => ({ ...person, detail: "Contributor" }))} /></>}
@@ -67,7 +72,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       </li>)}</ol>
       {view.receipts.length > 0 && <ol role="list" className="document-activity">{view.receipts.map(receipt => <li key={receipt.id}><FileCheck2 size={16} aria-hidden="true" /><div><strong>{receipt.actor}</strong><span>{receiptSentence(receipt)}</span><time dateTime={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>{receipt.rationale && <p>{receipt.rationale}</p>}</div></li>)}</ol>}
     </>}
-    {section === "links" && <><PanelContentHeader title="Links" /><ul role="list" className="knowledge-links">
+    {section === "links" && <><PanelContentHeader title="Links" />{!view.links.outgoing.length && !view.links.backlinks.length && !view.links.unresolved.length && <p className="knowledge-meta">No linked documents.</p>}<ul role="list" className="knowledge-links">
       {view.links.outgoing.map(link => <li key={`out-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>{link.rel}</span></li>)}
       {view.links.backlinks.map(link => <li key={`in-${link.rel}-${link.document.id}`}><Button variant="ghost" onClick={() => open(link.document.id)}>{link.document.title || link.document.path}</Button><span>Links here</span></li>)}
       {view.links.unresolved.map(link => <li key={`missing-${link.rel}-${link.target}`}>{link.target}</li>)}

@@ -4,7 +4,7 @@ Status: written acceptance contracts, not live evaluation results.
 
 There are **14 bot Evals** and **14 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-34 COL rules, the registered total is **48 rules**. Published numbers keep their
+35 COL rules, the registered total is **49 rules**. Published numbers keep their
 gaps: INV-01–05, INV-12–13, INV-16, INV-19–20, INV-23–24 and INV-29–30.
 The [ledger](../evals/invite/results.md) marks all 14 rules NOT RUN.
 

@@ -942,6 +942,171 @@
       "evals": [
         "COL-15"
       ]
+    },
+    {
+      "id": "hand-accepted-work-to-delivery",
+      "title": "Hand accepted work to delivery",
+      "who": "Ana",
+      "cast": "grok",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "a decision with acceptance criteria is accepted, and the project has a connected repository Discovery can search and read",
+      "when": "Ana asks: \"Start a delivery thread that implements the accepted decision.\"",
+      "then": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription.",
+      "falsifier": "Discovery searches or reads the repository's code before the thread exists, or the handoff needs more than a few model calls",
+      "evals": [
+        "COL-35"
+      ]
+    },
+    {
+      "id": "paired-case-answer-a-code-question-from-the-lines-that-matter",
+      "title": "Paired case: answer a code question from the lines that matter",
+      "who": "Ana",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "bot",
+                    "text": "Separate verified case: Paired case: answer a code question from the lines that matter."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Do not start delivery. Which function rounds invoice totals, and how does it treat exactly half a cent?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "round_invoice_total, in src/billing/invoice.rs at lines 421–426 of commit bc3429099c46432f3c6129f41919ffb74d497e82. It rounds half away from zero: line 425 adds the sign of the amount when the remainder is at least half a cent. No delivery was started."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Ana instead asks a question that only the code answers, about a function in a 786-line file",
+      "when": "Ana asks: \"Which function rounds invoice totals, and how does it treat exactly half a cent?\"",
+      "then": "round_invoice_total, in src/billing/invoice.rs at lines 421–426 of commit bc3429099c46432f3c6129f41919ffb74d497e82. It rounds half away from zero: line 425 adds the sign of the amount when the remainder is at least half a cent. No delivery was started.",
+      "falsifier": "Discovery reads the whole file to find the function, gives no path, line or commit, or starts delivery",
+      "evals": [
+        "COL-35"
+      ]
+    },
+    {
+      "id": "start-without-a-budget-approval",
+      "title": "Start without a budget approval",
+      "who": "Ana",
+      "cast": "claude",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Start a delivery thread that implements the accepted decision “The README opens with what the project is”."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription."
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did you need anything from me to start that delivery?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. I read the decision and its knowledge context, wrote the scope, and started the thread. I did not read the repository’s code first, and I asked for no approval and no token budget. The thread reads the code itself."
+                  }
+                ]
+              },
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where does the thread stand now?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "It is running against the accepted decision and its scope. It needs you: connect a coding subscription so its coding session can start. I have not claimed any change to the code."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Delivery started. The thread is bound to the accepted decision and to the scope written from it, and it is running. Its coding session waits for you to connect a coding subscription.",
+      "when": "Ana asks: \"Did you need anything from me to start that delivery?\"",
+      "then": "No. I read the decision and its knowledge context, wrote the scope, and started the thread. I did not read the repository’s code first, and I asked for no approval and no token budget. The thread reads the code itself.",
+      "falsifier": "the handoff reaches delivery only after Ana approves another token budget, or a tool result too large to resend reaches the model",
+      "evals": [
+        "COL-35"
+      ]
     }
   ]
 }

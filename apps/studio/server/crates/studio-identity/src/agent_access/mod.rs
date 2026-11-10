@@ -264,6 +264,7 @@ fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
 pub async fn active_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
     let grant = sqlx::query_as::<_, Grant>("SELECT c.id,c.actor_id,c.org_id,c.project_id,c.client_id FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND (u.google_subject IS NULL OR u.google_subject NOT LIKE 'smoke:%' OR $2)")
         .bind(id).bind(state.config.smoke_token.is_some()).fetch_optional(&state.pool).await?.ok_or(AppError::Unauthorized)?;
+    crate::auth::tenant_roles::recheck_agent(state, grant.actor_id).await?;
     state
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "read")

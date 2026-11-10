@@ -148,12 +148,12 @@ async fn overview(state: &AppState, viewer: Viewer<'_>, args: &Value) -> AppResu
         detail["mcpApp"] = json!({"tool":"show_thread","arguments":{"thread_id":thread}});
         detail["studioUrl"] = json!(format!("{}/#thread={thread}", state.config.origin()));
         let mut changes = guidance_changes(&detail["scopeBinding"], &context);
-        if row.get::<Option<bool>, _>("exact") == Some(true) {
-            if let Some(content) = feature["document"]["content"].as_str() {
-                let current = format!("{:x}", Sha256::digest(content.as_bytes()));
-                if detail["scopeBinding"]["scope"]["contentSha256"].as_str() != Some(&current) {
-                    changes.push(json!({"kind":"scopeChanged","bound":detail["scopeBinding"]["scope"],"current":feature["document"]}));
-                }
+        if row.get::<Option<bool>, _>("exact") == Some(true)
+            && let Some(content) = feature["document"]["content"].as_str()
+        {
+            let current = format!("{:x}", Sha256::digest(content.as_bytes()));
+            if detail["scopeBinding"]["scope"]["contentSha256"].as_str() != Some(&current) {
+                changes.push(json!({"kind":"scopeChanged","bound":detail["scopeBinding"]["scope"],"current":feature["document"]}));
             }
         }
         detail["guidanceChanges"] = json!(changes);

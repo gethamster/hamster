@@ -47,7 +47,7 @@ incompatibility (`arm64e.x1` in SDK stubs). The retry selects the installed macO
 
 ## Scenario checklist
 
-**34 of 34 scenarios passed: COL-01–34.** Partial proof is identified explicitly;
+**35 of 35 scenarios passed: COL-01–35.** Partial proof is identified explicitly;
 remaining requirements retain their original contract.
 
 | Scenario | Status | Evidence / next proof |
@@ -86,6 +86,7 @@ remaining requirements retain their original contract.
 | COL-32 | PASS | Status-only real-client read remains mutation-free. Explicit continuation and native retry preserve the existing follow-up identity and now produce a completed replacement implementation with real PostgreSQL validation. |
 | COL-33 | PASS | Fresh signed stopped callback has correct wording and read-only references; active question withdrawal, late reply and duplicate-stop checks pass. Earlier decision withdrawal, shared-choice preservation and context evidence are reused. |
 | COL-34 | PASS | Reassessment preserves settled format and obsolete email as reference knowledge, retains only the relevant filename choice, and completes linked resumed delivery with eight PostgreSQL checks. Fresh approval precedes successful scoped contact; old withdrawn replies are refused without restarting either thread. |
+| COL-35 | PASS | Real Chief started a delivery thread from an accepted decision in 7 model calls and 145,494 input tokens with a repository connected and no repository search or read, no token-budget request and a 9.5 kB largest tool result. A code question was answered in 4 model calls from one search and a 15-line read of a 786-line file, with path, lines and commit. Delivery itself did not run: no coding subscription was connected. |
 
 ## 9 November 2026 — reviewed revisions and concurrent answers
 
@@ -3524,3 +3525,54 @@ were removed through the normal admin API after evaluation. Three obsolete,
 inactive host test executables were removed; running/current artifacts and all
 workspace data were preserved. The slot and callback are stopped at handoff,
 with local fixture state and private evidence retained for reproduction.
+
+## 11 November 2026 — COL-35 handoff without studying the code
+
+Scenario: [handoff.py](handoff.py), run with the shared live-eval runner against a
+task-owned `cargo dev` stack on slot 4, started from `fe4fb67a` (branch
+`fix/chief-context-growth`). Real OAuth, `/mcp`, Studio, Chief and Vertex model;
+17 of 17 assertions pass and the runner exits 0.
+
+The reference failure is Foundry on 10 November 2026: the same request ("start a
+delivery thread that implements the accepted decision …") ran 17 model calls,
+14 of them searching and reading repository files, spent 1,077,462 input tokens
+against a 1,000,000 per-session window and parked on a token-budget approval
+without calling `create_thread`. One `context` `threads` result was 103 kB.
+
+Handoff, Discovery ask `f63d02a0-10c8-4e6a-94ac-55c656e689af`, with an Our Git
+repository connected and the research tools available to Chief:
+
+- Tools in order: `knowledge_context`, `knowledge_files`, `read_file`, `read_file`,
+  `write_file`, `knowledge_files`, `create_thread`, `team_status`. No
+  `research_search` or `research_read`.
+- 7 model calls, 145,494 input tokens in all (111,617 read from the prompt
+  cache), 25,683 in the largest call. Largest tool result 9,530 bytes. No
+  `session-limit` input request.
+- Chief wrote a scope from the accepted decision `d76bcf37-68d1-4336-9258-296ed9280f21`
+  and started delivery thread `446d3395-e5bd-443a-af37-9e048af5094d`, reported as
+  running and waiting for the member to connect a coding subscription.
+
+Code question, Discovery ask `676c8551-7145-4bed-accb-51366d507f10` ("which function
+rounds invoice totals, and how does it treat exactly half a cent?"):
+
+- Tools in order: `research_list`, `research_search`, `research_read`. The read
+  asked for 15 lines from line 420 of `src/billing/invoice.rs` and received lines
+  420–434 of 786.
+- 4 model calls, 57,025 input tokens in all, largest tool result 1,601 bytes.
+- The answer names `round_invoice_total` at lines 421–426 of commit
+  `bc3429099c46432f3c6129f41919ffb74d497e82`, quotes the half-away-from-zero rule
+  at line 425, and starts no delivery. An earlier run of the same question used a
+  regular-expression search (`invoice|round|cent`) and a `paths` listing before a
+  20-line read.
+
+Limits of this proof. The seeded repository is five small files, so it does not
+show behavior on a large codebase. Delivery did not run a coding session, because
+the eval member has no coding subscription; the thread's own work is covered by the
+delivery contracts, not this one. The local stack's hourly model limits (20 calls a
+conversation) were not reached. The assertion bounds (8 model calls, 250,000 input
+tokens) are this scenario's own; the contract states the behavior, not the numbers.
+Two earlier attempts in the same session failed before reaching Chief: the first
+while the workspace sandbox was still starting after a stack restart, the second
+with a 401 from the agent one second after the workspace reported ready. A third
+attempt reached Chief and behaved as above, but its assertions did not run because
+the scenario looked for the transcript in the wrong schema; that is fixed.

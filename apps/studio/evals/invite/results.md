@@ -4,7 +4,7 @@ Written contracts only: no live invitation evaluation has been run.
 The [contracts](../../docs/invite-eval-contracts.md) define **14 bot Evals**;
 [13-invite](../../web/src/flows/13-invite.json) contains **14 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
-execution evidence. Together with 34 COL rules, the registered total is **48**.
+execution evidence. Together with 35 COL rules, the registered total is **49**.
 
 ## Scenario checklist
 

@@ -87,18 +87,54 @@ pub fn value(input: JsonValue) -> JsonValue {
     }
 }
 
+/// Largest tool result the model receives, as serialized JSON bytes (about 16,000 tokens).
+/// A result stays in the conversation and is sent again on every later model call, so one
+/// oversized result costs its size times the calls that follow it.
+pub const MAX_MODEL_RESULT_BYTES: usize = 64 * 1024;
+/// How much of an oversized result the model still receives. JSON escaping can double it.
+const PARTIAL_RESULT_BYTES: usize = MAX_MODEL_RESULT_BYTES / 2;
+
+/// Replace a result over [`MAX_MODEL_RESULT_BYTES`] with its start and how to ask for less.
+/// The stored result is unchanged.
+pub fn bounded(input: JsonValue) -> JsonValue {
+    let bytes = serde_json::to_vec(&input).map_or(0, |encoded| encoded.len());
+    if bytes <= MAX_MODEL_RESULT_BYTES {
+        return input;
+    }
+    let text = match input {
+        JsonValue::String(text) => text,
+        other => other.to_string(),
+    };
+    let mut end = PARTIAL_RESULT_BYTES.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    serde_json::json!({
+        "truncated": true,
+        "bytes": bytes,
+        "limitBytes": MAX_MODEL_RESULT_BYTES,
+        "partial": &text[..end],
+        "next": "This result was too large to return. `partial` is only its start, so it can end in the middle of a value. Call the tool again for less: one item by its ID, a smaller limit, a line range, or a more specific query.",
+    })
+}
+
+/// A tool result as the model receives it: redacted, then bounded.
+pub fn model_value(input: JsonValue) -> JsonValue {
+    bounded(value(input))
+}
+
 /// A tool error for the model, redacted; errors reach it without a projection.
 pub fn error(error: impl std::fmt::Display) -> ToolError {
     ToolError::message(text(&error.to_string()).into_owned())
 }
 
-/// Project a static tool's result to the model with placeholders redacted. The
-/// stored result is unchanged; this is the harness's default projection plus redaction.
+/// Project a static tool's result to the model with placeholders redacted and its size
+/// bounded. The stored result is unchanged; this is the harness's default projection plus both.
 pub fn model_output(mut definition: ToolDefinition) -> ToolDefinition {
     debug_assert!(definition.to_model_output.is_none());
     definition.to_model_output = Some(Arc::new(|output: JsonValue| {
         Box::pin(async move {
-            Ok(match value(output) {
+            Ok(match model_value(output) {
                 JsonValue::String(text) => ToolModelOutput::text(text),
                 other => ToolModelOutput::json(other),
             })
@@ -179,6 +215,46 @@ mod tests {
         assert_eq!(
             project(json!(kept[0])).await.unwrap(),
             ToolModelOutput::text(kept[0])
+        );
+    }
+
+    /// Foundry, 2026-11-10: one 103 kB thread listing took a Chief ask from 25k to 60k input
+    /// tokens a call, and its 1M per-session window was spent fourteen calls later.
+    #[test]
+    fn an_oversized_result_reaches_the_model_as_its_start_and_how_to_narrow() {
+        let small = json!({"results": [{"path": "src/main.rs", "excerpt": "fn main() {}"}]});
+        assert_eq!(model_value(small.clone()), small);
+        let exact = json!("a".repeat(MAX_MODEL_RESULT_BYTES - 2));
+        assert_eq!(bounded(exact.clone()), exact);
+
+        let listing = json!([{"id": "thread", "progress": "é\"\\".repeat(40_000)}]);
+        let original = listing.to_string().len();
+        let bound = model_value(listing);
+        assert_eq!(bound["truncated"], true);
+        assert_eq!(bound["bytes"], original);
+        assert_eq!(bound["limitBytes"], MAX_MODEL_RESULT_BYTES);
+        assert!(
+            bound["partial"]
+                .as_str()
+                .unwrap()
+                .starts_with(r#"[{"id":"thread""#)
+        );
+        assert!(
+            bound["next"]
+                .as_str()
+                .unwrap()
+                .contains("Call the tool again")
+        );
+        assert!(bound.to_string().len() <= MAX_MODEL_RESULT_BYTES + 1024);
+
+        let text = bounded(json!("line\n".repeat(40_000)));
+        assert!(text["partial"].as_str().unwrap().starts_with("line\nline"));
+        // A credential in the part that is kept is still redacted.
+        let secret = format!("openshell:resolve:env:v1_TOKEN {}", "x".repeat(100_000));
+        assert!(
+            !model_value(json!(secret))
+                .to_string()
+                .contains("openshell:resolve:env")
         );
     }
 }
