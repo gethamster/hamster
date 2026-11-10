@@ -24,7 +24,7 @@ export function startProviderSignIn(provider: LibraryProvider, method: string, s
   return post<ProviderSignIn>('/api/v1/providers/oauth/start', {libraryId:provider.id,method,scope,name,operationId,...(existing?{connectionId:existing.id,revision:existing.revision}:{})});
 }
 export function providerSignInStatus(attemptId: string, signal?: AbortSignal) {
-  return request<{status:'pending'|'connected'|'error'|'cancelled';message?:string}>(`/api/v1/providers/oauth/${attemptId}`,{signal});
+  return request<{status:'pending'|'saving'|'connected'|'error'|'cancelled';message?:string}>(`/api/v1/providers/oauth/${attemptId}`,{signal});
 }
 export function cancelProviderSignIn(attemptId: string) {
   return post(`/api/v1/providers/oauth/${attemptId}/cancel`,{});
