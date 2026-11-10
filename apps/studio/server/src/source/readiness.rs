@@ -97,8 +97,14 @@ pub(crate) async fn with_subscription(
     Ok(())
 }
 
+/// Without a known origin the step names the page and gives no link: a relative link
+/// opens nothing from the person's chat.
 fn subscription_step(origin: &str) -> String {
-    format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    if origin.is_empty() {
+        format!("{SUBSCRIPTION_STEP}.")
+    } else {
+        format!("{SUBSCRIPTION_STEP} at {origin}/#settings/providers.")
+    }
 }
 const SUBSCRIPTION_STEP: &str =
     "To run a coding session, connect your own coding subscription in Studio Settings → Providers";
@@ -268,5 +274,13 @@ mod tests {
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
         assert_eq!(ready["nextStep"], READY_STEP);
+        // Without a known origin the step names the page and never a relative link.
+        let mut no_origin = json!({"ready": true, "codingSubscription": false, "studioUrl": ""});
+        for_member(&mut no_origin, false);
+        let next = no_origin["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains("Settings → Providers") && !next.contains("/#settings"),
+            "{next}"
+        );
     }
 }
