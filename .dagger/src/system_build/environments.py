@@ -188,24 +188,27 @@ async def test(source, source_inputs, source_identity, platform, variables):
                   f' && {{ timeout 5 {WORKSPACE_HELPER} hold {LAUNCH_ID}; test $? -eq 124; }}')
         output = await image.with_exec(['/bin/sh', '-c', launch]).stdout()
         require('delivered --help' in output, 'The launcher did not run the delivered agent')
-    sizes = {name: await image.as_tarball().size() for name, image in built.items()}
-    if sum(sizes.values()) > 2 * 1024**3:
-        raise ValueError('Environment archives exceed the managed transfer allowance: ' + json.dumps(sizes))
     # Verify the Kata guests publication will produce: the layer's own smoke steps run here.
     for name, image in built.items():
         guest = apply_layer(image, plan, files)
         for path in ('/usr/local/sbin/openshell-kata-init', '/usr/local/bin/kata-workspace', LAUNCHER, CONTRACT):
             if await guest.file(path).size() <= 0:
                 raise ValueError(name + ' Kata guest lacks ' + path)
-    return json.dumps({'verified_images': list(COMPONENTS), 'archive_bytes': sizes,
-                       'kata_layer': plan['source_commit']}, sort_keys=True)
+    return json.dumps({'verified_images': list(COMPONENTS), 'kata_layer': plan['source_commit']}, sort_keys=True)
 
 
 async def build(source, source_inputs, source_identity, platform, variables):
     output = dag.directory().with_file('LICENSE', source.file('LICENSE'))
     plan, files = await kata_layer(source_inputs, platform)
-    for name, image in (await images(source, source_inputs, source_identity, platform, variables, plan, files)).items():
-        output = output.with_file(name + '.oci.tar', image.as_tarball())
+    built = await images(source, source_inputs, source_identity, platform, variables, plan, files)
+    # Each multi-gigabyte archive is exported once, here: the transfer allowance is
+    # measured on the files this build retains, so the check never exports an image.
+    archives = {name: image.as_tarball() for name, image in built.items()}
+    sizes = {name: await archive.size() for name, archive in archives.items()}
+    if sum(sizes.values()) > 2 * 1024**3:
+        raise ValueError('Environment archives exceed the managed transfer allowance: ' + json.dumps(sizes))
+    for name, archive in archives.items():
+        output = output.with_file(name + '.oci.tar', archive)
     output = output.with_new_file(KATA_PLAN, json.dumps(plan, indent=2, sort_keys=True) + '\n')
     for name, file in files.items():
         output = output.with_file(name, file)
