@@ -31,9 +31,12 @@ COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-vers
 COPY apps/studio/provider-clients.json /src/apps/studio/provider-clients.json
 # Source snapshots can preserve mtimes older than the shared Cargo target cache.
 # Refresh copied inputs when this layer runs so Cargo recompiles the current source.
-RUN --mount=type=cache,id=studio-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=studio-cargo-target,target=/src/apps/studio/server/target,sharing=locked \
-    find /src -path /src/apps/studio/server/target -prune -o -type f -exec touch {} + \
+# Each architecture keeps its own caches, so AMD64 and ARM64 builds neither wait on
+# one another's lock nor evict one another's objects.
+ARG TARGETARCH
+RUN --mount=type=cache,id=studio-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=studio-cargo-target-${TARGETARCH},target=/src/apps/studio/server/target,sharing=locked \
+    test -n "$TARGETARCH" && find /src -path /src/apps/studio/server/target -prune -o -type f -exec touch {} + \
     && cargo build --release --locked && cp target/release/studio /studio
 
 FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
