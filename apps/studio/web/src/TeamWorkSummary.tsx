@@ -8,7 +8,7 @@ import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
-import type { AcceptedKnowledge, KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
+import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 import { userMessage } from "./api-errors.mjs";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -18,12 +18,11 @@ const shownElsewhere = (waiting: WaitingFor) =>
   ["question", "knowledge_acceptance", "blocked", "failed"].includes(waiting.kind) || Boolean(waiting.exhausted);
 
 /** A stored projection only: rendering this panel never asks Chief to reason. */
-export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [], members = [], command }: {
+export function TeamWorkSummary({ work, projectId, proposals = [], members = [], command }: {
   projectId: string | null;
   work?: TeamWorkStatus;
   proposals?: KnowledgeProposal[];
   command: ThreadCommand;
-  decisions?: AcceptedKnowledge[];
   members?: { id: string; name: string }[];
 }) {
   const [pending, setPending] = useState(false);
@@ -48,7 +47,7 @@ export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [
   const notice = workRecoveryNotice(work);
   const workspace = workspaceLine(work);
   const summary = workSummaryText(work);
-  if (!work?.state && !notice && decisions.length === 0 && proposals.length === 0) return null;
+  if (!work?.state && !notice && proposals.length === 0) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
@@ -90,14 +89,6 @@ export function TeamWorkSummary({ work, projectId, decisions = [], proposals = [
           : <p>Knowledge changed since this proposal was published; review the current revision in Knowledge.</p>}
       </EvidenceDisclosure>)}
       {error && <p role="alert">{error}</p>}
-      {decisions.length > 0 && <EvidenceDisclosure label={`Accepted guidance (${decisions.length})`}>
-        {decisions.map(decision => <dl key={decision.fileId}>
-          <dt>Record</dt><dd>{displayTitle(decision)}</dd>
-          <dt>Path</dt><dd>{decision.path}</dd>
-          {decision.appliesTo?.length ? <><dt>Applies to</dt><dd>{decision.appliesTo.join(", ")}</dd></> : null}
-          <dt>At revision</dt><dd>{decision.revision}</dd>
-        </dl>)}
-      </EvidenceDisclosure>}
     </div>
   </section>;
 }
