@@ -95,6 +95,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .connection_id,
         personal
     );
+    // Without the hosted transport, the owner's own Chief conversation runs in the shared
+    // workspace, which never carries personal providers: it uses the instance default.
+    let scope = crate::model_access::smoke::conversation(&state, actor, org).await?;
+    let chief: Uuid = serde_json::from_value(scope["conversationId"].clone())?;
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+        .bind(chief)
+        .execute(&pool)
+        .await?;
+    let (_, chief_context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
+    assert!(
+        selection::selected(&state, &chief_context, None)
+            .await?
+            .is_none(),
+        "a personal default must not select a provider the shared workspace cannot attach"
+    );
     assert_eq!(
         http(
             &app,
