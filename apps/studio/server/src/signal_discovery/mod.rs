@@ -150,7 +150,7 @@ pub(crate) async fn investigate(
         .ok_or_else(|| {
             AppError::Conflict("Signals Discovery is not enabled for this project.".into())
         })?;
-    let grant = agent_access::active_grant(state, grant_id).await?;
+    let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.org_id != org || grant.project_id != project {
         return Err(AppError::Forbidden);
     }

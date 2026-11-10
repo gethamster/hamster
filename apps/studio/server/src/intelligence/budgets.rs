@@ -33,7 +33,7 @@ pub(crate) async fn scoped(
         .transpose()
         .map_err(|_| AppError::Forbidden)?;
     if let Some(g) = external {
-        let grant = crate::agent_access::active_grant(&state, g).await?;
+        let grant = crate::agent_access::conversation_grant(&state, g, org, conversation).await?;
         if grant.org_id != org || grant.actor_id != actor {
             return Err(AppError::Forbidden);
         }

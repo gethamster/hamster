@@ -138,7 +138,8 @@ async fn sweep_grant(
     now: DateTime<Utc>,
 ) -> AppResult<Vec<Outgoing>> {
     let guard = agent_access::operation_guard(state, grant_id).await?;
-    let grant = match agent_access::active_grant(state, grant_id).await {
+    // Events are observed in the connection's home project.
+    let grant = match agent_access::home_grant(state, grant_id).await {
         Ok(grant) => grant,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             guard.commit().await?;

@@ -380,8 +380,10 @@ async fn authorize_request(
     let mut tx = pool.begin().await?;
     let scoped;
     let authz = if let Some(grant) = input.external_grant_id {
-        let row=sqlx::query("SELECT actor_id,org_id,project_id FROM agent_connections WHERE id=$1 AND revoked_at IS NULL AND expires_at>now() AND token_hash IS NOT NULL")
-            .bind(grant).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        // The grant acts in the conversation's own project when the connection covers it,
+        // and otherwise in its home project, where the checks below refuse the conversation.
+        let row=sqlx::query("SELECT c.actor_id,c.org_id,COALESCE((SELECT v.project_id FROM agent_conversations v WHERE v.id=$2 AND v.org_id=c.org_id AND agent_connection_covers(c.id,v.project_id)),c.project_id) AS project_id FROM agent_connections c WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL")
+            .bind(grant).bind(input.conversation_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
         if row.get::<Uuid, _>("actor_id") != input.actor_id
             || row.get::<Uuid, _>("org_id") != input.organization_id
         {

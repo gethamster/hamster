@@ -410,7 +410,7 @@ impl<'a> From<&'a Grant> for Authority<'a> {
 }
 async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) -> AppResult<()> {
     if let Some(grant) = authority.grant {
-        let current = agent_access::active_grant(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, authority.project_id).await?;
         if current.actor_id != authority.actor_id
             || current.project_id != authority.project_id
             || current.org_id != authority.org_id
@@ -420,7 +420,7 @@ async fn authorize(state: &AppState, authority: &Authority<'_>, action: &str) ->
     }
     if let Some(context) = authority.native {
         if let Some(id) = context.external_grant_id {
-            let grant = agent_access::active_grant(state, id).await?;
+            let grant = agent_access::active_grant(state, id, authority.project_id).await?;
             if grant.actor_id != authority.actor_id
                 || grant.project_id != authority.project_id
                 || grant.org_id != authority.org_id

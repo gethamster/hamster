@@ -12,13 +12,24 @@ delivery requires an explicitly authorized project with a backend binding.
 
 ## Connection boundary
 
-The current workspace exposes **Connect your agent** in its main conversation and **Agents** in personal settings. Users keep their existing Studio account and project permissions across connections. Each connection grants one project; its token cannot select another actor, organization, or project. Multiple connections do not create people or workspaces.
+The current workspace exposes **Connect your agent** in its main conversation and **Agents** in personal settings. Users keep their existing Studio account and project permissions across connections. Each connection has a home project and can cover further projects of the same organization, which the member chooses at consent and changes in **Agents**; its token cannot select another actor or organization, or a project it does not cover. Multiple connections do not create people or workspaces.
 
 Studio issues hashed, expiring access tokens after its existing session and CSRF checks. OAuth clients use authorization-code flow with S256 PKCE, exact registered redirect URLs, explicit project consent, and an MCP resource binding. The installation's identity service remains the identity authority; Studio, not that service, is the authorization server for MCP. Claude, OpenAI, and Grok are client choices, not alternate identity providers. Internal model credentials remain separate.
 
 Studio resolves the external credential on every MCP request; nothing is kept between requests. Every tool operation rechecks the grant and live resource policy in Studio and is audited as `agent.operation`; private thread and document permissions still apply. Browser cookies are never accepted as MCP credentials, and browser requests from another origin are refused. Reconnecting replaces the grant, and revoking removes further agent access. Work already accepted by an owning delivery service remains subject to that service’s lifecycle and permissions.
 
 An active external turn retains its admitted actor and grant. Adam rejects steering from a different actor or project without stopping the admitted turn, and records `delivery.rejected` in the existing session stream with the stable delivery IDs, current turn ID, and `actor_scope_conflict` reason. Studio correlates that receipt to the sender and asks them to wait for the active turn before sending again. Rejected text never reaches the model or its tools.
+
+## Projects a connection covers
+
+A connection acts in one project per call. Its home project is `agent_connections.project_id`; each further project the member chose is a row in `agent_connection_projects`, in the connection's own organization. A connection made before this covers its home project only.
+
+- A path acts in the home project. `projects/<project>/` before any path, with the project's slug or ID, acts in that covered project, and `read projects` lists the covered projects the member can read now. Each call names its project: Studio keeps no MCP sessions, so there is no current project to switch, and one chat's calls never retarget another's.
+- Studio resolves the named project to a per-request grant (`agent_access::grant_in`), then runs the call exactly as a connection made for that project would: the same policy checks, audit resource, links and idempotency keys. Coverage is not permission: every call still checks the member's live policy on the project. A project the connection does not cover is `not_found`, whatever the member's own access.
+- Stored work keeps its own project. A thread, a Discovery ask and a native session re-read their grant in the project they belong to (`agent_access::active_grant` with that project, `conversation_grant`, `team_work::thread_grant`), not in the connection's home project. A team workspace still admits only its own project (ADR 0006), so one Discovery ask cannot reach another project; work across projects is several single-project calls that the client's model coordinates.
+- The member sets the further projects on the consent page, when creating a token, or under **Agents** (`PUT /api/v1/agent-connections/{id}/projects`, audited as `agent_connection.projects`). Removing a project refuses its next call. Replacing a token keeps the projects.
+- A wider connection has a wider reach: text an agent reads in one project can steer what it does in another, with the member's permissions in each. The consent page says so.
+- Events (`events/subscribe`, webhooks) and MCP Apps cards work in the home project only.
 
 ## Configuration
 
@@ -37,7 +48,7 @@ The authorization server publishes `/.well-known/oauth-authorization-server`, `/
 `/oauth/register` is dynamic client registration (RFC 7591), open to any MCP client, because registering grants nothing:
 - Every registration is a public client: no secret, S256 PKCE, `authorization_code` only, scope `system:access`. Requested secrets, refresh tokens and other metadata are replaced or ignored in the response.
 - Redirect URLs must be exact HTTPS or loopback HTTP URLs, at most 10.
-- A connection still needs a signed-in member to choose a project on Studio's consent page. That page marks the client unverified, since it chose its own name, and shows the host it will return the member to.
+- A connection still needs a signed-in member to choose its projects on Studio's consent page. That page marks the client unverified, since it chose its own name, and shows the host it will return the member to.
 - An unused registration lapses after one day, and a used one 90 days after its last token exchange. Unused registrations are capped at 1,000, and registration has its own rate limit (10 a minute per caller, 60 overall), separate from sign-in.
 
 A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts its own `/oauth/authorize?…` path as a return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.

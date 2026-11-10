@@ -421,7 +421,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
 
     // Over the System MCP, through Charlie's own connection: the event sweep finds the ask,
     // `read discovery/<ask>` shows only the question, and `update` answers it.
-    let grant = crate::agent_access::active_grant(&state, charlie_connection).await?;
+    let grant = crate::agent_access::home_grant(&state, charlie_connection).await?;
     let changed = crate::system_mcp::events::store::changed_invocations(
         &pool,
         &grant,

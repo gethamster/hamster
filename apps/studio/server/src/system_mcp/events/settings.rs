@@ -34,7 +34,7 @@ pub fn router() -> Router<AppState> {
 
 /// The caller's own live connection.
 async fn owned(state: &AppState, user: &CurrentUser, id: Uuid) -> AppResult<Grant> {
-    let grant = agent_access::active_grant(state, id)
+    let grant = agent_access::home_grant(state, id)
         .await
         .map_err(|_| AppError::NotFound)?;
     if grant.actor_id != user.user_id {

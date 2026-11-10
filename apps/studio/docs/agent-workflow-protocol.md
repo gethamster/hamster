@@ -17,6 +17,13 @@ answer); `delete` removes or ends something (stopping a thread's work, or the ca
 `search` finds knowledge by words or by a feature request; `message` sends a message to an
 agent conversation (a thread or an ask).
 
+Every path acts in one project. Without a prefix that is the connection's home project;
+`projects/<project>/` before any path, with a covered project's slug or ID, acts in that
+project, and `read projects` lists the projects the connection covers. The prefix is
+resolved before routing, so the rest of the path, its query and its body mean what they mean
+at home, and the result names its `project`. See
+[Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
+
 A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
 tool errors, returns something wrong or confusing, lacks what the task needs or has a
 misleading description, once per problem, and when the person asks to send feedback. It

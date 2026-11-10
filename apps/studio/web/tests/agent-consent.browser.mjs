@@ -31,7 +31,7 @@ await page.route('**/oauth/authorize?**', async route => {
         userName: 'Fixture admin', projects: [], createProjectIn: [{ id: 'org-a', name: 'Acme' }, { id: 'org-b', name: 'Beta' }], request, csrfToken: 'fixture-csrf' }
     : mode === 'forbidden' ? { error: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }
       : { client: { name: 'Example <b>agent</b>', verified: false, redirectHost: 'client.example' },
-          userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A' }, { id: 'project-b', name: 'Project B' }],
+          userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A', orgId: 'org-a' }, { id: 'project-b', name: 'Project B', orgId: 'org-a' }, { id: 'project-c', name: 'Project C', orgId: 'org-b' }],
           request, csrfToken: 'fixture-csrf' };
   await route.fulfill({ status: mode === 'active' || mode === 'no-project' ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
 });
@@ -74,6 +74,10 @@ try {
   await picker.click();
   await page.getByRole('option', { name: 'Project B', exact: true }).click();
   assert.equal(await picker.innerText(), 'Project B');
+  // The connection may also cover other projects of the first project's organization, and only those.
+  const also = page.getByRole('group', { name: 'Also work in', exact: true });
+  assert.deepEqual(await also.getByRole('checkbox').evaluateAll(boxes => boxes.map(box => box.parentElement.innerText.trim())), ['Project A']);
+  await also.getByRole('checkbox', { name: 'Project A', exact: true }).check();
   if (process.env.AGENT_CONSENT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_SCREENSHOT });
   await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Your access changed. Reload this request.' }).waitFor();
@@ -82,6 +86,8 @@ try {
   await page.waitForURL('**/callback?result=approved');
   assert.equal(decisions.at(-1).approve, true);
   assert.equal(decisions.at(-1).projectId, 'project-b');
+  assert.deepEqual(decisions.at(-1).alsoProjectIds, ['project-a']);
+  assert.deepEqual(decisions[0].alsoProjectIds, []);
 
   // An admin with no project creates one here, then connects the agent to it.
   mode = 'no-project';

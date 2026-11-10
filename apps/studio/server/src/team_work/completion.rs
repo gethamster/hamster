@@ -171,7 +171,7 @@ pub(super) async fn complete(
     if live.generation != binding.generation {
         return Err(AppError::Forbidden);
     }
-    agent_access::active_grant(state, binding.grant).await?;
+    super::thread_grant(state, binding.grant, binding.thread).await?;
     state
         .authz
         .check(

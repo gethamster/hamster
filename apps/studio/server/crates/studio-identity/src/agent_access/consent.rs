@@ -102,7 +102,7 @@ pub(super) async fn page(
         "client": {"name":client.name,"verified":client.verified,
             "redirectHost":registration::redirect_host(&request.redirect_uri)},
         "userName":identity.get::<String,_>("name"),
-        "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"]})).collect::<Vec<_>>(),
+        "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"],"orgId":project["orgId"]})).collect::<Vec<_>>(),
         "createProjectIn":creatable,
         "request":request,"csrfToken":identity.get::<String,_>("csrf_token")
     })).into_response();
